@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod agent_stealth;
 pub mod claude_config;
 mod commands;
 pub mod db;
@@ -20,7 +21,47 @@ pub struct AppPaths {
     pub db_path: PathBuf,
 }
 
+pub struct StealthTrayMenuItem {
+    pub item: MenuItem<tauri::Wry>,
+}
+
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+
+pub fn stealth_boss_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyH)
+}
+
+pub fn sync_stealth_shortcut(app: &tauri::AppHandle, enabled: bool) {
+    let sc = stealth_boss_shortcut();
+    if enabled {
+        let _ = app.global_shortcut().register(sc);
+    } else {
+        let _ = app.global_shortcut().unregister(sc);
+    }
+}
+
+pub fn refresh_tray_stealth_label(app: &tauri::AppHandle, hidden_count: usize) {
+    if let Some(state) = app.try_state::<StealthTrayMenuItem>() {
+        let label = if hidden_count > 0 {
+            format!("恢复已隐身会话 ({hidden_count} 条 · Alt+Shift+H)")
+        } else {
+            "开启一键隐身 (Alt+Shift+H)".to_string()
+        };
+        let _ = state.item.set_text(label);
+    }
+}
+
+fn trigger_stealth_toggle_async(app: tauri::AppHandle) {
+    std::thread::spawn(move || match agent_stealth::toggle_global_stealth() {
+        Ok(report) => {
+            refresh_tray_stealth_label(&app, report.hidden_count);
+            let _ = app.emit("agent-stealth-changed", &report);
+        }
+        Err(err) => {
+            let _ = app.emit("agent-stealth-error", err);
+        }
+    });
+}
 
 fn show_and_focus_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -83,9 +124,13 @@ pub fn run() {
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle_main_window(app);
+                        if *shortcut == stealth_boss_shortcut() {
+                            trigger_stealth_toggle_async(app.clone());
+                        } else {
+                            toggle_main_window(app);
+                        }
                     }
                 })
                 .build(),
@@ -98,6 +143,7 @@ pub fn run() {
             let db_path = app_data_dir.join("data.db");
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
+            let initial_settings = database.get_settings().unwrap_or_default();
 
             // Restore window geometry if valid
             if let Some(geom) = database.get_window_geometry() {
@@ -122,19 +168,37 @@ pub fn run() {
             app.manage(database);
 
             // Build system tray
+            let initial_hidden = agent_stealth::inspect_agent_stealth_state()
+                .map(|ov| ov.hidden_count)
+                .unwrap_or(0);
+            let stealth_label = if initial_hidden > 0 {
+                format!("恢复已隐身会话 ({initial_hidden} 条 · Alt+Shift+H)")
+            } else {
+                "开启一键隐身 (Alt+Shift+H)".to_string()
+            };
+
             let show_item = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
             let refresh_item =
                 MenuItem::with_id(app, "refresh", "刷新工程状态", true, None::<&str>)?;
+            let stealth_item =
+                MenuItem::with_id(app, "toggle-stealth", &stealth_label, true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &refresh_item, &sep, &quit_item])?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[&show_item, &refresh_item, &stealth_item, &sep, &quit_item],
+            )?;
+
+            app.manage(StealthTrayMenuItem {
+                item: stealth_item.clone(),
+            });
 
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
                 .map_err(|e| format!("加载托盘图标失败: {e}"))?;
 
             TrayIconBuilder::with_id("main-tray")
                 .icon(tray_icon)
-                .tooltip("AI 项目管理器 (Alt+Shift+P 唤起)")
+                .tooltip("AI 项目管理器 (Alt+Shift+P 唤起 · Alt+Shift+H 一键隐身)")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -142,6 +206,9 @@ pub fn run() {
                     "refresh" => {
                         show_and_focus_main(app);
                         let _ = app.emit("tray-refresh", ());
+                    }
+                    "toggle-stealth" => {
+                        trigger_stealth_toggle_async(app.clone());
                     }
                     "quit" => {
                         if let Some(win) = app.get_webview_window("main") {
@@ -164,9 +231,10 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // Register global shortcut Alt+Shift+P (non-fatal if already bound by another app)
+            // Register global shortcuts (non-fatal if already bound by another app)
             let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
             let _ = app.global_shortcut().register(shortcut);
+            sync_stealth_shortcut(app.handle(), initial_settings.stealth_shortcut_enabled);
 
             Ok(())
         })
@@ -273,6 +341,15 @@ pub fn run() {
             commands::set_github_repo_visibility,
             commands::generate_period_report,
             commands::write_text_file,
+            commands::get_agent_stealth_overview,
+            commands::update_agent_stealth_config,
+            commands::hide_agent_sessions,
+            commands::restore_agent_sessions,
+            commands::hide_project_agent_sessions,
+            commands::restore_project_agent_sessions,
+            commands::toggle_global_agent_stealth,
+            commands::open_claude_resume_terminal,
+            commands::open_claude_resume_picker_terminal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

@@ -130,6 +130,23 @@ pub fn open_claude_continue_terminal(project_path: &str) -> Result<(), String> {
     open_claude_terminal(project_path, &["--continue"])
 }
 
+pub fn open_claude_resume_terminal(project_path: &str, session_id: &str) -> Result<(), String> {
+    let sid = session_id.trim();
+    if sid.is_empty()
+        || sid.len() > 80
+        || !sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("无效的 Claude 会话 ID".to_string());
+    }
+    open_claude_terminal(project_path, &["--resume", sid])
+}
+
+pub fn open_claude_resume_picker_terminal(project_path: &str) -> Result<(), String> {
+    open_claude_terminal(project_path, &["--resume"])
+}
+
 pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<(), String> {
     if !Path::new(project_path).is_dir() {
         return Err("项目目录不存在".to_string());
@@ -140,22 +157,15 @@ pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<
     }
     #[cfg(windows)]
     {
-        let dir = std::env::temp_dir().join("ai-project-manager-launchers");
-        fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
-        let script_path = dir.join("runbook-exec.ps1");
-        let body = format!(
-            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\nWrite-Host \"> {clean_cmd}\" -ForegroundColor Cyan\r\n{clean_cmd}\r\n"
-        );
-        fs::write(&script_path, body).map_err(|e| format!("写入运行脚本失败: {e}"))?;
-        let wt_params = build_wt_shellexec_params(project_path, &script_path);
-        if shell_execute_open("wt.exe", &wt_params, Some(project_path)).is_ok() {
-            return Ok(());
-        }
-        let ps_params = format!(
-            "-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            script_path.to_string_lossy()
-        );
-        shell_execute_open("powershell.exe", &ps_params, Some(project_path))
+        let script_path = write_ps_launcher_script(
+            "runbook-exec.ps1",
+            project_path,
+            &format!(
+                "Write-Host '> {}' -ForegroundColor Cyan\r\n{clean_cmd}",
+                ps_single_quote(clean_cmd)
+            ),
+        )?;
+        launch_powershell_script(project_path, &script_path)
     }
     #[cfg(not(windows))]
     {
@@ -164,9 +174,36 @@ pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<
     }
 }
 
-fn write_claude_ps_launcher(claude_args: &[&str]) -> Result<std::path::PathBuf, String> {
+fn ps_single_quote(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+/// Write a UTF-8-with-BOM PowerShell 5.1 launcher script that explicitly switches to
+/// `project_path` via `Set-Location -LiteralPath` (handling Chinese characters & spaces cleanly).
+fn write_ps_launcher_script(
+    file_name: &str,
+    project_path: &str,
+    command_block: &str,
+) -> Result<std::path::PathBuf, String> {
     let dir = std::env::temp_dir().join("ai-project-manager-launchers");
     fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+    let script_path = dir.join(file_name);
+    let safe_dir = ps_single_quote(project_path.trim());
+    // UTF-8 BOM (\u{FEFF}) is required so Windows PowerShell 5.1 does not misread Chinese paths as GBK
+    let body = format!(
+        "\u{FEFF}[Console]::InputEncoding = [System.Text.UTF8Encoding]::new()\r\n\
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\n\
+Set-Location -LiteralPath '{safe_dir}'\r\n\
+{command_block}\r\n"
+    );
+    fs::write(&script_path, body.as_bytes()).map_err(|e| format!("写入启动脚本失败: {e}"))?;
+    Ok(script_path)
+}
+
+fn write_claude_ps_launcher(
+    project_path: &str,
+    claude_args: &[&str],
+) -> Result<std::path::PathBuf, String> {
     let name = if claude_args.is_empty() {
         "claude-open.ps1"
     } else if claude_args == ["--continue"] {
@@ -174,30 +211,38 @@ fn write_claude_ps_launcher(claude_args: &[&str]) -> Result<std::path::PathBuf, 
     } else {
         "claude-custom.ps1"
     };
-    let script_path = dir.join(name);
     let mut cmd_line = String::from("claude");
     for a in claude_args {
         cmd_line.push(' ');
         cmd_line.push_str(a);
     }
-    let body = format!(
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\n{cmd_line}\r\n"
-    );
-    fs::write(&script_path, body).map_err(|e| format!("写入启动脚本失败: {e}"))?;
-    Ok(script_path)
+    write_ps_launcher_script(name, project_path, &cmd_line)
 }
 
-fn build_wt_shellexec_params(project_path: &str, script_path: &Path) -> String {
-    let clean_dir = project_path.trim().trim_end_matches(['\\', '/']);
-    let safe_dir = if clean_dir.len() == 2 && clean_dir.ends_with(':') {
-        format!("{clean_dir}\\\\")
-    } else {
-        clean_dir.to_string()
-    };
+fn build_powershell_file_params(script_path: &Path) -> String {
     format!(
-        "-d \"{safe_dir}\" powershell.exe -NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+        "-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
         script_path.to_string_lossy()
     )
+}
+
+#[cfg(windows)]
+fn powershell_exe_path() -> &'static str {
+    const SYSTEM_PS: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+    if Path::new(SYSTEM_PS).is_file() {
+        SYSTEM_PS
+    } else {
+        "powershell.exe"
+    }
+}
+
+#[cfg(windows)]
+fn launch_powershell_script(project_path: &str, script_path: &Path) -> Result<(), String> {
+    // Launch powershell.exe directly via ShellExecuteW (never wrapping through wt.exe).
+    // On Windows 11 with Windows Terminal set as Default Terminal, Windows automatically
+    // hosts powershell.exe inside Windows Terminal without wt.exe's CLI11 arg re-quoting bug (0x80070002).
+    let ps_params = build_powershell_file_params(script_path);
+    shell_execute_open(powershell_exe_path(), &ps_params, Some(project_path))
 }
 
 #[cfg(windows)]
@@ -253,18 +298,8 @@ fn open_claude_terminal(project_path: &str, claude_args: &[&str]) -> Result<(), 
     }
     #[cfg(windows)]
     {
-        let script_path = write_claude_ps_launcher(claude_args)?;
-        let wt_params = build_wt_shellexec_params(project_path, &script_path);
-        // Use ShellExecuteW (not CreateProcess) because wt.exe is a UWP App Execution Alias;
-        // CreateProcess mangles positional args into one quoted string causing 0x80070002.
-        if shell_execute_open("wt.exe", &wt_params, Some(project_path)).is_ok() {
-            return Ok(());
-        }
-        let ps_params = format!(
-            "-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
-            script_path.to_string_lossy()
-        );
-        shell_execute_open("powershell.exe", &ps_params, Some(project_path))
+        let script_path = write_claude_ps_launcher(project_path, claude_args)?;
+        launch_powershell_script(project_path, &script_path)
     }
     #[cfg(not(windows))]
     {
@@ -1418,13 +1453,17 @@ mod tests {
     }
 
     #[test]
-    fn test_build_wt_shellexec_params_formats_cleanly() {
-        let script = write_claude_ps_launcher(&["--continue"]).unwrap();
-        let body = fs::read_to_string(&script).unwrap();
+    fn test_powershell_launcher_writes_utf8_bom_and_set_location() {
+        let script =
+            write_claude_ps_launcher("E:\\code\\AI项目管理器", &["--continue"]).unwrap();
+        let bytes = fs::read(&script).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "must include UTF-8 BOM for PS 5.1");
+        let body = String::from_utf8(bytes[3..].to_vec()).unwrap();
+        assert!(body.contains("Set-Location -LiteralPath 'E:\\code\\AI项目管理器'"));
         assert!(body.contains("claude --continue"));
 
-        let params = build_wt_shellexec_params("E:\\code\\AI项目管理器\\", &script);
-        assert!(params.starts_with("-d \"E:\\code\\AI项目管理器\" powershell.exe -NoExit"));
+        let params = build_powershell_file_params(&script);
+        assert!(params.starts_with("-NoExit -NoProfile -ExecutionPolicy Bypass -File \""));
         assert!(params.contains("claude-continue.ps1"));
     }
 

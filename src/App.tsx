@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
+import { AgentStealthPage } from "./components/AgentStealthPage";
 import { ChangePoolPage } from "./components/ChangePoolPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
@@ -15,9 +16,11 @@ import { TodayPage } from "./components/TodayPage";
 import {
   projectTitle,
   type ActionJobEvent,
+  type AgentStealthOverview,
   type AppSettings,
   type LifecycleStage,
   type ProjectView,
+  type StealthActionReport,
 } from "./types";
 
 interface ToastMsg {
@@ -34,6 +37,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   launchAtLogin: false,
   releaseKeepVersions: 3,
+  stealthShortcutEnabled: true,
 };
 
 export function App() {
@@ -49,6 +53,9 @@ export function App() {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [stealthOverview, setStealthOverview] =
+    useState<AgentStealthOverview | null>(null);
+  const [stealthLoading, setStealthLoading] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
 
@@ -85,14 +92,32 @@ export function App() {
     [pushToast]
   );
 
+  const loadStealthOverview = useCallback(
+    async (silent = false) => {
+      if (!silent) setStealthLoading(true);
+      try {
+        const ov = await api.getAgentStealthOverview();
+        setStealthOverview(ov);
+      } catch (err) {
+        if (!silent) {
+          pushToast(`读取 Agent View 状态失败: ${String(err)}`, "error");
+        }
+      } finally {
+        if (!silent) setStealthLoading(false);
+      }
+    },
+    [pushToast]
+  );
+
   // Initial load
   useEffect(() => {
     api
       .getSettings()
       .then((s) => setSettings(s))
       .catch(() => {});
+    loadStealthOverview(true);
     scanAll();
-  }, [scanAll]);
+  }, [scanAll, loadStealthOverview]);
 
   // Apply theme
   useEffect(() => {
@@ -120,12 +145,13 @@ export function App() {
     const onFocus = () => {
       if (Date.now() - lastScanTimeRef.current > 8000) {
         scanAll(true);
+        loadStealthOverview(true);
         setRefreshNonce((n) => n + 1);
       }
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [scanAll]);
+  }, [scanAll, loadStealthOverview]);
 
   // Global in-app Ctrl+K shortcut for Command Palette
   useEffect(() => {
@@ -152,6 +178,28 @@ export function App() {
       if (unlisten) unlisten();
     };
   }, [scanAll]);
+
+  // Listen to tray / global shortcut stealth events
+  useEffect(() => {
+    let unlistenChanged: (() => void) | null = null;
+    let unlistenErr: (() => void) | null = null;
+    listen<StealthActionReport>("agent-stealth-changed", (event) => {
+      const rep = event.payload;
+      loadStealthOverview(true);
+      pushToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+    }).then((fn) => {
+      unlistenChanged = fn;
+    });
+    listen<string>("agent-stealth-error", (event) => {
+      pushToast(event.payload, "error");
+    }).then((fn) => {
+      unlistenErr = fn;
+    });
+    return () => {
+      if (unlistenChanged) unlistenChanged();
+      if (unlistenErr) unlistenErr();
+    };
+  }, [pushToast, loadStealthOverview]);
 
   // Listen to Rust background job events (codegraph init / index)
   useEffect(() => {
@@ -269,12 +317,19 @@ export function App() {
         onSelectTab={(tab) => {
           setActiveTab(tab);
           setSelectedProjectId(null);
+          if (tab === "stealth") {
+            loadStealthOverview(true);
+          }
         }}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         projects={projects}
+        stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         scanning={scanning}
         lastScannedAt={lastScannedAt}
-        onRefreshAll={() => scanAll(false)}
+        onRefreshAll={() => {
+          scanAll(false);
+          loadStealthOverview(true);
+        }}
       />
 
       <main className="min-w-0 flex-1 overflow-hidden">
@@ -282,6 +337,8 @@ export function App() {
           <ProjectDetailPage
             projectId={selectedProjectId}
             refreshNonce={refreshNonce}
+            stealthOverview={stealthOverview}
+            onStealthChanged={() => loadStealthOverview(true)}
             onBack={() => setSelectedProjectId(null)}
             onProjectUpdated={() => scanAll(true)}
             onProjectRemoved={() => {
@@ -305,6 +362,8 @@ export function App() {
         ) : activeTab === "overview" ? (
           <OverviewPage
             projects={projects}
+            stealthOverview={stealthOverview}
+            onStealthChanged={() => loadStealthOverview(true)}
             onOpenProject={(id) => setSelectedProjectId(id)}
             onQuickChangeStage={handleQuickChangeStage}
             onTogglePin={handleTogglePin}
@@ -333,6 +392,15 @@ export function App() {
               setSelectedProjectId(id);
             }}
             onDataChanged={() => scanAll(true)}
+            onToast={pushToast}
+          />
+        ) : activeTab === "stealth" ? (
+          <AgentStealthPage
+            projects={projects}
+            overview={stealthOverview}
+            loading={stealthLoading}
+            onReloadOverview={loadStealthOverview}
+            onConfirm={setConfirmState}
             onToast={pushToast}
           />
         ) : activeTab === "report" ? (

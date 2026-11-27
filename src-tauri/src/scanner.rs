@@ -48,11 +48,19 @@ fn read_bg_isolation_from_file(path: &Path) -> Option<String> {
 }
 
 pub fn probe_ai_init(project_dir: &Path) -> AiInitStatus {
+    let global_settings = dirs::home_dir().map(|h| h.join(".claude").join("settings.json"));
+    probe_ai_init_with_global(project_dir, global_settings.as_deref())
+}
+
+pub fn probe_ai_init_with_global(
+    project_dir: &Path,
+    global_settings_path: Option<&Path>,
+) -> AiInitStatus {
     let has_claude_md = project_dir.join("CLAUDE.md").is_file();
     let has_agents_md = project_dir.join("AGENTS.md").is_file();
     let has_claude_dir = project_dir.join(".claude").is_dir();
 
-    // Claude Code precedence: .claude/settings.local.json overrides .claude/settings.json
+    // Claude Code precedence: .claude/settings.local.json > .claude/settings.json > ~/.claude/settings.json
     let local_rel = ".claude/settings.local.json";
     let shared_rel = ".claude/settings.json";
     let (bg_isolation, bg_isolation_source) =
@@ -60,6 +68,8 @@ pub fn probe_ai_init(project_dir: &Path) -> AiInitStatus {
             (Some(v), Some(local_rel.to_string()))
         } else if let Some(v) = read_bg_isolation_from_file(&project_dir.join(shared_rel)) {
             (Some(v), Some(shared_rel.to_string()))
+        } else if let Some(v) = global_settings_path.and_then(read_bg_isolation_from_file) {
+            (Some(v), Some("~/.claude/settings.json (全局)".to_string()))
         } else {
             (None, None)
         };
@@ -1246,26 +1256,38 @@ mod tests {
     #[test]
     fn test_ai_init_separates_claude_dir_and_md() {
         let dir = tempdir().unwrap();
+        let global_dir = tempdir().unwrap();
+        let global_settings = global_dir.path().join("settings.json");
+
         fs::create_dir(dir.path().join(".claude")).unwrap();
-        let st1 = probe_ai_init(dir.path());
+        let st1 = probe_ai_init_with_global(dir.path(), None);
         assert!(!st1.initialized);
         assert!(st1.has_claude_dir);
         assert!(!st1.has_claude_md);
 
         fs::write(dir.path().join("CLAUDE.md"), "# Guide").unwrap();
-        let st2 = probe_ai_init(dir.path());
+        let st2 = probe_ai_init_with_global(dir.path(), None);
         assert!(st2.initialized);
         assert!(st2.has_claude_md);
         assert!(st2.has_claude_dir);
         assert!(!st2.bg_isolation_none);
 
-        // settings.json sets none
+        // User global fallback when project has no setting
+        fs::write(&global_settings, r#"{"worktree":{"bgIsolation":"none"}}"#).unwrap();
+        let st_global = probe_ai_init_with_global(dir.path(), Some(&global_settings));
+        assert!(st_global.bg_isolation_none);
+        assert_eq!(
+            st_global.bg_isolation_source.as_deref(),
+            Some("~/.claude/settings.json (全局)")
+        );
+
+        // settings.json overrides global
         fs::write(
             dir.path().join(".claude").join("settings.json"),
             r#"{"worktree":{"bgIsolation":"none"}}"#,
         )
         .unwrap();
-        let st3 = probe_ai_init(dir.path());
+        let st3 = probe_ai_init_with_global(dir.path(), Some(&global_settings));
         assert!(st3.bg_isolation_none);
         assert_eq!(
             st3.bg_isolation_source.as_deref(),
@@ -1278,7 +1300,7 @@ mod tests {
             r#"{"worktree":{"bgIsolation":"worktree"}}"#,
         )
         .unwrap();
-        let st4 = probe_ai_init(dir.path());
+        let st4 = probe_ai_init_with_global(dir.path(), Some(&global_settings));
         assert!(!st4.bg_isolation_none);
         assert_eq!(st4.bg_isolation.as_deref(), Some("worktree"));
         assert_eq!(

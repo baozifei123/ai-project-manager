@@ -525,6 +525,8 @@ pub struct ProjectAiProfile {
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeSessionInfo {
     pub session_id: String,
+    #[serde(default)]
+    pub session_name: Option<String>,
     pub modified_ts: i64,
     pub first_prompt: Option<String>,
     pub file_path: String,
@@ -636,6 +638,8 @@ pub struct AppSettings {
     pub launch_at_login: bool,
     #[serde(default = "default_keep_versions")]
     pub release_keep_versions: u32,
+    #[serde(default = "default_true")]
+    pub stealth_shortcut_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -656,6 +660,7 @@ impl Default for AppSettings {
             close_to_tray: true,
             launch_at_login: false,
             release_keep_versions: 3,
+            stealth_shortcut_enabled: true,
         }
     }
 }

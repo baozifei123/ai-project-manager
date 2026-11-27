@@ -980,6 +980,9 @@ impl Database {
                         settings.release_keep_versions = n.clamp(1, 20);
                     }
                 }
+                "stealth_shortcut_enabled" => {
+                    settings.stealth_shortcut_enabled = v != "false" && v != "0";
+                }
                 _ => {}
             }
         }
@@ -1002,6 +1005,10 @@ impl Database {
             (
                 "release_keep_versions",
                 settings.release_keep_versions.clamp(1, 20).to_string(),
+            ),
+            (
+                "stealth_shortcut_enabled",
+                settings.stealth_shortcut_enabled.to_string(),
             ),
         ];
         for (k, v) in pairs {

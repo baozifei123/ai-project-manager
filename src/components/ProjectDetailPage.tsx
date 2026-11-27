@@ -3,9 +3,12 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  ChevronDown,
   Code2,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
   FolderOpen,
   FolderSync,
   GitBranch,
@@ -22,7 +25,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
   buildPromptBundle,
@@ -30,6 +33,7 @@ import {
   formatLag,
   formatRelativeTime,
 } from "../lib/promptBundle";
+import { getProjectStealthStats } from "../lib/stealthUtils";
 import {
   KIND_META,
   NEXT_CHANGE_STATUS,
@@ -38,9 +42,11 @@ import {
   STAGE_ORDER,
   STATUS_META,
   projectTitle,
+  type AgentStealthOverview,
   type ChangeItem,
   type ChangeKind,
   type ChangeStatus,
+  type ClaudeSessionInfo,
   type LifecycleStage,
   type Priority,
   type ProjectDetail,
@@ -62,6 +68,8 @@ type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
 export function ProjectDetailPage({
   projectId,
   refreshNonce,
+  stealthOverview,
+  onStealthChanged,
   onBack,
   onProjectUpdated,
   onProjectRemoved,
@@ -70,6 +78,8 @@ export function ProjectDetailPage({
 }: {
   projectId: string;
   refreshNonce: number;
+  stealthOverview: AgentStealthOverview | null;
+  onStealthChanged: () => void;
   onBack: () => void;
   onProjectUpdated: () => void;
   onProjectRemoved: () => void;
@@ -79,6 +89,48 @@ export function ProjectDetailPage({
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  const [stealthBusy, setStealthBusy] = useState(false);
+
+  // Resume session split-button dropdown
+  const [resumeMenuOpen, setResumeMenuOpen] = useState(false);
+  const [resumeSessions, setResumeSessions] = useState<ClaudeSessionInfo[]>([]);
+  const [resumeSessionsLoading, setResumeSessionsLoading] = useState(false);
+  const resumeMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!resumeMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        resumeMenuRef.current &&
+        !resumeMenuRef.current.contains(e.target as Node)
+      ) {
+        setResumeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setResumeMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [resumeMenuOpen]);
+
+  const toggleResumeMenu = () => {
+    if (resumeMenuOpen) {
+      setResumeMenuOpen(false);
+      return;
+    }
+    setResumeMenuOpen(true);
+    setResumeSessionsLoading(true);
+    api
+      .getProjectDocsAndMemory(projectId)
+      .then((res) => setResumeSessions(res.recentSessions.slice(0, 8)))
+      .catch(() => setResumeSessions([]))
+      .finally(() => setResumeSessionsLoading(false));
+  };
 
   // Editable project metadata
   const [editingName, setEditingName] = useState(false);
@@ -504,6 +556,60 @@ export function ProjectDetailPage({
     }
   };
 
+  const stealthStats = getProjectStealthStats(stealthOverview, view.path);
+
+  const runHideProjectAgents = async (forceWorking: boolean) => {
+    setStealthBusy(true);
+    try {
+      const rep = await api.hideProjectAgentSessions(view.path, forceWorking);
+      if (rep.failed.length > 0) {
+        onToast(rep.failed.join("；"), "error");
+      } else {
+        onToast(`【${title}】${rep.message}`, "success");
+      }
+      onStealthChanged();
+    } catch (err) {
+      onToast(`隐身失败: ${String(err)}`, "error");
+    } finally {
+      setStealthBusy(false);
+    }
+  };
+
+  const handleProjectStealthHide = () => {
+    const nonWorkingCount =
+      stealthStats.visible.length - stealthStats.workingLiveCount;
+    if (stealthStats.workingLiveCount > 0 && nonWorkingCount === 0) {
+      onConfirm({
+        title: `强制中止并隐身「${title}」的 Agent 会话`,
+        description: `该项目在 Agent View 中仅有 ${stealthStats.workingLiveCount} 条正在运行中（working）的会话。\n\n确认强制中止后台进程并隐身吗？（~/.claude/projects/ 对话记录完好保留）`,
+        confirmLabel: "确认强停并隐身",
+        danger: true,
+        onConfirm: async () => {
+          await runHideProjectAgents(true);
+        },
+      });
+      return;
+    }
+    runHideProjectAgents(false);
+  };
+
+  const handleProjectStealthRestore = async () => {
+    setStealthBusy(true);
+    try {
+      const rep = await api.restoreProjectAgentSessions(view.path, null);
+      if (rep.failed.length > 0) {
+        onToast(rep.failed.join("；"), "error");
+      } else {
+        onToast(`【${title}】${rep.message}`, "success");
+      }
+      onStealthChanged();
+    } catch (err) {
+      onToast(`恢复失败: ${String(err)}`, "error");
+    } finally {
+      setStealthBusy(false);
+    }
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
@@ -623,6 +729,30 @@ export function ProjectDetailPage({
 
           {/* Right Quick Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
+            {stealthStats.hidden.length > 0 && (
+              <button
+                onClick={handleProjectStealthRestore}
+                disabled={stealthBusy}
+                title="恢复该项目在 Claude Agent View 中被隐身的会话"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                恢复隐身 ({stealthStats.hidden.length})
+              </button>
+            )}
+            {stealthStats.visible.length > 0 && (
+              <button
+                onClick={handleProjectStealthHide}
+                disabled={stealthBusy}
+                title="将该项目在 Claude Agent View 中的会话全部隐身（运行中任务自动保护）"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-60 dark:text-violet-300"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                {stealthStats.liveCount > 0
+                  ? `隐身 Agent (${stealthStats.liveCount} 活)`
+                  : `隐身 Agent (${stealthStats.visible.length})`}
+              </button>
+            )}
             {!view.isMissing && (
               <>
                 <button
@@ -658,21 +788,131 @@ export function ProjectDetailPage({
                   <Terminal className="h-3.5 w-3.5" />
                   终端
                 </button>
-                <button
-                  onClick={() =>
-                    api
-                      .openClaudeContinueTerminal(view.path)
-                      .then(() =>
-                        onToast("已启动终端执行 claude --continue", "success")
-                      )
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  title="打开终端续聊上次 Claude 对话"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  续聊
-                </button>
+                <div ref={resumeMenuRef} className="relative inline-flex">
+                  <button
+                    onClick={() =>
+                      api
+                        .openClaudeContinueTerminal(view.path)
+                        .then(() =>
+                          onToast("已启动终端执行 claude --continue", "success")
+                        )
+                        .catch((e) => onToast(String(e), "error"))
+                    }
+                    title="打开终端续聊该项目最新的 Claude 对话（claude --continue）"
+                    className="inline-flex items-center gap-1.5 rounded-l-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    续聊
+                  </button>
+                  <button
+                    onClick={toggleResumeMenu}
+                    title="选择本项目中的指定历史会话续聊"
+                    className="inline-flex items-center rounded-r-lg border border-l-0 border-sky-500/35 bg-sky-500/10 px-1.5 py-1.5 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+
+                  {resumeMenuOpen && (
+                    <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
+                      <div className="border-b border-[var(--border-hairline)] p-1.5">
+                        <button
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openClaudeContinueTerminal(view.path)
+                              .then(() =>
+                                onToast(
+                                  "已启动终端执行 claude --continue",
+                                  "success"
+                                )
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <span>续聊最新对话</span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            --continue
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openClaudeResumePickerTerminal(view.path)
+                              .then(() =>
+                                onToast(
+                                  "已启动终端打开 claude --resume 选择器",
+                                  "success"
+                                )
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <span>在终端中交互挑选会话</span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            --resume
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        最近会话（点击直接续聊）
+                      </div>
+
+                      {resumeSessionsLoading ? (
+                        <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                          正在读取会话列表...
+                        </div>
+                      ) : resumeSessions.length === 0 ? (
+                        <div className="px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                          暂无该项目下的本地会话记录
+                        </div>
+                      ) : (
+                        <div className="max-h-64 divide-y divide-[var(--border-hairline)] overflow-y-auto">
+                          {resumeSessions.map((s) => {
+                            const shortId = s.sessionId.slice(0, 8);
+                            const label =
+                              s.sessionName || s.firstPrompt || shortId;
+                            return (
+                              <button
+                                key={s.sessionId}
+                                onClick={() => {
+                                  setResumeMenuOpen(false);
+                                  api
+                                    .openClaudeResumeTerminal(
+                                      view.path,
+                                      s.sessionId
+                                    )
+                                    .then(() =>
+                                      onToast(`已续聊「${label}」`, "success")
+                                    )
+                                    .catch((e) => onToast(String(e), "error"));
+                                }}
+                                className="flex w-full flex-col gap-0.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--surface-subtle)]"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate font-medium text-[var(--text-primary)]">
+                                    {s.sessionName || s.firstPrompt || shortId}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                                    {formatRelativeTime(s.modifiedTs)}
+                                  </span>
+                                </div>
+                                {s.sessionName && s.firstPrompt && (
+                                  <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                    {s.firstPrompt}
+                                  </div>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </>
             )}
             <button
@@ -1005,7 +1245,11 @@ export function ProjectDetailPage({
                       }`}
                     >
                       {view.health.aiInit.bgIsolation
-                        ? `"${view.health.aiInit.bgIsolation}"`
+                        ? `"${view.health.aiInit.bgIsolation}"${
+                            view.health.aiInit.bgIsolationSource?.includes("全局")
+                              ? " (全局)"
+                              : ""
+                          }`
                         : "未配置"}
                     </span>
                   </div>
@@ -1029,16 +1273,21 @@ export function ProjectDetailPage({
                       写入 bgIsolation: &quot;none&quot;
                     </button>
                   )}
-                  {view.health.aiInit.bgIsolation && (
-                    <button
-                      onClick={handleRemoveBgIsolation}
-                      className={`${
-                        view.health.aiInit.bgIsolationNone ? "w-full" : "shrink-0 px-2.5"
-                      } rounded-lg border border-rose-500/35 bg-rose-500/8 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/15 dark:text-rose-300`}
-                    >
-                      移除 bgIsolation
-                    </button>
-                  )}
+                  {view.health.aiInit.bgIsolation &&
+                    view.health.aiInit.bgIsolationSource?.startsWith(
+                      ".claude/"
+                    ) && (
+                      <button
+                        onClick={handleRemoveBgIsolation}
+                        className={`${
+                          view.health.aiInit.bgIsolationNone
+                            ? "w-full"
+                            : "shrink-0 px-2.5"
+                        } rounded-lg border border-rose-500/35 bg-rose-500/8 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/15 dark:text-rose-300`}
+                      >
+                        移除 bgIsolation
+                      </button>
+                    )}
                 </div>
               </div>
             </div>

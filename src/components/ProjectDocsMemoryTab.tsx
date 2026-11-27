@@ -83,6 +83,24 @@ export function ProjectDocsMemoryTab({
     }
   };
 
+  const handleResumePicker = async () => {
+    try {
+      await api.openClaudeResumePickerTerminal(projectPath);
+      onToast("已打开终端并启动 claude --resume 会话选择器", "success");
+    } catch (err) {
+      onToast(`启动终端失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleResumeSession = async (sessionId: string, label: string) => {
+    try {
+      await api.openClaudeResumeTerminal(projectPath, sessionId);
+      onToast(`已打开终端续聊「${label}」`, "success");
+    } catch (err) {
+      onToast(`启动续聊失败: ${String(err)}`, "error");
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* 1. Claude Session Activity & One-Click Continue */}
@@ -91,7 +109,7 @@ export function ProjectDocsMemoryTab({
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
               <MessageSquare className="h-4 w-4 text-sky-500" />
-              Claude 会话活跃度与一键续聊
+              Claude 会话历史与指定续聊
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               {data?.summary.lastActiveTs ? (
@@ -100,20 +118,28 @@ export function ProjectDocsMemoryTab({
                   <strong className="text-[var(--text-primary)]">
                     {formatRelativeTime(data.summary.lastActiveTs)}
                   </strong>{" "}
-                  · 本地记录 {data.summary.sessionCount} 个会话
+                  · 本地记录 {data.summary.sessionCount} 个会话（点击任意一条可精确续聊）
                 </>
               ) : (
                 "尚未检测到本机该项目下的 Claude 会话记录"
               )}
             </p>
           </div>
-          <button
-            onClick={handleContinueClaude}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs hover:bg-sky-700"
-          >
-            <Play className="h-3.5 w-3.5" />
-            继续上次对话 (claude --continue)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleResumePicker}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              终端内挑选 (--resume)
+            </button>
+            <button
+              onClick={handleContinueClaude}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs hover:bg-sky-700"
+            >
+              <Play className="h-3.5 w-3.5" />
+              续聊最新对话 (--continue)
+            </button>
+          </div>
         </div>
 
         {loading && !data ? (
@@ -122,26 +148,52 @@ export function ProjectDocsMemoryTab({
           </div>
         ) : data && data.recentSessions.length > 0 ? (
           <div className="mt-4 divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]">
-            {data.recentSessions.slice(0, 8).map((s) => (
-              <div
-                key={s.sessionId}
-                className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[var(--text-primary)]">
-                    {s.firstPrompt || (
-                      <span className="font-mono text-[var(--text-muted)]">
-                        {s.sessionId}
+            {data.recentSessions.slice(0, 15).map((s) => {
+              const shortId = s.sessionId.slice(0, 8);
+              const label = s.sessionName || s.firstPrompt || shortId;
+              return (
+                <div
+                  key={s.sessionId}
+                  className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      {s.sessionName ? (
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                          {s.sessionName}
+                        </span>
+                      ) : (
+                        <span className="truncate text-[var(--text-primary)]">
+                          {s.firstPrompt || shortId}
+                        </span>
+                      )}
+                      <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        {shortId}
                       </span>
+                    </div>
+                    {s.sessionName && s.firstPrompt && (
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                        {s.firstPrompt}
+                      </div>
                     )}
                   </div>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
+                      <Clock className="h-3 w-3" />
+                      {formatRelativeTime(s.modifiedTs)}
+                    </span>
+                    <button
+                      onClick={() => handleResumeSession(s.sessionId, label)}
+                      title={`执行 claude --resume ${s.sessionId}`}
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    >
+                      <Play className="h-3 w-3" />
+                      续聊
+                    </button>
+                  </div>
                 </div>
-                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
-                  <Clock className="h-3 w-3" />
-                  {formatRelativeTime(s.modifiedTs)}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         ) : (
           data?.summary.lastPromptPreview && (

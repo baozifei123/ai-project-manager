@@ -125,6 +125,16 @@ export function CommandPalette({
         },
       },
       {
+        id: "act:stealth",
+        kind: "action",
+        title: "前往 Agent View 隐身管理",
+        subtitle: "隐藏/恢复 Claude Agent View 会话与一键隐身保护名单",
+        onSelect: () => {
+          onClose();
+          onSelectTab("stealth");
+        },
+      },
+      {
         id: "act:report",
         kind: "action",
         title: "生成进展复盘周报",

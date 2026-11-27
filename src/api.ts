@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  AgentStealthOverview,
   AppSettings,
   BatchActionReport,
   ChangeItem,
@@ -23,6 +24,7 @@ import type {
   ScanRoot,
   SelfMcpStatus,
   SkillItemInfo,
+  StealthActionReport,
 } from "./types";
 
 export const api = {
@@ -333,6 +335,41 @@ export const api = {
     invoke<PeriodReport>("generate_period_report", { days }),
   writeTextFile: (filePath: string, content: string) =>
     invoke<string>("write_text_file", { filePath, content }),
+
+  // Agent View Stealth
+  getAgentStealthOverview: () =>
+    invoke<AgentStealthOverview>("get_agent_stealth_overview"),
+  updateAgentStealthConfig: (input: {
+    pinOnRestore?: boolean;
+    protectedSessionIds?: string[];
+    protectedProjectPaths?: string[];
+  }) => invoke<AgentStealthOverview>("update_agent_stealth_config", { input }),
+  hideAgentSessions: (ids: string[], forceWorking: boolean) =>
+    invoke<StealthActionReport>("hide_agent_sessions", { ids, forceWorking }),
+  restoreAgentSessions: (ids: string[], pinAfter?: boolean | null) =>
+    invoke<StealthActionReport>("restore_agent_sessions", {
+      ids,
+      pinAfter: pinAfter ?? null,
+    }),
+  hideProjectAgentSessions: (projectPath: string, forceWorking: boolean) =>
+    invoke<StealthActionReport>("hide_project_agent_sessions", {
+      projectPath,
+      forceWorking,
+    }),
+  restoreProjectAgentSessions: (
+    projectPath: string,
+    pinAfter?: boolean | null
+  ) =>
+    invoke<StealthActionReport>("restore_project_agent_sessions", {
+      projectPath,
+      pinAfter: pinAfter ?? null,
+    }),
+  toggleGlobalAgentStealth: () =>
+    invoke<StealthActionReport>("toggle_global_agent_stealth"),
+  openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
+    invoke<void>("open_claude_resume_terminal", { projectPath, sessionId }),
+  openClaudeResumePickerTerminal: (projectPath: string) =>
+    invoke<void>("open_claude_resume_picker_terminal", { projectPath }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

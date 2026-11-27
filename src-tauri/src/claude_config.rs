@@ -965,21 +965,22 @@ struct ScannedProjectDir {
     memory_files: Vec<MemoryFileInfo>,
 }
 
-fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>) {
+fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>, Option<String>) {
     let Ok(mut file) = fs::File::open(file_path) else {
-        return (None, None);
+        return (None, None, None);
     };
     // Bounded 32 KB prefix read prevents huge single-line base64/tool payloads from stalling scans
     let mut buf = vec![0u8; 32 * 1024];
     let n = file.read(&mut buf).unwrap_or(0);
     if n == 0 {
-        return (None, None);
+        return (None, None, None);
     }
     let chunk = String::from_utf8_lossy(&buf[..n]);
     let mut cwd: Option<String> = None;
     let mut first_prompt: Option<String> = None;
+    let mut session_name: Option<String> = None;
 
-    for line in chunk.lines().take(30) {
+    for line in chunk.lines().take(40) {
         if line.trim().is_empty() {
             continue;
         }
@@ -991,7 +992,27 @@ fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>) {
                 cwd = Some(c.to_string());
             }
         }
-        if first_prompt.is_none() && val.get("type").and_then(|v| v.as_str()) == Some("user") {
+        let row_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if row_type == "custom-title" {
+            if let Some(t) = val
+                .get("customTitle")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                session_name = Some(t.to_string());
+            }
+        } else if row_type == "agent-name" && session_name.is_none() {
+            if let Some(t) = val
+                .get("agentName")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                session_name = Some(t.to_string());
+            }
+        }
+        if first_prompt.is_none() && row_type == "user" {
             if let Some(content) = val.get("message").and_then(|m| m.get("content")) {
                 let text = if let Some(s) = content.as_str() {
                     Some(s.to_string())
@@ -1018,11 +1039,49 @@ fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>) {
                 }
             }
         }
-        if cwd.is_some() && first_prompt.is_some() {
+        if cwd.is_some() && first_prompt.is_some() && session_name.is_some() {
             break;
         }
     }
-    (cwd, first_prompt)
+    (cwd, first_prompt, session_name)
+}
+
+fn load_job_session_names() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(home) = dirs::home_dir() else {
+        return map;
+    };
+    let claude_dir = home.join(".claude");
+    for sub in ["jobs", "jobs-stealth"] {
+        let dir = claude_dir.join(sub);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let state_file = entry.path().join("state.json");
+            let Ok(raw) = fs::read_to_string(&state_file) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(name) = val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            for field in ["sessionId", "resumeSessionId"] {
+                if let Some(sid) = val.get(field).and_then(|v| v.as_str()) {
+                    map.entry(sid.to_string())
+                        .or_insert_with(|| name.to_string());
+                }
+            }
+        }
+    }
+    map
 }
 
 fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
@@ -1059,12 +1118,13 @@ fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
                     .and_then(|s| s.to_str())
                     .unwrap_or("")
                     .to_string();
-                let (cwd_opt, first_prompt) = read_jsonl_metadata(&fp);
+                let (cwd_opt, first_prompt, session_name) = read_jsonl_metadata(&fp);
                 if let Some(cwd_raw) = cwd_opt {
                     let key = path_key(&cwd_raw);
                     distinct_cwds.insert(key.clone());
                     sessions_by_cwd.entry(key).or_default().push(ClaudeSessionInfo {
                         session_id: sid,
+                        session_name,
                         modified_ts: mtime,
                         first_prompt,
                         file_path: fp.to_string_lossy().to_string(),
@@ -1255,6 +1315,13 @@ pub fn inspect_project_docs_and_memory(project_path: &str) -> ProjectDocsAndMemo
                     memory_files.push(mf);
                 }
             }
+        }
+    }
+
+    let job_names = load_job_session_names();
+    for s in &mut recent_sessions {
+        if let Some(name) = job_names.get(&s.session_id) {
+            s.session_name = Some(name.clone());
         }
     }
 
