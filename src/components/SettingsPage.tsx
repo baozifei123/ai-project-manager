@@ -286,11 +286,42 @@ export function SettingsPage({
               />
             </label>
 
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  启用全局一键隐身快捷键（Alt + Shift + H）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  随时按 Alt+Shift+H 一键隐藏或恢复「Agent 隐身」保护名单中的 Claude Agent View 会话
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.stealthShortcutEnabled}
+                onChange={(e) => {
+                  const next = {
+                    ...draft,
+                    stealthShortcutEnabled: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-violet-600"
+              />
+            </label>
+
             <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
               <span>
                 全局唤起/隐藏窗口：
                 <kbd className="ml-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px]">
                   Alt + Shift + P
+                </kbd>
+              </span>
+              <span>·</span>
+              <span>
+                全局一键隐身/恢复：
+                <kbd className="ml-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px]">
+                  Alt + Shift + H
                 </kbd>
               </span>
               <span>·</span>

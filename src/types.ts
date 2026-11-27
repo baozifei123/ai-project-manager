@@ -201,6 +201,7 @@ export interface ProjectAiProfile {
 
 export interface ClaudeSessionInfo {
   sessionId: string;
+  sessionName: string | null;
   modifiedTs: number;
   firstPrompt: string | null;
   filePath: string;
@@ -346,6 +347,70 @@ export interface AppSettings {
   closeToTray: boolean;
   launchAtLogin: boolean;
   releaseKeepVersions: number;
+  stealthShortcutEnabled: boolean;
+}
+
+export interface AgentSessionEntry {
+  id: string;
+  sessionId: string | null;
+  name: string | null;
+  cwd: string | null;
+  state: string;
+  tempo: string | null;
+  detail: string | null;
+  updatedAt: string | null;
+  createdAt: string | null;
+  isLive: boolean;
+  livePids: number[];
+  isPinned: boolean;
+  isProtectedSession: boolean;
+  isProtectedByProject: boolean;
+  isProtected: boolean;
+}
+
+export interface HiddenAgentEntry {
+  id: string;
+  sessionId: string | null;
+  name: string | null;
+  cwd: string | null;
+  detail: string | null;
+  originalState: string;
+  wasPinned: boolean;
+  wasLive: boolean;
+  hiddenAt: string;
+  hiddenByGlobalToggle: boolean;
+  isProtected: boolean;
+  vaultFolderExists: boolean;
+}
+
+export interface AgentStealthOverview {
+  stealthActive: boolean;
+  pinOnRestore: boolean;
+  vaultDir: string;
+  manifestPath: string;
+  protectedSessionIds: string[];
+  protectedProjectPaths: string[];
+  visibleAgents: AgentSessionEntry[];
+  hiddenAgents: HiddenAgentEntry[];
+  liveCount: number;
+  workingLiveCount: number;
+  hiddenCount: number;
+}
+
+export interface SkippedWorkingAgent {
+  id: string;
+  name: string | null;
+  cwd: string | null;
+}
+
+export interface StealthActionReport {
+  action: "hide" | "restore" | "noop";
+  succeeded: string[];
+  skippedWorking: SkippedWorkingAgent[];
+  failed: string[];
+  stealthActive: boolean;
+  hiddenCount: number;
+  message: string;
 }
 
 export interface ActionJobEvent {

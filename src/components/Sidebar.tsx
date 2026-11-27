@@ -1,4 +1,5 @@
 import {
+  EyeOff,
   FileBarChart2,
   Flame,
   FolderKanban,
@@ -12,13 +13,20 @@ import {
 import type { ProjectView } from "../types";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
 
-export type NavTab = "today" | "overview" | "pool" | "report" | "settings";
+export type NavTab =
+  | "today"
+  | "overview"
+  | "pool"
+  | "stealth"
+  | "report"
+  | "settings";
 
 export function Sidebar({
   activeTab,
   onSelectTab,
   onOpenCommandPalette,
   projects,
+  stealthHiddenCount,
   scanning,
   lastScannedAt,
   onRefreshAll,
@@ -27,6 +35,7 @@ export function Sidebar({
   onSelectTab: (tab: NavTab) => void;
   onOpenCommandPalette: () => void;
   projects: ProjectView[];
+  stealthHiddenCount: number;
   scanning: boolean;
   lastScannedAt: string | null;
   onRefreshAll: () => void;
@@ -92,6 +101,13 @@ export function Sidebar({
         highPriorityTotal > 0
           ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
           : undefined,
+    },
+    {
+      id: "stealth",
+      label: "Agent 隐身",
+      icon: EyeOff,
+      badge: stealthHiddenCount > 0 ? stealthHiddenCount : undefined,
+      badgeTone: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
     },
     {
       id: "report",

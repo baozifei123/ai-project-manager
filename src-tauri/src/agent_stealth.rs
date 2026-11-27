@@ -1,0 +1,1335 @@
+use crate::claude_config::write_json_atomically_with_backup;
+use crate::models::{normalize_display_path, path_key};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static STEALTH_OP_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone)]
+pub struct StealthPaths {
+    pub jobs_dir: PathBuf,
+    pub pins_file: PathBuf,
+    pub roster_file: PathBuf,
+    pub sessions_dir: PathBuf,
+    pub vault_dir: PathBuf,
+    pub manifest_file: PathBuf,
+}
+
+impl StealthPaths {
+    pub fn from_claude_dir(claude_dir: &Path) -> Self {
+        let jobs_dir = claude_dir.join("jobs");
+        let pins_file = jobs_dir.join("pins.json");
+        let roster_file = claude_dir.join("daemon").join("roster.json");
+        let sessions_dir = claude_dir.join("sessions");
+        let vault_dir = claude_dir.join("jobs-stealth");
+        let manifest_file = vault_dir.join("manifest.json");
+        Self {
+            jobs_dir,
+            pins_file,
+            roster_file,
+            sessions_dir,
+            vault_dir,
+            manifest_file,
+        }
+    }
+
+    pub fn default_user() -> Result<Self, String> {
+        let home = dirs::home_dir().ok_or_else(|| "无法获取用户主目录".to_string())?;
+        Ok(Self::from_claude_dir(&home.join(".claude")))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenAgentRecord {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+    pub detail: Option<String>,
+    pub original_state: String,
+    pub was_pinned: bool,
+    pub was_live: bool,
+    pub hidden_at: String,
+    #[serde(default)]
+    pub hidden_by_global_toggle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StealthManifest {
+    #[serde(default = "default_manifest_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub stealth_active: bool,
+    #[serde(default = "default_true")]
+    pub pin_on_restore: bool,
+    #[serde(default)]
+    pub protected_session_ids: Vec<String>,
+    #[serde(default)]
+    pub protected_project_paths: Vec<String>,
+    #[serde(default)]
+    pub hidden: BTreeMap<String, HiddenAgentRecord>,
+}
+
+fn default_manifest_version() -> u32 {
+    1
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for StealthManifest {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            stealth_active: false,
+            pin_on_restore: true,
+            protected_session_ids: Vec::new(),
+            protected_project_paths: Vec::new(),
+            hidden: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionEntry {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+    pub state: String, // "working" | "blocked" | "done" | "stopped" | "unknown"
+    pub tempo: Option<String>,
+    pub detail: Option<String>,
+    pub updated_at: Option<String>,
+    pub created_at: Option<String>,
+    pub is_live: bool,
+    pub live_pids: Vec<u32>,
+    pub is_pinned: bool,
+    pub is_protected_session: bool,
+    pub is_protected_by_project: bool,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenAgentEntry {
+    #[serde(flatten)]
+    pub record: HiddenAgentRecord,
+    pub is_protected: bool,
+    pub vault_folder_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStealthOverview {
+    pub stealth_active: bool,
+    pub pin_on_restore: bool,
+    pub vault_dir: String,
+    pub manifest_path: String,
+    pub protected_session_ids: Vec<String>,
+    pub protected_project_paths: Vec<String>,
+    pub visible_agents: Vec<AgentSessionEntry>,
+    pub hidden_agents: Vec<HiddenAgentEntry>,
+    pub live_count: usize,
+    pub working_live_count: usize,
+    pub hidden_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedWorkingAgent {
+    pub id: String,
+    pub name: Option<String>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StealthActionReport {
+    pub action: String, // "hide" | "restore" | "noop"
+    pub succeeded: Vec<String>,
+    pub skipped_working: Vec<SkippedWorkingAgent>,
+    pub failed: Vec<String>,
+    pub stealth_active: bool,
+    pub hidden_count: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStealthConfigInput {
+    pub pin_on_restore: Option<bool>,
+    pub protected_session_ids: Option<Vec<String>>,
+    pub protected_project_paths: Option<Vec<String>>,
+}
+
+pub fn validate_job_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 {
+        return Err(format!("非法的会话 ID: \"{id}\""));
+    }
+    if id.contains('/')
+        || id.contains('\\')
+        || id.contains("..")
+        || id.starts_with('.')
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("会话 ID 包含非法字符: \"{id}\""));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(not(windows))]
+fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
+fn terminate_pids_and_wait(pids: &[u32], timeout: Duration) {
+    let self_pid = std::process::id();
+    let targets: Vec<u32> = pids
+        .iter()
+        .copied()
+        .filter(|&p| p != 0 && p != self_pid && is_pid_alive(p))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        for pid in &targets {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if targets.iter().all(|&p| !is_pid_alive(p)) {
+                // Give Windows kernel & daemon a brief beat to release open handles on state.json
+                thread::sleep(Duration::from_millis(120));
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (targets, timeout);
+    }
+}
+
+fn load_manifest(paths: &StealthPaths) -> StealthManifest {
+    let Ok(raw) = fs::read_to_string(&paths.manifest_file) else {
+        return StealthManifest::default();
+    };
+    serde_json::from_str::<StealthManifest>(&raw).unwrap_or_default()
+}
+
+fn save_manifest(paths: &StealthPaths, manifest: &StealthManifest) -> Result<(), String> {
+    fs::create_dir_all(&paths.vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
+    let val = serde_json::to_value(manifest).map_err(|e| format!("序列化隐身清单失败: {e}"))?;
+    write_json_atomically_with_backup(&paths.manifest_file, &val, ".ai-pm.bak")
+}
+
+fn load_pins(paths: &StealthPaths) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(&paths.pins_file) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
+}
+
+fn save_pins(paths: &StealthPaths, pins: &[String]) -> Result<(), String> {
+    fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
+    let val = Value::Array(pins.iter().map(|s| json!(s)).collect());
+    write_json_atomically_with_backup(&paths.pins_file, &val, ".ai-pm.bak")
+}
+
+/// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
+fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, HashMap<String, Vec<u32>>) {
+    let mut by_job_id: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut by_session_id: HashMap<String, Vec<u32>> = HashMap::new();
+
+    // 1. Daemon roster.json -> workers.<shortId>.{pid, sessionId}
+    if let Ok(raw) = fs::read_to_string(&paths.roster_file) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(workers) = val.get("workers").and_then(|v| v.as_object()) {
+                for (short_id, w) in workers {
+                    if let Some(pid) = w.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) {
+                        if is_pid_alive(pid) {
+                            let entry = by_job_id.entry(short_id.clone()).or_default();
+                            if !entry.contains(&pid) {
+                                entry.push(pid);
+                            }
+                            if let Some(sid) = w.get("sessionId").and_then(|v| v.as_str()) {
+                                let se = by_session_id.entry(sid.to_string()).or_default();
+                                if !se.contains(&pid) {
+                                    se.push(pid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. ~/.claude/sessions/<pid>.json -> {pid, sessionId}
+    if let Ok(entries) = fs::read_dir(&paths.sessions_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            let Some(pid) = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) else {
+                continue;
+            };
+            if !is_pid_alive(pid) {
+                continue;
+            }
+            if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
+                let se = by_session_id.entry(sid.to_string()).or_default();
+                if !se.contains(&pid) {
+                    se.push(pid);
+                }
+                if sid.len() >= 8 {
+                    let short = sid[..8].to_string();
+                    let je = by_job_id.entry(short).or_default();
+                    if !je.contains(&pid) {
+                        je.push(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    (by_job_id, by_session_id)
+}
+
+#[derive(Debug, Clone)]
+struct RawJobState {
+    session_id: Option<String>,
+    name: Option<String>,
+    cwd: Option<String>,
+    state: String,
+    tempo: Option<String>,
+    detail: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
+    let state_file = job_dir.join("state.json");
+    let raw = fs::read_to_string(&state_file).ok()?;
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    let session_id = val
+        .get("resumeSessionId")
+        .or_else(|| val.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let cwd = val
+        .get("cwd")
+        .or_else(|| val.get("originCwd"))
+        .and_then(|v| v.as_str())
+        .map(normalize_display_path)
+        .filter(|s| !s.is_empty());
+    let state = val
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let tempo = val
+        .get("tempo")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let detail = val
+        .get("detail")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let created_at = val
+        .get("createdAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let updated_at = val
+        .get("updatedAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    Some(RawJobState {
+        session_id,
+        name,
+        cwd,
+        state,
+        tempo,
+        detail,
+        created_at,
+        updated_at,
+    })
+}
+
+fn is_cwd_protected(cwd: Option<&str>, protected_path_keys: &HashSet<String>) -> bool {
+    let Some(c) = cwd else {
+        return false;
+    };
+    let key = path_key(c);
+    if protected_path_keys.contains(&key) {
+        return true;
+    }
+    // Also match sub-directories of a protected project (e.g., git worktrees or nested packages)
+    protected_path_keys.iter().any(|pk| {
+        if pk.is_empty() {
+            return false;
+        }
+        let prefix = if pk.ends_with('\\') {
+            pk.clone()
+        } else {
+            format!("{pk}\\")
+        };
+        key.starts_with(&prefix)
+    })
+}
+
+fn rename_dir_with_retry(src: &Path, dst: &Path) -> Result<(), String> {
+    let mut last_err = None;
+    for attempt in 0..12 {
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 11 {
+                    thread::sleep(Duration::from_millis(120));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "移动目录 {} -> {} 失败（文件可能仍被占用）: {}",
+        src.display(),
+        dst.display(),
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "未知错误".to_string())
+    ))
+}
+
+fn reconcile_manifest_with_vault(paths: &StealthPaths, manifest: &mut StealthManifest) -> bool {
+    let mut changed = false;
+
+    // 1. Remove stale manifest records whose folder is no longer in vault
+    let stale_ids: Vec<String> = manifest
+        .hidden
+        .keys()
+        .filter(|id| !paths.vault_dir.join(id).is_dir())
+        .cloned()
+        .collect();
+    for id in stale_ids {
+        manifest.hidden.remove(&id);
+        changed = true;
+    }
+
+    // 2. Discover orphan folders inside vault not tracked in manifest
+    if let Ok(entries) = fs::read_dir(&paths.vault_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+                continue;
+            };
+            if validate_job_id(&name).is_err() || manifest.hidden.contains_key(&name) {
+                continue;
+            }
+            if let Some(raw) = read_job_state_dir(&p) {
+                manifest.hidden.insert(
+                    name.clone(),
+                    HiddenAgentRecord {
+                        id: name,
+                        session_id: raw.session_id,
+                        name: raw.name,
+                        cwd: raw.cwd,
+                        detail: raw.detail,
+                        original_state: raw.state,
+                        was_pinned: false,
+                        was_live: false,
+                        hidden_at: Utc::now().to_rfc3339(),
+                        hidden_by_global_toggle: false,
+                    },
+                );
+                changed = true;
+            }
+        }
+    }
+
+    if manifest.hidden.is_empty() && manifest.stealth_active {
+        manifest.stealth_active = false;
+        changed = true;
+    }
+
+    changed
+}
+
+pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentStealthOverview, String> {
+    let mut manifest = load_manifest(paths);
+    if reconcile_manifest_with_vault(paths, &mut manifest) {
+        let _ = save_manifest(paths, &manifest);
+    }
+
+    let pins_vec = load_pins(paths);
+    let pins_set: HashSet<String> = pins_vec.into_iter().collect();
+    let protected_sessions: HashSet<String> = manifest
+        .protected_session_ids
+        .iter()
+        .cloned()
+        .collect();
+    let protected_path_keys: HashSet<String> = manifest
+        .protected_project_paths
+        .iter()
+        .map(|p| path_key(p))
+        .collect();
+
+    let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
+
+    let mut visible_agents = Vec::new();
+    if let Ok(entries) = fs::read_dir(&paths.jobs_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(id) = entry.file_name().to_str().map(|s| s.to_string()) else {
+                continue;
+            };
+            if validate_job_id(&id).is_err() {
+                continue;
+            }
+            let Some(raw) = read_job_state_dir(&p) else {
+                continue;
+            };
+
+            let mut pids = by_job_id.get(&id).cloned().unwrap_or_default();
+            if let Some(ref sid) = raw.session_id {
+                if let Some(extra) = by_session_id.get(sid) {
+                    for &pid in extra {
+                        if !pids.contains(&pid) {
+                            pids.push(pid);
+                        }
+                    }
+                }
+            }
+            let is_live = !pids.is_empty();
+            let is_pinned = pins_set.contains(&id);
+            let is_protected_session = protected_sessions.contains(&id);
+            let is_protected_by_project =
+                is_cwd_protected(raw.cwd.as_deref(), &protected_path_keys);
+
+            visible_agents.push(AgentSessionEntry {
+                id,
+                session_id: raw.session_id,
+                name: raw.name,
+                cwd: raw.cwd,
+                state: raw.state,
+                tempo: raw.tempo,
+                detail: raw.detail,
+                updated_at: raw.updated_at,
+                created_at: raw.created_at,
+                is_live,
+                live_pids: pids,
+                is_pinned,
+                is_protected_session,
+                is_protected_by_project,
+                is_protected: is_protected_session || is_protected_by_project,
+            });
+        }
+    }
+
+    // Sort: live first (working > blocked > done), then pinned, then non-done, then newest updatedAt
+    visible_agents.sort_by(|a, b| {
+        let state_rank = |s: &str| match s {
+            "working" => 0,
+            "blocked" => 1,
+            "stopped" => 2,
+            "done" => 3,
+            _ => 4,
+        };
+        b.is_live
+            .cmp(&a.is_live)
+            .then_with(|| {
+                if a.is_live && b.is_live {
+                    state_rank(&a.state).cmp(&state_rank(&b.state))
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| b.is_pinned.cmp(&a.is_pinned))
+            .then_with(|| (a.state == "done").cmp(&(b.state == "done")))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut hidden_agents: Vec<HiddenAgentEntry> = manifest
+        .hidden
+        .values()
+        .map(|rec| {
+            let is_prot = protected_sessions.contains(&rec.id)
+                || is_cwd_protected(rec.cwd.as_deref(), &protected_path_keys);
+            let vault_folder_exists = paths.vault_dir.join(&rec.id).is_dir();
+            HiddenAgentEntry {
+                record: rec.clone(),
+                is_protected: is_prot,
+                vault_folder_exists,
+            }
+        })
+        .collect();
+    hidden_agents.sort_by(|a, b| b.record.hidden_at.cmp(&a.record.hidden_at));
+
+    let live_count = visible_agents.iter().filter(|a| a.is_live).count();
+    let working_live_count = visible_agents
+        .iter()
+        .filter(|a| a.is_live && a.state == "working")
+        .count();
+    let hidden_count = hidden_agents.len();
+
+    Ok(AgentStealthOverview {
+        stealth_active: manifest.stealth_active,
+        pin_on_restore: manifest.pin_on_restore,
+        vault_dir: paths.vault_dir.to_string_lossy().to_string(),
+        manifest_path: paths.manifest_file.to_string_lossy().to_string(),
+        protected_session_ids: manifest.protected_session_ids,
+        protected_project_paths: manifest.protected_project_paths,
+        visible_agents,
+        hidden_agents,
+        live_count,
+        working_live_count,
+        hidden_count,
+    })
+}
+
+pub fn inspect_agent_stealth_state() -> Result<AgentStealthOverview, String> {
+    let paths = StealthPaths::default_user()?;
+    inspect_agent_stealth_state_at(&paths)
+}
+
+pub fn update_stealth_config_at(
+    paths: &StealthPaths,
+    input: UpdateStealthConfigInput,
+) -> Result<AgentStealthOverview, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut manifest = load_manifest(paths);
+
+    if let Some(pin) = input.pin_on_restore {
+        manifest.pin_on_restore = pin;
+    }
+    if let Some(ids) = input.protected_session_ids {
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for id in ids {
+            let trimmed = id.trim().to_string();
+            if validate_job_id(&trimmed).is_ok() && seen.insert(trimmed.clone()) {
+                clean.push(trimmed);
+            }
+        }
+        manifest.protected_session_ids = clean;
+    }
+    if let Some(proj_paths) = input.protected_project_paths {
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in proj_paths {
+            let norm = normalize_display_path(&raw);
+            let key = path_key(&norm);
+            if !norm.is_empty() && seen.insert(key) {
+                clean.push(norm);
+            }
+        }
+        manifest.protected_project_paths = clean;
+    }
+
+    save_manifest(paths, &manifest)?;
+    drop(_guard);
+    inspect_agent_stealth_state_at(paths)
+}
+
+pub fn update_stealth_config(input: UpdateStealthConfigInput) -> Result<AgentStealthOverview, String> {
+    let paths = StealthPaths::default_user()?;
+    update_stealth_config_at(&paths, input)
+}
+
+pub fn hide_agent_sessions_at(
+    paths: &StealthPaths,
+    ids: &[String],
+    force_working: bool,
+    by_global_toggle: bool,
+) -> Result<StealthActionReport, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+
+    let mut manifest = load_manifest(paths);
+    reconcile_manifest_with_vault(paths, &mut manifest);
+    let mut pins = load_pins(paths);
+    let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
+
+    fs::create_dir_all(&paths.vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
+
+    let mut succeeded = Vec::new();
+    let mut skipped_working = Vec::new();
+    let mut failed = Vec::new();
+    let mut pins_changed = false;
+
+    let mut dedup = HashSet::new();
+    for raw_id in ids {
+        let id = raw_id.trim();
+        if !dedup.insert(id.to_string()) {
+            continue;
+        }
+        if let Err(e) = validate_job_id(id) {
+            failed.push(e);
+            continue;
+        }
+
+        let src_dir = paths.jobs_dir.join(id);
+        let dst_dir = paths.vault_dir.join(id);
+
+        if !src_dir.is_dir() {
+            if dst_dir.is_dir() {
+                continue; // already hidden
+            }
+            failed.push(format!("{id}: 在 ~/.claude/jobs 中不存在"));
+            continue;
+        }
+        if dst_dir.exists() {
+            failed.push(format!("{id}: 隐身箱中已存在同名目录，已中止避免覆盖"));
+            continue;
+        }
+
+        let Some(raw) = read_job_state_dir(&src_dir) else {
+            failed.push(format!("{id}: 无法读取 state.json"));
+            continue;
+        };
+
+        let mut pids = by_job_id.get(id).cloned().unwrap_or_default();
+        if let Some(ref sid) = raw.session_id {
+            if let Some(extra) = by_session_id.get(sid) {
+                for &pid in extra {
+                    if !pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        let is_live = !pids.is_empty();
+
+        // Q5 Scheme A: protect actively working live sessions unless explicitly forced
+        if is_live && raw.state == "working" && !force_working {
+            skipped_working.push(SkippedWorkingAgent {
+                id: id.to_string(),
+                name: raw.name.clone(),
+                cwd: raw.cwd.clone(),
+            });
+            continue;
+        }
+
+        if is_live {
+            terminate_pids_and_wait(&pids, Duration::from_millis(2500));
+        }
+
+        if let Err(e) = rename_dir_with_retry(&src_dir, &dst_dir) {
+            failed.push(format!("{id}: {e}"));
+            continue;
+        }
+
+        let was_pinned = pins.iter().any(|p| p == id);
+        if was_pinned {
+            pins.retain(|p| p != id);
+            pins_changed = true;
+        }
+
+        manifest.hidden.insert(
+            id.to_string(),
+            HiddenAgentRecord {
+                id: id.to_string(),
+                session_id: raw.session_id,
+                name: raw.name,
+                cwd: raw.cwd,
+                detail: raw.detail,
+                original_state: raw.state,
+                was_pinned,
+                was_live: is_live,
+                hidden_at: Utc::now().to_rfc3339(),
+                hidden_by_global_toggle: by_global_toggle,
+            },
+        );
+        succeeded.push(id.to_string());
+    }
+
+    if pins_changed {
+        save_pins(paths, &pins)?;
+    }
+    if by_global_toggle && !succeeded.is_empty() {
+        manifest.stealth_active = true;
+    }
+    save_manifest(paths, &manifest)?;
+
+    let message = build_hide_message(succeeded.len(), skipped_working.len(), failed.len());
+    Ok(StealthActionReport {
+        action: if succeeded.is_empty() {
+            "noop".to_string()
+        } else {
+            "hide".to_string()
+        },
+        succeeded,
+        skipped_working,
+        failed,
+        stealth_active: manifest.stealth_active,
+        hidden_count: manifest.hidden.len(),
+        message,
+    })
+}
+
+pub fn hide_agent_sessions(
+    ids: &[String],
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    hide_agent_sessions_at(&paths, ids, force_working, false)
+}
+
+pub fn restore_agent_sessions_at(
+    paths: &StealthPaths,
+    ids: &[String],
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+
+    let mut manifest = load_manifest(paths);
+    reconcile_manifest_with_vault(paths, &mut manifest);
+    let mut pins = load_pins(paths);
+    let should_pin_default = pin_after.unwrap_or(manifest.pin_on_restore);
+
+    fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
+
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    let mut pins_changed = false;
+    let is_single_restore = ids.len() == 1;
+
+    let mut dedup = HashSet::new();
+    for raw_id in ids {
+        let id = raw_id.trim();
+        if !dedup.insert(id.to_string()) {
+            continue;
+        }
+        if let Err(e) = validate_job_id(id) {
+            failed.push(e);
+            continue;
+        }
+
+        let src_dir = paths.vault_dir.join(id);
+        let dst_dir = paths.jobs_dir.join(id);
+
+        if !src_dir.is_dir() {
+            if dst_dir.is_dir() {
+                // Already restored on disk — clean stale manifest entry
+                manifest.hidden.remove(id);
+                continue;
+            }
+            failed.push(format!("{id}: 隐身箱中未找到目录"));
+            continue;
+        }
+        if dst_dir.exists() {
+            failed.push(format!("{id}: ~/.claude/jobs 中已存在同名目录，已中止避免覆盖"));
+            continue;
+        }
+
+        if let Err(e) = rename_dir_with_retry(&src_dir, &dst_dir) {
+            failed.push(format!("{id}: {e}"));
+            continue;
+        }
+
+        // Q3 Scheme A (Smart Pin):
+        // - Always restore original pin if `was_pinned`
+        // - Single-session restore pins whenever `pin_on_restore` is enabled
+        // - Batch / project restore only auto-pins sessions that were live or non-done,
+        //   preventing dozens of historical done sessions from flooding Agent View's top section.
+        let rec = manifest.hidden.get(id);
+        let was_pinned = rec.map(|r| r.was_pinned).unwrap_or(false);
+        let deserves_smart_pin = rec
+            .map(|r| is_single_restore || r.was_live || r.original_state != "done")
+            .unwrap_or(is_single_restore);
+        if (was_pinned || (should_pin_default && deserves_smart_pin))
+            && !pins.iter().any(|p| p == id)
+        {
+            pins.push(id.to_string());
+            pins_changed = true;
+        }
+
+        manifest.hidden.remove(id);
+        succeeded.push(id.to_string());
+    }
+
+    if pins_changed {
+        save_pins(paths, &pins)?;
+    }
+    if manifest.hidden.is_empty() {
+        manifest.stealth_active = false;
+    }
+    save_manifest(paths, &manifest)?;
+
+    let message = if succeeded.is_empty() && failed.is_empty() {
+        "没有需要恢复的隐身会话".to_string()
+    } else if failed.is_empty() {
+        format!("已恢复 {} 条会话到 Agent View", succeeded.len())
+    } else {
+        format!(
+            "已恢复 {} 条，失败 {} 条",
+            succeeded.len(),
+            failed.len()
+        )
+    };
+
+    Ok(StealthActionReport {
+        action: if succeeded.is_empty() {
+            "noop".to_string()
+        } else {
+            "restore".to_string()
+        },
+        succeeded,
+        skipped_working: Vec::new(),
+        failed,
+        stealth_active: manifest.stealth_active,
+        hidden_count: manifest.hidden.len(),
+        message,
+    })
+}
+
+pub fn restore_agent_sessions(
+    ids: &[String],
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    restore_agent_sessions_at(&paths, ids, pin_after)
+}
+
+pub fn hide_project_agent_sessions_at(
+    paths: &StealthPaths,
+    project_path: &str,
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let target_key = path_key(project_path);
+    if target_key.is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    let mut match_set = HashSet::new();
+    match_set.insert(target_key);
+
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let ids: Vec<String> = overview
+        .visible_agents
+        .iter()
+        .filter(|a| is_cwd_protected(a.cwd.as_deref(), &match_set))
+        .map(|a| a.id.clone())
+        .collect();
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "该项目在 Agent View 中没有可见会话".to_string(),
+        });
+    }
+
+    hide_agent_sessions_at(paths, &ids, force_working, false)
+}
+
+pub fn hide_project_agent_sessions(
+    project_path: &str,
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    hide_project_agent_sessions_at(&paths, project_path, force_working)
+}
+
+pub fn restore_project_agent_sessions_at(
+    paths: &StealthPaths,
+    project_path: &str,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let target_key = path_key(project_path);
+    if target_key.is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    let mut match_set = HashSet::new();
+    match_set.insert(target_key);
+
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let ids: Vec<String> = overview
+        .hidden_agents
+        .iter()
+        .filter(|h| is_cwd_protected(h.record.cwd.as_deref(), &match_set))
+        .map(|h| h.record.id.clone())
+        .collect();
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "该项目当前没有已隐身的会话".to_string(),
+        });
+    }
+
+    restore_agent_sessions_at(paths, &ids, pin_after)
+}
+
+pub fn restore_project_agent_sessions(
+    project_path: &str,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    restore_project_agent_sessions_at(&paths, project_path, pin_after)
+}
+
+/// Global boss-key toggle (Alt+Shift+H / Tray / UI button).
+/// - If stealth mode is active (or any protected sessions are hidden while none are newly pending), restores them.
+/// - Otherwise hides all visible sessions matching the protection list (skipping live `working` sessions safely).
+pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionReport, String> {
+    let overview = inspect_agent_stealth_state_at(paths)?;
+
+    let protected_hidden_ids: Vec<String> = overview
+        .hidden_agents
+        .iter()
+        .filter(|h| h.is_protected || h.record.hidden_by_global_toggle)
+        .map(|h| h.record.id.clone())
+        .collect();
+
+    let protected_visible_ids: Vec<String> = overview
+        .visible_agents
+        .iter()
+        .filter(|v| v.is_protected)
+        .map(|v| v.id.clone())
+        .collect();
+
+    // If currently in stealth mode (or protected items are hidden and nothing unprotected-to-hide remains) -> restore
+    if (overview.stealth_active && !protected_hidden_ids.is_empty())
+        || (protected_visible_ids.is_empty() && !protected_hidden_ids.is_empty())
+    {
+        let mut report = restore_agent_sessions_at(paths, &protected_hidden_ids, None)?;
+        // Ensure stealth_active is cleared after explicit global restore
+        let _guard = STEALTH_OP_LOCK
+            .lock()
+            .map_err(|_| "获取隐身操作锁失败".to_string())?;
+        let mut m = load_manifest(paths);
+        if m.stealth_active {
+            m.stealth_active = false;
+            save_manifest(paths, &m)?;
+        }
+        report.stealth_active = false;
+        return Ok(report);
+    }
+
+    if overview.protected_session_ids.is_empty() && overview.protected_project_paths.is_empty() {
+        return Err("尚未配置隐身保护名单：请先在「Agent 隐身」页面勾选要保护的会话或项目".to_string());
+    }
+
+    if protected_visible_ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "保护名单中的会话当前均不在 Agent View 中".to_string(),
+        });
+    }
+
+    hide_agent_sessions_at(paths, &protected_visible_ids, false, true)
+}
+
+pub fn toggle_global_stealth() -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    toggle_global_stealth_at(&paths)
+}
+
+fn build_hide_message(succeeded: usize, skipped_working: usize, failed: usize) -> String {
+    let mut parts = Vec::new();
+    if succeeded > 0 {
+        parts.push(format!("已隐身 {succeeded} 条会话"));
+    }
+    if skipped_working > 0 {
+        parts.push(format!("保护跳过 {skipped_working} 条正在运行的会话"));
+    }
+    if failed > 0 {
+        parts.push(format!("失败 {failed} 条"));
+    }
+    if parts.is_empty() {
+        "没有可隐身的会话".to_string()
+    } else {
+        parts.join("，")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn make_temp_claude_env() -> (PathBuf, StealthPaths) {
+        let root = std::env::temp_dir().join(format!("ai-pm-stealth-test-{}", Uuid::new_v4()));
+        let paths = StealthPaths::from_claude_dir(&root);
+        fs::create_dir_all(&paths.jobs_dir).unwrap();
+        fs::create_dir_all(&paths.sessions_dir).unwrap();
+        fs::create_dir_all(paths.roster_file.parent().unwrap()).unwrap();
+        (root, paths)
+    }
+
+    fn write_job(paths: &StealthPaths, id: &str, name: &str, cwd: &str, state: &str) {
+        let dir = paths.jobs_dir.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let body = json!({
+            "state": state,
+            "tempo": if state == "working" { "active" } else { "idle" },
+            "name": name,
+            "cwd": cwd,
+            "sessionId": format!("{id}-0000-0000-0000-000000000000"),
+            "resumeSessionId": format!("{id}-0000-0000-0000-000000000000"),
+            "updatedAt": "2026-11-27T12:00:00Z",
+            "createdAt": "2026-11-27T10:00:00Z",
+            "detail": "test detail"
+        });
+        fs::write(dir.join("state.json"), serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        fs::write(dir.join("timeline.jsonl"), "{\"t\":1}\n").unwrap();
+    }
+
+    #[test]
+    fn hide_and_restore_preserves_files_and_pins() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "a1b2c3d4", "测试任务", r"E:\code\secret-app", "blocked");
+        save_pins(&paths, &["a1b2c3d4".to_string(), "other123".to_string()]).unwrap();
+
+        let hide_rep = hide_agent_sessions_at(&paths, &["a1b2c3d4".to_string()], false, false).unwrap();
+        assert_eq!(hide_rep.action, "hide");
+        assert_eq!(hide_rep.succeeded, vec!["a1b2c3d4"]);
+        assert!(!paths.jobs_dir.join("a1b2c3d4").exists());
+        assert!(paths.vault_dir.join("a1b2c3d4").join("state.json").is_file());
+        assert_eq!(load_pins(&paths), vec!["other123"]);
+
+        let overview = inspect_agent_stealth_state_at(&paths).unwrap();
+        assert_eq!(overview.hidden_count, 1);
+        assert!(overview.hidden_agents[0].record.was_pinned);
+        assert!(overview.visible_agents.is_empty());
+
+        // Restore with pin_after = Some(false): still restores pin because was_pinned was true
+        let res_rep = restore_agent_sessions_at(&paths, &["a1b2c3d4".to_string()], Some(false)).unwrap();
+        assert_eq!(res_rep.action, "restore");
+        assert_eq!(res_rep.succeeded, vec!["a1b2c3d4"]);
+        assert!(paths.jobs_dir.join("a1b2c3d4").join("timeline.jsonl").is_file());
+        assert!(!paths.vault_dir.join("a1b2c3d4").exists());
+        assert!(load_pins(&paths).contains(&"a1b2c3d4".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_path_traversal_ids() {
+        assert!(validate_job_id("../evil").is_err());
+        assert!(validate_job_id("a\\b").is_err());
+        assert!(validate_job_id(".draft-123").is_err());
+        assert!(validate_job_id("").is_err());
+        assert!(validate_job_id("b9b59717").is_ok());
+    }
+
+    #[test]
+    fn global_toggle_matches_session_and_project_paths_and_roundtrips() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "1111aaaa", "私密项目会话", r"E:\code\PrivateRepo", "done");
+        write_job(&paths, "2222bbbb", "单选保护会话", r"E:\code\PublicRepo", "stopped");
+        write_job(&paths, "3333cccc", "普通公开会话", r"E:\code\PublicRepo", "done");
+
+        update_stealth_config_at(
+            &paths,
+            UpdateStealthConfigInput {
+                pin_on_restore: Some(true),
+                protected_session_ids: Some(vec!["2222bbbb".to_string()]),
+                protected_project_paths: Some(vec![r"e:/code/privaterepo/".to_string()]),
+            },
+        )
+        .unwrap();
+
+        // First global toggle -> hides 1111aaaa + 2222bbbb, leaves 3333cccc visible
+        let r1 = toggle_global_stealth_at(&paths).unwrap();
+        assert_eq!(r1.action, "hide");
+        assert_eq!(r1.succeeded.len(), 2);
+        assert!(r1.stealth_active);
+        assert!(paths.jobs_dir.join("3333cccc").is_dir());
+        assert!(!paths.jobs_dir.join("1111aaaa").exists());
+        assert!(!paths.jobs_dir.join("2222bbbb").exists());
+
+        // Second global toggle -> restores both & smart-pins (2222bbbb is stopped -> pinned; 1111aaaa is historical done -> restored cleanly without pin spam)
+        let r2 = toggle_global_stealth_at(&paths).unwrap();
+        assert_eq!(r2.action, "restore");
+        assert_eq!(r2.succeeded.len(), 2);
+        assert!(!r2.stealth_active);
+        assert!(paths.jobs_dir.join("1111aaaa").is_dir());
+        assert!(paths.jobs_dir.join("2222bbbb").is_dir());
+        let pins = load_pins(&paths);
+        assert!(!pins.contains(&"1111aaaa".to_string()));
+        assert!(pins.contains(&"2222bbbb".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_level_hide_and_smart_pin_restore() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "aa110001", "项目历史旧会话", r"E:\code\Alpha", "done");
+        write_job(&paths, "aa110002", "项目原置顶会话", r"E:\code\Alpha", "done");
+        write_job(&paths, "aa110003", "项目子目录阻塞会话", r"E:\code\Alpha\sub", "blocked");
+        write_job(&paths, "bb220001", "其他项目会话", r"E:\code\Beta", "done");
+        save_pins(&paths, &["aa110002".to_string()]).unwrap();
+
+        let hide_rep = hide_project_agent_sessions_at(&paths, r"e:/code/alpha/", false).unwrap();
+        assert_eq!(hide_rep.action, "hide");
+        assert_eq!(hide_rep.succeeded.len(), 3);
+        assert!(paths.jobs_dir.join("bb220001").is_dir());
+        assert!(!paths.jobs_dir.join("aa110001").exists());
+        assert!(!paths.jobs_dir.join("aa110002").exists());
+        assert!(!paths.jobs_dir.join("aa110003").exists());
+
+        let res_rep = restore_project_agent_sessions_at(&paths, r"E:\code\Alpha", None).unwrap();
+        assert_eq!(res_rep.action, "restore");
+        assert_eq!(res_rep.succeeded.len(), 3);
+        let pins = load_pins(&paths);
+        // Smart pin: aa110002 (was_pinned) + aa110003 (blocked) are pinned; old done aa110001 is NOT spammed into pins
+        assert!(!pins.contains(&"aa110001".to_string()));
+        assert!(pins.contains(&"aa110002".to_string()));
+        assert!(pins.contains(&"aa110003".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protects_live_working_session_unless_forced() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "9999eeee", "正在干活", r"E:\code\ActiveRepo", "working");
+
+        // Use current test process PID as a guaranteed-alive PID in roster.json
+        // (and because force_working=false, it will be skipped and NEVER killed)
+        let roster = json!({
+            "workers": {
+                "9999eeee": {
+                    "pid": std::process::id(),
+                    "sessionId": "9999eeee-0000-0000-0000-000000000000"
+                }
+            }
+        });
+        fs::write(&paths.roster_file, serde_json::to_string(&roster).unwrap()).unwrap();
+
+        let rep = hide_agent_sessions_at(&paths, &["9999eeee".to_string()], false, false).unwrap();
+        assert_eq!(rep.action, "noop");
+        assert!(rep.succeeded.is_empty());
+        assert_eq!(rep.skipped_working.len(), 1);
+        assert_eq!(rep.skipped_working[0].id, "9999eeee");
+        assert!(paths.jobs_dir.join("9999eeee").is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reconciles_orphan_vault_folder_and_prevents_overwrite_on_restore() {
+        let (root, paths) = make_temp_claude_env();
+        // Manually place an orphan job folder directly in vault
+        let orphan_dir = paths.vault_dir.join("deadbeef");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        fs::write(
+            orphan_dir.join("state.json"),
+            r#"{"state":"stopped","name":"孤儿会话","cwd":"E:\\code\\X"}"#,
+        )
+        .unwrap();
+
+        let ov = inspect_agent_stealth_state_at(&paths).unwrap();
+        assert_eq!(ov.hidden_count, 1);
+        assert_eq!(ov.hidden_agents[0].record.id, "deadbeef");
+
+        // Create a conflicting destination folder -> restore must refuse without clobbering
+        write_job(&paths, "deadbeef", "冲突目录", r"E:\code\X", "done");
+        let rep = restore_agent_sessions_at(&paths, &["deadbeef".to_string()], None).unwrap();
+        assert!(rep.succeeded.is_empty());
+        assert_eq!(rep.failed.len(), 1);
+        assert!(paths.vault_dir.join("deadbeef").is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

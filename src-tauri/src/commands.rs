@@ -1,4 +1,7 @@
 use crate::actions;
+use crate::agent_stealth::{
+    self, AgentStealthOverview, StealthActionReport, UpdateStealthConfigInput,
+};
 use crate::claude_config;
 use crate::db::Database;
 use crate::git_ops;
@@ -716,6 +719,7 @@ pub fn get_settings(db: State<'_, Database>) -> Result<AppSettings, String> {
 
 #[tauri::command]
 pub fn save_settings(
+    app: AppHandle,
     db: State<'_, Database>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
@@ -725,6 +729,7 @@ pub fn save_settings(
     }
     let mut saved = db.save_settings(&settings)?;
     saved.launch_at_login = actions::is_launch_at_login_enabled();
+    crate::sync_stealth_shortcut(&app, saved.stealth_shortcut_enabled);
     Ok(saved)
 }
 
@@ -917,4 +922,84 @@ pub fn generate_period_report(
 pub fn write_text_file(file_path: String, content: String) -> Result<String, String> {
     fs::write(&file_path, content).map_err(|e| format!("写入文件失败: {e}"))?;
     Ok(file_path)
+}
+
+// --- Agent View Stealth ---
+
+#[tauri::command]
+pub fn get_agent_stealth_overview(app: AppHandle) -> Result<AgentStealthOverview, String> {
+    let ov = agent_stealth::inspect_agent_stealth_state()?;
+    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok(ov)
+}
+
+#[tauri::command]
+pub fn update_agent_stealth_config(
+    app: AppHandle,
+    input: UpdateStealthConfigInput,
+) -> Result<AgentStealthOverview, String> {
+    let ov = agent_stealth::update_stealth_config(input)?;
+    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok(ov)
+}
+
+#[tauri::command]
+pub fn hide_agent_sessions(
+    app: AppHandle,
+    ids: Vec<String>,
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::hide_agent_sessions(&ids, force_working)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn restore_agent_sessions(
+    app: AppHandle,
+    ids: Vec<String>,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::restore_agent_sessions(&ids, pin_after)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn hide_project_agent_sessions(
+    app: AppHandle,
+    project_path: String,
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::hide_project_agent_sessions(&project_path, force_working)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn restore_project_agent_sessions(
+    app: AppHandle,
+    project_path: String,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::restore_project_agent_sessions(&project_path, pin_after)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::toggle_global_stealth()?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn open_claude_resume_terminal(project_path: String, session_id: String) -> Result<(), String> {
+    actions::open_claude_resume_terminal(&project_path, &session_id)
+}
+
+#[tauri::command]
+pub fn open_claude_resume_picker_terminal(project_path: String) -> Result<(), String> {
+    actions::open_claude_resume_picker_terminal(&project_path)
 }

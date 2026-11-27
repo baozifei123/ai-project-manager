@@ -3,6 +3,8 @@ import {
   ArrowUpDown,
   Clock,
   Code2,
+  Eye,
+  EyeOff,
   FolderOpen,
   FolderPlus,
   LayoutGrid,
@@ -27,6 +29,7 @@ import {
   STAGE_META,
   STAGE_ORDER,
   projectTitle,
+  type AgentStealthOverview,
   type LifecycleStage,
   type ProjectView,
 } from "../types";
@@ -35,6 +38,7 @@ import {
   matchesHealthFilter,
   type HealthFilter,
 } from "../lib/promptBundle";
+import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
 import {
   BgIsolationBadge,
@@ -130,6 +134,8 @@ function loadSavedSort(): SortKey {
 
 export function OverviewPage({
   projects,
+  stealthOverview,
+  onStealthChanged,
   onOpenProject,
   onQuickChangeStage,
   onTogglePin,
@@ -145,6 +151,8 @@ export function OverviewPage({
   onToast,
 }: {
   projects: ProjectView[];
+  stealthOverview: AgentStealthOverview | null;
+  onStealthChanged: () => void;
   onOpenProject: (id: string) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
   onTogglePin: (p: ProjectView) => void;
@@ -159,6 +167,59 @@ export function OverviewPage({
   onBatchDone: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
+  const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
+
+  const handleToggleProjectStealth = async (p: ProjectView) => {
+    const stats = getProjectStealthStats(stealthOverview, p.path);
+    const title = projectTitle(p);
+    if (stats.hidden.length > 0 && stats.visible.length === 0) {
+      setStealthBusyPath(p.path);
+      try {
+        const rep = await api.restoreProjectAgentSessions(p.path, null);
+        onToast(
+          `【${title}】${rep.message}`,
+          rep.failed.length > 0 ? "error" : "success"
+        );
+        onStealthChanged();
+      } catch (err) {
+        onToast(`恢复失败: ${String(err)}`, "error");
+      } finally {
+        setStealthBusyPath(null);
+      }
+      return;
+    }
+
+    const runHide = async (forceWorking: boolean) => {
+      setStealthBusyPath(p.path);
+      try {
+        const rep = await api.hideProjectAgentSessions(p.path, forceWorking);
+        onToast(
+          `【${title}】${rep.message}`,
+          rep.failed.length > 0 ? "error" : "success"
+        );
+        onStealthChanged();
+      } catch (err) {
+        onToast(`隐身失败: ${String(err)}`, "error");
+      } finally {
+        setStealthBusyPath(null);
+      }
+    };
+
+    const nonWorkingCount = stats.visible.length - stats.workingLiveCount;
+    if (stats.workingLiveCount > 0 && nonWorkingCount === 0) {
+      onConfirm({
+        title: `强制中止并隐身「${title}」`,
+        description: `该项目在 Agent View 中仅有 ${stats.workingLiveCount} 条正在运行中（working）的会话。\n\n确认要强制中止并隐身吗？（对话记录不会丢失）`,
+        confirmLabel: "确认强停并隐身",
+        danger: true,
+        onConfirm: async () => {
+          await runHide(true);
+        },
+      });
+      return;
+    }
+    await runHide(false);
+  };
   const [viewMode, setViewMode] = useState<"table" | "card">("table");
   const [search, setSearch] = useState("");
   const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">("all");
@@ -815,6 +876,16 @@ export function OverviewPage({
                   const title = projectTitle(p);
                   const pending = p.openChangeCount + p.inProgressChangeCount;
                   const checked = selectedIds.has(p.id);
+                  const stealthStats = getProjectStealthStats(
+                    stealthOverview,
+                    p.path
+                  );
+                  const hasAnyAgents =
+                    stealthStats.visible.length > 0 ||
+                    stealthStats.hidden.length > 0;
+                  const isStealthHiddenOnly =
+                    stealthStats.hidden.length > 0 &&
+                    stealthStats.visible.length === 0;
                   return (
                     <tr
                       key={p.id}
@@ -865,6 +936,30 @@ export function OverviewPage({
                               <AlertTriangle className="h-3 w-3" />
                               失效
                             </span>
+                          )}
+                          {stealthStats.hidden.length > 0 && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                api
+                                  .restoreProjectAgentSessions(p.path, null)
+                                  .then((rep) => {
+                                    onToast(
+                                      `【${title}】${rep.message}`,
+                                      rep.failed.length > 0 ? "error" : "success"
+                                    );
+                                    onStealthChanged();
+                                  })
+                                  .catch((err) =>
+                                    onToast(`恢复失败: ${String(err)}`, "error")
+                                  );
+                              }}
+                              title={`该项目有 ${stealthStats.hidden.length} 条 Agent View 会话处于隐身中，点击一键恢复`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                            >
+                              <EyeOff className="h-2.5 w-2.5" />
+                              隐身 {stealthStats.hidden.length}
+                            </button>
                           )}
                           {p.tags.slice(0, 1).map((tag) => (
                             <span
@@ -1030,6 +1125,28 @@ export function OverviewPage({
                               </button>
                             </>
                           )}
+                          {hasAnyAgents && (
+                            <button
+                              onClick={() => handleToggleProjectStealth(p)}
+                              disabled={stealthBusyPath === p.path}
+                              title={
+                                isStealthHiddenOnly
+                                  ? `恢复该项目在 Agent View 中隐身的 ${stealthStats.hidden.length} 条会话`
+                                  : `隐身该项目在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                              }
+                              className={`rounded-md p-1.5 transition disabled:opacity-50 ${
+                                isStealthHiddenOnly
+                                  ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                  : "text-[var(--text-secondary)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
+                              }`}
+                            >
+                              {isStealthHiddenOnly ? (
+                                <Eye className="h-3.5 w-3.5" />
+                              ) : (
+                                <EyeOff className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
                           <button
                             onClick={() => onRemoveProject(p)}
                             title="从管理器删除该项目（不删磁盘文件）"
@@ -1051,6 +1168,16 @@ export function OverviewPage({
               const title = projectTitle(p);
               const pending = p.openChangeCount + p.inProgressChangeCount;
               const checked = selectedIds.has(p.id);
+              const stealthStats = getProjectStealthStats(
+                stealthOverview,
+                p.path
+              );
+              const hasAnyAgents =
+                stealthStats.visible.length > 0 ||
+                stealthStats.hidden.length > 0;
+              const isStealthHiddenOnly =
+                stealthStats.hidden.length > 0 &&
+                stealthStats.visible.length === 0;
               return (
                 <div
                   key={p.id}
@@ -1097,6 +1224,12 @@ export function OverviewPage({
                             <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400">
                               {title}
                             </h3>
+                            {stealthStats.hidden.length > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                                <EyeOff className="h-2.5 w-2.5" />
+                                隐身 {stealthStats.hidden.length}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                             {p.path}
@@ -1177,6 +1310,28 @@ export function OverviewPage({
                             <Terminal className="h-3.5 w-3.5" />
                           </button>
                         </>
+                      )}
+                      {hasAnyAgents && (
+                        <button
+                          onClick={() => handleToggleProjectStealth(p)}
+                          disabled={stealthBusyPath === p.path}
+                          title={
+                            isStealthHiddenOnly
+                              ? `恢复该项目隐身的 ${stealthStats.hidden.length} 条会话`
+                              : `隐身该项目在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                          }
+                          className={`rounded p-1 transition disabled:opacity-50 ${
+                            isStealthHiddenOnly
+                              ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                              : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
+                          }`}
+                        >
+                          {isStealthHiddenOnly ? (
+                            <Eye className="h-3.5 w-3.5" />
+                          ) : (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          )}
+                        </button>
                       )}
                       <button
                         onClick={() => onRemoveProject(p)}
