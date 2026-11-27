@@ -1,0 +1,1537 @@
+use crate::models::{ActionJobEvent, ArchiveReleaseInput, CreateProjectScaffoldInput};
+use crate::scanner::normalize_semver_str;
+use serde_json::{Map, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::CompressionMethod;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const RUN_REG_VALUE: &str = "AIProjectManager";
+
+pub fn is_launch_at_login_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("reg")
+            .args(["query", RUN_REG_KEY, "/v", RUN_REG_VALUE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+            let exe_val = format!("\"{}\"", exe.to_string_lossy());
+            let out = Command::new("reg")
+                .args([
+                    "add",
+                    RUN_REG_KEY,
+                    "/v",
+                    RUN_REG_VALUE,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &exe_val,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("写入开机自启注册表失败: {e}"))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", RUN_REG_KEY, "/v", RUN_REG_VALUE, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+pub fn open_in_explorer(path: &str) -> Result<(), String> {
+    if !Path::new(path).exists() {
+        return Err("路径不存在".to_string());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+pub fn run_command_template(template: &str, path: &str) -> Result<(), String> {
+    if !Path::new(path).exists() {
+        return Err("目标路径不存在".to_string());
+    }
+    let rendered = template.replace("{path}", path);
+    #[cfg(windows)]
+    {
+        // Use cmd /C so .CMD shims like `code` and GUI launchers like `wt.exe` both work cleanly
+        Command::new("cmd")
+            .raw_arg("/C")
+            .raw_arg(&rendered)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("执行命令失败 ({rendered}): {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = rendered;
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+pub fn open_claude_init_terminal(project_path: &str) -> Result<(), String> {
+    open_claude_terminal(project_path, &[])
+}
+
+pub fn open_claude_continue_terminal(project_path: &str) -> Result<(), String> {
+    open_claude_terminal(project_path, &["--continue"])
+}
+
+pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<(), String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let clean_cmd = command_str.trim();
+    if clean_cmd.is_empty() {
+        return Err("命令不能为空".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let dir = std::env::temp_dir().join("ai-project-manager-launchers");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+        let script_path = dir.join("runbook-exec.ps1");
+        let body = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\nWrite-Host \"> {clean_cmd}\" -ForegroundColor Cyan\r\n{clean_cmd}\r\n"
+        );
+        fs::write(&script_path, body).map_err(|e| format!("写入运行脚本失败: {e}"))?;
+        let wt_params = build_wt_shellexec_params(project_path, &script_path);
+        if shell_execute_open("wt.exe", &wt_params, Some(project_path)).is_ok() {
+            return Ok(());
+        }
+        let ps_params = format!(
+            "-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script_path.to_string_lossy()
+        );
+        shell_execute_open("powershell.exe", &ps_params, Some(project_path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project_path, clean_cmd);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+fn write_claude_ps_launcher(claude_args: &[&str]) -> Result<std::path::PathBuf, String> {
+    let dir = std::env::temp_dir().join("ai-project-manager-launchers");
+    fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+    let name = if claude_args.is_empty() {
+        "claude-open.ps1"
+    } else if claude_args == ["--continue"] {
+        "claude-continue.ps1"
+    } else {
+        "claude-custom.ps1"
+    };
+    let script_path = dir.join(name);
+    let mut cmd_line = String::from("claude");
+    for a in claude_args {
+        cmd_line.push(' ');
+        cmd_line.push_str(a);
+    }
+    let body = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()\r\n{cmd_line}\r\n"
+    );
+    fs::write(&script_path, body).map_err(|e| format!("写入启动脚本失败: {e}"))?;
+    Ok(script_path)
+}
+
+fn build_wt_shellexec_params(project_path: &str, script_path: &Path) -> String {
+    let clean_dir = project_path.trim().trim_end_matches(['\\', '/']);
+    let safe_dir = if clean_dir.len() == 2 && clean_dir.ends_with(':') {
+        format!("{clean_dir}\\\\")
+    } else {
+        clean_dir.to_string()
+    };
+    format!(
+        "-d \"{safe_dir}\" powershell.exe -NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+        script_path.to_string_lossy()
+    )
+}
+
+#[cfg(windows)]
+fn shell_execute_open(file: &str, params: &str, dir: Option<&str>) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+
+    let op_w = to_wide("open");
+    let file_w = to_wide(file);
+    let params_w = to_wide(params);
+    let dir_w = dir.map(to_wide);
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op_w.as_ptr(),
+            file_w.as_ptr(),
+            params_w.as_ptr(),
+            dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Win32 ShellExecuteW returns > 32 on success
+    if res > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW({file}) 失败，返回码: {res}"))
+    }
+}
+
+fn open_claude_terminal(project_path: &str, claude_args: &[&str]) -> Result<(), String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let script_path = write_claude_ps_launcher(claude_args)?;
+        let wt_params = build_wt_shellexec_params(project_path, &script_path);
+        // Use ShellExecuteW (not CreateProcess) because wt.exe is a UWP App Execution Alias;
+        // CreateProcess mangles positional args into one quoted string causing 0x80070002.
+        if shell_execute_open("wt.exe", &wt_params, Some(project_path)).is_ok() {
+            return Ok(());
+        }
+        let ps_params = format!(
+            "-NoExit -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+            script_path.to_string_lossy()
+        );
+        shell_execute_open("powershell.exe", &ps_params, Some(project_path))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project_path, claude_args);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+pub fn run_git_init(project_path: &str) -> Result<String, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("init").current_dir(project_path);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(|e| format!("执行 git init 失败: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if output.status.success() {
+        Ok(if stdout.is_empty() {
+            "Git 仓库初始化成功".to_string()
+        } else {
+            stdout
+        })
+    } else {
+        Err(if stderr.is_empty() {
+            format!("git init 退出码: {:?}", output.status.code())
+        } else {
+            stderr
+        })
+    }
+}
+
+pub fn open_url_in_browser(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅允许打开 http(s) 网页链接".to_string());
+    }
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = trimmed;
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+fn run_hidden_program(program: &str, args: &[&str], cwd: &str) -> Result<String, String> {
+    if !Path::new(cwd).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut cmd = Command::new(program);
+    cmd.args(args).current_dir(cwd);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| format!("执行 {program} 失败: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(if !stdout.is_empty() { stdout } else { stderr })
+    } else {
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("{program} 退出码: {:?}", out.status.code())
+        })
+    }
+}
+
+pub fn run_git_push(project_path: &str) -> Result<String, String> {
+    // Check if upstream exists; if not, push -u origin <current-branch>
+    let has_upstream = run_hidden_program(
+        "git",
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        project_path,
+    )
+    .is_ok();
+    let out = if has_upstream {
+        run_hidden_program("git", &["push"], project_path)?
+    } else {
+        let branch =
+            run_hidden_program("git", &["rev-parse", "--abbrev-ref", "HEAD"], project_path)?;
+        if branch.is_empty() || branch == "HEAD" {
+            return Err("当前处于游离 HEAD 或尚无提交，无法推送".to_string());
+        }
+        run_hidden_program("git", &["push", "-u", "origin", &branch], project_path)?
+    };
+    Ok(if out.is_empty() {
+        "推送到远程仓库成功".to_string()
+    } else {
+        out
+    })
+}
+
+pub fn create_github_repo_and_push(
+    project_path: &str,
+    repo_name: &str,
+    is_private: bool,
+) -> Result<String, String> {
+    let clean_name = repo_name.trim();
+    if clean_name.is_empty()
+        || clean_name.contains(' ')
+        || clean_name.contains('/')
+        || clean_name.contains('\\')
+    {
+        return Err("仓库名称不能为空且不能包含空格或斜杠".to_string());
+    }
+    // Must have at least one commit before pushing
+    if run_hidden_program("git", &["rev-parse", "HEAD"], project_path).is_err() {
+        return Err("当前仓库尚无任何 commit，请先完成首次提交后再创建并推送到 GitHub".to_string());
+    }
+    let visibility = if is_private { "--private" } else { "--public" };
+    let out = run_hidden_program(
+        "gh",
+        &[
+            "repo",
+            "create",
+            clean_name,
+            visibility,
+            "--source=.",
+            "--remote=origin",
+            "--push",
+        ],
+        project_path,
+    )?;
+    Ok(if out.is_empty() {
+        format!("已创建 GitHub 仓库 {clean_name} 并推送")
+    } else {
+        out
+    })
+}
+
+pub fn create_git_tag(
+    project_path: &str,
+    tag_name: &str,
+    message: Option<&str>,
+    push_to_remote: bool,
+) -> Result<String, String> {
+    let tag = tag_name.trim();
+    if tag.is_empty() || tag.contains(char::is_whitespace) {
+        return Err("Tag 名称不能为空或包含空白字符".to_string());
+    }
+    if run_hidden_program("git", &["rev-parse", "HEAD"], project_path).is_err() {
+        return Err("当前仓库尚无提交，无法打 Tag".to_string());
+    }
+    let msg = message.unwrap_or("").trim();
+    if msg.is_empty() {
+        run_hidden_program("git", &["tag", tag], project_path)?;
+    } else {
+        run_hidden_program("git", &["tag", "-a", tag, "-m", msg], project_path)?;
+    }
+    if push_to_remote {
+        run_hidden_program("git", &["push", "origin", tag], project_path)?;
+        return Ok(format!("已创建并推送 Tag：{tag}"));
+    }
+    Ok(format!("已创建本地 Tag：{tag}"))
+}
+
+pub fn delete_merged_branches(
+    project_path: &str,
+    branches: &[String],
+) -> Result<String, String> {
+    if branches.is_empty() {
+        return Err("没有可清理的已合并分支".to_string());
+    }
+    let mut deleted = 0usize;
+    let mut errors = Vec::new();
+    for raw in branches {
+        let name = raw.trim();
+        let lower = name.to_lowercase();
+        if name.is_empty()
+            || matches!(lower.as_str(), "main" | "master" | "develop" | "dev")
+        {
+            continue;
+        }
+        // Strictly use `-d` (safe delete only if merged), NEVER `-D`!
+        match run_hidden_program("git", &["branch", "-d", name], project_path) {
+            Ok(_) => deleted += 1,
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(format!("已安全清理 {deleted} 个已合并本地分支"))
+    } else {
+        Err(format!(
+            "已清理 {deleted} 个分支，部分失败：{}",
+            errors.join("; ")
+        ))
+    }
+}
+
+fn update_toml_package_version(path: &Path, new_version: &str) -> Result<bool, String> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut in_pkg = false;
+    let mut updated = false;
+    let mut out_lines: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_pkg = trimmed == "[package]" || trimmed == "[project]";
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if in_pkg && !updated {
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                if rest.trim_start().starts_with('=') && !rest.contains('{') {
+                    let indent_len = line.len() - line.trim_start().len();
+                    let indent = &line[..indent_len];
+                    out_lines.push(format!("{indent}version = \"{new_version}\""));
+                    updated = true;
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+
+    if updated {
+        let mut next = out_lines.join(line_ending);
+        if raw.ends_with('\n') {
+            next.push_str(line_ending);
+        }
+        fs::write(path, next).map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
+    }
+    Ok(updated)
+}
+
+fn update_json_version(path: &Path, new_version: &str) -> Result<bool, String> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    let mut val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析 {} 失败: {e}", path.display()))?;
+    let Some(obj) = val.as_object_mut() else {
+        return Ok(false);
+    };
+    if !obj.contains_key("version") {
+        return Ok(false);
+    }
+    obj.insert("version".to_string(), Value::String(new_version.to_string()));
+    let mut pretty = serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?;
+    pretty.push('\n');
+    fs::write(path, pretty).map_err(|e| format!("写入 {} 失败: {e}", path.display()))?;
+    Ok(true)
+}
+
+pub fn sync_manifest_versions(project_path: &str, raw_version: &str) -> Result<Vec<String>, String> {
+    let ver = normalize_semver_str(raw_version)
+        .ok_or_else(|| format!("版本号格式无效（需为 X.Y.Z，例如 1.1.0）：{raw_version}"))?;
+    let dir = Path::new(project_path);
+    if !dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut updated_files = Vec::new();
+    for rel in ["package.json", "src-tauri/tauri.conf.json"] {
+        if update_json_version(&dir.join(rel), &ver)? {
+            updated_files.push(rel.to_string());
+        }
+    }
+    for rel in ["Cargo.toml", "src-tauri/Cargo.toml", "pyproject.toml"] {
+        if update_toml_package_version(&dir.join(rel), &ver)? {
+            updated_files.push(rel.to_string());
+        }
+    }
+    Ok(updated_files)
+}
+
+fn sanitize_filename_segment(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub fn archive_release_artifact(
+    project_path: &str,
+    input: &ArchiveReleaseInput,
+) -> Result<String, String> {
+    let ver = normalize_semver_str(&input.version)
+        .ok_or_else(|| format!("版本号格式无效（需为 X.Y.Z，例如 1.1.0）：{}", input.version))?;
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut notes: Vec<String> = Vec::new();
+
+    if input.sync_manifests {
+        let synced = sync_manifest_versions(project_path, &ver)?;
+        if !synced.is_empty() {
+            notes.push(format!("已同步清单版本 ({})", synced.join(", ")));
+        }
+    }
+
+    if let Some(ref src_str) = input.source_path {
+        let src_trimmed = src_str.trim();
+        if !src_trimmed.is_empty() {
+            let src = Path::new(src_trimmed);
+            if !src.is_file() {
+                return Err(format!("源产物文件不存在：{src_trimmed}"));
+            }
+            let tool = sanitize_filename_segment(&input.tool_name);
+            if tool.is_empty() {
+                return Err("工具名称不能为空".to_string());
+            }
+            let suffix = input
+                .suffix
+                .as_deref()
+                .map(sanitize_filename_segment)
+                .filter(|s| !s.is_empty());
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("exe");
+            let base_name = match suffix {
+                Some(ref sfx) => format!("{tool}-v{ver}-{sfx}"),
+                None => format!("{tool}-v{ver}"),
+            };
+            let target_file_name = format!("{base_name}.{ext}");
+            let release_dir = proj_dir.join("release");
+            fs::create_dir_all(&release_dir)
+                .map_err(|e| format!("创建 release 目录失败: {e}"))?;
+            let target_path = release_dir.join(&target_file_name);
+            fs::copy(src, &target_path)
+                .map_err(|e| format!("复制产物到 release/ 失败: {e}"))?;
+            notes.push(format!("已归档 release\\{target_file_name}"));
+
+            if input.also_zip && !ext.eq_ignore_ascii_case("zip") {
+                let zip_name = format!("{base_name}.zip");
+                let zip_path = release_dir.join(&zip_name);
+                let zip_file = fs::File::create(&zip_path)
+                    .map_err(|e| format!("创建 zip 失败: {e}"))?;
+                let mut writer = zip::ZipWriter::new(zip_file);
+                let opts = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated);
+
+                let bytes = fs::read(&target_path).map_err(|e| e.to_string())?;
+                writer
+                    .start_file(&target_file_name, opts)
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(&bytes).map_err(|e| e.to_string())?;
+
+                // If bundling AI Project Manager alongside sibling ai-pm-mcp.exe, include the MCP binary too
+                if let Some(src_parent) = src.parent() {
+                    let mcp_sibling = src_parent.join("ai-pm-mcp.exe");
+                    if mcp_sibling.is_file() && src != mcp_sibling {
+                        if let Ok(mcp_bytes) = fs::read(&mcp_sibling) {
+                            writer
+                                .start_file("ai-pm-mcp.exe", opts)
+                                .map_err(|e| e.to_string())?;
+                            writer.write_all(&mcp_bytes).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                writer.finish().map_err(|e| format!("完成 zip 写入失败: {e}"))?;
+                notes.push(format!("已打包 release\\{zip_name}"));
+            }
+        }
+    }
+
+    if input.create_tag {
+        let tag = format!("v{ver}");
+        let tag_msg = create_git_tag(project_path, &tag, Some(&format!("Release {tag}")), input.push_tag)?;
+        notes.push(tag_msg);
+    }
+
+    if notes.is_empty() {
+        return Err("请至少选择一项操作（选择源产物归档、同步清单版本或打 Tag）".to_string());
+    }
+    Ok(notes.join("；"))
+}
+
+// --- Release Artifact Recycle Bin Cleanup, .gitignore Rule & Global CLAUDE.md Policy Sync ---
+
+#[cfg(windows)]
+fn send_file_to_recycle_bin(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[repr(C)]
+    struct ShFileOpStructW {
+        hwnd: *mut std::ffi::c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut std::ffi::c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    // SHFileOperationW requires double-NUL terminated UTF-16 path without extended `\\?\` prefix
+    let path_str = path.to_string_lossy();
+    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let wide: Vec<u16> = std::ffi::OsStr::new(clean)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut op = ShFileOpStructW {
+        hwnd: std::ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: std::ptr::null_mut(),
+        lpsz_progress_title: std::ptr::null(),
+    };
+
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.f_any_operations_aborted == 0 {
+        Ok(())
+    } else {
+        Err(format!("移入回收站失败（错误码: {code}）"))
+    }
+}
+
+#[cfg(not(windows))]
+fn send_file_to_recycle_bin(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|e| format!("删除文件失败: {e}"))
+}
+
+pub fn trash_release_artifacts(project_path: &str, file_paths: &[String]) -> Result<String, String> {
+    if file_paths.is_empty() {
+        return Err("没有选择要清理的产物文件".to_string());
+    }
+    let proj_dir = Path::new(project_path);
+    let allowed_roots: Vec<std::path::PathBuf> = ["release", "releases"]
+        .iter()
+        .filter_map(|sub| fs::canonicalize(proj_dir.join(sub)).ok())
+        .collect();
+    if allowed_roots.is_empty() {
+        return Err("项目下不存在 release/ 目录".to_string());
+    }
+
+    let mut trashed = 0usize;
+    let mut errors = Vec::new();
+    for raw in file_paths {
+        let Ok(canon) = fs::canonicalize(raw) else {
+            continue;
+        };
+        if !canon.is_file() {
+            errors.push(format!("拒绝删除非文件目标: {raw}"));
+            continue;
+        }
+        let inside_release = allowed_roots.iter().any(|root| canon.starts_with(root));
+        if !inside_release {
+            errors.push(format!("安全拦截：拒绝删除 release/ 之外的文件 ({raw})"));
+            continue;
+        }
+        match send_file_to_recycle_bin(&canon) {
+            Ok(()) => trashed += 1,
+            Err(e) => errors.push(format!("{}: {e}", canon.display())),
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(format!("已将 {trashed} 个旧产物移入 Windows 回收站（可随时还原）"))
+    } else {
+        Err(format!(
+            "已移入回收站 {trashed} 个，部分失败：{}",
+            errors.join("; ")
+        ))
+    }
+}
+
+pub fn ensure_release_gitignore(project_path: &str) -> Result<String, String> {
+    let dir = Path::new(project_path);
+    if !dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    if crate::scanner::check_release_gitignore(dir) {
+        return Ok(".gitignore 已包含 release/ 二进制忽略规则".to_string());
+    }
+    let gi_path = dir.join(".gitignore");
+    let existing = fs::read_to_string(&gi_path).unwrap_or_default();
+    let mut next = existing;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    if !next.is_empty() {
+        next.push('\n');
+    }
+    next.push_str(
+        "# Release binary archives (AI Project Manager)\nrelease/*.exe\nrelease/*.msi\nrelease/*.zip\nrelease/*.7z\n",
+    );
+    fs::write(&gi_path, next).map_err(|e| format!("写入 .gitignore 失败: {e}"))?;
+    Ok("已向 .gitignore 追加 release/ 二进制忽略规则".to_string())
+}
+
+const POLICY_START: &str = "<!-- ai-pm-release-policy:start -->";
+const POLICY_END: &str = "<!-- ai-pm-release-policy:end -->";
+
+pub fn render_release_policy_markdown(keep_versions: u32) -> String {
+    format!(
+        "{POLICY_START}\n## 版本与交付产物规范（由 AI 项目管理器维护）\n\n- **归档目录**：所有安装包、单文件工具与便携压缩包统一输出到项目根目录 `release/`（不与 `dist/`、`releases/` 混用）。\n- **规范命名**：`<工具名>-v<X.Y.Z>[-形态].<扩展名>`（如 `<工具名>-v1.2.0-安装程序.exe`、`<工具名>-v1.2.0-Windows便携版.zip`）。\n- **SemVer 递增**：修 Bug 升 Patch（`+0.0.1`），加功能升 Minor（`+0.1.0`），大改升 Major（`+1.0.0`）。\n- **三源对齐**：发版时同步保持项目清单（`package.json` / `Cargo.toml` / `tauri.conf.json` / `pyproject.toml`）、`release/` 产物文件名版本与 Git Tag (`vX.Y.Z`) 一致。\n- **留存与忽略**：本地 `release/` 建议保留最近 **{keep_versions}** 个版本，旧包移入回收站；二进制包（`release/*.exe`、`*.msi`、`*.zip`、`*.7z`）列入 `.gitignore` 不提交进 Git。\n{POLICY_END}"
+    )
+}
+
+pub fn upsert_policy_block_in_markdown(existing: &str, block: &str) -> String {
+    if let (Some(s_idx), Some(e_idx)) = (existing.find(POLICY_START), existing.find(POLICY_END)) {
+        if e_idx >= s_idx {
+            let after_end = e_idx + POLICY_END.len();
+            return format!("{}{}{}", &existing[..s_idx], block, &existing[after_end..]);
+        }
+    }
+    let mut out = existing.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(block);
+    out.push('\n');
+    out
+}
+
+pub fn remove_policy_block_in_markdown(existing: &str) -> String {
+    if let (Some(s_idx), Some(e_idx)) = (existing.find(POLICY_START), existing.find(POLICY_END)) {
+        if e_idx >= s_idx {
+            let after_end = e_idx + POLICY_END.len();
+            let before = existing[..s_idx].trim_end();
+            let after = existing[after_end..].trim_start();
+            return match (before.is_empty(), after.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => format!("{before}\n"),
+                (true, false) => format!("{after}\n"),
+                (false, false) => format!("{before}\n\n{after}\n"),
+            };
+        }
+    }
+    existing.to_string()
+}
+
+pub fn sync_release_policy_to_project_claude_md(
+    project_path: &str,
+    keep_versions: u32,
+) -> Result<String, String> {
+    let dir = Path::new(project_path);
+    if !dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let path = dir.join("CLAUDE.md");
+    let existing = if path.is_file() {
+        fs::read_to_string(&path).map_err(|e| format!("读取 CLAUDE.md 失败: {e}"))?
+    } else {
+        String::new()
+    };
+    let block = render_release_policy_markdown(keep_versions.clamp(1, 20));
+    let updated = upsert_policy_block_in_markdown(&existing, &block);
+    fs::write(&path, updated).map_err(|e| format!("写入项目 CLAUDE.md 失败: {e}"))?;
+    Ok("已将发布规范写入本项目 CLAUDE.md".to_string())
+}
+
+pub fn remove_release_policy_from_project_claude_md(project_path: &str) -> Result<String, String> {
+    let dir = Path::new(project_path);
+    let path = dir.join("CLAUDE.md");
+    if !path.is_file() {
+        return Ok("项目根目录不存在 CLAUDE.md".to_string());
+    }
+    let existing = fs::read_to_string(&path).map_err(|e| format!("读取 CLAUDE.md 失败: {e}"))?;
+    let updated = remove_policy_block_in_markdown(&existing);
+    fs::write(&path, updated).map_err(|e| format!("写入项目 CLAUDE.md 失败: {e}"))?;
+    Ok("已从本项目 CLAUDE.md 移除发布规范区块".to_string())
+}
+
+pub fn create_project_scaffold(
+    input: &CreateProjectScaffoldInput,
+    keep_versions: u32,
+) -> Result<String, String> {
+    let parent = Path::new(input.parent_dir.trim());
+    if !parent.is_dir() {
+        return Err("所选存放根目录不存在".to_string());
+    }
+    let clean_folder = sanitize_filename_segment(&input.folder_name);
+    if clean_folder.is_empty() || clean_folder == "." || clean_folder == ".." {
+        return Err("项目文件夹名称无效".to_string());
+    }
+    let target = parent.join(&clean_folder);
+    if target.exists() {
+        return Err(format!("目标目录已存在：{}", target.display()));
+    }
+    fs::create_dir_all(&target).map_err(|e| format!("创建项目目录失败: {e}"))?;
+    let target_str = target.to_string_lossy().to_string();
+
+    if input.init_git {
+        run_git_init(&target_str)?;
+    }
+    if input.add_gitignore {
+        let base_gi = "node_modules/\ndist/\ntarget/\n.env\n.env.*\n.DS_Store\nThumbs.db\n\n# Release binary archives (AI Project Manager)\nrelease/*.exe\nrelease/*.msi\nrelease/*.zip\nrelease/*.7z\n";
+        fs::write(target.join(".gitignore"), base_gi)
+            .map_err(|e| format!("写入 .gitignore 失败: {e}"))?;
+    }
+    if input.set_bg_isolation_none {
+        let _ = set_worktree_bg_isolation_none(&target_str, Some("shared"))?;
+    }
+    if input.write_release_policy {
+        let title = input
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&clean_folder);
+        let initial_md = format!("# {title}\n");
+        fs::write(target.join("CLAUDE.md"), initial_md)
+            .map_err(|e| format!("创建 CLAUDE.md 失败: {e}"))?;
+        let _ = sync_release_policy_to_project_claude_md(&target_str, keep_versions)?;
+    }
+
+    Ok(target_str)
+}
+
+pub fn set_worktree_bg_isolation_none(
+    project_path: &str,
+    scope: Option<&str>, // Some("shared") | Some("local") | None (auto)
+) -> Result<String, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let claude_dir = proj_dir.join(".claude");
+    fs::create_dir_all(&claude_dir).map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
+
+    let local_path = claude_dir.join("settings.local.json");
+    let shared_path = claude_dir.join("settings.json");
+
+    let local_bg_value: Option<String> = fs::read_to_string(&local_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| {
+            v.get("worktree")?
+                .get("bgIsolation")?
+                .as_str()
+                .map(|s| s.to_string())
+        });
+
+    if scope == Some("shared") {
+        if let Some(ref existing_local) = local_bg_value {
+            if existing_local != "none" {
+                return Err(format!(
+                    ".claude/settings.local.json 已将 worktree.bgIsolation 设为 \"{existing_local}\"，会覆盖 .claude/settings.json；请改选写入 settings.local.json"
+                ));
+            }
+        }
+    }
+
+    let (target_path, rel_label) = match scope {
+        Some("local") => (local_path, ".claude/settings.local.json"),
+        Some("shared") => (shared_path, ".claude/settings.json"),
+        _ => {
+            if local_bg_value.is_some() {
+                (local_path, ".claude/settings.local.json")
+            } else {
+                (shared_path, ".claude/settings.json")
+            }
+        }
+    };
+
+    let mut root_obj: Map<String, Value> = if target_path.exists() {
+        let raw = fs::read_to_string(&target_path)
+            .map_err(|e| format!("读取 {rel_label} 失败: {e}"))?;
+        if raw.trim().is_empty() {
+            Map::new()
+        } else {
+            let parsed: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("{rel_label} JSON 格式无效，已中止写入以防覆盖: {e}"))?;
+            parsed
+                .as_object()
+                .cloned()
+                .ok_or_else(|| format!("{rel_label} 根节点不是 JSON 对象，已中止写入"))?
+        }
+    } else {
+        Map::new()
+    };
+
+    let worktree_val = root_obj
+        .entry("worktree".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let worktree_obj = worktree_val
+        .as_object_mut()
+        .ok_or_else(|| format!("{rel_label} 中的 worktree 字段不是对象，已中止写入"))?;
+    worktree_obj.insert("bgIsolation".to_string(), Value::String("none".to_string()));
+
+    let mut pretty = serde_json::to_string_pretty(&Value::Object(root_obj))
+        .map_err(|e| format!("序列化 JSON 失败: {e}"))?;
+    pretty.push('\n');
+    fs::write(&target_path, pretty).map_err(|e| format!("写入 {rel_label} 失败: {e}"))?;
+
+    Ok(format!("已将 worktree.bgIsolation = \"none\" 写入 {rel_label}"))
+}
+
+fn strip_bg_isolation_from_file(path: &Path, rel_label: &str) -> Result<bool, String> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取 {rel_label} 失败: {e}"))?;
+    if raw.trim().is_empty() {
+        return Ok(false);
+    }
+    let mut parsed: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("{rel_label} JSON 格式无效，已中止修改: {e}"))?;
+    let Some(root_obj) = parsed.as_object_mut() else {
+        return Ok(false);
+    };
+    let mut changed = false;
+    let mut remove_empty_worktree = false;
+    if let Some(wt_obj) = root_obj.get_mut("worktree").and_then(|v| v.as_object_mut()) {
+        if wt_obj.remove("bgIsolation").is_some() {
+            changed = true;
+            if wt_obj.is_empty() {
+                remove_empty_worktree = true;
+            }
+        }
+    }
+    if remove_empty_worktree {
+        root_obj.remove("worktree");
+    }
+    if changed {
+        let mut pretty =
+            serde_json::to_string_pretty(&parsed).map_err(|e| format!("序列化 JSON 失败: {e}"))?;
+        pretty.push('\n');
+        fs::write(path, pretty).map_err(|e| format!("写入 {rel_label} 失败: {e}"))?;
+    }
+    Ok(changed)
+}
+
+pub fn remove_worktree_bg_isolation(project_path: &str) -> Result<String, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let claude_dir = proj_dir.join(".claude");
+    let mut touched = Vec::new();
+    if strip_bg_isolation_from_file(
+        &claude_dir.join("settings.local.json"),
+        ".claude/settings.local.json",
+    )? {
+        touched.push(".claude/settings.local.json");
+    }
+    if strip_bg_isolation_from_file(
+        &claude_dir.join("settings.json"),
+        ".claude/settings.json",
+    )? {
+        touched.push(".claude/settings.json");
+    }
+    if touched.is_empty() {
+        Ok("项目中未配置 worktree.bgIsolation".to_string())
+    } else {
+        Ok(format!(
+            "已从 {} 移除 worktree.bgIsolation（保留其他配置）",
+            touched.join("、")
+        ))
+    }
+}
+
+pub fn spawn_codegraph_job(
+    app: AppHandle,
+    project_id: String,
+    project_name: String,
+    project_path: String,
+    mode: String, // "init" or "index"
+) -> Result<String, String> {
+    if !Path::new(&project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let subcommand = match mode.as_str() {
+        "init" => "init",
+        "index" => "index",
+        _ => return Err("不支持的 CodeGraph 操作".to_string()),
+    };
+    let job_id = Uuid::new_v4().to_string();
+    let action_label = format!("codegraph {subcommand}");
+    let job_id_ret = job_id.clone();
+
+    let _ = app.emit(
+        "action-job-event",
+        ActionJobEvent {
+            job_id: job_id.clone(),
+            project_id: project_id.clone(),
+            project_name: project_name.clone(),
+            action: action_label.clone(),
+            status: "running".to_string(),
+            line: Some(format!("> {action_label} ({project_path})")),
+            message: None,
+        },
+    );
+
+    thread::spawn(move || {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "codegraph", subcommand])
+            .current_dir(&project_path)
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = app.emit(
+                    "action-job-event",
+                    ActionJobEvent {
+                        job_id,
+                        project_id,
+                        project_name,
+                        action: action_label,
+                        status: "failed".to_string(),
+                        line: None,
+                        message: Some(format!("无法启动 codegraph: {e}")),
+                    },
+                );
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        fn spawn_stream_forwarder<R: std::io::Read + Send + 'static>(
+            stream: Option<R>,
+            app: AppHandle,
+            job_id: String,
+            project_id: String,
+            project_name: String,
+            action: String,
+        ) -> thread::JoinHandle<()> {
+            thread::spawn(move || {
+                if let Some(s) = stream {
+                    let mut reader = BufReader::new(s);
+                    let mut buf = Vec::new();
+                    while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                        let line = String::from_utf8_lossy(&buf).trim_end().to_string();
+                        buf.clear();
+                        if !line.is_empty() {
+                            let _ = app.emit(
+                                "action-job-event",
+                                ActionJobEvent {
+                                    job_id: job_id.clone(),
+                                    project_id: project_id.clone(),
+                                    project_name: project_name.clone(),
+                                    action: action.clone(),
+                                    status: "running".to_string(),
+                                    line: Some(line),
+                                    message: None,
+                                },
+                            );
+                        }
+                    }
+                }
+            })
+        }
+
+        let t_out = spawn_stream_forwarder(
+            stdout,
+            app.clone(),
+            job_id.clone(),
+            project_id.clone(),
+            project_name.clone(),
+            action_label.clone(),
+        );
+        let t_err = spawn_stream_forwarder(
+            stderr,
+            app.clone(),
+            job_id.clone(),
+            project_id.clone(),
+            project_name.clone(),
+            action_label.clone(),
+        );
+
+        let status = child.wait();
+        let _ = t_out.join();
+        let _ = t_err.join();
+
+        match status {
+            Ok(s) if s.success() => {
+                let _ = app.emit(
+                    "action-job-event",
+                    ActionJobEvent {
+                        job_id,
+                        project_id,
+                        project_name,
+                        action: action_label,
+                        status: "succeeded".to_string(),
+                        line: None,
+                        message: Some("CodeGraph 索引执行完成".to_string()),
+                    },
+                );
+            }
+            Ok(s) => {
+                let _ = app.emit(
+                    "action-job-event",
+                    ActionJobEvent {
+                        job_id,
+                        project_id,
+                        project_name,
+                        action: action_label,
+                        status: "failed".to_string(),
+                        line: None,
+                        message: Some(format!("命令执行失败，退出码: {:?}", s.code())),
+                    },
+                );
+            }
+            Err(e) => {
+                let _ = app.emit(
+                    "action-job-event",
+                    ActionJobEvent {
+                        job_id,
+                        project_id,
+                        project_name,
+                        action: action_label,
+                        status: "failed".to_string(),
+                        line: None,
+                        message: Some(format!("等待进程失败: {e}")),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(job_id_ret)
+}
+
+/// Run a serial queue of CodeGraph init jobs in a single worker thread so CPU stays responsive.
+pub fn spawn_batch_codegraph_job(
+    app: AppHandle,
+    targets: Vec<(String, String, String)>, // (project_id, project_name, project_path)
+) -> Result<String, String> {
+    if targets.is_empty() {
+        return Err("没有需要初始化 CodeGraph 的项目".to_string());
+    }
+    let job_id = Uuid::new_v4().to_string();
+    let total = targets.len();
+    let action_label = format!("批量 codegraph init ({total} 项)");
+    let job_id_ret = job_id.clone();
+
+    let _ = app.emit(
+        "action-job-event",
+        ActionJobEvent {
+            job_id: job_id.clone(),
+            project_id: "batch".to_string(),
+            project_name: format!("批量任务 ({total} 个项目)"),
+            action: action_label.clone(),
+            status: "running".to_string(),
+            line: Some(format!("开始串行执行 {total} 个项目的 codegraph init...")),
+            message: None,
+        },
+    );
+
+    thread::spawn(move || {
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+
+        for (idx, (_pid, pname, ppath)) in targets.into_iter().enumerate() {
+            let step = idx + 1;
+            let _ = app.emit(
+                "action-job-event",
+                ActionJobEvent {
+                    job_id: job_id.clone(),
+                    project_id: "batch".to_string(),
+                    project_name: format!("批量任务 ({total} 个项目)"),
+                    action: action_label.clone(),
+                    status: "running".to_string(),
+                    line: Some(format!("[{step}/{total}] > codegraph init: {pname} ({ppath})")),
+                    message: None,
+                },
+            );
+
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "codegraph", "init"])
+                .current_dir(&ppath)
+                .env("NO_COLOR", "1");
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    ok_count += 1;
+                    let _ = app.emit(
+                        "action-job-event",
+                        ActionJobEvent {
+                            job_id: job_id.clone(),
+                            project_id: "batch".to_string(),
+                            project_name: format!("批量任务 ({total} 个项目)"),
+                            action: action_label.clone(),
+                            status: "running".to_string(),
+                            line: Some(format!("[{step}/{total}] ✓ {pname} 完成")),
+                            message: None,
+                        },
+                    );
+                }
+                Ok(out) => {
+                    fail_count += 1;
+                    let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let _ = app.emit(
+                        "action-job-event",
+                        ActionJobEvent {
+                            job_id: job_id.clone(),
+                            project_id: "batch".to_string(),
+                            project_name: format!("批量任务 ({total} 个项目)"),
+                            action: action_label.clone(),
+                            status: "running".to_string(),
+                            line: Some(format!(
+                                "[{step}/{total}] ✗ {pname} 失败: {}",
+                                if err_txt.is_empty() {
+                                    format!("退出码 {:?}", out.status.code())
+                                } else {
+                                    err_txt.lines().next().unwrap_or("").to_string()
+                                }
+                            )),
+                            message: None,
+                        },
+                    );
+                }
+                Err(e) => {
+                    fail_count += 1;
+                    let _ = app.emit(
+                        "action-job-event",
+                        ActionJobEvent {
+                            job_id: job_id.clone(),
+                            project_id: "batch".to_string(),
+                            project_name: format!("批量任务 ({total} 个项目)"),
+                            action: action_label.clone(),
+                            status: "running".to_string(),
+                            line: Some(format!("[{step}/{total}] ✗ {pname} 启动失败: {e}")),
+                            message: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        let _ = app.emit(
+            "action-job-event",
+            ActionJobEvent {
+                job_id,
+                project_id: "batch".to_string(),
+                project_name: format!("批量任务 ({total} 个项目)"),
+                action: action_label,
+                status: if fail_count == 0 {
+                    "succeeded".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                line: None,
+                message: Some(format!("批量执行结束：成功 {ok_count}，失败 {fail_count}")),
+            },
+        );
+    });
+
+    Ok(job_id_ret)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_set_worktree_bg_isolation_merges_without_clobbering() {
+        let dir = tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        fs::create_dir(&claude_dir).unwrap();
+        let settings_path = claude_dir.join("settings.json");
+        fs::write(
+            &settings_path,
+            r#"{"permissions":{"allow":["Bash(git status)"]},"worktree":{"baseRef":"fresh"}}"#,
+        )
+        .unwrap();
+
+        let msg = set_worktree_bg_isolation_none(&dir.path().to_string_lossy(), None).unwrap();
+        assert!(msg.contains(".claude/settings.json"));
+
+        let parsed: Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(parsed["worktree"]["bgIsolation"], "none");
+        assert_eq!(parsed["worktree"]["baseRef"], "fresh");
+        assert_eq!(parsed["permissions"]["allow"][0], "Bash(git status)");
+    }
+
+    #[test]
+    fn test_set_worktree_bg_isolation_refuses_corrupt_json() {
+        let dir = tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        fs::create_dir(&claude_dir).unwrap();
+        fs::write(claude_dir.join("settings.json"), "{ invalid json").unwrap();
+
+        let res = set_worktree_bg_isolation_none(&dir.path().to_string_lossy(), Some("shared"));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_set_worktree_bg_isolation_rejects_shared_when_local_overrides() {
+        let dir = tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        fs::create_dir(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("settings.local.json"),
+            r#"{"worktree":{"bgIsolation":"worktree"}}"#,
+        )
+        .unwrap();
+
+        let err = set_worktree_bg_isolation_none(&dir.path().to_string_lossy(), Some("shared"))
+            .unwrap_err();
+        assert!(err.contains("settings.local.json"));
+
+        // Explicit local succeeds and overrides to none
+        set_worktree_bg_isolation_none(&dir.path().to_string_lossy(), Some("local")).unwrap();
+        let parsed: Value = serde_json::from_str(
+            &fs::read_to_string(claude_dir.join("settings.local.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed["worktree"]["bgIsolation"], "none");
+    }
+
+    #[test]
+    fn test_build_wt_shellexec_params_formats_cleanly() {
+        let script = write_claude_ps_launcher(&["--continue"]).unwrap();
+        let body = fs::read_to_string(&script).unwrap();
+        assert!(body.contains("claude --continue"));
+
+        let params = build_wt_shellexec_params("E:\\code\\AI项目管理器\\", &script);
+        assert!(params.starts_with("-d \"E:\\code\\AI项目管理器\" powershell.exe -NoExit"));
+        assert!(params.contains("claude-continue.ps1"));
+    }
+
+    #[test]
+    fn test_sync_manifest_versions_and_archive_artifact_with_zip() {
+        let dir = tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        fs::create_dir(&dist).unwrap();
+        let src_exe = dist.join("tool.exe");
+        fs::write(&src_exe, b"fake-exe-payload").unwrap();
+        fs::write(
+            dir.path().join("package.json"),
+            "{\n  \"name\": \"demo\",\n  \"version\": \"0.1.0\"\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde = { version = \"1\" }\n",
+        )
+        .unwrap();
+
+        let input = ArchiveReleaseInput {
+            project_id: "p1".to_string(),
+            source_path: Some(src_exe.to_string_lossy().to_string()),
+            tool_name: "审计助手".to_string(),
+            version: "v1.1.0".to_string(),
+            suffix: Some("便携版".to_string()),
+            also_zip: true,
+            sync_manifests: true,
+            create_tag: false,
+            push_tag: false,
+        };
+
+        let msg = archive_release_artifact(&dir.path().to_string_lossy(), &input).unwrap();
+        assert!(msg.contains("审计助手-v1.1.0-便携版.exe"));
+        assert!(msg.contains("审计助手-v1.1.0-便携版.zip"));
+        assert!(dir.path().join("release\\审计助手-v1.1.0-便携版.exe").is_file());
+        assert!(dir.path().join("release\\审计助手-v1.1.0-便携版.zip").is_file());
+        // Original dist file untouched
+        assert!(src_exe.is_file());
+        // Manifest versions synced while preserving dependency version
+        let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("version = \"1.1.0\""));
+        assert!(cargo.contains("serde = { version = \"1\" }"));
+    }
+
+    #[test]
+    fn test_ensure_release_gitignore_and_policy_markdown_upsert() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().to_string_lossy().to_string();
+        fs::write(dir.path().join(".gitignore"), "node_modules/\n").unwrap();
+
+        ensure_release_gitignore(&p).unwrap();
+        let gi1 = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+        assert!(gi1.contains("release/*.exe"));
+        // Idempotent second call does not duplicate
+        ensure_release_gitignore(&p).unwrap();
+        let gi2 = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
+        assert_eq!(gi1, gi2);
+
+        let block1 = render_release_policy_markdown(3);
+        let md1 = upsert_policy_block_in_markdown("# Rules\n", &block1);
+        assert!(md1.contains("保留最近 **3** 个版本"));
+        let block2 = render_release_policy_markdown(5);
+        let md2 = upsert_policy_block_in_markdown(&md1, &block2);
+        assert!(md2.contains("保留最近 **5** 个版本"));
+        assert!(!md2.contains("保留最近 **3** 个版本"));
+        assert_eq!(md2.matches(POLICY_START).count(), 1);
+
+        let md3 = remove_policy_block_in_markdown(&md2);
+        assert!(!md3.contains(POLICY_START));
+        assert!(md3.contains("# Rules"));
+    }
+
+    #[test]
+    fn test_remove_bg_isolation_and_create_project_scaffold() {
+        let dir = tempdir().unwrap();
+        let scaffold_input = CreateProjectScaffoldInput {
+            parent_dir: dir.path().to_string_lossy().to_string(),
+            folder_name: "new-ai-tool".to_string(),
+            display_name: Some("新工具".to_string()),
+            stage: None,
+            init_git: true,
+            add_gitignore: true,
+            set_bg_isolation_none: true,
+            write_release_policy: true,
+        };
+        let created = create_project_scaffold(&scaffold_input, 3).unwrap();
+        let created_path = Path::new(&created);
+        assert!(created_path.join(".git").exists());
+        assert!(created_path.join(".gitignore").is_file());
+        assert!(created_path.join(".claude/settings.json").is_file());
+        assert!(created_path.join("CLAUDE.md").is_file());
+
+        // Add another key alongside worktree.bgIsolation, then remove bgIsolation and verify other key survives
+        fs::write(
+            created_path.join(".claude/settings.json"),
+            r#"{"permissions":{"allow":["Read"]},"worktree":{"bgIsolation":"none"}}"#,
+        )
+        .unwrap();
+        let msg = remove_worktree_bg_isolation(&created).unwrap();
+        assert!(msg.contains("settings.json"));
+        let parsed: Value = serde_json::from_str(
+            &fs::read_to_string(created_path.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(parsed.get("worktree").is_none());
+        assert_eq!(parsed["permissions"]["allow"][0], "Read");
+    }
+}

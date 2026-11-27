@@ -1,0 +1,1760 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookOpen,
+  Check,
+  Code2,
+  Copy,
+  Edit3,
+  FolderOpen,
+  FolderSync,
+  GitBranch,
+  LayoutDashboard,
+  Network,
+  Play,
+  Plug,
+  Plus,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Tag,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { api, copyTextToClipboard } from "../api";
+import {
+  buildPromptBundle,
+  formatDateTime,
+  formatLag,
+  formatRelativeTime,
+} from "../lib/promptBundle";
+import {
+  KIND_META,
+  NEXT_CHANGE_STATUS,
+  PRIORITY_META,
+  STAGE_META,
+  STAGE_ORDER,
+  STATUS_META,
+  projectTitle,
+  type ChangeItem,
+  type ChangeKind,
+  type ChangeStatus,
+  type LifecycleStage,
+  type Priority,
+  type ProjectDetail,
+  type RunbookCommand,
+} from "../types";
+import type { ConfirmState } from "./ConfirmModal";
+import {
+  ChangeStatusBadge,
+  KindBadge,
+  PriorityBadge,
+} from "./HealthBadges";
+import { DeliveryPanel } from "./DeliveryPanel";
+import { ProjectAiConfigTab } from "./ProjectAiConfigTab";
+import { ProjectDocsMemoryTab } from "./ProjectDocsMemoryTab";
+import { ProjectGitTab } from "./ProjectGitTab";
+
+type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
+
+export function ProjectDetailPage({
+  projectId,
+  refreshNonce,
+  onBack,
+  onProjectUpdated,
+  onProjectRemoved,
+  onConfirm,
+  onToast,
+}: {
+  projectId: string;
+  refreshNonce: number;
+  onBack: () => void;
+  onProjectUpdated: () => void;
+  onProjectRemoved: () => void;
+  onConfirm: (cfg: ConfirmState) => void;
+  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+}) {
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+
+  // Editable project metadata
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const [focusDraft, setFocusDraft] = useState("");
+  const [tagInput, setTagInput] = useState("");
+
+  // Fast-capture Change Item state
+  const [newTitle, setNewTitle] = useState("");
+  const [newKind, setNewKind] = useState<ChangeKind>("polish");
+  const [newPriority, setNewPriority] = useState<Priority>("medium");
+  const [newDesc, setNewDesc] = useState("");
+  const [showNewDesc, setShowNewDesc] = useState(false);
+  const [changeFilter, setChangeFilter] = useState<"active" | "all" | "done">(
+    "active"
+  );
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editItemDraft, setEditItemDraft] = useState<{
+    title: string;
+    description: string;
+    kind: ChangeKind;
+    priority: Priority;
+    status: ChangeStatus;
+    tagsStr: string;
+  } | null>(null);
+
+  // Progress Entry state
+  const [progressInput, setProgressInput] = useState("");
+  const [editingProgressId, setEditingProgressId] = useState<string | null>(
+    null
+  );
+  const [editingProgressDraft, setEditingProgressDraft] = useState("");
+
+  // Runbook custom command form
+  const [showAddCmd, setShowAddCmd] = useState(false);
+  const [cmdLabel, setCmdLabel] = useState("");
+  const [cmdText, setCmdText] = useState("");
+
+  const loadDetail = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const data = await api.getProjectDetail(projectId);
+      setDetail(data);
+      setNameDraft(data.view.displayName ?? "");
+      setFocusDraft(data.view.currentFocus);
+    } catch (err) {
+      onToast(`加载项目详情失败: ${String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setEditingItemId(null);
+    setActiveTab("overview");
+    loadDetail();
+  }, [projectId]);
+
+  useEffect(() => {
+    if (refreshNonce > 0) {
+      loadDetail(true);
+    }
+  }, [refreshNonce]);
+
+  const visibleChanges = useMemo(() => {
+    if (!detail) return [];
+    return detail.changeItems.filter((item) => {
+      if (changeFilter === "active") {
+        return item.status === "open" || item.status === "in_progress";
+      }
+      if (changeFilter === "done") {
+        return item.status === "done" || item.status === "dropped";
+      }
+      return true;
+    });
+  }, [detail, changeFilter]);
+
+  if (loading && !detail) {
+    return (
+      <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
+        正在加载项目详情...
+      </div>
+    );
+  }
+  if (!detail) return null;
+
+  const { view, progressEntries, changeItems } = detail;
+  const title = projectTitle(view);
+  const selectedItems = changeItems.filter((c) => selectedIds.has(c.id));
+
+  const saveDisplayName = async () => {
+    setEditingName(false);
+    try {
+      const updated = await api.updateProject({
+        id: view.id,
+        displayName: nameDraft,
+      });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`更新别名失败: ${String(err)}`, "error");
+    }
+  };
+
+  const saveFocus = async () => {
+    if (focusDraft.trim() === view.currentFocus.trim()) return;
+    try {
+      const updated = await api.updateProject({
+        id: view.id,
+        currentFocus: focusDraft,
+      });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+      onToast("已保存当前焦点", "success");
+    } catch (err) {
+      onToast(`保存焦点失败: ${String(err)}`, "error");
+    }
+  };
+
+  const changeStage = async (stage: LifecycleStage) => {
+    try {
+      const updated = await api.updateProject({ id: view.id, stage });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`切换阶段失败: ${String(err)}`, "error");
+    }
+  };
+
+  const addTag = async () => {
+    const clean = tagInput.trim();
+    if (!clean) return;
+    const next = Array.from(new Set([...view.tags, clean]));
+    setTagInput("");
+    try {
+      const updated = await api.updateProject({ id: view.id, tags: next });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`添加标签失败: ${String(err)}`, "error");
+    }
+  };
+
+  const removeTag = async (tag: string) => {
+    const next = view.tags.filter((t) => t !== tag);
+    try {
+      const updated = await api.updateProject({ id: view.id, tags: next });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`移除标签失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRelocate = async () => {
+    const picked = await api.pickDirectory("选择该项目的新目录位置");
+    if (!picked) return;
+    try {
+      const updated = await api.relocateProject(view.id, picked);
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+      onToast("项目路径已重新定位", "success");
+    } catch (err) {
+      onToast(`重定位失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleGitInit = () => {
+    onConfirm({
+      title: "初始化 Git 仓库",
+      description: `将在以下目录执行 \`git init\`：\n${view.path}`,
+      confirmLabel: "执行 git init",
+      onConfirm: async () => {
+        try {
+          const [msg, updated] = await api.runGitInit(view.id);
+          setDetail((d) => (d ? { ...d, view: updated } : d));
+          onProjectUpdated();
+          onToast(msg, "success");
+        } catch (err) {
+          onToast(`git init 失败: ${String(err)}`, "error");
+        }
+      },
+    });
+  };
+
+  const handleClaudeInit = async () => {
+    try {
+      await copyTextToClipboard("/init");
+      await api.openClaudeInitTerminal(view.path);
+      onToast("已打开 Claude 终端，并将 /init 复制到剪贴板，粘贴回车即可", "success");
+    } catch (err) {
+      onToast(`启动终端失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleSetBgIsolationNone = () => {
+    const defaultScope =
+      view.health.aiInit.bgIsolationSource === ".claude/settings.local.json"
+        ? "local"
+        : "shared";
+    onConfirm({
+      title: '配置 worktree.bgIsolation = "none"',
+      description: `将以无损 JSON 合并方式写入 \`worktree.bgIsolation: "none"\`（保留该文件内原有其他配置）：\n${view.path}`,
+      confirmLabel: "确认写入",
+      choices: [
+        {
+          value: "shared",
+          label: ".claude/settings.json（项目共享，默认）",
+          description: "团队/多设备共享配置",
+        },
+        {
+          value: "local",
+          label: ".claude/settings.local.json（仅本机生效）",
+          description: "个人本地配置，不影响仓库共享文件",
+        },
+      ],
+      defaultChoice: defaultScope,
+      onConfirm: async (picked) => {
+        try {
+          const [msg, updated] = await api.setWorktreeBgIsolationNone(
+            view.id,
+            (picked as "shared" | "local") ?? defaultScope
+          );
+          setDetail((d) => (d ? { ...d, view: updated } : d));
+          onProjectUpdated();
+          onToast(msg, "success");
+        } catch (err) {
+          onToast(`写入失败: ${String(err)}`, "error");
+        }
+      },
+    });
+  };
+
+  const handleRemoveBgIsolation = () => {
+    onConfirm({
+      title: "移除 worktree.bgIsolation 配置",
+      description: `将从 ${view.path} 下的 .claude/settings.json / settings.local.json 中移除 worktree.bgIsolation 字段（完整保留文件内其他权限、hooks 等配置）。`,
+      confirmLabel: "确认移除",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const [msg, updated] = await api.removeWorktreeBgIsolation(view.id);
+          setDetail((d) => (d ? { ...d, view: updated } : d));
+          onProjectUpdated();
+          onToast(msg, "info");
+        } catch (err) {
+          onToast(`移除失败: ${String(err)}`, "error");
+        }
+      },
+    });
+  };
+
+  const handleAddCustomCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cmdText.trim()) return;
+    const nextCmds: RunbookCommand[] = [
+      ...view.customCommands,
+      {
+        id: `custom:${Date.now()}`,
+        label: cmdLabel.trim() || cmdText.trim(),
+        command: cmdText.trim(),
+        source: "custom",
+      },
+    ];
+    try {
+      const updated = await api.updateProject({
+        id: view.id,
+        customCommands: nextCmds,
+      });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      setCmdLabel("");
+      setCmdText("");
+      setShowAddCmd(false);
+      onToast("已保存自定义快捷命令", "success");
+    } catch (err) {
+      onToast(`保存命令失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleDeleteCustomCommand = async (id: string) => {
+    const nextCmds = view.customCommands.filter((c) => c.id !== id);
+    try {
+      const updated = await api.updateProject({
+        id: view.id,
+        customCommands: nextCmds,
+      });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+    } catch (err) {
+      onToast(`删除命令失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleCodegraphAction = (mode: "init" | "index") => {
+    const cmdText = mode === "init" ? "codegraph init" : "codegraph index";
+    onConfirm({
+      title: mode === "init" ? "建立 CodeGraph 索引" : "重建 CodeGraph 索引",
+      description: `将在后台执行 \`${cmdText}\`，目录：\n${view.path}\n\n执行期间可继续浏览其他项目，右下角可查看实时日志。`,
+      confirmLabel: `执行 ${cmdText}`,
+      onConfirm: async () => {
+        try {
+          await api.startCodegraphJob(view.id, mode);
+          onToast(`已启动后台任务：${cmdText}`, "info");
+        } catch (err) {
+          onToast(`启动 CodeGraph 失败: ${String(err)}`, "error");
+        }
+      },
+    });
+  };
+
+  const handleAddChangeItem = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!newTitle.trim()) return;
+    try {
+      await api.createChangeItem({
+        projectId: view.id,
+        title: newTitle.trim(),
+        description: newDesc.trim(),
+        kind: newKind,
+        priority: newPriority,
+      });
+      setNewTitle("");
+      setNewDesc("");
+      setShowNewDesc(false);
+      await loadDetail(true);
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`创建待改项失败: ${String(err)}`, "error");
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleCopyPrompt = async (markInProgress: boolean) => {
+    if (selectedItems.length === 0) return;
+    try {
+      const text = buildPromptBundle(view, selectedItems);
+      await copyTextToClipboard(text);
+      if (markInProgress) {
+        await api.batchMarkInProgress(selectedItems.map((i) => i.id));
+        await loadDetail(true);
+        onProjectUpdated();
+        onToast(
+          `已复制 ${selectedItems.length} 条任务 Prompt，并将待处理项标为「进行中」`,
+          "success"
+        );
+      } else {
+        onToast(`已复制 ${selectedItems.length} 条任务 Prompt 到剪贴板`, "success");
+      }
+      setSelectedIds(new Set());
+    } catch (err) {
+      onToast(`复制失败: ${String(err)}`, "error");
+    }
+  };
+
+  const startEditItem = (item: ChangeItem) => {
+    setEditingItemId(item.id);
+    setEditItemDraft({
+      title: item.title,
+      description: item.description,
+      kind: item.kind,
+      priority: item.priority,
+      status: item.status,
+      tagsStr: item.tags.join(", "),
+    });
+  };
+
+  const saveEditItem = async () => {
+    if (!editingItemId || !editItemDraft) return;
+    try {
+      const tags = editItemDraft.tagsStr
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      await api.updateChangeItem({
+        id: editingItemId,
+        title: editItemDraft.title,
+        description: editItemDraft.description,
+        kind: editItemDraft.kind,
+        priority: editItemDraft.priority,
+        status: editItemDraft.status,
+        tags,
+      });
+      setEditingItemId(null);
+      setEditItemDraft(null);
+      await loadDetail(true);
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`更新待改项失败: ${String(err)}`, "error");
+    }
+  };
+
+  const cycleStatus = async (item: ChangeItem) => {
+    try {
+      await api.updateChangeItem({
+        id: item.id,
+        status: NEXT_CHANGE_STATUS[item.status],
+      });
+      await loadDetail(true);
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`更新状态失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleAddProgress = async () => {
+    if (!progressInput.trim()) return;
+    try {
+      await api.addProgressEntry(view.id, progressInput.trim());
+      setProgressInput("");
+      await loadDetail(true);
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`记录进度失败: ${String(err)}`, "error");
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Header */}
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              onClick={onBack}
+              className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              title="返回项目总览"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                {editingName ? (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      autoFocus
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") saveDisplayName();
+                        if (e.key === "Escape") setEditingName(false);
+                      }}
+                      placeholder={view.folderName}
+                      className="rounded-md border border-sky-500 bg-[var(--surface-base)] px-2 py-0.5 text-base font-semibold text-[var(--text-primary)] focus:outline-none"
+                    />
+                    <button
+                      onClick={saveDisplayName}
+                      className="rounded bg-sky-600 p-1 text-white"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <h1
+                    className="group flex cursor-pointer items-center gap-1.5 truncate text-lg font-semibold text-[var(--text-primary)]"
+                    onClick={() => setEditingName(true)}
+                    title="点击修改自定义别名"
+                  >
+                    <span className="truncate">{title}</span>
+                    <Edit3 className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100" />
+                  </h1>
+                )}
+
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${STAGE_META[view.stage].selectClass}`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
+                  />
+                  <select
+                    value={view.stage}
+                    onChange={(e) =>
+                      changeStage(e.target.value as LifecycleStage)
+                    }
+                    className="cursor-pointer bg-transparent text-xs font-medium focus:outline-none"
+                  >
+                    {STAGE_ORDER.map((s) => (
+                      <option
+                        key={s}
+                        value={s}
+                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                      >
+                        {STAGE_META[s].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={async () => {
+                    await copyTextToClipboard(view.path);
+                    onToast("已复制项目路径", "success");
+                  }}
+                  title="点击复制路径"
+                  className="inline-flex items-center gap-1 font-mono text-xs text-[var(--text-muted)] hover:text-sky-600 dark:hover:text-sky-400"
+                >
+                  <span>{view.path}</span>
+                  <Copy className="h-3 w-3 opacity-60" />
+                </button>
+
+                {/* Tags */}
+                <div className="flex flex-wrap items-center gap-1">
+                  {view.tags.map((t) => (
+                    <span
+                      key={t}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                    >
+                      <Tag className="h-2.5 w-2.5 opacity-60" />
+                      {t}
+                      <button
+                        onClick={() => removeTag(t)}
+                        className="text-[var(--text-muted)] hover:text-rose-500"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                  <input
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") addTag();
+                    }}
+                    placeholder="+ 标签"
+                    className="w-16 rounded-full border border-dashed border-[var(--border-hairline)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:w-24 focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Quick Actions */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!view.isMissing && (
+              <>
+                <button
+                  onClick={() =>
+                    api
+                      .openInExplorer(view.path)
+                      .catch((e) => onToast(String(e), "error"))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  目录
+                </button>
+                <button
+                  onClick={() =>
+                    api
+                      .openInEditor(view.path)
+                      .catch((e) => onToast(String(e), "error"))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                  编辑器
+                </button>
+                <button
+                  onClick={() =>
+                    api
+                      .openInTerminal(view.path)
+                      .catch((e) => onToast(String(e), "error"))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  终端
+                </button>
+                <button
+                  onClick={() =>
+                    api
+                      .openClaudeContinueTerminal(view.path)
+                      .then(() =>
+                        onToast("已启动终端执行 claude --continue", "success")
+                      )
+                      .catch((e) => onToast(String(e), "error"))
+                  }
+                  title="打开终端续聊上次 Claude 对话"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  续聊
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => loadDetail(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+              title="刷新本项目状态"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() =>
+                onConfirm({
+                  title: "从管理器删除项目",
+                  description: `确认从管理器移除「${title}」吗？\n\n• 将删除管理器中该项目的进度日志与待改项记录；\n• 绝不会删除磁盘上的任何代码文件；\n• 若目录位于扫描根目录下，将自动加入忽略名单以免重新扫入（可在设置中随时恢复）。`,
+                  confirmLabel: "确认删除记录",
+                  danger: true,
+                  onConfirm: async () => {
+                    await api.removeProjectFromManager(view.id);
+                    onProjectRemoved();
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
+              title="从管理器删除该项目（不删磁盘文件）"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              删除
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-Tabs */}
+        <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-[var(--border-hairline)] pt-2.5">
+          {(
+            [
+              ["overview", "工作台", LayoutDashboard, null],
+              [
+                "git_workflow",
+                "Git 工作流",
+                GitBranch,
+                view.health.git.dirtyCount > 0 ? view.health.git.dirtyCount : null,
+              ],
+              ["ai_profile", "AI 配置 & 工具", Plug, null],
+              [
+                "docs_memory",
+                "文档与记忆",
+                BookOpen,
+                view.health.planningArtifacts.length +
+                  view.claudeActivity.memoryCount,
+              ],
+            ] as const
+          ).map(([id, label, Icon, badge]) => {
+            const disabled =
+              (view.isMissing && id !== "overview") ||
+              (id === "git_workflow" && !view.health.git.initialized);
+            const active = (view.isMissing ? "overview" : activeTab) === id;
+            return (
+              <button
+                key={id}
+                disabled={disabled}
+                title={
+                  view.isMissing && id !== "overview"
+                    ? "项目路径已失效，请先重新定位目录"
+                    : id === "git_workflow" && !view.health.git.initialized
+                    ? "请先初始化 Git 仓库"
+                    : undefined
+                }
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  active
+                    ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+                {badge !== null && badge > 0 && (
+                  <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 space-y-5 overflow-y-auto p-6">
+        {/* Missing Banner */}
+        {view.isMissing && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" />
+              <div>
+                <div className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                  项目路径已失效（历史进度与待改项已为你安全保留）
+                </div>
+                <p className="mt-0.5 text-xs text-rose-600/90 dark:text-rose-300/80">
+                  如果文件夹被重命名或移动，请点击「重新定位目录」恢复关联。
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleRelocate}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+              >
+                <FolderSync className="h-3.5 w-3.5" />
+                重新定位目录
+              </button>
+              <button
+                onClick={() =>
+                  onConfirm({
+                    title: "彻底移除失效记录",
+                    description: `确认永久删除「${title}」在管理器中的全部进度日志和待改项吗？`,
+                    confirmLabel: "删除记录",
+                    danger: true,
+                    onConfirm: async () => {
+                      await api.deleteProject(view.id);
+                      onProjectRemoved();
+                    },
+                  })
+                }
+                className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
+              >
+                移除记录
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Sub-tab switch */}
+        {activeTab === "git_workflow" &&
+        !view.isMissing &&
+        view.health.git.initialized ? (
+          <ProjectGitTab
+            projectId={view.id}
+            projectPath={view.path}
+            onViewUpdated={(updated) => {
+              setDetail((d) => (d ? { ...d, view: updated } : d));
+              onProjectUpdated();
+            }}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        ) : activeTab === "ai_profile" && !view.isMissing ? (
+          <ProjectAiConfigTab
+            projectId={view.id}
+            projectPath={view.path}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        ) : activeTab === "docs_memory" && !view.isMissing ? (
+          <ProjectDocsMemoryTab
+            projectId={view.id}
+            projectPath={view.path}
+            planningArtifacts={view.health.planningArtifacts}
+            onToast={onToast}
+          />
+        ) : (
+          <>
+        {/* Engineering Health 3-Card Strip */}
+        {!view.isMissing && (
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+            {/* Git Card */}
+            <div
+              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
+                !view.health.git.initialized
+                  ? "border-l-rose-500"
+                  : view.health.git.state === "dirty"
+                  ? "border-l-amber-500"
+                  : "border-l-emerald-500"
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <GitBranch className="h-4 w-4 text-sky-500" />
+                    Git 仓库状态
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+                      !view.health.git.initialized
+                        ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                        : view.health.git.state === "dirty"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    }`}
+                  >
+                    {!view.health.git.initialized
+                      ? "未初始化"
+                      : view.health.git.state === "dirty"
+                      ? `${view.health.git.dirtyCount} 处未提交`
+                      : "工作区干净"}
+                  </span>
+                </div>
+                {view.health.git.initialized ? (
+                  <div className="mt-2.5 space-y-1 text-xs text-[var(--text-secondary)]">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">当前分支</span>
+                      <span className="font-mono font-medium text-[var(--text-primary)]">
+                        {view.health.git.branch ?? "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">远程仓库</span>
+                      <span>{view.health.git.hasRemote ? "已关联" : "未关联"}</span>
+                    </div>
+                    {view.health.git.lastCommitSubject && (
+                      <div
+                        className="truncate pt-1 text-[11px] text-[var(--text-muted)]"
+                        title={view.health.git.lastCommitSubject}
+                      >
+                        最近提交：{view.health.git.lastCommitSubject}（
+                        {formatRelativeTime(view.health.git.lastCommitTs)}）
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-[var(--text-muted)]">
+                    当前目录尚未执行 git init，建议开启版本控制再让 AI 改代码。
+                  </p>
+                )}
+              </div>
+              {!view.health.git.initialized ? (
+                <button
+                  onClick={handleGitInit}
+                  className="mt-3 w-full rounded-lg border border-sky-500/35 bg-sky-500/10 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                >
+                  执行 git init
+                </button>
+              ) : (
+                <button
+                  onClick={() => setActiveTab("git_workflow")}
+                  className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  前往 Git 提交 / 分支 / 合并 →
+                </button>
+              )}
+            </div>
+
+            {/* AI Init Card */}
+            <div
+              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
+                view.health.aiInit.initialized &&
+                view.health.aiInit.bgIsolationNone
+                  ? "border-l-emerald-500"
+                  : view.health.aiInit.initialized ||
+                    view.health.aiInit.hasClaudeDir
+                  ? "border-l-amber-500"
+                  : "border-l-rose-500"
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <Sparkles className="h-4 w-4 text-violet-500" />
+                    AI Init 上下文
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+                      view.health.aiInit.initialized
+                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                        : view.health.aiInit.hasClaudeDir
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        : "bg-zinc-500/15 text-zinc-500"
+                    }`}
+                  >
+                    {view.health.aiInit.initialized
+                      ? "已就绪"
+                      : view.health.aiInit.hasClaudeDir
+                      ? "仅 .claude/"
+                      : "未初始化"}
+                  </span>
+                </div>
+                <div className="mt-2.5 space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="font-mono text-[var(--text-muted)]">CLAUDE.md</span>
+                    <span
+                      className={
+                        view.health.aiInit.hasClaudeMd
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-[var(--text-muted)]"
+                      }
+                    >
+                      {view.health.aiInit.hasClaudeMd ? "存在" : "缺失"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="font-mono text-[var(--text-muted)]">AGENTS.md</span>
+                    <span
+                      className={
+                        view.health.aiInit.hasAgentsMd
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-[var(--text-muted)]"
+                      }
+                    >
+                      {view.health.aiInit.hasAgentsMd ? "存在" : "缺失"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="font-mono text-[var(--text-muted)]">.claude/</span>
+                    <span
+                      className={
+                        view.health.aiInit.hasClaudeDir
+                          ? "text-sky-600 dark:text-sky-400"
+                          : "text-[var(--text-muted)]"
+                      }
+                    >
+                      {view.health.aiInit.hasClaudeDir ? "存在" : "无"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[var(--text-muted)]">
+                      bgIsolation
+                    </span>
+                    <span
+                      title={
+                        view.health.aiInit.bgIsolationSource
+                          ? `来源：${view.health.aiInit.bgIsolationSource}`
+                          : "未在 .claude/settings*.json 中配置"
+                      }
+                      className={`font-mono ${
+                        view.health.aiInit.bgIsolationNone
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : view.health.aiInit.bgIsolation
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {view.health.aiInit.bgIsolation
+                        ? `"${view.health.aiInit.bgIsolation}"`
+                        : "未配置"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-col gap-1.5">
+                {!view.health.aiInit.initialized && (
+                  <button
+                    onClick={handleClaudeInit}
+                    className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                  >
+                    打开 Claude 去执行 /init
+                  </button>
+                )}
+                <div className="flex gap-1.5">
+                  {!view.health.aiInit.bgIsolationNone && (
+                    <button
+                      onClick={handleSetBgIsolationNone}
+                      className="flex-1 rounded-lg border border-sky-500/35 bg-sky-500/10 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    >
+                      写入 bgIsolation: &quot;none&quot;
+                    </button>
+                  )}
+                  {view.health.aiInit.bgIsolation && (
+                    <button
+                      onClick={handleRemoveBgIsolation}
+                      className={`${
+                        view.health.aiInit.bgIsolationNone ? "w-full" : "shrink-0 px-2.5"
+                      } rounded-lg border border-rose-500/35 bg-rose-500/8 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/15 dark:text-rose-300`}
+                    >
+                      移除 bgIsolation
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* CodeGraph Card */}
+            <div
+              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
+                view.health.codegraph.state === "indexed" ||
+                view.health.codegraph.state === "indexed_no_git"
+                  ? "border-l-emerald-500"
+                  : view.health.codegraph.state === "stale"
+                  ? "border-l-amber-500"
+                  : "border-l-rose-500"
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <Network className="h-4 w-4 text-emerald-500" />
+                    CodeGraph 知识图谱
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+                      view.health.codegraph.state === "indexed"
+                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                        : view.health.codegraph.state === "stale"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        : view.health.codegraph.state === "indexed_no_git"
+                        ? "bg-sky-500/15 text-sky-600 dark:text-sky-300"
+                        : "bg-zinc-500/15 text-zinc-500"
+                    }`}
+                  >
+                    {view.health.codegraph.state === "indexed"
+                      ? "已同步"
+                      : view.health.codegraph.state === "stale"
+                      ? "可能滞后"
+                      : view.health.codegraph.state === "indexed_no_git"
+                      ? "已索引"
+                      : "未建立"}
+                  </span>
+                </div>
+                {view.health.codegraph.exists ? (
+                  <div className="mt-2.5 space-y-1 text-xs text-[var(--text-secondary)]">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">最近索引</span>
+                      <span>
+                        {formatRelativeTime(view.health.codegraph.lastIndexedTs)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--text-muted)]">相对提交</span>
+                      <span>
+                        {view.health.codegraph.state === "indexed_no_git"
+                          ? "无 Git 提交基准"
+                          : formatLag(view.health.codegraph.lagSeconds)}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-[var(--text-muted)]">
+                    尚未建立 .codegraph/ 索引，建立后 AI 可一次查询调用链与源码。
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() =>
+                  handleCodegraphAction(
+                    view.health.codegraph.exists ? "index" : "init"
+                  )
+                }
+                className={`mt-3 w-full rounded-lg border py-1.5 text-xs font-medium transition ${
+                  view.health.codegraph.state === "stale"
+                    ? "border-amber-500/40 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                    : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                }`}
+              >
+                {view.health.codegraph.exists
+                  ? "后台重建索引 (codegraph index)"
+                  : "初始化索引 (codegraph init)"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Delivery Readiness Pipeline & Actions */}
+        {!view.isMissing && (
+          <DeliveryPanel
+            view={view}
+            onViewUpdated={(updated) => {
+              setDetail((d) => (d ? { ...d, view: updated } : d));
+              onProjectUpdated();
+            }}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        )}
+
+        {/* Main 2-Column Workspace */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left Primary: Focus + Change Items */}
+          <div className="space-y-5 lg:col-span-7">
+            {/* Current Focus */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  当前焦点 / 下一步
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  失焦或按 Enter 自动保存
+                </span>
+              </div>
+              <input
+                type="text"
+                value={focusDraft}
+                onChange={(e) => setFocusDraft(e.target.value)}
+                onBlur={saveFocus}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="写一句当前最核心的推进目标或明确下一步..."
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            {/* Change Items */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                    待改需求清单
+                  </h2>
+                  <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                    {view.openChangeCount + view.inProgressChangeCount} 未完成
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
+                  {(
+                    [
+                      ["active", "未完成"],
+                      ["all", "全部"],
+                      ["done", "已关闭"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setChangeFilter(id)}
+                      className={`rounded-md px-2.5 py-1 font-medium transition ${
+                        changeFilter === id
+                          ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quick Capture Bar */}
+              <form
+                onSubmit={handleAddChangeItem}
+                className="mb-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  <Plus className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="快速记录需要修改的地方，回车直接添加..."
+                    className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
+                  <select
+                    value={newKind}
+                    onChange={(e) => setNewKind(e.target.value as ChangeKind)}
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 text-xs text-[var(--text-secondary)]"
+                  >
+                    {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
+                      <option key={k} value={k}>
+                        {KIND_META[k].label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newPriority}
+                    onChange={(e) => setNewPriority(e.target.value as Priority)}
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 text-xs text-[var(--text-secondary)]"
+                  >
+                    {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
+                      <option key={p} value={p}>
+                        {PRIORITY_META[p].label}优
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewDesc((v) => !v)}
+                    className="rounded border border-[var(--border-hairline)] px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    {showNewDesc ? "收起详情" : "+ 详情"}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!newTitle.trim()}
+                    className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  >
+                    添加
+                  </button>
+                </div>
+
+                {showNewDesc && (
+                  <textarea
+                    rows={3}
+                    value={newDesc}
+                    onChange={(e) => setNewDesc(e.target.value)}
+                    placeholder="补充背景、复现步骤、报错日志或期望效果（支持 Markdown）..."
+                    className="mt-2 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                  />
+                )}
+              </form>
+
+              {/* Selection Action Bar for Prompt Bundle */}
+              {selectedItems.length > 0 && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs">
+                  <span className="font-medium text-sky-700 dark:text-sky-300">
+                    已勾选 {selectedItems.length} 条待改项
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleCopyPrompt(false)}
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      复制 Prompt
+                    </button>
+                    <button
+                      onClick={() => handleCopyPrompt(true)}
+                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      复制并标为进行中
+                    </button>
+                    <button
+                      onClick={() => setSelectedIds(new Set())}
+                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Change Item List */}
+              {visibleChanges.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                  暂无待改项，直接在上方输入回车即可快速记下一条想法
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-hairline)]">
+                  {visibleChanges.map((item) => {
+                    const isEditing = editingItemId === item.id && editItemDraft;
+                    const checked = selectedIds.has(item.id);
+                    return (
+                      <div key={item.id} className="py-2.5 first:pt-0 last:pb-0">
+                        {isEditing ? (
+                          <div className="space-y-2 rounded-lg border border-sky-500/40 bg-[var(--surface-base)] p-3">
+                            <input
+                              value={editItemDraft.title}
+                              onChange={(e) =>
+                                setEditItemDraft({
+                                  ...editItemDraft,
+                                  title: e.target.value,
+                                })
+                              }
+                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                            />
+                            <textarea
+                              rows={3}
+                              value={editItemDraft.description}
+                              onChange={(e) =>
+                                setEditItemDraft({
+                                  ...editItemDraft,
+                                  description: e.target.value,
+                                })
+                              }
+                              placeholder="详细描述..."
+                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <select
+                                  value={editItemDraft.kind}
+                                  onChange={(e) =>
+                                    setEditItemDraft({
+                                      ...editItemDraft,
+                                      kind: e.target.value as ChangeKind,
+                                    })
+                                  }
+                                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                                >
+                                  {(Object.keys(KIND_META) as ChangeKind[]).map(
+                                    (k) => (
+                                      <option key={k} value={k}>
+                                        {KIND_META[k].label}
+                                      </option>
+                                    )
+                                  )}
+                                </select>
+                                <select
+                                  value={editItemDraft.priority}
+                                  onChange={(e) =>
+                                    setEditItemDraft({
+                                      ...editItemDraft,
+                                      priority: e.target.value as Priority,
+                                    })
+                                  }
+                                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                                >
+                                  {(
+                                    Object.keys(PRIORITY_META) as Priority[]
+                                  ).map((p) => (
+                                    <option key={p} value={p}>
+                                      优先级：{PRIORITY_META[p].label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={editItemDraft.status}
+                                  onChange={(e) =>
+                                    setEditItemDraft({
+                                      ...editItemDraft,
+                                      status: e.target.value as ChangeStatus,
+                                    })
+                                  }
+                                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                                >
+                                  {(
+                                    Object.keys(STATUS_META) as ChangeStatus[]
+                                  ).map((st) => (
+                                    <option key={st} value={st}>
+                                      {STATUS_META[st].label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  value={editItemDraft.tagsStr}
+                                  onChange={(e) =>
+                                    setEditItemDraft({
+                                      ...editItemDraft,
+                                      tagsStr: e.target.value,
+                                    })
+                                  }
+                                  placeholder="标签，逗号分隔"
+                                  className="w-32 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                                />
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => {
+                                    setEditingItemId(null);
+                                    setEditItemDraft(null);
+                                  }}
+                                  className="rounded px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  onClick={saveEditItem}
+                                  className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                                >
+                                  保存
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="group flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelect(item.id)}
+                              title="勾选以打包为给 AI 的 Prompt"
+                              className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  onClick={() => cycleStatus(item)}
+                                  title="点击切换状态（待处理 → 进行中 → 已完成）"
+                                  className="cursor-pointer"
+                                >
+                                  <ChangeStatusBadge status={item.status} />
+                                </button>
+                                <KindBadge kind={item.kind} />
+                                <PriorityBadge priority={item.priority} />
+                                <span
+                                  className={`text-sm font-medium ${
+                                    item.status === "done" ||
+                                    item.status === "dropped"
+                                      ? "text-[var(--text-muted)] line-through"
+                                      : "text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {item.title}
+                                </span>
+                                {item.tags.map((t) => (
+                                  <span
+                                    key={t}
+                                    className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                                  >
+                                    #{t}
+                                  </span>
+                                ))}
+                              </div>
+                              {item.description && (
+                                <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
+                                  {item.description}
+                                </p>
+                              )}
+                              <div className="mt-1 text-[10px] text-[var(--text-muted)]">
+                                更新于 {formatRelativeTime(item.updatedAt)}
+                                {item.completedAt
+                                  ? ` · 完成于 ${formatDateTime(item.completedAt)}`
+                                  : ""}
+                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                              <button
+                                onClick={() => startEditItem(item)}
+                                title="编辑"
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  await api.deleteChangeItem(item.id);
+                                  await loadDetail(true);
+                                  onProjectUpdated();
+                                }}
+                                title="删除"
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Secondary: Progress Log + Planning Artifacts */}
+          <div className="space-y-5 lg:col-span-5">
+            {/* Progress Log */}
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  进度日志
+                </h2>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {progressEntries.length} 条
+                </span>
+              </div>
+
+              <div className="mb-4 space-y-2">
+                <textarea
+                  rows={2}
+                  value={progressInput}
+                  onChange={(e) => setProgressInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                      handleAddProgress();
+                    }
+                  }}
+                  placeholder="记录今日进展、里程碑或踩坑上下文（Ctrl + Enter 提交）..."
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                />
+                <div className="flex justify-end">
+                  <button
+                    onClick={handleAddProgress}
+                    disabled={!progressInput.trim()}
+                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  >
+                    记一条进度
+                  </button>
+                </div>
+              </div>
+
+              {progressEntries.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                  还没有进度日志
+                </div>
+              ) : (
+                <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
+                  {progressEntries.map((entry) => {
+                    const isEditing = editingProgressId === entry.id;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="group relative border-l-2 border-sky-500/35 pl-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                          <span className="font-mono">
+                            {formatDateTime(entry.createdAt)}
+                          </span>
+                          <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                            <button
+                              onClick={() => {
+                                setEditingProgressId(entry.id);
+                                setEditingProgressDraft(entry.content);
+                              }}
+                              className="rounded p-0.5 hover:text-[var(--text-primary)]"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                            </button>
+                            <button
+                              onClick={async () => {
+                                await api.deleteProgressEntry(entry.id);
+                                await loadDetail(true);
+                                onProjectUpdated();
+                              }}
+                              className="rounded p-0.5 hover:text-rose-500"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                        {isEditing ? (
+                          <div className="mt-1 space-y-1.5">
+                            <textarea
+                              rows={3}
+                              value={editingProgressDraft}
+                              onChange={(e) =>
+                                setEditingProgressDraft(e.target.value)
+                              }
+                              className="w-full rounded border border-sky-500 bg-[var(--surface-base)] p-2 text-xs text-[var(--text-primary)] focus:outline-none"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                onClick={() => setEditingProgressId(null)}
+                                className="rounded px-2 py-0.5 text-xs text-[var(--text-muted)]"
+                              >
+                                取消
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  await api.updateProgressEntry(
+                                    entry.id,
+                                    editingProgressDraft
+                                  );
+                                  setEditingProgressId(null);
+                                  await loadDetail(true);
+                                }}
+                                className="rounded bg-sky-600 px-2.5 py-0.5 text-xs text-white"
+                              >
+                                保存
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-primary)]">
+                            {entry.content}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Quick Runbook Commands */}
+            {!view.isMissing && (
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                    <Terminal className="h-4 w-4 text-sky-500" />
+                    常用命令速查 (Runbook)
+                  </h2>
+                  <button
+                    onClick={() => setShowAddCmd((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    添加命令
+                  </button>
+                </div>
+
+                {showAddCmd && (
+                  <form
+                    onSubmit={handleAddCustomCommand}
+                    className="mb-3 space-y-2 rounded-lg border border-sky-500/35 bg-[var(--surface-base)] p-2.5 text-xs"
+                  >
+                    <input
+                      value={cmdLabel}
+                      onChange={(e) => setCmdLabel(e.target.value)}
+                      placeholder="说明（如：本地启动服务）"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 focus:border-sky-500 focus:outline-none"
+                    />
+                    <input
+                      required
+                      value={cmdText}
+                      onChange={(e) => setCmdText(e.target.value)}
+                      placeholder="命令（如：pnpm dev 或 uv run python main.py）"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono focus:border-sky-500 focus:outline-none"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddCmd(false)}
+                        className="rounded px-2 py-0.5 text-[var(--text-muted)]"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded bg-sky-600 px-2.5 py-0.5 font-medium text-white hover:bg-sky-700"
+                      >
+                        保存
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {view.customCommands.length === 0 &&
+                detail.detectedCommands.length === 0 ? (
+                  <p className="py-3 text-center text-xs text-[var(--text-muted)]">
+                    未检测到脚本命令，点右上角「添加命令」可记住启动/打包命令
+                  </p>
+                ) : (
+                  <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                    {[...view.customCommands, ...detail.detectedCommands].map(
+                      (cmd) => (
+                        <div
+                          key={cmd.id}
+                          className="group flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium text-[var(--text-primary)]">
+                                {cmd.label}
+                              </span>
+                              {cmd.source === "detected" && (
+                                <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                                  自动识别
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              className="truncate font-mono text-[11px] text-[var(--text-muted)]"
+                              title={cmd.command}
+                            >
+                              {cmd.command}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              onClick={async () => {
+                                await copyTextToClipboard(cmd.command);
+                                onToast(`已复制命令：${cmd.command}`, "success");
+                              }}
+                              title="复制命令"
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() =>
+                                api
+                                  .runCommandInTerminal(view.id, cmd.command)
+                                  .then(() =>
+                                    onToast(
+                                      `已在终端运行：${cmd.command}`,
+                                      "success"
+                                    )
+                                  )
+                                  .catch((e) => onToast(String(e), "error"))
+                              }
+                              title="在终端中执行该命令"
+                              className="rounded p-1 text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                            </button>
+                            {cmd.source === "custom" && (
+                              <button
+                                onClick={() =>
+                                  handleDeleteCustomCommand(cmd.id)
+                                }
+                                title="删除自定义命令"
+                                className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

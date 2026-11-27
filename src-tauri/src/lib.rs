@@ -1,0 +1,279 @@
+pub mod actions;
+pub mod claude_config;
+mod commands;
+pub mod db;
+pub mod git_ops;
+pub mod models;
+pub mod scanner;
+
+use db::Database;
+use models::WindowGeometry;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+pub struct AppPaths {
+    pub db_path: PathBuf,
+}
+
+static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+
+fn show_and_focus_main(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn toggle_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let visible = win.is_visible().unwrap_or(false);
+        let minimized = win.is_minimized().unwrap_or(false);
+        let focused = win.is_focused().unwrap_or(false);
+        if visible && !minimized && focused {
+            let _ = win.hide();
+        } else {
+            show_and_focus_main(app);
+        }
+    }
+}
+
+fn persist_window_geometry(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let maximized = win.is_maximized().unwrap_or(false);
+    if maximized {
+        if let Some(db) = app.try_state::<Database>() {
+            let mut geom = db.get_window_geometry().unwrap_or(WindowGeometry {
+                width: 1340,
+                height: 860,
+                x: 100,
+                y: 80,
+                maximized: true,
+            });
+            geom.maximized = true;
+            db.save_window_geometry(&geom);
+        }
+        return;
+    }
+    if let (Ok(size), Ok(pos)) = (win.outer_size(), win.outer_position()) {
+        if size.width >= 800 && size.height >= 500 && pos.x > -32000 && pos.y > -32000 {
+            if let Some(db) = app.try_state::<Database>() {
+                db.save_window_geometry(&WindowGeometry {
+                    width: size.width,
+                    height: size.height,
+                    x: pos.x,
+                    y: pos.y,
+                    maximized: false,
+                });
+            }
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_and_focus_main(app);
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle_main_window(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("无法获取应用数据目录: {e}"))?;
+            let db_path = app_data_dir.join("data.db");
+            let database = Database::open(&db_path)?;
+            let _ = database.seed_default_scan_root_if_empty("E:\\code");
+
+            // Restore window geometry if valid
+            if let Some(geom) = database.get_window_geometry() {
+                if let Some(win) = app.get_webview_window("main") {
+                    if geom.width >= 800
+                        && geom.height >= 500
+                        && geom.width <= 7680
+                        && geom.height <= 4320
+                    {
+                        let _ = win.set_size(PhysicalSize::new(geom.width, geom.height));
+                    }
+                    if geom.x >= -1920 && geom.x <= 7680 && geom.y >= -1080 && geom.y <= 4320 {
+                        let _ = win.set_position(PhysicalPosition::new(geom.x, geom.y));
+                    }
+                    if geom.maximized {
+                        let _ = win.maximize();
+                    }
+                }
+            }
+
+            app.manage(AppPaths { db_path });
+            app.manage(database);
+
+            // Build system tray
+            let show_item = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
+            let refresh_item =
+                MenuItem::with_id(app, "refresh", "刷新工程状态", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &refresh_item, &sep, &quit_item])?;
+
+            let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
+                .map_err(|e| format!("加载托盘图标失败: {e}"))?;
+
+            TrayIconBuilder::with_id("main-tray")
+                .icon(tray_icon)
+                .tooltip("AI 项目管理器 (Alt+Shift+P 唤起)")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_and_focus_main(app),
+                    "refresh" => {
+                        show_and_focus_main(app);
+                        let _ = app.emit("tray-refresh", ());
+                    }
+                    "quit" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            persist_window_geometry(app, &win);
+                        }
+                        ALLOW_EXIT.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        toggle_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Register global shortcut Alt+Shift+P (non-fatal if already bound by another app)
+            let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
+            let _ = app.global_shortcut().register(shortcut);
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let app = window.app_handle();
+                    if let Some(wv) = app.get_webview_window("main") {
+                        persist_window_geometry(app, &wv);
+                    }
+                    let close_to_tray = app
+                        .try_state::<Database>()
+                        .and_then(|db| db.get_settings().ok())
+                        .map(|s| s.close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::scan_all_projects,
+            commands::get_project_detail,
+            commands::create_project_scaffold,
+            commands::add_manual_project,
+            commands::update_project,
+            commands::relocate_project,
+            commands::ignore_project,
+            commands::delete_project,
+            commands::remove_project_from_manager,
+            commands::list_scan_roots,
+            commands::add_scan_root,
+            commands::toggle_scan_root,
+            commands::delete_scan_root,
+            commands::list_ignored_directories,
+            commands::unignore_directory,
+            commands::add_progress_entry,
+            commands::update_progress_entry,
+            commands::delete_progress_entry,
+            commands::list_global_change_items,
+            commands::create_change_item,
+            commands::update_change_item,
+            commands::batch_mark_in_progress,
+            commands::delete_change_item,
+            commands::read_planning_artifact,
+            commands::open_in_explorer,
+            commands::open_in_editor,
+            commands::open_in_terminal,
+            commands::open_claude_init_terminal,
+            commands::open_claude_continue_terminal,
+            commands::run_git_init,
+            commands::open_url_in_browser,
+            commands::run_git_push,
+            commands::create_github_repo,
+            commands::create_git_tag,
+            commands::sync_manifest_versions,
+            commands::archive_release_artifact,
+            commands::trash_release_artifacts,
+            commands::ensure_release_gitignore,
+            commands::sync_release_policy_to_project_claude_md,
+            commands::remove_release_policy_from_project_claude_md,
+            commands::delete_merged_branches,
+            commands::mark_project_reviewed,
+            commands::set_worktree_bg_isolation_none,
+            commands::remove_worktree_bg_isolation,
+            commands::run_command_in_terminal,
+            commands::start_codegraph_job,
+            commands::batch_update_stage,
+            commands::batch_set_bg_isolation_none,
+            commands::start_batch_codegraph_job,
+            commands::get_project_ai_profile,
+            commands::list_global_skills,
+            commands::import_global_skill,
+            commands::remove_project_skill,
+            commands::set_project_disabled_mcp_servers,
+            commands::upsert_project_mcp_server,
+            commands::remove_project_mcp_server,
+            commands::toggle_project_mcpjson_server,
+            commands::get_project_docs_and_memory,
+            commands::read_memory_file,
+            commands::get_self_mcp_status,
+            commands::register_self_mcp_server,
+            commands::get_settings,
+            commands::save_settings,
+            commands::export_backup_to_file,
+            commands::import_backup_from_file,
+            commands::get_git_workflow,
+            commands::git_commit_changes,
+            commands::git_create_branch,
+            commands::git_switch_branch,
+            commands::git_merge_branch,
+            commands::git_abort_merge,
+            commands::git_pull_rebase,
+            commands::git_stash_push,
+            commands::git_stash_pop,
+            commands::git_stash_drop,
+            commands::get_github_repo_visibility,
+            commands::set_github_repo_visibility,
+            commands::generate_period_report,
+            commands::write_text_file,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running AI 项目管理器");
+}

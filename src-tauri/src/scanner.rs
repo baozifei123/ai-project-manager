@@ -1,0 +1,1414 @@
+use crate::claude_config;
+use crate::db::Database;
+use crate::models::{
+    path_key, AiInitStatus, ClaudeActivitySummary, CodeGraphState, CodeGraphStatus, DeliveryStatus,
+    EngineeringHealth, GitHubSyncState, GitState, GitStatus, LifecycleStage, PlanningArtifactInfo,
+    ProjectRecord, ProjectView, ReleaseArtifactInfo, RunbookCommand,
+};
+use chrono::Utc;
+use rayon::prelude::*;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::UNIX_EPOCH;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn file_mtime_secs(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+fn read_bg_isolation_from_file(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("worktree")?
+        .get("bgIsolation")?
+        .as_str()
+        .map(|s| s.to_string())
+}
+
+pub fn probe_ai_init(project_dir: &Path) -> AiInitStatus {
+    let has_claude_md = project_dir.join("CLAUDE.md").is_file();
+    let has_agents_md = project_dir.join("AGENTS.md").is_file();
+    let has_claude_dir = project_dir.join(".claude").is_dir();
+
+    // Claude Code precedence: .claude/settings.local.json overrides .claude/settings.json
+    let local_rel = ".claude/settings.local.json";
+    let shared_rel = ".claude/settings.json";
+    let (bg_isolation, bg_isolation_source) =
+        if let Some(v) = read_bg_isolation_from_file(&project_dir.join(local_rel)) {
+            (Some(v), Some(local_rel.to_string()))
+        } else if let Some(v) = read_bg_isolation_from_file(&project_dir.join(shared_rel)) {
+            (Some(v), Some(shared_rel.to_string()))
+        } else {
+            (None, None)
+        };
+    let bg_isolation_none = bg_isolation.as_deref() == Some("none");
+
+    AiInitStatus {
+        initialized: has_claude_md || has_agents_md,
+        has_claude_md,
+        has_agents_md,
+        has_claude_dir,
+        bg_isolation,
+        bg_isolation_source,
+        bg_isolation_none,
+    }
+}
+
+pub fn parse_git_branch_header(header: &str) -> Option<String> {
+    let trimmed = header.trim().strip_prefix("## ")?.trim();
+    if let Some(rest) = trimmed.strip_prefix("No commits yet on ") {
+        return Some(rest.trim().to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("Initial commit on ") {
+        return Some(rest.trim().to_string());
+    }
+    if trimmed.starts_with("HEAD (") {
+        return Some("HEAD (detached)".to_string());
+    }
+    let branch = trimmed.split("...").next().unwrap_or(trimmed).trim();
+    if branch.is_empty() {
+        None
+    } else {
+        Some(branch.to_string())
+    }
+}
+
+pub fn probe_git(project_dir: &Path) -> GitStatus {
+    if !project_dir.join(".git").exists() {
+        return GitStatus {
+            initialized: false,
+            state: GitState::None,
+            branch: None,
+            dirty_count: 0,
+            has_remote: false,
+            last_commit_ts: None,
+            last_commit_subject: None,
+        };
+    }
+
+    let mut branch = None;
+    let mut dirty_count: u32 = 0;
+
+    if let Ok(out) = hidden_command("git")
+        .args(["status", "--porcelain=v1", "-b"])
+        .current_dir(project_dir)
+        .output()
+    {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for (idx, line) in stdout.lines().enumerate() {
+                if idx == 0 && line.starts_with("## ") {
+                    branch = parse_git_branch_header(line);
+                } else if !line.trim().is_empty() {
+                    dirty_count += 1;
+                }
+            }
+        }
+    }
+
+    let has_remote = hidden_command("git")
+        .arg("remote")
+        .current_dir(project_dir)
+        .output()
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false);
+
+    let (last_commit_ts, last_commit_subject) = hidden_command("git")
+        .args(["log", "-1", "--format=%ct\x1f%s"])
+        .current_dir(project_dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() {
+                return None;
+            }
+            let mut parts = s.splitn(2, '\x1f');
+            let ts = parts.next()?.trim().parse::<i64>().ok();
+            let subj = parts.next().map(|v| v.trim().to_string());
+            Some((ts, subj))
+        })
+        .unwrap_or((None, None));
+
+    GitStatus {
+        initialized: true,
+        state: if dirty_count > 0 {
+            GitState::Dirty
+        } else {
+            GitState::Clean
+        },
+        branch,
+        dirty_count,
+        has_remote,
+        last_commit_ts,
+        last_commit_subject,
+    }
+}
+
+pub fn evaluate_codegraph_status(
+    exists: bool,
+    last_indexed_ts: Option<i64>,
+    last_commit_ts: Option<i64>,
+    stale_threshold_minutes: i64,
+) -> CodeGraphStatus {
+    if !exists {
+        return CodeGraphStatus {
+            exists: false,
+            state: CodeGraphState::Missing,
+            last_indexed_ts: None,
+            lag_seconds: None,
+        };
+    }
+
+    match (last_indexed_ts, last_commit_ts) {
+        (Some(idx_ts), Some(commit_ts)) => {
+            let lag = (commit_ts - idx_ts).max(0);
+            let threshold_secs = stale_threshold_minutes.max(1) * 60;
+            let state = if lag > threshold_secs {
+                CodeGraphState::Stale
+            } else {
+                CodeGraphState::Indexed
+            };
+            CodeGraphStatus {
+                exists: true,
+                state,
+                last_indexed_ts: Some(idx_ts),
+                lag_seconds: Some(lag),
+            }
+        }
+        _ => CodeGraphStatus {
+            exists: true,
+            state: CodeGraphState::IndexedNoGit,
+            last_indexed_ts,
+            lag_seconds: None,
+        },
+    }
+}
+
+pub fn probe_codegraph(
+    project_dir: &Path,
+    last_commit_ts: Option<i64>,
+    stale_threshold_minutes: i64,
+) -> CodeGraphStatus {
+    let cg_dir = project_dir.join(".codegraph");
+    if !cg_dir.is_dir() {
+        return evaluate_codegraph_status(false, None, last_commit_ts, stale_threshold_minutes);
+    }
+
+    let candidate_files = ["codegraph.db", "codegraph.db-wal", "codegraph.db-shm"];
+    let mut latest_mtime: Option<i64> = None;
+    for fname in candidate_files {
+        if let Some(ts) = file_mtime_secs(&cg_dir.join(fname)) {
+            latest_mtime = Some(latest_mtime.map_or(ts, |cur| cur.max(ts)));
+        }
+    }
+    if latest_mtime.is_none() {
+        latest_mtime = file_mtime_secs(&cg_dir);
+    }
+
+    evaluate_codegraph_status(true, latest_mtime, last_commit_ts, stale_threshold_minutes)
+}
+
+fn push_artifact_if_file(
+    list: &mut Vec<PlanningArtifactInfo>,
+    project_dir: &Path,
+    rel: &str,
+) {
+    let full = project_dir.join(rel);
+    if let Ok(meta) = fs::metadata(&full) {
+        if meta.is_file() {
+            let name = full
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel)
+                .to_string();
+            let modified_ts = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            list.push(PlanningArtifactInfo {
+                name,
+                relative_path: rel.replace('\\', "/"),
+                full_path: full.to_string_lossy().to_string(),
+                modified_ts,
+                size_bytes: meta.len(),
+            });
+        }
+    }
+}
+
+fn collect_openspec_md(
+    project_dir: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<PlanningArtifactInfo>,
+) {
+    if depth > 3 || out.len() >= 24 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if out.len() >= 24 {
+            break;
+        }
+        if p.is_dir() {
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !name.starts_with('.') {
+                collect_openspec_md(project_dir, &p, depth + 1, out);
+            }
+        } else if p.is_file() {
+            let is_md = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md"))
+                .unwrap_or(false);
+            if is_md {
+                if let Ok(rel) = p.strip_prefix(project_dir) {
+                    let rel_str = rel.to_string_lossy().to_string();
+                    push_artifact_if_file(out, project_dir, &rel_str);
+                }
+            }
+        }
+    }
+}
+
+pub fn probe_planning_artifacts(project_dir: &Path) -> Vec<PlanningArtifactInfo> {
+    let mut artifacts = Vec::new();
+    for fixed in [
+        "task_plan.md",
+        "progress.md",
+        "findings.md",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "GLOSSARY.md",
+    ] {
+        push_artifact_if_file(&mut artifacts, project_dir, fixed);
+    }
+    let openspec_dir = project_dir.join("openspec");
+    if openspec_dir.is_dir() {
+        collect_openspec_md(project_dir, &openspec_dir, 0, &mut artifacts);
+    }
+    artifacts
+}
+
+pub fn empty_engineering_health() -> EngineeringHealth {
+    EngineeringHealth {
+        git: GitStatus {
+            initialized: false,
+            state: GitState::None,
+            branch: None,
+            dirty_count: 0,
+            has_remote: false,
+            last_commit_ts: None,
+            last_commit_subject: None,
+        },
+        ai_init: AiInitStatus {
+            initialized: false,
+            has_claude_md: false,
+            has_agents_md: false,
+            has_claude_dir: false,
+            bg_isolation: None,
+            bg_isolation_source: None,
+            bg_isolation_none: false,
+        },
+        codegraph: CodeGraphStatus {
+            exists: false,
+            state: CodeGraphState::Missing,
+            last_indexed_ts: None,
+            lag_seconds: None,
+        },
+        planning_artifacts: Vec::new(),
+        checked_at: Utc::now().to_rfc3339(),
+    }
+}
+
+fn run_git_stdout(project_dir: &Path, args: &[&str]) -> Option<String> {
+    let out = hidden_command("git")
+        .args(args)
+        .current_dir(project_dir)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+pub fn parse_github_web_url(remote: &str) -> Option<String> {
+    let r = remote.trim();
+    let lower = r.to_lowercase();
+    if !lower.contains("github.com") {
+        return None;
+    }
+    let path_part = if let Some(rest) = r.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(idx) = lower.find("github.com/") {
+        &r[idx + "github.com/".len()..]
+    } else if let Some(idx) = lower.find("github.com:") {
+        &r[idx + "github.com:".len()..]
+    } else {
+        return None;
+    };
+    let clean = path_part.trim_end_matches('/').trim_end_matches(".git");
+    if clean.split('/').count() >= 2 {
+        Some(format!("https://github.com/{clean}"))
+    } else {
+        None
+    }
+}
+
+pub fn normalize_semver_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let major = parts[0].parse::<u32>().ok()?;
+    let minor = parts[1].parse::<u32>().ok()?;
+    let patch = parts[2].parse::<u32>().ok()?;
+    if major >= 1000 {
+        return None;
+    }
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
+/// Extract a SemVer (`X.Y.Z`) from an artifact filename such as `App-v1.2.3-win64.zip` or `tool-0.3.0.exe`.
+/// Deliberately ignores calendar dates like `v2021.08.29`.
+pub fn extract_semver_from_name(name: &str) -> Option<String> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if bytes[i].is_ascii_digit() {
+            // Must start at token boundary or right after 'v'/'V'
+            let valid_start = i == 0
+                || !bytes[i - 1].is_ascii_alphanumeric()
+                || ((bytes[i - 1] == b'v' || bytes[i - 1] == b'V')
+                    && (i == 1 || !bytes[i - 2].is_ascii_alphanumeric()));
+            if valid_start {
+                let start = i;
+                let mut dots = 0;
+                while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    if bytes[i] == b'.' {
+                        dots += 1;
+                    }
+                    i += 1;
+                }
+                if dots == 2 {
+                    let candidate = &name[start..i];
+                    if let Some(norm) = normalize_semver_str(candidate) {
+                        return Some(norm);
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn detect_manifest_versions(project_dir: &Path) -> (Option<String>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut primary_version: Option<String> = None;
+
+    // 1. JSON manifests: package.json, src-tauri/tauri.conf.json
+    for rel in ["package.json", "src-tauri/tauri.conf.json"] {
+        let p = project_dir.join(rel);
+        if let Ok(raw) = fs::read_to_string(&p) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(v) = val.get("version").and_then(|x| x.as_str()) {
+                    let t = v.trim();
+                    if !t.is_empty() {
+                        files.push(rel.to_string());
+                        if primary_version.is_none() {
+                            primary_version = Some(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. TOML manifests: Cargo.toml, src-tauri/Cargo.toml, pyproject.toml
+    for rel in ["Cargo.toml", "src-tauri/Cargo.toml", "pyproject.toml"] {
+        let p = project_dir.join(rel);
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let mut in_pkg_section = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') {
+                in_pkg_section = trimmed == "[package]" || trimmed == "[project]";
+                continue;
+            }
+            if in_pkg_section {
+                if let Some(rest) = trimmed.strip_prefix("version") {
+                    let rest = rest.trim();
+                    if let Some(val_part) = rest.strip_prefix('=') {
+                        let clean = val_part
+                            .trim()
+                            .trim_matches('"')
+                            .trim_matches('\'')
+                            .to_string();
+                        if !clean.is_empty() && !clean.starts_with('{') {
+                            files.push(rel.to_string());
+                            if primary_version.is_none() {
+                                primary_version = Some(clean);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (primary_version, files)
+}
+
+pub fn probe_release_artifacts(project_dir: &Path) -> Vec<ReleaseArtifactInfo> {
+    const ALLOWED_EXTS: &[&str] = &["exe", "msi", "zip", "7z", "xlsm"];
+    let scan_dirs: &[(&str, bool)] = &[
+        ("release", false),
+        ("releases", false),
+        ("dist", false),
+        ("output", false),
+        ("src-tauri/target/release/bundle/nsis", false),
+        ("src-tauri/target/release/bundle/msi", false),
+        ("src-tauri/target/release", true), // raw build dir: exe only
+        ("", false),                        // project root
+    ];
+
+    let mut out = Vec::new();
+    for (rel_dir, exe_only) in scan_dirs {
+        let dir = if rel_dir.is_empty() {
+            project_dir.to_path_buf()
+        } else {
+            project_dir.join(rel_dir)
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            let ext_lower = ext.to_lowercase();
+            if *exe_only {
+                if ext_lower != "exe" {
+                    continue;
+                }
+            } else if !ALLOWED_EXTS.contains(&ext_lower.as_str()) {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let rel_path = if rel_dir.is_empty() {
+                name.to_string()
+            } else {
+                format!("{rel_dir}/{name}")
+            };
+            let meta = fs::metadata(&p).ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified_ts = file_mtime_secs(&p);
+            let parsed_version = extract_semver_from_name(name);
+
+            out.push(ReleaseArtifactInfo {
+                name: name.to_string(),
+                relative_path: rel_path,
+                full_path: p.to_string_lossy().to_string(),
+                parsed_version,
+                modified_ts,
+                size_bytes,
+            });
+        }
+    }
+
+    // Prioritize dedicated release/releases folders first, then newest modified timestamp
+    out.sort_by(|a, b| {
+        let a_rel = a.relative_path.starts_with("release/") || a.relative_path.starts_with("releases/");
+        let b_rel = b.relative_path.starts_with("release/") || b.relative_path.starts_with("releases/");
+        b_rel
+            .cmp(&a_rel)
+            .then_with(|| b.modified_ts.cmp(&a.modified_ts))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    out.truncate(24);
+    out
+}
+
+pub fn evaluate_version_consistency(
+    latest_tag: Option<&str>,
+    declared_version: Option<&str>,
+    latest_artifact_version: Option<&str>,
+) -> (bool, Option<String>) {
+    let mut parts: Vec<(&str, String)> = Vec::new();
+    if let Some(t) = latest_tag.and_then(normalize_semver_str) {
+        parts.push(("Git Tag", t));
+    }
+    if let Some(m) = declared_version.and_then(normalize_semver_str) {
+        parts.push(("清单", m));
+    }
+    if let Some(a) = latest_artifact_version.and_then(normalize_semver_str) {
+        parts.push(("产物", a));
+    }
+    if parts.len() < 2 {
+        return (true, None);
+    }
+    let first = &parts[0].1;
+    let all_same = parts.iter().all(|(_, v)| v == first);
+    if all_same {
+        (true, None)
+    } else {
+        let summary = parts
+            .iter()
+            .map(|(label, v)| format!("{label} v{v}"))
+            .collect::<Vec<_>>()
+            .join(" ≠ ");
+        (false, Some(summary))
+    }
+}
+
+pub fn evaluate_review_need(
+    total_commits: u32,
+    branch: Option<&str>,
+    dirty_count: u32,
+    has_review_anchor: bool,
+    commits_since_review: Option<u32>,
+) -> (bool, Option<String>) {
+    if total_commits == 0 {
+        return (false, None);
+    }
+    if !has_review_anchor {
+        return (true, Some("尚未记录过 Code Review 基准".to_string()));
+    }
+    let delta = commits_since_review.unwrap_or(total_commits);
+    if delta >= 5 {
+        return (true, Some(format!("距上次 Review 已累计 {delta} 次提交")));
+    }
+    let is_default_branch = matches!(branch, Some("main") | Some("master") | None);
+    if !is_default_branch && (delta >= 1 || dirty_count > 0) {
+        return (
+            true,
+            Some(format!(
+                "特性分支 {} 有待审查变更",
+                branch.unwrap_or("branch")
+            )),
+        );
+    }
+    (false, None)
+}
+
+pub fn has_release_policy_in_claude_md(project_dir: &Path) -> bool {
+    let p = project_dir.join("CLAUDE.md");
+    fs::read_to_string(&p)
+        .map(|s| {
+            s.contains("<!-- ai-pm-release-policy:start -->")
+                && s.contains("<!-- ai-pm-release-policy:end -->")
+        })
+        .unwrap_or(false)
+}
+
+pub fn detect_runbook_commands(project_dir: &Path) -> Vec<RunbookCommand> {
+    let mut cmds = Vec::new();
+    if !project_dir.is_dir() {
+        return cmds;
+    }
+
+    // 1. Node package.json scripts
+    let pkg_path = project_dir.join("package.json");
+    if let Ok(raw) = fs::read_to_string(&pkg_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(scripts) = val.get("scripts").and_then(|v| v.as_object()) {
+                let runner = if project_dir.join("pnpm-lock.yaml").is_file() {
+                    "pnpm"
+                } else if project_dir.join("bun.lockb").is_file()
+                    || project_dir.join("bun.lock").is_file()
+                {
+                    "bun run"
+                } else if project_dir.join("yarn.lock").is_file() {
+                    "yarn"
+                } else {
+                    "npm run"
+                };
+
+                let priority_keys = [
+                    "dev",
+                    "start",
+                    "build",
+                    "build:installer",
+                    "test",
+                    "typecheck",
+                    "lint",
+                    "tauri",
+                ];
+                let mut ordered: Vec<&String> = Vec::new();
+                for pk in priority_keys {
+                    if let Some((k, _)) = scripts.get_key_value(pk) {
+                        ordered.push(k);
+                    }
+                }
+                for k in scripts.keys() {
+                    if !ordered.contains(&k) && ordered.len() < 12 {
+                        ordered.push(k);
+                    }
+                }
+                for k in ordered {
+                    cmds.push(RunbookCommand {
+                        id: format!("pkg:{k}"),
+                        label: format!("script: {k}"),
+                        command: format!("{runner} {k}"),
+                        source: "detected".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Rust Cargo
+    if project_dir.join("Cargo.toml").is_file() {
+        cmds.push(RunbookCommand {
+            id: "cargo:test".to_string(),
+            label: "Rust 测试".to_string(),
+            command: "cargo test".to_string(),
+            source: "detected".to_string(),
+        });
+    } else if project_dir.join("src-tauri").join("Cargo.toml").is_file() {
+        cmds.push(RunbookCommand {
+            id: "tauri:cargo-test".to_string(),
+            label: "Tauri Rust 测试".to_string(),
+            command: "cargo test --manifest-path src-tauri/Cargo.toml".to_string(),
+            source: "detected".to_string(),
+        });
+    }
+
+    // 3. Python pyproject.toml
+    if project_dir.join("pyproject.toml").is_file() {
+        let py_runner = if project_dir.join("uv.lock").is_file() {
+            "uv run pytest"
+        } else {
+            "pytest"
+        };
+        cmds.push(RunbookCommand {
+            id: "py:test".to_string(),
+            label: "Python 测试".to_string(),
+            command: py_runner.to_string(),
+            source: "detected".to_string(),
+        });
+    }
+
+    cmds
+}
+
+pub fn check_release_gitignore(project_dir: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(project_dir.join(".gitignore")) else {
+        return false;
+    };
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let norm = t.trim_start_matches('/').to_lowercase();
+        if matches!(
+            norm.as_str(),
+            "release"
+                | "release/"
+                | "release/*"
+                | "release/**"
+                | "release/*.exe"
+                | "*.exe"
+                | "releases"
+                | "releases/"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Partition `release/` artifacts into kept (newest `keep_versions` distinct versions) and prunable older artifacts.
+pub fn partition_release_retention(
+    artifacts: &[ReleaseArtifactInfo],
+    keep_versions: u32,
+) -> (Vec<ReleaseArtifactInfo>, Vec<ReleaseArtifactInfo>, u32) {
+    let keep = keep_versions.max(1) as usize;
+    let release_only: Vec<ReleaseArtifactInfo> = artifacts
+        .iter()
+        .filter(|a| {
+            a.relative_path.starts_with("release/") || a.relative_path.starts_with("releases/")
+        })
+        .cloned()
+        .collect();
+
+    // Order distinct version keys by the newest modified_ts among files belonging to that version
+    let mut version_order: Vec<(String, i64)> = Vec::new();
+    for art in &release_only {
+        let key = art
+            .parsed_version
+            .clone()
+            .unwrap_or_else(|| format!("unversioned:{}", art.name));
+        let ts = art.modified_ts.unwrap_or(0);
+        if let Some(existing) = version_order.iter_mut().find(|(k, _)| k == &key) {
+            if ts > existing.1 {
+                existing.1 = ts;
+            }
+        } else {
+            version_order.push((key, ts));
+        }
+    }
+    version_order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let version_count = version_order.len() as u32;
+
+    let kept_keys: HashSet<String> = version_order
+        .into_iter()
+        .take(keep)
+        .map(|(k, _)| k)
+        .collect();
+
+    let prunable: Vec<ReleaseArtifactInfo> = release_only
+        .iter()
+        .filter(|art| {
+            let key = art
+                .parsed_version
+                .clone()
+                .unwrap_or_else(|| format!("unversioned:{}", art.name));
+            !kept_keys.contains(&key)
+        })
+        .cloned()
+        .collect();
+
+    (release_only, prunable, version_count)
+}
+
+pub fn probe_delivery_status(
+    project_dir: &Path,
+    git: &GitStatus,
+    proj: &ProjectRecord,
+    keep_versions: u32,
+) -> DeliveryStatus {
+    let alerts_active =
+        !proj.is_missing && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+
+    if proj.is_missing || !git.initialized {
+        let (declared_version, manifest_files, artifacts) = if proj.is_missing {
+            (None, Vec::new(), Vec::new())
+        } else {
+            let (v, f) = detect_manifest_versions(project_dir);
+            (v, f, probe_release_artifacts(project_dir))
+        };
+        let (release_dir_artifacts, prunable_artifacts, release_version_count) =
+            partition_release_retention(&artifacts, keep_versions);
+        let latest_artifact_version = artifacts
+            .iter()
+            .find_map(|a| a.parsed_version.clone());
+        let has_unversioned_artifact = !artifacts.is_empty()
+            && latest_artifact_version.is_none();
+        let (version_consistent, version_mismatch_detail) = evaluate_version_consistency(
+            None,
+            declared_version.as_deref(),
+            latest_artifact_version.as_deref(),
+        );
+        return DeliveryStatus {
+            alerts_active,
+            declared_version,
+            manifest_files,
+            artifacts,
+            release_dir_artifacts,
+            prunable_artifacts,
+            release_version_count,
+            release_ignored_in_gitignore: false,
+            needs_gitignore_release_rule: false,
+            release_policy_in_claude_md: if proj.is_missing {
+                false
+            } else {
+                has_release_policy_in_claude_md(project_dir)
+            },
+            latest_artifact_version,
+            has_unversioned_artifact,
+            version_consistent,
+            version_mismatch_detail,
+            ..DeliveryStatus::default()
+        };
+    }
+
+    let remote_url = run_git_stdout(project_dir, &["remote", "get-url", "origin"]).or_else(|| {
+        let first_remote = run_git_stdout(project_dir, &["remote"])?
+            .lines()
+            .next()?
+            .trim()
+            .to_string();
+        run_git_stdout(project_dir, &["remote", "get-url", &first_remote])
+    });
+    let github_web_url = remote_url.as_deref().and_then(parse_github_web_url);
+
+    let head_commit = run_git_stdout(project_dir, &["rev-parse", "--short=8", "HEAD"]);
+    let total_commits = run_git_stdout(project_dir, &["rev-list", "--count", "HEAD"])
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+
+    let (has_upstream, ahead_count, behind_count) =
+        if let Some(lr) = run_git_stdout(project_dir, &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
+            let mut parts = lr.split_whitespace();
+            let behind = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let ahead = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            (true, ahead, behind)
+        } else {
+            (false, 0, 0)
+        };
+
+    let github_state = match (&remote_url, &github_web_url) {
+        (None, _) => GitHubSyncState::NoRemote,
+        (Some(_), None) => GitHubSyncState::NonGithubRemote,
+        (Some(_), Some(_)) => {
+            if ahead_count > 0 || (!has_upstream && total_commits > 0) {
+                GitHubSyncState::Ahead
+            } else {
+                GitHubSyncState::Synced
+            }
+        }
+    };
+
+    // Latest tag + commits since tag
+    let latest_tag = run_git_stdout(project_dir, &["describe", "--tags", "--abbrev=0"]).or_else(|| {
+        run_git_stdout(project_dir, &["tag", "--sort=-creatordate"])
+            .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+            .filter(|s| !s.is_empty())
+    });
+    let commits_since_tag = if let Some(ref tag) = latest_tag {
+        run_git_stdout(project_dir, &["rev-list", &format!("{tag}..HEAD"), "--count"])
+            .and_then(|s| s.parse::<u32>().ok())
+    } else if total_commits > 0 {
+        Some(total_commits)
+    } else {
+        None
+    };
+
+    let (declared_version, manifest_files) = detect_manifest_versions(project_dir);
+    let artifacts = probe_release_artifacts(project_dir);
+    let (release_dir_artifacts, prunable_artifacts, release_version_count) =
+        partition_release_retention(&artifacts, keep_versions);
+    let release_ignored_in_gitignore = check_release_gitignore(project_dir);
+    let has_release_binary = release_dir_artifacts.iter().any(|a| {
+        let lower = a.name.to_lowercase();
+        lower.ends_with(".exe")
+            || lower.ends_with(".msi")
+            || lower.ends_with(".zip")
+            || lower.ends_with(".7z")
+    });
+    let needs_gitignore_release_rule =
+        git.initialized && has_release_binary && !release_ignored_in_gitignore;
+    let release_policy_in_claude_md = has_release_policy_in_claude_md(project_dir);
+    let latest_artifact_version = artifacts
+        .iter()
+        .find_map(|a| a.parsed_version.clone());
+    // Flag unversioned artifact only when deliverable folders (release/releases/dist/output/root) have an artifact
+    // with no SemVer in its name AND no versioned release archive exists yet (or the newest release/dist file lacks one)
+    let deliverable_artifacts: Vec<&ReleaseArtifactInfo> = artifacts
+        .iter()
+        .filter(|a| !a.relative_path.starts_with("src-tauri/target/release/"))
+        .collect();
+    let has_unversioned_artifact = if deliverable_artifacts.is_empty() {
+        false
+    } else {
+        deliverable_artifacts
+            .first()
+            .map(|a| a.parsed_version.is_none())
+            .unwrap_or(false)
+    };
+    let (version_consistent, version_mismatch_detail) = evaluate_version_consistency(
+        latest_tag.as_deref(),
+        declared_version.as_deref(),
+        latest_artifact_version.as_deref(),
+    );
+
+    // Branches & safely cleanable merged branches
+    let branch_count = run_git_stdout(
+        project_dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
+    .unwrap_or(0);
+
+    let merged_branches: Vec<String> = if total_commits > 0 {
+        run_git_stdout(project_dir, &["branch", "--merged"])
+            .map(|s| {
+                s.lines()
+                    .filter_map(|line| {
+                        let trimmed = line.trim();
+                        // Skip current branch (*), active worktree branch (+), and protected names
+                        if trimmed.is_empty()
+                            || trimmed.starts_with('*')
+                            || trimmed.starts_with('+')
+                        {
+                            return None;
+                        }
+                        let lower = trimmed.to_lowercase();
+                        if matches!(lower.as_str(), "main" | "master" | "develop" | "dev") {
+                            return None;
+                        }
+                        Some(trimmed.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // Review delta
+    let commits_since_review = match (&proj.last_reviewed_commit, total_commits) {
+        (Some(anchor), n) if n > 0 => {
+            run_git_stdout(project_dir, &["rev-list", &format!("{anchor}..HEAD"), "--count"])
+                .and_then(|s| s.parse::<u32>().ok())
+                .or(Some(n))
+        }
+        (None, n) if n > 0 => Some(n),
+        _ => None,
+    };
+
+    let (needs_review, review_reason) = evaluate_review_need(
+        total_commits,
+        git.branch.as_deref(),
+        git.dirty_count,
+        proj.last_reviewed_commit.is_some(),
+        commits_since_review,
+    );
+
+    DeliveryStatus {
+        github_state,
+        remote_url,
+        github_web_url,
+        ahead_count,
+        behind_count,
+        has_upstream,
+        head_commit,
+        total_commits,
+        latest_tag,
+        commits_since_tag,
+        declared_version,
+        manifest_files,
+        artifacts,
+        release_dir_artifacts,
+        prunable_artifacts,
+        release_version_count,
+        release_ignored_in_gitignore,
+        needs_gitignore_release_rule,
+        release_policy_in_claude_md,
+        latest_artifact_version,
+        has_unversioned_artifact,
+        version_consistent,
+        version_mismatch_detail,
+        branch_count,
+        merged_branches,
+        commits_since_review,
+        needs_review,
+        review_reason,
+        alerts_active,
+    }
+}
+
+pub fn probe_project_health(project_dir: &Path, stale_threshold_minutes: i64) -> EngineeringHealth {
+    if !project_dir.is_dir() {
+        return empty_engineering_health();
+    }
+    let checked_at = Utc::now().to_rfc3339();
+
+    let git = probe_git(project_dir);
+    let ai_init = probe_ai_init(project_dir);
+    let codegraph = probe_codegraph(project_dir, git.last_commit_ts, stale_threshold_minutes);
+    let planning_artifacts = probe_planning_artifacts(project_dir);
+
+    EngineeringHealth {
+        git,
+        ai_init,
+        codegraph,
+        planning_artifacts,
+        checked_at,
+    }
+}
+
+pub fn read_planning_artifact_content(
+    project_dir: &Path,
+    relative_path: &str,
+) -> Result<String, String> {
+    let base = fs::canonicalize(project_dir).map_err(|e| format!("项目目录不可访问: {e}"))?;
+    let target = fs::canonicalize(project_dir.join(relative_path))
+        .map_err(|e| format!("文件不存在或不可访问: {e}"))?;
+    if !target.starts_with(&base) {
+        return Err("拒绝访问项目目录之外的文件".to_string());
+    }
+    let meta = fs::metadata(&target).map_err(|e| e.to_string())?;
+    const MAX_BYTES: u64 = 256 * 1024;
+    if meta.len() > MAX_BYTES {
+        let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+        let slice = &bytes[..(MAX_BYTES as usize).min(bytes.len())];
+        Ok(format!(
+            "{}\n\n---\n*(文件较大，仅只读预览前 256 KB，请使用编辑器查看完整内容)*",
+            String::from_utf8_lossy(slice)
+        ))
+    } else {
+        let bytes = fs::read(&target).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+}
+
+pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
+    let settings = db.get_settings()?;
+    let roots = db.list_scan_roots()?;
+    let ignored = db.list_ignored_directories()?;
+    let ignored_keys: HashSet<String> = ignored.iter().map(|i| path_key(&i.path)).collect();
+
+    // 1. Discover immediate subdirectories of enabled scan roots
+    for root in roots.iter().filter(|r| r.enabled) {
+        let root_path = Path::new(&root.path);
+        if !root_path.is_dir() {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let p_str = p.to_string_lossy().to_string();
+            if ignored_keys.contains(&path_key(&p_str)) {
+                continue;
+            }
+            let _ = db.upsert_discovered_project(&p_str, false);
+        }
+    }
+
+    // 2. Load all projects and check directory existence (never auto-delete!)
+    let mut projects = db.list_projects()?;
+    for proj in &mut projects {
+        let exists = Path::new(&proj.path).is_dir();
+        let should_be_missing = !exists;
+        if proj.is_missing != should_be_missing {
+            let _ = db.set_project_missing(&proj.id, should_be_missing);
+            proj.is_missing = should_be_missing;
+        }
+    }
+
+    let counts = db.project_counts()?;
+    let threshold = settings.stale_threshold_minutes;
+    let keep_versions = settings.release_keep_versions;
+    let activity_map = claude_config::build_all_claude_activity_map();
+
+    // 3. Probe engineering health in parallel across projects
+    let mut views: Vec<ProjectView> = projects
+        .into_par_iter()
+        .map(|proj: ProjectRecord| {
+            let health = if proj.is_missing {
+                empty_engineering_health()
+            } else {
+                probe_project_health(Path::new(&proj.path), threshold)
+            };
+            let delivery =
+                probe_delivery_status(Path::new(&proj.path), &health.git, &proj, keep_versions);
+            let c = counts.get(&proj.id).cloned().unwrap_or_default();
+            let claude_activity = activity_map
+                .get(&path_key(&proj.path))
+                .cloned()
+                .unwrap_or_default();
+            ProjectView {
+                project: proj,
+                health,
+                delivery,
+                open_change_count: c.open_changes,
+                in_progress_change_count: c.in_progress_changes,
+                high_priority_count: c.high_priority_changes,
+                progress_count: c.progress_entries,
+                claude_activity,
+            }
+        })
+        .collect();
+
+    views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
+    Ok(views)
+}
+
+pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<ProjectView, String> {
+    let mut proj = db
+        .get_project(project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let settings = db.get_settings()?;
+    let exists = Path::new(&proj.path).is_dir();
+    let should_be_missing = !exists;
+    if proj.is_missing != should_be_missing {
+        let _ = db.set_project_missing(&proj.id, should_be_missing);
+        proj.is_missing = should_be_missing;
+    }
+    let health = if proj.is_missing {
+        empty_engineering_health()
+    } else {
+        probe_project_health(Path::new(&proj.path), settings.stale_threshold_minutes)
+    };
+    let delivery = probe_delivery_status(
+        Path::new(&proj.path),
+        &health.git,
+        &proj,
+        settings.release_keep_versions,
+    );
+    let counts = db.project_counts()?;
+    let c = counts.get(&proj.id).cloned().unwrap_or_default();
+    let claude_activity: ClaudeActivitySummary = if proj.is_missing {
+        ClaudeActivitySummary::default()
+    } else {
+        claude_config::inspect_project_docs_and_memory(&proj.path).summary
+    };
+    Ok(ProjectView {
+        project: proj,
+        health,
+        delivery,
+        open_change_count: c.open_changes,
+        in_progress_change_count: c.in_progress_changes,
+        high_priority_count: c.high_priority_changes,
+        progress_count: c.progress_entries,
+        claude_activity,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_codegraph_staleness_rules() {
+        let missing = evaluate_codegraph_status(false, None, Some(1000), 10);
+        assert_eq!(missing.state, CodeGraphState::Missing);
+
+        let fresh = evaluate_codegraph_status(true, Some(1000), Some(1500), 10);
+        assert_eq!(fresh.state, CodeGraphState::Indexed);
+        assert_eq!(fresh.lag_seconds, Some(500));
+
+        let stale = evaluate_codegraph_status(true, Some(1000), Some(1700), 10);
+        assert_eq!(stale.state, CodeGraphState::Stale);
+        assert_eq!(stale.lag_seconds, Some(700));
+
+        let no_git = evaluate_codegraph_status(true, Some(1000), None, 10);
+        assert_eq!(no_git.state, CodeGraphState::IndexedNoGit);
+    }
+
+    #[test]
+    fn test_ai_init_separates_claude_dir_and_md() {
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join(".claude")).unwrap();
+        let st1 = probe_ai_init(dir.path());
+        assert!(!st1.initialized);
+        assert!(st1.has_claude_dir);
+        assert!(!st1.has_claude_md);
+
+        fs::write(dir.path().join("CLAUDE.md"), "# Guide").unwrap();
+        let st2 = probe_ai_init(dir.path());
+        assert!(st2.initialized);
+        assert!(st2.has_claude_md);
+        assert!(st2.has_claude_dir);
+        assert!(!st2.bg_isolation_none);
+
+        // settings.json sets none
+        fs::write(
+            dir.path().join(".claude").join("settings.json"),
+            r#"{"worktree":{"bgIsolation":"none"}}"#,
+        )
+        .unwrap();
+        let st3 = probe_ai_init(dir.path());
+        assert!(st3.bg_isolation_none);
+        assert_eq!(
+            st3.bg_isolation_source.as_deref(),
+            Some(".claude/settings.json")
+        );
+
+        // settings.local.json overrides settings.json
+        fs::write(
+            dir.path().join(".claude").join("settings.local.json"),
+            r#"{"worktree":{"bgIsolation":"worktree"}}"#,
+        )
+        .unwrap();
+        let st4 = probe_ai_init(dir.path());
+        assert!(!st4.bg_isolation_none);
+        assert_eq!(st4.bg_isolation.as_deref(), Some("worktree"));
+        assert_eq!(
+            st4.bg_isolation_source.as_deref(),
+            Some(".claude/settings.local.json")
+        );
+    }
+
+    #[test]
+    fn test_parse_git_branch_header() {
+        assert_eq!(
+            parse_git_branch_header("## main...origin/main [ahead 1]"),
+            Some("main".to_string())
+        );
+        assert_eq!(
+            parse_git_branch_header("## No commits yet on master"),
+            Some("master".to_string())
+        );
+        assert_eq!(
+            parse_git_branch_header("## HEAD (no branch)"),
+            Some("HEAD (detached)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_scan_preserves_missing_project_and_respects_ignore() {
+        let root = tempdir().unwrap();
+        let keep_dir = root.path().join("alpha");
+        let skip_dir = root.path().join("temp_junk");
+        fs::create_dir(&keep_dir).unwrap();
+        fs::create_dir(&skip_dir).unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+        db.add_scan_root(&root.path().to_string_lossy()).unwrap();
+
+        let first = sync_and_scan_all(&db).unwrap();
+        assert_eq!(first.len(), 2);
+
+        // Ignore temp_junk
+        let junk = first
+            .iter()
+            .find(|p| p.project.folder_name == "temp_junk")
+            .unwrap();
+        db.ignore_project(&junk.project.id, Some("临时目录".to_string()))
+            .unwrap();
+
+        // Remove alpha from disk: should remain in DB as is_missing = true
+        fs::remove_dir(&keep_dir).unwrap();
+        let second = sync_and_scan_all(&db).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].project.folder_name, "alpha");
+        assert!(second[0].project.is_missing);
+    }
+
+    #[test]
+    fn test_parse_github_web_url_and_review_rules() {
+        assert_eq!(
+            parse_github_web_url("git@github.com:baozi/ai-pm.git").as_deref(),
+            Some("https://github.com/baozi/ai-pm")
+        );
+        assert_eq!(
+            parse_github_web_url("https://github.com/baozi/ai-pm.git").as_deref(),
+            Some("https://github.com/baozi/ai-pm")
+        );
+        assert_eq!(parse_github_web_url("https://gitlab.com/a/b.git"), None);
+
+        // No review anchor yet with commits => needs review
+        let (need1, _) = evaluate_review_need(3, Some("main"), 0, false, Some(3));
+        assert!(need1);
+        // Anchored, <5 commits on main => ok
+        let (need2, _) = evaluate_review_need(10, Some("main"), 0, true, Some(2));
+        assert!(!need2);
+        // Anchored, >=5 commits on main => needs review
+        let (need3, _) = evaluate_review_need(10, Some("main"), 0, true, Some(5));
+        assert!(need3);
+        // Feature branch with 1 new commit => needs review
+        let (need4, _) = evaluate_review_need(10, Some("feat/ui"), 0, true, Some(1));
+        assert!(need4);
+    }
+
+    #[test]
+    fn test_extract_semver_and_three_source_consistency() {
+        assert_eq!(
+            extract_semver_from_name("RevenueAudit-v1.1.0-win64.zip").as_deref(),
+            Some("1.1.0")
+        );
+        assert_eq!(
+            extract_semver_from_name("底稿未完成助手-0.3.0-安装程序.exe").as_deref(),
+            Some("0.3.0")
+        );
+        // Must ignore date strings like v2021.08.29
+        assert_eq!(
+            extract_semver_from_name("计算模板 v2021.08.29.xlsx"),
+            None
+        );
+        assert_eq!(extract_semver_from_name("明册抽凭工作台.exe"), None);
+
+        let (ok, msg) = evaluate_version_consistency(Some("v1.1.0"), Some("1.1.0"), Some("1.1.0"));
+        assert!(ok);
+        assert!(msg.is_none());
+
+        let (ok2, msg2) =
+            evaluate_version_consistency(Some("v1.1.0"), Some("1.0.0"), Some("1.1.0"));
+        assert!(!ok2);
+        assert!(msg2.unwrap().contains("v1.0.0"));
+    }
+
+    #[test]
+    fn test_partition_release_retention_keeps_newest_n_versions() {
+        let make = |name: &str, ver: &str, ts: i64| ReleaseArtifactInfo {
+            name: name.to_string(),
+            relative_path: format!("release/{name}"),
+            full_path: format!("E:\\demo\\release\\{name}"),
+            parsed_version: Some(ver.to_string()),
+            modified_ts: Some(ts),
+            size_bytes: 100,
+        };
+        let list = vec![
+            make("app-v1.3.0.exe", "1.3.0", 400),
+            make("app-v1.2.0.exe", "1.2.0", 300),
+            make("app-v1.1.0.exe", "1.1.0", 200),
+            make("app-v1.0.0.exe", "1.0.0", 100),
+            make("app-v1.0.0.zip", "1.0.0", 99),
+        ];
+        let (all_rel, prunable, ver_count) = partition_release_retention(&list, 3);
+        assert_eq!(all_rel.len(), 5);
+        assert_eq!(ver_count, 4);
+        assert_eq!(prunable.len(), 2);
+        assert!(prunable
+            .iter()
+            .all(|a| a.parsed_version.as_deref() == Some("1.0.0")));
+    }
+}

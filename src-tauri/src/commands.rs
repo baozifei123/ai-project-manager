@@ -1,0 +1,920 @@
+use crate::actions;
+use crate::claude_config;
+use crate::db::Database;
+use crate::git_ops;
+use crate::models::{
+    AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport, ChangeItem,
+    CreateChangeItemInput, CreateProjectScaffoldInput, GitMergeResult, GitWorkflowSnapshot,
+    GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage, PeriodReport,
+    ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput,
+    ProjectView, ScanRoot, SelfMcpStatus, SkillItemInfo, UpdateChangeItemInput, UpdateProjectInput,
+};
+use crate::scanner;
+use crate::AppPaths;
+use std::fs;
+use std::path::Path;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+pub fn scan_all_projects(db: State<'_, Database>) -> Result<Vec<ProjectView>, String> {
+    scanner::sync_and_scan_all(&db)
+}
+
+#[tauri::command]
+pub fn get_project_detail(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectDetail, String> {
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    let progress_entries = db.list_progress_entries(&project_id)?;
+    let change_items = db.list_change_items(&project_id)?;
+    let detected_commands = if view.project.is_missing {
+        Vec::new()
+    } else {
+        scanner::detect_runbook_commands(Path::new(&view.project.path))
+    };
+    Ok(ProjectDetail {
+        view,
+        progress_entries,
+        change_items,
+        detected_commands,
+    })
+}
+
+#[tauri::command]
+pub fn create_project_scaffold(
+    db: State<'_, Database>,
+    input: CreateProjectScaffoldInput,
+) -> Result<ProjectView, String> {
+    let settings = db.get_settings()?;
+    let created_path = actions::create_project_scaffold(&input, settings.release_keep_versions)?;
+    let rec = db.upsert_discovered_project(&created_path, true)?;
+    let has_meta = input
+        .display_name
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || input.stage.is_some();
+    if has_meta {
+        let _ = db.update_project(UpdateProjectInput {
+            id: rec.id.clone(),
+            display_name: input.display_name,
+            stage: input.stage,
+            current_focus: None,
+            tags: None,
+            is_pinned: None,
+            skip_github_check: None,
+            skip_version_check: None,
+            skip_review_check: None,
+            custom_commands: None,
+        })?;
+    }
+    scanner::build_single_project_view(&db, &rec.id)
+}
+
+#[tauri::command]
+pub fn add_manual_project(db: State<'_, Database>, path: String) -> Result<ProjectView, String> {
+    if !Path::new(&path).is_dir() {
+        return Err("所选目录不存在".to_string());
+    }
+    let rec = db.upsert_discovered_project(&path, true)?;
+    scanner::build_single_project_view(&db, &rec.id)
+}
+
+#[tauri::command]
+pub fn update_project(
+    db: State<'_, Database>,
+    input: UpdateProjectInput,
+) -> Result<ProjectView, String> {
+    let rec = db.update_project(input)?;
+    scanner::build_single_project_view(&db, &rec.id)
+}
+
+#[tauri::command]
+pub fn relocate_project(
+    db: State<'_, Database>,
+    project_id: String,
+    new_path: String,
+) -> Result<ProjectView, String> {
+    let rec = db.relocate_project(&project_id, &new_path)?;
+    scanner::build_single_project_view(&db, &rec.id)
+}
+
+#[tauri::command]
+pub fn ignore_project(
+    db: State<'_, Database>,
+    project_id: String,
+    reason: Option<String>,
+) -> Result<(), String> {
+    db.ignore_project(&project_id, reason)
+}
+
+#[tauri::command]
+pub fn delete_project(db: State<'_, Database>, project_id: String) -> Result<(), String> {
+    db.delete_project(&project_id)
+}
+
+#[tauri::command]
+pub fn remove_project_from_manager(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<bool, String> {
+    db.remove_project_from_manager(&project_id)
+}
+
+// --- Scan roots & ignored directories ---
+
+#[tauri::command]
+pub fn list_scan_roots(db: State<'_, Database>) -> Result<Vec<ScanRoot>, String> {
+    db.list_scan_roots()
+}
+
+#[tauri::command]
+pub fn add_scan_root(db: State<'_, Database>, path: String) -> Result<ScanRoot, String> {
+    if !Path::new(&path).is_dir() {
+        return Err("扫描根目录不存在".to_string());
+    }
+    db.add_scan_root(&path)
+}
+
+#[tauri::command]
+pub fn toggle_scan_root(
+    db: State<'_, Database>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    db.toggle_scan_root(&id, enabled)
+}
+
+#[tauri::command]
+pub fn delete_scan_root(db: State<'_, Database>, id: String) -> Result<(), String> {
+    db.delete_scan_root(&id)
+}
+
+#[tauri::command]
+pub fn list_ignored_directories(db: State<'_, Database>) -> Result<Vec<IgnoredDirectory>, String> {
+    db.list_ignored_directories()
+}
+
+#[tauri::command]
+pub fn unignore_directory(db: State<'_, Database>, id: String) -> Result<(), String> {
+    db.unignore_directory(&id)
+}
+
+// --- Progress entries ---
+
+#[tauri::command]
+pub fn add_progress_entry(
+    db: State<'_, Database>,
+    project_id: String,
+    content: String,
+) -> Result<ProgressEntry, String> {
+    db.add_progress_entry(&project_id, &content)
+}
+
+#[tauri::command]
+pub fn update_progress_entry(
+    db: State<'_, Database>,
+    id: String,
+    content: String,
+) -> Result<ProgressEntry, String> {
+    db.update_progress_entry(&id, &content)
+}
+
+#[tauri::command]
+pub fn delete_progress_entry(db: State<'_, Database>, id: String) -> Result<(), String> {
+    db.delete_progress_entry(&id)
+}
+
+// --- Change items ---
+
+#[tauri::command]
+pub fn list_global_change_items(
+    db: State<'_, Database>,
+    include_closed: bool,
+) -> Result<Vec<GlobalChangeItem>, String> {
+    db.list_global_change_items(include_closed)
+}
+
+#[tauri::command]
+pub fn create_change_item(
+    db: State<'_, Database>,
+    input: CreateChangeItemInput,
+) -> Result<ChangeItem, String> {
+    db.create_change_item(input)
+}
+
+#[tauri::command]
+pub fn update_change_item(
+    db: State<'_, Database>,
+    input: UpdateChangeItemInput,
+) -> Result<ChangeItem, String> {
+    db.update_change_item(input)
+}
+
+#[tauri::command]
+pub fn batch_mark_in_progress(db: State<'_, Database>, ids: Vec<String>) -> Result<(), String> {
+    db.batch_mark_in_progress(&ids)
+}
+
+#[tauri::command]
+pub fn delete_change_item(db: State<'_, Database>, id: String) -> Result<(), String> {
+    db.delete_change_item(&id)
+}
+
+// --- Planning artifacts ---
+
+#[tauri::command]
+pub fn read_planning_artifact(
+    db: State<'_, Database>,
+    project_id: String,
+    relative_path: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    scanner::read_planning_artifact_content(Path::new(&proj.path), &relative_path)
+}
+
+// --- Quick Actions ---
+
+#[tauri::command]
+pub fn open_in_explorer(path: String) -> Result<(), String> {
+    actions::open_in_explorer(&path)
+}
+
+#[tauri::command]
+pub fn open_in_editor(db: State<'_, Database>, path: String) -> Result<(), String> {
+    let settings = db.get_settings()?;
+    actions::run_command_template(&settings.editor_command, &path)
+}
+
+#[tauri::command]
+pub fn open_in_terminal(db: State<'_, Database>, path: String) -> Result<(), String> {
+    let settings = db.get_settings()?;
+    actions::run_command_template(&settings.terminal_command, &path)
+}
+
+#[tauri::command]
+pub fn open_claude_init_terminal(project_path: String) -> Result<(), String> {
+    actions::open_claude_init_terminal(&project_path)
+}
+
+#[tauri::command]
+pub fn open_claude_continue_terminal(project_path: String) -> Result<(), String> {
+    actions::open_claude_continue_terminal(&project_path)
+}
+
+#[tauri::command]
+pub fn run_git_init(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::run_git_init(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn open_url_in_browser(url: String) -> Result<(), String> {
+    actions::open_url_in_browser(&url)
+}
+
+#[tauri::command]
+pub fn run_git_push(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::run_git_push(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn create_github_repo(
+    db: State<'_, Database>,
+    project_id: String,
+    repo_name: String,
+    is_private: bool,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::create_github_repo_and_push(&proj.path, &repo_name, is_private)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn create_git_tag(
+    db: State<'_, Database>,
+    project_id: String,
+    tag_name: String,
+    message: Option<String>,
+    push_to_remote: bool,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::create_git_tag(&proj.path, &tag_name, message.as_deref(), push_to_remote)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn sync_manifest_versions(
+    db: State<'_, Database>,
+    project_id: String,
+    version: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let files = actions::sync_manifest_versions(&proj.path, &version)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    let msg = if files.is_empty() {
+        "未在项目中发现可更新的版本清单文件".to_string()
+    } else {
+        format!("已同步版本号到：{}", files.join(", "))
+    };
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn archive_release_artifact(
+    db: State<'_, Database>,
+    input: ArchiveReleaseInput,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&input.project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::archive_release_artifact(&proj.path, &input)?;
+    let view = scanner::build_single_project_view(&db, &input.project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn trash_release_artifacts(
+    db: State<'_, Database>,
+    project_id: String,
+    file_paths: Vec<String>,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::trash_release_artifacts(&proj.path, &file_paths)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn ensure_release_gitignore(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::ensure_release_gitignore(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn sync_release_policy_to_project_claude_md(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let settings = db.get_settings()?;
+    let msg = actions::sync_release_policy_to_project_claude_md(
+        &proj.path,
+        settings.release_keep_versions,
+    )?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn remove_release_policy_from_project_claude_md(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::remove_release_policy_from_project_claude_md(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn remove_worktree_bg_isolation(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::remove_worktree_bg_isolation(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn run_command_in_terminal(
+    db: State<'_, Database>,
+    project_id: String,
+    command: String,
+) -> Result<(), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    actions::run_command_in_terminal(&proj.path, &command)
+}
+
+#[tauri::command]
+pub fn delete_merged_branches(
+    db: State<'_, Database>,
+    project_id: String,
+    branches: Vec<String>,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::delete_merged_branches(&proj.path, &branches)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn mark_project_reviewed(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectView, String> {
+    let view_before = scanner::build_single_project_view(&db, &project_id)?;
+    let sha = view_before
+        .delivery
+        .head_commit
+        .ok_or_else(|| "当前项目尚无 Git commit，无法记录 Review 基准".to_string())?;
+    let _ = db.mark_project_reviewed(&project_id, &sha)?;
+    scanner::build_single_project_view(&db, &project_id)
+}
+
+#[tauri::command]
+pub fn set_worktree_bg_isolation_none(
+    db: State<'_, Database>,
+    project_id: String,
+    scope: Option<String>,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::set_worktree_bg_isolation_none(&proj.path, scope.as_deref())?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn start_codegraph_job(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    mode: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let display = proj.display_name.unwrap_or(proj.folder_name);
+    actions::spawn_codegraph_job(app, project_id, display, proj.path, mode)
+}
+
+// --- Batch Actions ---
+
+#[tauri::command]
+pub fn batch_update_stage(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    stage: LifecycleStage,
+) -> Result<BatchActionReport, String> {
+    let mut report = BatchActionReport {
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+    for id in project_ids {
+        match db.update_project(UpdateProjectInput {
+            id: id.clone(),
+            display_name: None,
+            stage: Some(stage.clone()),
+            current_focus: None,
+            tags: None,
+            is_pinned: None,
+            skip_github_check: None,
+            skip_version_check: None,
+            skip_review_check: None,
+            custom_commands: None,
+        }) {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed += 1;
+                report.errors.push(e);
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn batch_set_bg_isolation_none(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    scope: Option<String>,
+) -> Result<BatchActionReport, String> {
+    let mut report = BatchActionReport {
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+    for id in project_ids {
+        let Ok(Some(proj)) = db.get_project(&id) else {
+            report.skipped += 1;
+            continue;
+        };
+        if proj.is_missing || !Path::new(&proj.path).is_dir() {
+            report.skipped += 1;
+            continue;
+        }
+        match actions::set_worktree_bg_isolation_none(&proj.path, scope.as_deref()) {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed += 1;
+                report
+                    .errors
+                    .push(format!("{}: {e}", proj.display_name.unwrap_or(proj.folder_name)));
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn start_batch_codegraph_job(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+) -> Result<String, String> {
+    let mut targets = Vec::new();
+    for id in project_ids {
+        if let Ok(Some(proj)) = db.get_project(&id) {
+            let p = Path::new(&proj.path);
+            if !proj.is_missing && p.is_dir() && !p.join(".codegraph").is_dir() {
+                let name = proj.display_name.unwrap_or(proj.folder_name);
+                targets.push((proj.id, name, proj.path));
+            }
+        }
+    }
+    actions::spawn_batch_codegraph_job(app, targets)
+}
+
+// --- Claude Config: Skills, MCP, Docs & Memory ---
+
+#[tauri::command]
+pub fn get_project_ai_profile(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectAiProfile, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::inspect_project_ai_profile(&proj.path)
+}
+
+#[tauri::command]
+pub fn list_global_skills() -> Result<Vec<SkillItemInfo>, String> {
+    claude_config::list_global_skills()
+}
+
+#[tauri::command]
+pub fn import_global_skill(
+    db: State<'_, Database>,
+    project_id: String,
+    skill_dir_name: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::import_global_skill_to_project(&proj.path, &skill_dir_name)
+}
+
+#[tauri::command]
+pub fn remove_project_skill(
+    db: State<'_, Database>,
+    project_id: String,
+    skill_dir_name: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::remove_project_skill(&proj.path, &skill_dir_name)
+}
+
+#[tauri::command]
+pub fn set_project_disabled_mcp_servers(
+    db: State<'_, Database>,
+    project_id: String,
+    disabled_names: Vec<String>,
+) -> Result<(), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::set_project_disabled_mcp_servers(&proj.path, &disabled_names)
+}
+
+#[tauri::command]
+pub fn upsert_project_mcp_server(
+    db: State<'_, Database>,
+    project_id: String,
+    input: ProjectMcpServerInput,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::upsert_project_mcp_server(&proj.path, input)
+}
+
+#[tauri::command]
+pub fn remove_project_mcp_server(
+    db: State<'_, Database>,
+    project_id: String,
+    name: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::remove_project_mcp_server(&proj.path, &name)
+}
+
+#[tauri::command]
+pub fn toggle_project_mcpjson_server(
+    db: State<'_, Database>,
+    project_id: String,
+    server_name: String,
+    enabled: bool,
+    scope: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    claude_config::toggle_project_mcpjson_server(&proj.path, &server_name, enabled, &scope)
+}
+
+#[tauri::command]
+pub fn get_project_docs_and_memory(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectDocsAndMemory, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    Ok(claude_config::inspect_project_docs_and_memory(&proj.path))
+}
+
+#[tauri::command]
+pub fn read_memory_file(full_path: String) -> Result<String, String> {
+    claude_config::read_memory_file_content(&full_path)
+}
+
+#[tauri::command]
+pub fn get_self_mcp_status(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
+    Ok(claude_config::get_self_mcp_status(&paths.db_path))
+}
+
+#[tauri::command]
+pub fn register_self_mcp_server(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
+    claude_config::register_self_mcp_server(&paths.db_path)
+}
+
+// --- Settings & Backup ---
+
+#[tauri::command]
+pub fn get_settings(db: State<'_, Database>) -> Result<AppSettings, String> {
+    let mut settings = db.get_settings()?;
+    settings.launch_at_login = actions::is_launch_at_login_enabled();
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn save_settings(
+    db: State<'_, Database>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let cur_autostart = actions::is_launch_at_login_enabled();
+    if settings.launch_at_login != cur_autostart {
+        actions::set_launch_at_login(settings.launch_at_login)?;
+    }
+    let mut saved = db.save_settings(&settings)?;
+    saved.launch_at_login = actions::is_launch_at_login_enabled();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn export_backup_to_file(db: State<'_, Database>, file_path: String) -> Result<String, String> {
+    let payload = db.export_backup()?;
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    fs::write(&file_path, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    Ok(file_path)
+}
+
+#[tauri::command]
+pub fn import_backup_from_file(db: State<'_, Database>, file_path: String) -> Result<(), String> {
+    let content = fs::read_to_string(&file_path).map_err(|e| format!("读取备份文件失败: {e}"))?;
+    let payload: BackupPayload =
+        serde_json::from_str(&content).map_err(|e| format!("备份文件 JSON 格式无效: {e}"))?;
+    db.import_backup(payload)
+}
+
+// --- Git Workflow, GitHub Visibility, Period Report ---
+
+#[tauri::command]
+pub fn get_git_workflow(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<GitWorkflowSnapshot, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    git_ops::inspect_git_workflow(&proj.path)
+}
+
+#[tauri::command]
+pub fn git_commit_changes(
+    db: State<'_, Database>,
+    project_id: String,
+    files: Vec<String>,
+    message: String,
+    push_after: bool,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_commit(&proj.path, &files, &message, push_after)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_create_branch(
+    db: State<'_, Database>,
+    project_id: String,
+    branch_name: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_create_branch(&proj.path, &branch_name)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_switch_branch(
+    db: State<'_, Database>,
+    project_id: String,
+    branch_name: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_switch_branch(&proj.path, &branch_name)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_merge_branch(
+    db: State<'_, Database>,
+    project_id: String,
+    source_branch: String,
+    no_ff: bool,
+) -> Result<(GitMergeResult, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let res = git_ops::git_merge_branch(&proj.path, &source_branch, no_ff)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((res, view))
+}
+
+#[tauri::command]
+pub fn git_abort_merge(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_abort_merge(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_pull_rebase(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_pull_rebase(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_stash_push(
+    db: State<'_, Database>,
+    project_id: String,
+    message: Option<String>,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_stash_push(&proj.path, message.as_deref())?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_stash_pop(
+    db: State<'_, Database>,
+    project_id: String,
+    stash_ref: Option<String>,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = git_ops::git_stash_pop(&proj.path, stash_ref.as_deref())?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn git_stash_drop(
+    db: State<'_, Database>,
+    project_id: String,
+    stash_ref: String,
+) -> Result<String, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    git_ops::git_stash_drop(&proj.path, &stash_ref)
+}
+
+#[tauri::command]
+pub fn get_github_repo_visibility(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<GithubRepoVisibilityInfo, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    git_ops::get_github_repo_visibility(&proj.path)
+}
+
+#[tauri::command]
+pub fn set_github_repo_visibility(
+    db: State<'_, Database>,
+    project_id: String,
+    is_private: bool,
+) -> Result<GithubRepoVisibilityInfo, String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    git_ops::set_github_repo_visibility(&proj.path, is_private)
+}
+
+#[tauri::command]
+pub fn generate_period_report(
+    db: State<'_, Database>,
+    days: i64,
+) -> Result<PeriodReport, String> {
+    git_ops::generate_period_report(&db, days)
+}
+
+#[tauri::command]
+pub fn write_text_file(file_path: String, content: String) -> Result<String, String> {
+    fs::write(&file_path, content).map_err(|e| format!("写入文件失败: {e}"))?;
+    Ok(file_path)
+}

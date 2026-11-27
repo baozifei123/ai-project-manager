@@ -1,0 +1,618 @@
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  FolderPlus,
+  Monitor,
+  Moon,
+  Package,
+  Plug,
+  RotateCcw,
+  Save,
+  Sun,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, copyTextToClipboard } from "../api";
+import type {
+  AppSettings,
+  IgnoredDirectory,
+  ScanRoot,
+  SelfMcpStatus,
+} from "../types";
+import type { ConfirmState } from "./ConfirmModal";
+
+export function SettingsPage({
+  settings,
+  onSettingsSaved,
+  onRescanRequired,
+  onConfirm,
+  onToast,
+}: {
+  settings: AppSettings;
+  onSettingsSaved: (next: AppSettings) => void;
+  onRescanRequired: () => void;
+  onConfirm: (cfg: ConfirmState) => void;
+  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+}) {
+  const [roots, setRoots] = useState<ScanRoot[]>([]);
+  const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
+  const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
+  const [draft, setDraft] = useState<AppSettings>(settings);
+
+  const loadMeta = async () => {
+    try {
+      const [r, ig, mcpSt] = await Promise.all([
+        api.listScanRoots(),
+        api.listIgnoredDirectories(),
+        api.getSelfMcpStatus(),
+      ]);
+      setRoots(r);
+      setIgnored(ig);
+      setSelfMcp(mcpSt);
+    } catch (err) {
+      onToast(`加载配置失败: ${String(err)}`, "error");
+    }
+  };
+
+  useEffect(() => {
+    loadMeta();
+  }, []);
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+
+  const handleAddRoot = async () => {
+    const picked = await api.pickDirectory("选择要自动扫描的根目录");
+    if (!picked) return;
+    try {
+      await api.addScanRoot(picked);
+      await loadMeta();
+      onRescanRequired();
+      onToast(`已添加扫描根目录：${picked}`, "success");
+    } catch (err) {
+      onToast(`添加失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    try {
+      const saved = await api.saveSettings(next);
+      onSettingsSaved(saved);
+      onToast("设置已保存", "success");
+    } catch (err) {
+      onToast(`保存设置失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleExportBackup = async () => {
+    const target = await api.pickSaveBackupFile();
+    if (!target) return;
+    try {
+      await api.exportBackupToFile(target);
+      onToast(`备份已导出到 ${target}`, "success");
+    } catch (err) {
+      onToast(`导出失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleImportBackup = async () => {
+    const file = await api.pickOpenBackupFile();
+    if (!file) return;
+    onConfirm({
+      title: "导入 JSON 备份",
+      description: `将使用以下备份文件覆盖当前管理器中的所有项目记录、进度日志、待改项与设置：\n${file}\n\n（不会影响磁盘上的任何代码仓库）`,
+      confirmLabel: "确认覆盖导入",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.importBackupFromFile(file);
+          const freshSettings = await api.getSettings();
+          onSettingsSaved(freshSettings);
+          await loadMeta();
+          onRescanRequired();
+          onToast("备份导入成功，已刷新项目列表", "success");
+        } catch (err) {
+          onToast(`导入失败: ${String(err)}`, "error");
+        }
+      },
+    });
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
+        <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+          扫描与设置
+        </h1>
+        <p className="text-xs text-[var(--text-muted)]">
+          配置自动发现目录、忽略名单、外部工具命令、主题及本地数据备份
+        </p>
+      </div>
+
+      <div className="flex-1 space-y-6 overflow-y-auto p-6">
+        {/* Scan Roots */}
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                扫描根目录 (Scan Roots)
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                自动发现这些目录的直接一级子文件夹作为候选项目
+              </p>
+            </div>
+            <button
+              onClick={handleAddRoot}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              添加根目录
+            </button>
+          </div>
+
+          {roots.length === 0 ? (
+            <p className="py-4 text-xs text-[var(--text-muted)]">
+              暂无扫描根目录，点击右上角添加（例如 E:\code）。
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
+              {roots.map((root) => (
+                <div
+                  key={root.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                >
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={root.enabled}
+                      onChange={async (e) => {
+                        await api.toggleScanRoot(root.id, e.target.checked);
+                        await loadMeta();
+                        onRescanRequired();
+                      }}
+                      className="rounded accent-sky-600"
+                    />
+                    <span className="truncate font-mono text-[var(--text-primary)]">
+                      {root.path}
+                    </span>
+                  </label>
+                  <button
+                    onClick={async () => {
+                      await api.deleteScanRoot(root.id);
+                      await loadMeta();
+                      onRescanRequired();
+                    }}
+                    title="移除扫描目录"
+                    className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Ignored Directories */}
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            忽略目录名单 ({ignored.length})
+          </h2>
+          <p className="mt-0.5 mb-3 text-xs text-[var(--text-muted)]">
+            这些文件夹在自动扫描时会被跳过；可随时点击「恢复」重新纳入项目总览
+          </p>
+
+          {ignored.length === 0 ? (
+            <p className="py-2 text-xs text-[var(--text-muted)]">
+              当前没有被忽略的目录
+            </p>
+          ) : (
+            <div className="max-h-56 divide-y divide-[var(--border-hairline)] overflow-y-auto rounded-lg border border-[var(--border-hairline)]">
+              {ignored.map((ig) => (
+                <div
+                  key={ig.id}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                >
+                  <span className="truncate font-mono text-[var(--text-secondary)]">
+                    {ig.path}
+                  </span>
+                  <button
+                    onClick={async () => {
+                      await api.unignoreDirectory(ig.id);
+                      await loadMeta();
+                      onRescanRequired();
+                      onToast("已移出忽略名单并重新扫描", "success");
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    恢复扫描
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Desktop Behavior: Tray, Autostart, Shortcuts */}
+        <section className="max-w-3xl space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            桌面常驻与快捷方式
+          </h2>
+
+          <div className="space-y-2.5 text-xs">
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  关闭窗口时最小化到系统托盘
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  点右上角 × 缩入右下角托盘图标，左键单击秒开，右键菜单可彻底退出程序
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.closeToTray}
+                onChange={(e) => {
+                  const next = { ...draft, closeToTray: e.target.checked };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  Windows 开机自动启动
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  写入当前用户启动项（HKCU\...\Run），无需管理员权限
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.launchAtLogin}
+                onChange={(e) => {
+                  const next = { ...draft, launchAtLogin: e.target.checked };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                全局唤起/隐藏窗口：
+                <kbd className="ml-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px]">
+                  Alt + Shift + P
+                </kbd>
+              </span>
+              <span>·</span>
+              <span>
+                应用内快速跳转：
+                <kbd className="ml-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px]">
+                  Ctrl + K
+                </kbd>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Appearance & Tools */}
+        <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            外观与外部工具集成
+          </h2>
+
+          {/* Theme */}
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+              界面主题
+            </label>
+            <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1">
+              {(
+                [
+                  ["system", "跟随系统", Monitor],
+                  ["light", "浅色", Sun],
+                  ["dark", "深色", Moon],
+                ] as const
+              ).map(([val, label, Icon]) => {
+                const active = draft.theme === val;
+                return (
+                  <button
+                    key={val}
+                    onClick={() => {
+                      const next = { ...draft, theme: val };
+                      setDraft(next);
+                      handleSaveSettings(next);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Commands */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                编辑器命令模板（使用 {"{path}"} 占位）
+              </label>
+              <input
+                type="text"
+                value={draft.editorCommand}
+                onChange={(e) =>
+                  setDraft({ ...draft, editorCommand: e.target.value })
+                }
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                终端命令模板（使用 {"{path}"} 占位）
+              </label>
+              <input
+                type="text"
+                value={draft.terminalCommand}
+                onChange={(e) =>
+                  setDraft({ ...draft, terminalCommand: e.target.value })
+                }
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                CodeGraph 滞后判定阈值（分钟）
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                value={draft.staleThresholdMinutes}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    staleThresholdMinutes: Math.max(
+                      1,
+                      Number(e.target.value) || 10
+                    ),
+                  })
+                }
+                className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              />
+            </div>
+
+            <button
+              onClick={() => handleSaveSettings(draft)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+            >
+              <Save className="h-3.5 w-3.5" />
+              保存命令与阈值
+            </button>
+          </div>
+        </section>
+
+        {/* Release Policy Standard (Single Source of Truth) */}
+        <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+              <Package className="h-4 w-4 text-violet-500" />
+              版本与发布规范标准（全机唯一基准）
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              管理器依据此标准对项目进行三源版本体检与旧包清理，并通过本地 MCP
+              按需透传给 Claude Code；需要发版的项目可在各自详情页一键写入项目级{" "}
+              <code className="font-mono">CLAUDE.md</code>，不污染非软件会话的全局上下文。
+            </p>
+          </div>
+
+          <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs text-[var(--text-secondary)]">
+            <div>
+              • 统一归档目录：<code className="font-mono text-[var(--text-primary)]">release/</code>
+            </div>
+            <div>
+              • 规范命名模板：
+              <code className="font-mono text-[var(--text-primary)]">
+                {"<工具名>-v<X.Y.Z>[-形态].<扩展名>"}
+              </code>
+            </div>
+            <div>
+              • 二进制忽略约定：
+              <code className="font-mono text-[var(--text-primary)]">
+                release/*.exe, *.msi, *.zip, *.7z
+              </code>{" "}
+              写入项目 <code className="font-mono">.gitignore</code>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              release/ 历史版本保留数（超出部分在详情页可一键移入回收站）
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={draft.releaseKeepVersions}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    releaseKeepVersions: Math.min(
+                      20,
+                      Math.max(1, Number(e.target.value) || 3)
+                    ),
+                  })
+                }
+                className="w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
+              />
+              <button
+                onClick={async () => {
+                  await handleSaveSettings(draft);
+                  onRescanRequired();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存保留策略
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Local MCP Bridge for Claude Code */}
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                <Plug className="h-4 w-4 text-sky-500" />
+                本地 MCP 桥接（让 Claude Code 直接读写待改项与进度）
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                独立 stdio 二进制{" "}
+                <code className="font-mono">ai-pm-mcp.exe</code> 直连本机 SQLite
+                数据库（无需桌面端保持开启），向 Claude 暴露 5 个工具：
+                <code className="font-mono">list_projects</code>、
+                <code className="font-mono">get_project_context</code>、
+                <code className="font-mono">create_change_item</code>、
+                <code className="font-mono">update_change_item_status</code>、
+                <code className="font-mono">add_progress_entry</code>。
+              </p>
+            </div>
+            {selfMcp && (
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                  selfMcp.registered
+                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    : "bg-zinc-500/15 text-zinc-500"
+                }`}
+              >
+                {selfMcp.registered && <CheckCircle2 className="h-3 w-3" />}
+                {selfMcp.registered ? "已注册到 Claude Code" : "未注册"}
+              </span>
+            )}
+          </div>
+
+          {selfMcp && (
+            <div className="mt-3 space-y-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
+              <div className="truncate" title={selfMcp.binaryPath}>
+                二进制：{selfMcp.binaryPath}{" "}
+                <span
+                  className={
+                    selfMcp.binaryExists
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-rose-500"
+                  }
+                >
+                  ({selfMcp.binaryExists ? "已就绪" : "未找到"})
+                </span>
+              </div>
+              <div className="truncate" title={selfMcp.dbPath}>
+                数据库：{selfMcp.dbPath}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <button
+              disabled={!selfMcp?.binaryExists}
+              onClick={() =>
+                onConfirm({
+                  title: "注册本地 MCP 到 Claude Code",
+                  description: `将在 ~/.claude.json 的 mcpServers 中写入 "ai-project-manager"（写入前自动备份到 ~/.claude.json.ai-pm.bak）。\n\n注册后重启 Claude Code 会话即可直接读写本管理器的项目进度与待改项。`,
+                  confirmLabel: "一键注册",
+                  onConfirm: async () => {
+                    try {
+                      const next = await api.registerSelfMcpServer();
+                      setSelfMcp(next);
+                      onToast(
+                        "已注册 ai-project-manager MCP，新开 Claude Code 会话即可生效",
+                        "success"
+                      );
+                    } catch (err) {
+                      onToast(`注册失败: ${String(err)}`, "error");
+                    }
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+            >
+              <Plug className="h-3.5 w-3.5" />
+              {selfMcp?.registered ? "更新注册路径" : "一键注册到 Claude Code"}
+            </button>
+
+            <button
+              disabled={!selfMcp}
+              onClick={async () => {
+                if (!selfMcp) return;
+                const snippet = JSON.stringify(
+                  {
+                    "ai-project-manager": {
+                      type: "stdio",
+                      command: selfMcp.binaryPath,
+                      args: [],
+                      env: { AI_PM_DB_PATH: selfMcp.dbPath },
+                    },
+                  },
+                  null,
+                  2
+                );
+                await copyTextToClipboard(snippet);
+                onToast("已复制 MCP 配置 JSON 到剪贴板", "success");
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              复制配置 JSON
+            </button>
+          </div>
+        </section>
+
+        {/* Backup & Restore */}
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+            数据存放与 JSON 备份
+          </h2>
+          <p className="mt-1 mb-4 text-xs leading-relaxed text-[var(--text-muted)]">
+            所有项目别名、阶段、进度日志与待改项均集中保存在本机应用数据目录的
+            SQLite 数据库中，不会向任何被管理代码仓库写入额外文件。
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              onClick={handleExportBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Download className="h-3.5 w-3.5 text-sky-500" />
+              导出 JSON 备份
+            </button>
+            <button
+              onClick={handleImportBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Upload className="h-3.5 w-3.5 text-amber-500" />
+              从 JSON 恢复备份
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

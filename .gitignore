@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Frontend build
+dist/
+dist-ssr/
+
+# Rust / Tauri build
+src-tauri/target/
+src-tauri/gen/
+
+# Release binary archives (AI Project Manager)
+release/*.exe
+release/*.msi
+release/*.zip
+release/*.7z
+
+# Local env & OS files
+.DS_Store
+Thumbs.db
+*.local
+.env
+.env.*

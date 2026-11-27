@@ -1,0 +1,1306 @@
+use crate::models::{
+    normalize_display_path, path_key, AppSettings, BackupPayload, ChangeItem, ChangeKind,
+    ChangeStatus, CreateChangeItemInput, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
+    Priority, ProgressEntry, ProjectRecord, RunbookCommand, ScanRoot, UpdateChangeItemInput,
+    UpdateProjectInput, WindowGeometry,
+};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProjectCounts {
+    pub open_changes: u32,
+    pub in_progress_changes: u32,
+    pub high_priority_changes: u32,
+    pub progress_entries: u32,
+}
+
+impl Database {
+    pub fn open(db_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
+        }
+        let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            r#"
+            PRAGMA foreign_keys = ON;
+            PRAGMA journal_mode = WAL;
+            PRAGMA busy_timeout = 5000;
+
+            CREATE TABLE IF NOT EXISTS scan_roots (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                path_key TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ignored_directories (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                path_key TEXT NOT NULL UNIQUE,
+                reason TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                path_key TEXT NOT NULL UNIQUE,
+                folder_name TEXT NOT NULL,
+                display_name TEXT,
+                stage TEXT NOT NULL DEFAULT 'inbox',
+                current_focus TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                is_manual INTEGER NOT NULL DEFAULT 0,
+                is_missing INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS progress_entries (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_progress_project ON progress_entries(project_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS change_items (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'polish',
+                priority TEXT NOT NULL DEFAULT 'medium',
+                status TEXT NOT NULL DEFAULT 'open',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_changes_project ON change_items(project_id, status);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            "#,
+        )
+        .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
+
+        // Idempotent column migrations for v3 Delivery Readiness fields
+        let migrations = [
+            "ALTER TABLE projects ADD COLUMN last_reviewed_commit TEXT",
+            "ALTER TABLE projects ADD COLUMN last_reviewed_at TEXT",
+            "ALTER TABLE projects ADD COLUMN skip_github_check INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN skip_version_check INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN skip_review_check INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'",
+        ];
+        for sql in migrations {
+            let _ = conn.execute(sql, []);
+        }
+        Ok(())
+    }
+
+    pub fn seed_default_scan_root_if_empty(&self, default_path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM scan_roots", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if count == 0 && Path::new(default_path).is_dir() {
+            let norm = normalize_display_path(default_path);
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT OR IGNORE INTO scan_roots (id, path, path_key, enabled, created_at) VALUES (?1, ?2, ?3, 1, ?4)",
+                params![Uuid::new_v4().to_string(), norm, path_key(default_path), now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn list_scan_roots(&self) -> Result<Vec<ScanRoot>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, enabled, created_at FROM scan_roots ORDER BY created_at ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ScanRoot {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    enabled: row.get::<_, i64>(2)? != 0,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn add_scan_root(&self, raw_path: &str) -> Result<ScanRoot, String> {
+        let norm = normalize_display_path(raw_path);
+        if norm.is_empty() {
+            return Err("路径不能为空".to_string());
+        }
+        let key = path_key(&norm);
+        let now = Utc::now().to_rfc3339();
+        let id = Uuid::new_v4().to_string();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO scan_roots (id, path, path_key, enabled, created_at) VALUES (?1, ?2, ?3, 1, ?4)
+             ON CONFLICT(path_key) DO UPDATE SET path = excluded.path, enabled = 1",
+            params![id, norm, key, now],
+        )
+        .map_err(|e| format!("添加扫描根目录失败: {e}"))?;
+
+        conn.query_row(
+            "SELECT id, path, enabled, created_at FROM scan_roots WHERE path_key = ?1",
+            params![key],
+            |row| {
+                Ok(ScanRoot {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    enabled: row.get::<_, i64>(2)? != 0,
+                    created_at: row.get(3)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn toggle_scan_root(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE scan_roots SET enabled = ?1 WHERE id = ?2",
+            params![if enabled { 1 } else { 0 }, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_scan_root(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM scan_roots WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_ignored_directories(&self) -> Result<Vec<IgnoredDirectory>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, reason, created_at FROM ignored_directories ORDER BY created_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(IgnoredDirectory {
+                    id: row.get(0)?,
+                    path: row.get(1)?,
+                    reason: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn ignore_project(&self, project_id: &str, reason: Option<String>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let proj_path: Option<String> = conn
+            .query_row(
+                "SELECT path FROM projects WHERE id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(p) = proj_path else {
+            return Err("项目不存在".to_string());
+        };
+        let norm = normalize_display_path(&p);
+        let key = path_key(&norm);
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO ignored_directories (id, path, path_key, reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path_key) DO UPDATE SET reason = excluded.reason",
+            params![Uuid::new_v4().to_string(), norm, key, reason, now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn unignore_directory(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM ignored_directories WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    const PROJECT_SELECT: &'static str =
+        "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
+                is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
+                commands_json, created_at, updated_at
+         FROM projects";
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let sql = format!("{} ORDER BY is_pinned DESC, updated_at DESC", Self::PROJECT_SELECT);
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], Self::row_to_project)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Option<ProjectRecord>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let sql = format!("{} WHERE id = ?1", Self::PROJECT_SELECT);
+        conn.query_row(&sql, params![id], Self::row_to_project)
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
+    fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
+        let stage_str: String = row.get(4)?;
+        let tags_json: String = row.get(6)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let commands_json: String = row.get(15)?;
+        let custom_commands: Vec<RunbookCommand> =
+            serde_json::from_str(&commands_json).unwrap_or_default();
+        Ok(ProjectRecord {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            folder_name: row.get(2)?,
+            display_name: row.get(3)?,
+            stage: LifecycleStage::from_str(&stage_str),
+            current_focus: row.get(5)?,
+            tags,
+            is_manual: row.get::<_, i64>(7)? != 0,
+            is_missing: row.get::<_, i64>(8)? != 0,
+            is_pinned: row.get::<_, i64>(9)? != 0,
+            last_reviewed_commit: row.get(10)?,
+            last_reviewed_at: row.get(11)?,
+            skip_github_check: row.get::<_, i64>(12)? != 0,
+            skip_version_check: row.get::<_, i64>(13)? != 0,
+            skip_review_check: row.get::<_, i64>(14)? != 0,
+            custom_commands,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+        })
+    }
+
+    pub fn upsert_discovered_project(&self, raw_path: &str, is_manual: bool) -> Result<ProjectRecord, String> {
+        let norm = normalize_display_path(raw_path);
+        let key = path_key(&norm);
+        let folder_name = Path::new(&norm)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&norm)
+            .to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+
+        // If user manually adds an ignored directory, remove it from ignore list
+        if is_manual {
+            conn.execute(
+                "DELETE FROM ignored_directories WHERE path_key = ?1",
+                params![key],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let sql = format!("{} WHERE path_key = ?1", Self::PROJECT_SELECT);
+        let existing: Option<ProjectRecord> = conn
+            .query_row(&sql, params![key], Self::row_to_project)
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(mut proj) = existing {
+            let need_missing_clear = proj.is_missing;
+            let need_manual_upgrade = is_manual && !proj.is_manual;
+            if need_missing_clear || need_manual_upgrade || proj.path != norm {
+                let new_manual = proj.is_manual || is_manual;
+                conn.execute(
+                    "UPDATE projects SET path = ?1, folder_name = ?2, is_manual = ?3, is_missing = 0, updated_at = ?4 WHERE id = ?5",
+                    params![norm, folder_name, if new_manual { 1 } else { 0 }, now, proj.id],
+                )
+                .map_err(|e| e.to_string())?;
+                proj.path = norm;
+                proj.folder_name = folder_name;
+                proj.is_manual = new_manual;
+                proj.is_missing = false;
+                proj.updated_at = now;
+            }
+            return Ok(proj);
+        }
+
+        let id = Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO projects (id, path, path_key, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, 'inbox', '', '[]', ?5, 0, ?6, ?6)",
+            params![id, norm, key, folder_name, if is_manual { 1 } else { 0 }, now],
+        )
+        .map_err(|e| format!("保存项目失败: {e}"))?;
+
+        Ok(ProjectRecord {
+            id,
+            path: norm,
+            folder_name,
+            display_name: None,
+            stage: LifecycleStage::Inbox,
+            current_focus: String::new(),
+            tags: Vec::new(),
+            is_manual,
+            is_missing: false,
+            is_pinned: false,
+            last_reviewed_commit: None,
+            last_reviewed_at: None,
+            skip_github_check: false,
+            skip_version_check: false,
+            skip_review_check: false,
+            custom_commands: Vec::new(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn set_project_missing(&self, id: &str, is_missing: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET is_missing = ?1 WHERE id = ?2",
+            params![if is_missing { 1 } else { 0 }, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn relocate_project(&self, id: &str, new_raw_path: &str) -> Result<ProjectRecord, String> {
+        let norm = normalize_display_path(new_raw_path);
+        if !Path::new(&norm).is_dir() {
+            return Err("目标目录不存在".to_string());
+        }
+        let key = path_key(&norm);
+        let folder_name = Path::new(&norm)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&norm)
+            .to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+
+        // Check conflict with another project
+        let conflict: Option<String> = conn
+            .query_row(
+                "SELECT id FROM projects WHERE path_key = ?1 AND id != ?2",
+                params![key, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if conflict.is_some() {
+            return Err("该路径已被另一个项目记录占用".to_string());
+        }
+
+        conn.execute(
+            "UPDATE projects SET path = ?1, path_key = ?2, folder_name = ?3, is_missing = 0, updated_at = ?4 WHERE id = ?5",
+            params![norm, key, folder_name, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        drop(conn);
+        self.get_project(id)?
+            .ok_or_else(|| "项目不存在".to_string())
+    }
+
+    pub fn update_project(&self, input: UpdateProjectInput) -> Result<ProjectRecord, String> {
+        let mut proj = self
+            .get_project(&input.id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+
+        if let Some(dn) = input.display_name {
+            let trimmed = dn.trim().to_string();
+            proj.display_name = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
+        if let Some(stage) = input.stage {
+            proj.stage = stage;
+        }
+        if let Some(focus) = input.current_focus {
+            proj.current_focus = focus.trim().to_string();
+        }
+        if let Some(tags) = input.tags {
+            let mut clean: Vec<String> = tags
+                .into_iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            clean.sort();
+            clean.dedup();
+            proj.tags = clean;
+        }
+        if let Some(v) = input.is_pinned {
+            proj.is_pinned = v;
+        }
+        if let Some(v) = input.skip_github_check {
+            proj.skip_github_check = v;
+        }
+        if let Some(v) = input.skip_version_check {
+            proj.skip_version_check = v;
+        }
+        if let Some(v) = input.skip_review_check {
+            proj.skip_review_check = v;
+        }
+        if let Some(cmds) = input.custom_commands {
+            proj.custom_commands = cmds
+                .into_iter()
+                .filter(|c| !c.command.trim().is_empty())
+                .map(|mut c| {
+                    if c.id.trim().is_empty() {
+                        c.id = Uuid::new_v4().to_string();
+                    }
+                    c.label = if c.label.trim().is_empty() {
+                        c.command.trim().to_string()
+                    } else {
+                        c.label.trim().to_string()
+                    };
+                    c.command = c.command.trim().to_string();
+                    c.source = "custom".to_string();
+                    c
+                })
+                .collect();
+        }
+        proj.updated_at = Utc::now().to_rfc3339();
+        let tags_json = serde_json::to_string(&proj.tags).unwrap_or_else(|_| "[]".to_string());
+        let commands_json =
+            serde_json::to_string(&proj.custom_commands).unwrap_or_else(|_| "[]".to_string());
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects
+             SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
+                 skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9, updated_at = ?10
+             WHERE id = ?11",
+            params![
+                proj.display_name,
+                proj.stage.as_str(),
+                proj.current_focus,
+                tags_json,
+                if proj.is_pinned { 1 } else { 0 },
+                if proj.skip_github_check { 1 } else { 0 },
+                if proj.skip_version_check { 1 } else { 0 },
+                if proj.skip_review_check { 1 } else { 0 },
+                commands_json,
+                proj.updated_at,
+                proj.id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(proj)
+    }
+
+    pub fn mark_project_reviewed(
+        &self,
+        id: &str,
+        commit_sha: &str,
+    ) -> Result<ProjectRecord, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET last_reviewed_commit = ?1, last_reviewed_at = ?2, updated_at = ?2 WHERE id = ?3",
+            params![commit_sha, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_project(id)?
+            .ok_or_else(|| "项目不存在".to_string())
+    }
+
+    pub fn delete_project(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Remove a project record from the manager without touching any files on disk.
+    /// If the directory is an immediate child of a configured Scan Root, also add it to
+    /// `ignored_directories` so auto-discovery won't immediately re-add it.
+    pub fn remove_project_from_manager(&self, project_id: &str) -> Result<bool, String> {
+        let proj = self
+            .get_project(project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let roots = self.list_scan_roots()?;
+        let parent_key = Path::new(&proj.path)
+            .parent()
+            .map(|p| path_key(&p.to_string_lossy()));
+        let under_scan_root = parent_key
+            .as_deref()
+            .map(|pk| roots.iter().any(|r| path_key(&r.path) == pk))
+            .unwrap_or(false);
+
+        if under_scan_root {
+            self.ignore_project(project_id, Some("用户从管理器删除".to_string()))?;
+            Ok(true)
+        } else {
+            self.delete_project(project_id)?;
+            Ok(false)
+        }
+    }
+
+    pub fn project_counts(&self) -> Result<HashMap<String, ProjectCounts>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, ProjectCounts> = HashMap::new();
+
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id,
+                            SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status IN ('open', 'in_progress') AND priority = 'high' THEN 1 ELSE 0 END)
+                     FROM change_items GROUP BY project_id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u32>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, u32>(3)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (pid, open_c, prog_c, high_c) = row.map_err(|e| e.to_string())?;
+                let entry = map.entry(pid).or_default();
+                entry.open_changes = open_c;
+                entry.in_progress_changes = prog_c;
+                entry.high_priority_changes = high_c;
+            }
+        }
+
+        {
+            let mut stmt = conn
+                .prepare("SELECT project_id, COUNT(*) FROM progress_entries GROUP BY project_id")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (pid, cnt) = row.map_err(|e| e.to_string())?;
+                map.entry(pid).or_default().progress_entries = cnt;
+            }
+        }
+
+        Ok(map)
+    }
+
+    // --- Progress Entries ---
+
+    pub fn list_progress_entries(&self, project_id: &str) -> Result<Vec<ProgressEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, content, created_at, updated_at
+                 FROM progress_entries WHERE project_id = ?1 ORDER BY created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id], |r| {
+                Ok(ProgressEntry {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    content: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn add_progress_entry(&self, project_id: &str, content: &str) -> Result<ProgressEntry, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err("进度内容不能为空".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let entry = ProgressEntry {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            content: trimmed.to_string(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO progress_entries (id, project_id, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![entry.id, entry.project_id, entry.content, entry.created_at, entry.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+            params![now, project_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(entry)
+    }
+
+    pub fn update_progress_entry(&self, id: &str, content: &str) -> Result<ProgressEntry, String> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err("进度内容不能为空".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE progress_entries SET content = ?1, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, project_id, content, created_at, updated_at FROM progress_entries WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(ProgressEntry {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    content: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_progress_entry(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM progress_entries WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // --- Change Items ---
+
+    fn row_to_change_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChangeItem> {
+        let kind_str: String = row.get(4)?;
+        let prio_str: String = row.get(5)?;
+        let status_str: String = row.get(6)?;
+        let tags_json: String = row.get(7)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        Ok(ChangeItem {
+            id: row.get(0)?,
+            project_id: row.get(1)?,
+            title: row.get(2)?,
+            description: row.get(3)?,
+            kind: ChangeKind::from_str(&kind_str),
+            priority: Priority::from_str(&prio_str),
+            status: ChangeStatus::from_str(&status_str),
+            tags,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
+            completed_at: row.get(10)?,
+        })
+    }
+
+    pub fn list_change_items(&self, project_id: &str) -> Result<Vec<ChangeItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
+                 FROM change_items WHERE project_id = ?1
+                 ORDER BY
+                    CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+                    CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                    updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id], Self::row_to_change_item)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_global_change_items(&self, include_closed: bool) -> Result<Vec<GlobalChangeItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let where_clause = if include_closed {
+            ""
+        } else {
+            "WHERE c.status IN ('open', 'in_progress')"
+        };
+        let sql = format!(
+            "SELECT c.id, c.project_id, c.title, c.description, c.kind, c.priority, c.status, c.tags_json, c.created_at, c.updated_at, c.completed_at,
+                    COALESCE(p.display_name, p.folder_name), p.path, p.stage
+             FROM change_items c
+             JOIN projects p ON p.id = c.project_id
+             {where_clause}
+             ORDER BY
+                CASE c.status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+                CASE c.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                c.updated_at DESC"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                let item = Self::row_to_change_item(row)?;
+                let project_name: String = row.get(11)?;
+                let project_path: String = row.get(12)?;
+                let stage_str: String = row.get(13)?;
+                Ok(GlobalChangeItem {
+                    item,
+                    project_name,
+                    project_path,
+                    project_stage: LifecycleStage::from_str(&stage_str),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn create_change_item(&self, input: CreateChangeItemInput) -> Result<ChangeItem, String> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err("待改项标题不能为空".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let kind = input.kind.unwrap_or(ChangeKind::Polish);
+        let priority = input.priority.unwrap_or(Priority::Medium);
+        let tags: Vec<String> = input
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+
+        let item = ChangeItem {
+            id: Uuid::new_v4().to_string(),
+            project_id: input.project_id.clone(),
+            title,
+            description: input.description.unwrap_or_default().trim().to_string(),
+            kind,
+            priority,
+            status: ChangeStatus::Open,
+            tags,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            completed_at: None,
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, NULL)",
+            params![
+                item.id,
+                item.project_id,
+                item.title,
+                item.description,
+                item.kind.as_str(),
+                item.priority.as_str(),
+                tags_json,
+                item.created_at,
+                item.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+            params![now, input.project_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(item)
+    }
+
+    pub fn update_change_item(&self, input: UpdateChangeItemInput) -> Result<ChangeItem, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut item: ChangeItem = conn
+            .query_row(
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
+                 FROM change_items WHERE id = ?1",
+                params![input.id],
+                Self::row_to_change_item,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "待改项不存在".to_string())?;
+
+        if let Some(title) = input.title {
+            let trimmed = title.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("待改项标题不能为空".to_string());
+            }
+            item.title = trimmed;
+        }
+        if let Some(desc) = input.description {
+            item.description = desc.trim().to_string();
+        }
+        if let Some(kind) = input.kind {
+            item.kind = kind;
+        }
+        if let Some(priority) = input.priority {
+            item.priority = priority;
+        }
+        if let Some(tags) = input.tags {
+            let mut clean: Vec<String> = tags
+                .into_iter()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+            clean.sort();
+            clean.dedup();
+            item.tags = clean;
+        }
+        let now = Utc::now().to_rfc3339();
+        if let Some(new_status) = input.status {
+            if new_status == ChangeStatus::Done && item.status != ChangeStatus::Done {
+                item.completed_at = Some(now.clone());
+            } else if new_status != ChangeStatus::Done {
+                item.completed_at = None;
+            }
+            item.status = new_status;
+        }
+        item.updated_at = now.clone();
+        let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+
+        conn.execute(
+            "UPDATE change_items
+             SET title = ?1, description = ?2, kind = ?3, priority = ?4, status = ?5, tags_json = ?6, updated_at = ?7, completed_at = ?8
+             WHERE id = ?9",
+            params![
+                item.title,
+                item.description,
+                item.kind.as_str(),
+                item.priority.as_str(),
+                item.status.as_str(),
+                tags_json,
+                item.updated_at,
+                item.completed_at,
+                item.id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+            params![now, item.project_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(item)
+    }
+
+    pub fn batch_mark_in_progress(&self, ids: &[String]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for id in ids {
+            tx.execute(
+                "UPDATE change_items SET status = 'in_progress', updated_at = ?1 WHERE id = ?2 AND status = 'open'",
+                params![now, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_change_item(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM change_items WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // --- Settings ---
+
+    pub fn get_settings(&self) -> Result<AppSettings, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut settings = AppSettings::default();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (k, v) = row.map_err(|e| e.to_string())?;
+            match k.as_str() {
+                "editor_command" => settings.editor_command = v,
+                "terminal_command" => settings.terminal_command = v,
+                "theme" => settings.theme = v,
+                "stale_threshold_minutes" => {
+                    if let Ok(mins) = v.parse::<i64>() {
+                        settings.stale_threshold_minutes = mins.max(1);
+                    }
+                }
+                "close_to_tray" => settings.close_to_tray = v != "false" && v != "0",
+                "launch_at_login" => settings.launch_at_login = v == "true" || v == "1",
+                "release_keep_versions" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        settings.release_keep_versions = n.clamp(1, 20);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let pairs = [
+            ("editor_command", settings.editor_command.clone()),
+            ("terminal_command", settings.terminal_command.clone()),
+            ("theme", settings.theme.clone()),
+            (
+                "stale_threshold_minutes",
+                settings.stale_threshold_minutes.max(1).to_string(),
+            ),
+            ("close_to_tray", settings.close_to_tray.to_string()),
+            ("launch_at_login", settings.launch_at_login.to_string()),
+            (
+                "release_keep_versions",
+                settings.release_keep_versions.clamp(1, 20).to_string(),
+            ),
+        ];
+        for (k, v) in pairs {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![k, v],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_settings()
+    }
+
+    pub fn get_window_geometry(&self) -> Option<WindowGeometry> {
+        let conn = self.conn.lock().ok()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'window_geometry'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str::<WindowGeometry>(&s).ok())
+    }
+
+    pub fn save_window_geometry(&self, geom: &WindowGeometry) {
+        if let Ok(json) = serde_json::to_string(geom) {
+            if let Ok(conn) = self.conn.lock() {
+                let _ = conn.execute(
+                    "INSERT INTO settings (key, value) VALUES ('window_geometry', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![json],
+                );
+            }
+        }
+    }
+
+    // --- Backup Export / Import ---
+
+    pub fn export_backup(&self) -> Result<BackupPayload, String> {
+        let settings = self.get_settings()?;
+        let scan_roots = self.list_scan_roots()?;
+        let ignored_directories = self.list_ignored_directories()?;
+        let projects = self.list_projects()?;
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let progress_entries = {
+            let mut stmt = conn
+                .prepare("SELECT id, project_id, content, created_at, updated_at FROM progress_entries ORDER BY created_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(ProgressEntry {
+                        id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        content: r.get(2)?,
+                        created_at: r.get(3)?,
+                        updated_at: r.get(4)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let change_items = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
+                     FROM change_items ORDER BY created_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], Self::row_to_change_item)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+
+        Ok(BackupPayload {
+            version: 1,
+            exported_at: Utc::now().to_rfc3339(),
+            settings,
+            scan_roots,
+            ignored_directories,
+            projects,
+            progress_entries,
+            change_items,
+        })
+    }
+
+    pub fn import_backup(&self, payload: BackupPayload) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+        tx.execute_batch(
+            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings;",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let setting_pairs = [
+            ("editor_command", payload.settings.editor_command),
+            ("terminal_command", payload.settings.terminal_command),
+            ("theme", payload.settings.theme),
+            (
+                "stale_threshold_minutes",
+                payload.settings.stale_threshold_minutes.max(1).to_string(),
+            ),
+            ("close_to_tray", payload.settings.close_to_tray.to_string()),
+            ("launch_at_login", payload.settings.launch_at_login.to_string()),
+            (
+                "release_keep_versions",
+                payload.settings.release_keep_versions.clamp(1, 20).to_string(),
+            ),
+        ];
+        for (k, v) in setting_pairs {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params![k, v],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for r in payload.scan_roots {
+            let norm = normalize_display_path(&r.path);
+            tx.execute(
+                "INSERT OR REPLACE INTO scan_roots (id, path, path_key, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![r.id, norm, path_key(&r.path), if r.enabled { 1 } else { 0 }, r.created_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for ig in payload.ignored_directories {
+            let norm = normalize_display_path(&ig.path);
+            tx.execute(
+                "INSERT OR REPLACE INTO ignored_directories (id, path, path_key, reason, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ig.id, norm, path_key(&ig.path), ig.reason, ig.created_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for p in payload.projects {
+            let norm = normalize_display_path(&p.path);
+            let tags_json = serde_json::to_string(&p.tags).unwrap_or_else(|_| "[]".to_string());
+            let commands_json =
+                serde_json::to_string(&p.custom_commands).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO projects (
+                    id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
+                    is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
+                    skip_github_check, skip_version_check, skip_review_check, commands_json, created_at, updated_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![
+                    p.id,
+                    norm,
+                    path_key(&p.path),
+                    p.folder_name,
+                    p.display_name,
+                    p.stage.as_str(),
+                    p.current_focus,
+                    tags_json,
+                    if p.is_manual { 1 } else { 0 },
+                    if p.is_missing { 1 } else { 0 },
+                    if p.is_pinned { 1 } else { 0 },
+                    p.last_reviewed_commit,
+                    p.last_reviewed_at,
+                    if p.skip_github_check { 1 } else { 0 },
+                    if p.skip_version_check { 1 } else { 0 },
+                    if p.skip_review_check { 1 } else { 0 },
+                    commands_json,
+                    p.created_at,
+                    p.updated_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for e in payload.progress_entries {
+            tx.execute(
+                "INSERT OR REPLACE INTO progress_entries (id, project_id, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![e.id, e.project_id, e.content, e.created_at, e.updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for c in payload.change_items {
+            let tags_json = serde_json::to_string(&c.tags).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    c.id,
+                    c.project_id,
+                    c.title,
+                    c.description,
+                    c.kind.as_str(),
+                    c.priority.as_str(),
+                    c.status.as_str(),
+                    tags_json,
+                    c.created_at,
+                    c.updated_at,
+                    c.completed_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_project_crud_and_backup_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let root = db.add_scan_root("E:\\code\\").unwrap();
+        assert_eq!(root.path, "E:\\code");
+
+        let proj = db.upsert_discovered_project("E:/code/demo", false).unwrap();
+        assert_eq!(proj.stage, LifecycleStage::Inbox);
+        assert_eq!(proj.folder_name, "demo");
+
+        // Case-insensitive duplicate path should return same project
+        let proj_again = db.upsert_discovered_project("e:\\CODE\\DEMO\\", false).unwrap();
+        assert_eq!(proj.id, proj_again.id);
+
+        let updated = db
+            .update_project(UpdateProjectInput {
+                id: proj.id.clone(),
+                display_name: Some("示例项目".to_string()),
+                stage: Some(LifecycleStage::Active),
+                current_focus: Some("完成核心看板".to_string()),
+                tags: Some(vec!["AI".to_string(), "桌面端".to_string()]),
+                is_pinned: Some(true),
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+            })
+            .unwrap();
+        assert_eq!(updated.display_name.as_deref(), Some("示例项目"));
+        assert_eq!(updated.stage, LifecycleStage::Active);
+
+        db.add_progress_entry(&proj.id, "搭建完成数据库层").unwrap();
+        let item = db
+            .create_change_item(CreateChangeItemInput {
+                project_id: proj.id.clone(),
+                title: "修复暗色模式边框对比度".to_string(),
+                description: Some("表格分割线在深色模式下偏亮".to_string()),
+                kind: Some(ChangeKind::Bug),
+                priority: Some(Priority::High),
+                tags: Some(vec!["UI".to_string()]),
+            })
+            .unwrap();
+        assert_eq!(item.status, ChangeStatus::Open);
+
+        db.batch_mark_in_progress(&[item.id.clone()]).unwrap();
+        let items = db.list_change_items(&proj.id).unwrap();
+        assert_eq!(items[0].status, ChangeStatus::InProgress);
+
+        let done = db
+            .update_change_item(UpdateChangeItemInput {
+                id: item.id.clone(),
+                title: None,
+                description: None,
+                kind: None,
+                priority: None,
+                status: Some(ChangeStatus::Done),
+                tags: None,
+            })
+            .unwrap();
+        assert!(done.completed_at.is_some());
+
+        let backup = db.export_backup().unwrap();
+        let db2 = Database::open_in_memory().unwrap();
+        db2.import_backup(backup).unwrap();
+
+        let restored_projects = db2.list_projects().unwrap();
+        assert_eq!(restored_projects.len(), 1);
+        assert_eq!(restored_projects[0].display_name.as_deref(), Some("示例项目"));
+        assert_eq!(db2.list_progress_entries(&proj.id).unwrap().len(), 1);
+        assert_eq!(db2.list_change_items(&proj.id).unwrap().len(), 1);
+
+        // Removing a project under a scan root adds it to ignored_directories
+        let ignored = db2.remove_project_from_manager(&proj.id).unwrap();
+        assert!(ignored);
+        assert_eq!(db2.list_projects().unwrap().len(), 0);
+        assert_eq!(db2.list_ignored_directories().unwrap().len(), 1);
+
+        // Removing a manual project outside scan roots deletes only the record
+        let ext = db2.upsert_discovered_project("D:\\external\\side", true).unwrap();
+        let ext_ignored = db2.remove_project_from_manager(&ext.id).unwrap();
+        assert!(!ext_ignored);
+        assert_eq!(db2.list_projects().unwrap().len(), 0);
+        assert_eq!(db2.list_ignored_directories().unwrap().len(), 1);
+    }
+}

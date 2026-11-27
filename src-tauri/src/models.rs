@@ -1,0 +1,764 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleStage {
+    Inbox,
+    Idea,
+    Active,
+    Maintained,
+    Paused,
+    Archived,
+}
+
+impl LifecycleStage {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Idea => "idea",
+            Self::Active => "active",
+            Self::Maintained => "maintained",
+            Self::Paused => "paused",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "idea" => Self::Idea,
+            "active" => Self::Active,
+            "maintained" => Self::Maintained,
+            "paused" => Self::Paused,
+            "archived" => Self::Archived,
+            _ => Self::Inbox,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Feature,
+    Bug,
+    Polish,
+    Chore,
+}
+
+impl ChangeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Feature => "feature",
+            Self::Bug => "bug",
+            Self::Polish => "polish",
+            Self::Chore => "chore",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "feature" => Self::Feature,
+            "bug" => Self::Bug,
+            "chore" => Self::Chore,
+            _ => Self::Polish,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+}
+
+impl Priority {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Medium,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeStatus {
+    Open,
+    InProgress,
+    Done,
+    Dropped,
+}
+
+impl ChangeStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+            Self::Dropped => "dropped",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "in_progress" => Self::InProgress,
+            "done" => Self::Done,
+            "dropped" => Self::Dropped,
+            _ => Self::Open,
+        }
+    }
+
+    pub fn try_from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "open" => Ok(Self::Open),
+            "in_progress" => Ok(Self::InProgress),
+            "done" => Ok(Self::Done),
+            "dropped" => Ok(Self::Dropped),
+            other => Err(format!(
+                "无效的状态值 \"{other}\"，允许值为: open, in_progress, done, dropped"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanRoot {
+    pub id: String,
+    pub path: String,
+    pub enabled: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoredDirectory {
+    pub id: String,
+    pub path: String,
+    pub reason: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookCommand {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default = "default_custom_source")]
+    pub source: String, // "detected" | "custom"
+}
+
+fn default_custom_source() -> String {
+    "custom".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRecord {
+    pub id: String,
+    pub path: String,
+    pub folder_name: String,
+    pub display_name: Option<String>,
+    pub stage: LifecycleStage,
+    pub current_focus: String,
+    pub tags: Vec<String>,
+    pub is_manual: bool,
+    pub is_missing: bool,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub last_reviewed_commit: Option<String>,
+    #[serde(default)]
+    pub last_reviewed_at: Option<String>,
+    #[serde(default)]
+    pub skip_github_check: bool,
+    #[serde(default)]
+    pub skip_version_check: bool,
+    #[serde(default)]
+    pub skip_review_check: bool,
+    #[serde(default)]
+    pub custom_commands: Vec<RunbookCommand>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitState {
+    None,
+    Clean,
+    Dirty,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    pub initialized: bool,
+    pub state: GitState,
+    pub branch: Option<String>,
+    pub dirty_count: u32,
+    pub has_remote: bool,
+    pub last_commit_ts: Option<i64>,
+    pub last_commit_subject: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiInitStatus {
+    pub initialized: bool,
+    pub has_claude_md: bool,
+    pub has_agents_md: bool,
+    pub has_claude_dir: bool,
+    pub bg_isolation: Option<String>,
+    pub bg_isolation_source: Option<String>,
+    pub bg_isolation_none: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeGraphState {
+    Missing,
+    Indexed,
+    Stale,
+    IndexedNoGit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeGraphStatus {
+    pub exists: bool,
+    pub state: CodeGraphState,
+    pub last_indexed_ts: Option<i64>,
+    pub lag_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanningArtifactInfo {
+    pub name: String,
+    pub relative_path: String,
+    pub full_path: String,
+    pub modified_ts: Option<i64>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineeringHealth {
+    pub git: GitStatus,
+    pub ai_init: AiInitStatus,
+    pub codegraph: CodeGraphStatus,
+    pub planning_artifacts: Vec<PlanningArtifactInfo>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GitHubSyncState {
+    NoGit,
+    NoRemote,
+    Synced,
+    Ahead,
+    NonGithubRemote,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseArtifactInfo {
+    pub name: String,
+    pub relative_path: String,
+    pub full_path: String,
+    pub parsed_version: Option<String>,
+    pub modified_ts: Option<i64>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryStatus {
+    pub github_state: GitHubSyncState,
+    pub remote_url: Option<String>,
+    pub github_web_url: Option<String>,
+    pub ahead_count: u32,
+    pub behind_count: u32,
+    pub has_upstream: bool,
+    pub head_commit: Option<String>,
+    pub total_commits: u32,
+    pub latest_tag: Option<String>,
+    pub commits_since_tag: Option<u32>,
+    pub declared_version: Option<String>,
+    pub manifest_files: Vec<String>,
+    pub artifacts: Vec<ReleaseArtifactInfo>,
+    pub release_dir_artifacts: Vec<ReleaseArtifactInfo>,
+    pub prunable_artifacts: Vec<ReleaseArtifactInfo>,
+    pub release_version_count: u32,
+    pub release_ignored_in_gitignore: bool,
+    pub needs_gitignore_release_rule: bool,
+    pub release_policy_in_claude_md: bool,
+    pub latest_artifact_version: Option<String>,
+    pub has_unversioned_artifact: bool,
+    pub version_consistent: bool,
+    pub version_mismatch_detail: Option<String>,
+    pub branch_count: u32,
+    pub merged_branches: Vec<String>,
+    pub commits_since_review: Option<u32>,
+    pub needs_review: bool,
+    pub review_reason: Option<String>,
+    pub alerts_active: bool,
+}
+
+impl Default for DeliveryStatus {
+    fn default() -> Self {
+        Self {
+            github_state: GitHubSyncState::NoGit,
+            remote_url: None,
+            github_web_url: None,
+            ahead_count: 0,
+            behind_count: 0,
+            has_upstream: false,
+            head_commit: None,
+            total_commits: 0,
+            latest_tag: None,
+            commits_since_tag: None,
+            declared_version: None,
+            manifest_files: Vec::new(),
+            artifacts: Vec::new(),
+            release_dir_artifacts: Vec::new(),
+            prunable_artifacts: Vec::new(),
+            release_version_count: 0,
+            release_ignored_in_gitignore: false,
+            needs_gitignore_release_rule: false,
+            release_policy_in_claude_md: false,
+            latest_artifact_version: None,
+            has_unversioned_artifact: false,
+            version_consistent: true,
+            version_mismatch_detail: None,
+            branch_count: 0,
+            merged_branches: Vec::new(),
+            commits_since_review: None,
+            needs_review: false,
+            review_reason: None,
+            alerts_active: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveReleaseInput {
+    pub project_id: String,
+    pub source_path: Option<String>,
+    pub tool_name: String,
+    pub version: String,
+    pub suffix: Option<String>,
+    pub also_zip: bool,
+    pub sync_manifests: bool,
+    pub create_tag: bool,
+    pub push_tag: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChangedFile {
+    pub path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub status_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStashItem {
+    pub reference: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitItem {
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorkflowSnapshot {
+    pub current_branch: Option<String>,
+    pub branches: Vec<String>,
+    pub changed_files: Vec<GitChangedFile>,
+    pub merging_in_progress: bool,
+    pub conflicted_files: Vec<String>,
+    pub stashes: Vec<GitStashItem>,
+    pub recent_commits: Vec<GitCommitItem>,
+    pub ahead_count: u32,
+    pub behind_count: u32,
+    pub has_upstream: bool,
+    pub remote_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitMergeResult {
+    pub ok: bool,
+    pub has_conflicts: bool,
+    pub conflicted_files: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoVisibilityInfo {
+    pub name_with_owner: String,
+    pub visibility: String, // "PUBLIC" | "PRIVATE" | "INTERNAL"
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodReportProjectItem {
+    pub project_id: String,
+    pub project_name: String,
+    pub completed_changes: Vec<String>,
+    pub progress_entries: Vec<String>,
+    pub commit_count: u32,
+    pub commit_subjects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodReport {
+    pub days: i64,
+    pub since_date: String,
+    pub until_date: String,
+    pub active_project_count: u32,
+    pub total_completed_changes: u32,
+    pub total_progress_entries: u32,
+    pub total_commits: u32,
+    pub projects: Vec<PeriodReportProjectItem>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    #[serde(flatten)]
+    pub project: ProjectRecord,
+    pub health: EngineeringHealth,
+    pub delivery: DeliveryStatus,
+    pub open_change_count: u32,
+    pub in_progress_change_count: u32,
+    pub high_priority_count: u32,
+    pub progress_count: u32,
+    pub claude_activity: ClaudeActivitySummary,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeActivitySummary {
+    pub last_active_ts: Option<i64>,
+    pub last_prompt_preview: Option<String>,
+    pub session_count: u32,
+    pub memory_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillItemInfo {
+    pub name: String,
+    pub dir_name: String,
+    pub description: String,
+    pub kind: String, // "skill" | "command" | "agent"
+    pub entry_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerView {
+    pub name: String,
+    pub transport: String, // "stdio" | "http" | "sse" | "unknown"
+    pub target_summary: String, // sanitized command or URL host only; NEVER secrets
+    pub group: String, // "qcc" | "finance" | "general" | "project"
+    pub scope: String, // "global" | "project"
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsFileSummary {
+    pub exists: bool,
+    pub relative_path: String,
+    pub full_path: String,
+    pub top_level_keys: Vec<String>,
+    pub allow_permission_count: usize,
+    pub deny_permission_count: usize,
+    pub enabled_plugins: Vec<String>,
+    pub disabled_mcpjson_servers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAiProfile {
+    pub project_skills: Vec<SkillItemInfo>,
+    pub project_commands: Vec<SkillItemInfo>,
+    pub project_agents: Vec<SkillItemInfo>,
+    pub global_mcps: Vec<McpServerView>,
+    pub project_mcps: Vec<McpServerView>,
+    pub shared_settings: SettingsFileSummary,
+    pub local_settings: SettingsFileSummary,
+    pub claude_json_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeSessionInfo {
+    pub session_id: String,
+    pub modified_ts: i64,
+    pub first_prompt: Option<String>,
+    pub file_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryFileInfo {
+    pub name: String,
+    pub full_path: String,
+    pub modified_ts: Option<i64>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDocsAndMemory {
+    pub summary: ClaudeActivitySummary,
+    pub recent_sessions: Vec<ClaudeSessionInfo>,
+    pub memory_files: Vec<MemoryFileInfo>,
+    pub memory_dir_shared_warning: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfMcpStatus {
+    pub server_name: String,
+    pub binary_path: String,
+    pub binary_exists: bool,
+    pub db_path: String,
+    pub registered: bool,
+    pub registered_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMcpServerInput {
+    pub name: String,
+    pub transport: String, // "stdio" | "http" | "sse"
+    pub command: Option<String>,
+    pub args: Option<Vec<String>>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchActionReport {
+    pub succeeded: u32,
+    pub skipped: u32,
+    pub failed: u32,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressEntry {
+    pub id: String,
+    pub project_id: String,
+    pub content: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeItem {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub kind: ChangeKind,
+    pub priority: Priority,
+    pub status: ChangeStatus,
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalChangeItem {
+    #[serde(flatten)]
+    pub item: ChangeItem,
+    pub project_name: String,
+    pub project_path: String,
+    pub project_stage: LifecycleStage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDetail {
+    pub view: ProjectView,
+    pub progress_entries: Vec<ProgressEntry>,
+    pub change_items: Vec<ChangeItem>,
+    pub detected_commands: Vec<RunbookCommand>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub editor_command: String,
+    pub terminal_command: String,
+    pub theme: String,
+    pub stale_threshold_minutes: i64,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub launch_at_login: bool,
+    #[serde(default = "default_keep_versions")]
+    pub release_keep_versions: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_keep_versions() -> u32 {
+    3
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            editor_command: "code \"{path}\"".to_string(),
+            terminal_command: "wt.exe -d \"{path}\"".to_string(),
+            theme: "system".to_string(),
+            stale_threshold_minutes: 10,
+            close_to_tray: true,
+            launch_at_login: false,
+            release_keep_versions: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateProjectScaffoldInput {
+    pub parent_dir: String,
+    pub folder_name: String,
+    pub display_name: Option<String>,
+    pub stage: Option<LifecycleStage>,
+    pub init_git: bool,
+    pub add_gitignore: bool,
+    pub set_bg_isolation_none: bool,
+    pub write_release_policy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPayload {
+    pub version: u32,
+    pub exported_at: String,
+    pub settings: AppSettings,
+    pub scan_roots: Vec<ScanRoot>,
+    pub ignored_directories: Vec<IgnoredDirectory>,
+    pub projects: Vec<ProjectRecord>,
+    pub progress_entries: Vec<ProgressEntry>,
+    pub change_items: Vec<ChangeItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionJobEvent {
+    pub job_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub action: String,
+    pub status: String, // "running" | "succeeded" | "failed"
+    pub line: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectInput {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub stage: Option<LifecycleStage>,
+    pub current_focus: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub is_pinned: Option<bool>,
+    pub skip_github_check: Option<bool>,
+    pub skip_version_check: Option<bool>,
+    pub skip_review_check: Option<bool>,
+    pub custom_commands: Option<Vec<RunbookCommand>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateChangeItemInput {
+    pub project_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub kind: Option<ChangeKind>,
+    pub priority: Option<Priority>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateChangeItemInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub kind: Option<ChangeKind>,
+    pub priority: Option<Priority>,
+    pub status: Option<ChangeStatus>,
+    pub tags: Option<Vec<String>>,
+}
+
+pub fn normalize_display_path(raw: &str) -> String {
+    let replaced = raw.trim().replace('/', "\\");
+    if replaced.len() == 3 && replaced.ends_with(":\\") {
+        return replaced;
+    }
+    let trimmed = replaced.trim_end_matches('\\');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{}\\", trimmed)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn path_key(raw: &str) -> String {
+    normalize_display_path(raw).to_lowercase()
+}

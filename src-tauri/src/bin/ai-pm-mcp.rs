@@ -1,0 +1,586 @@
+use ai_project_manager_lib::db::Database;
+use ai_project_manager_lib::models::{
+    path_key, ChangeKind, ChangeStatus, CreateChangeItemInput, LifecycleStage, Priority,
+    ProjectRecord, UpdateChangeItemInput, UpdateProjectInput,
+};
+use ai_project_manager_lib::scanner;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+fn resolve_db_path() -> PathBuf {
+    if let Ok(custom) = std::env::var("AI_PM_DB_PATH") {
+        if !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    if let Some(roaming) = dirs::data_dir() {
+        return roaming.join("com.local.ai-project-manager").join("data.db");
+    }
+    PathBuf::from("data.db")
+}
+
+fn find_project<'a>(
+    projects: &'a [ProjectRecord],
+    project_id: Option<&str>,
+    project_path: Option<&str>,
+    project_query: Option<&str>,
+) -> Option<&'a ProjectRecord> {
+    if let Some(id) = project_id {
+        if let Some(p) = projects.iter().find(|p| p.id == id) {
+            return Some(p);
+        }
+    }
+    if let Some(raw_path) = project_path {
+        let key = path_key(raw_path);
+        // Exact match first
+        if let Some(p) = projects.iter().find(|p| path_key(&p.path) == key) {
+            return Some(p);
+        }
+        // Fallback: subdirectory inside a tracked project
+        let mut best: Option<&ProjectRecord> = None;
+        for p in projects {
+            let pk = path_key(&p.path);
+            let prefix = format!("{pk}\\");
+            if key.starts_with(&prefix) {
+                if best.map_or(true, |b| pk.len() > path_key(&b.path).len()) {
+                    best = Some(p);
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    if let Some(q) = project_query {
+        let ql = q.trim().to_lowercase();
+        if !ql.is_empty() {
+            if let Some(p) = projects.iter().find(|p| {
+                p.folder_name.to_lowercase() == ql
+                    || p.display_name
+                        .as_deref()
+                        .map(|d| d.to_lowercase() == ql)
+                        .unwrap_or(false)
+            }) {
+                return Some(p);
+            }
+            return projects.iter().find(|p| {
+                p.folder_name.to_lowercase().contains(&ql)
+                    || p.display_name
+                        .as_deref()
+                        .map(|d| d.to_lowercase().contains(&ql))
+                        .unwrap_or(false)
+                    || p.path.to_lowercase().contains(&ql)
+            });
+        }
+    }
+    None
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "list_projects",
+            "description": "列出本地 AI 项目管理器中追踪的项目，含阶段、当前焦点、待改项数量与工程基建概览。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stage": {
+                        "type": "string",
+                        "enum": ["inbox", "idea", "active", "maintained", "paused", "archived"],
+                        "description": "可选，按项目阶段筛选"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "可选，按项目名、别名、路径或标签模糊搜索"
+                    },
+                    "include_archived": {
+                        "type": "boolean",
+                        "description": "是否包含已归档项目，默认 false"
+                    }
+                }
+            }
+        },
+        {
+            "name": "get_project_context",
+            "description": "获取单个项目的完整工作上下文：工程基建健康度（Git/Init/CodeGraph/bgIsolation）、当前焦点、未完成待改项清单以及近期进度日志。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "项目 ID（可选）" },
+                    "project_path": { "type": "string", "description": "项目本地路径或当前工作目录（推荐传入 cwd）" },
+                    "project_query": { "type": "string", "description": "项目名称或别名（可选）" },
+                    "include_closed_changes": { "type": "boolean", "description": "是否同时返回已完成/已取消待改项，默认 false" }
+                }
+            }
+        },
+        {
+            "name": "create_change_item",
+            "description": "在指定项目下创建一条新的待改项（需求、缺陷修复或体验优化）。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "project_path": { "type": "string", "description": "项目路径（若未传 project_id 则必填其一）" },
+                    "project_query": { "type": "string" },
+                    "title": { "type": "string", "description": "待改项标题" },
+                    "description": { "type": "string", "description": "详细背景或复现步骤（Markdown）" },
+                    "kind": { "type": "string", "enum": ["feature", "bug", "polish", "chore"] },
+                    "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        },
+        {
+            "name": "update_change_item_status",
+            "description": "更新指定待改项的状态（open / in_progress / done / dropped），标记 done 时自动记录完成时间。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["item_id", "status"],
+                "properties": {
+                    "item_id": { "type": "string", "description": "待改项 ID（可从 get_project_context 获取）" },
+                    "status": { "type": "string", "enum": ["open", "in_progress", "done", "dropped"] }
+                }
+            }
+        },
+        {
+            "name": "add_progress_entry",
+            "description": "向指定项目追加一条进度日志，并可选同时更新该项目的当前焦点（Current Focus）。",
+            "inputSchema": {
+                "type": "object",
+                "required": ["content"],
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "project_path": { "type": "string" },
+                    "project_query": { "type": "string" },
+                    "content": { "type": "string", "description": "进度日志内容" },
+                    "update_current_focus": { "type": "string", "description": "可选，顺带更新项目的置顶当前焦点" }
+                }
+            }
+        }
+    ])
+}
+
+pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "list_projects" => {
+            let stage_filter = args.get("stage").and_then(|v| v.as_str());
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_lowercase());
+            let include_archived = args
+                .get("include_archived")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let projects = db.list_projects()?;
+            let counts = db.project_counts()?;
+            let items: Vec<Value> = projects
+                .into_iter()
+                .filter(|p| {
+                    if let Some(st) = stage_filter {
+                        if p.stage.as_str() != st {
+                            return false;
+                        }
+                    } else if !include_archived && p.stage == LifecycleStage::Archived {
+                        return false;
+                    }
+                    if let Some(ref q) = query {
+                        if !q.is_empty() {
+                            let hay = format!(
+                                "{} {} {} {}",
+                                p.display_name.as_deref().unwrap_or(""),
+                                p.folder_name,
+                                p.path,
+                                p.tags.join(" ")
+                            )
+                            .to_lowercase();
+                            if !hay.contains(q) {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
+                .map(|p| {
+                    let c = counts.get(&p.id).cloned().unwrap_or_default();
+                    json!({
+                        "id": p.id,
+                        "name": p.display_name.as_deref().unwrap_or(&p.folder_name),
+                        "path": p.path,
+                        "stage": p.stage.as_str(),
+                        "currentFocus": p.current_focus,
+                        "tags": p.tags,
+                        "isMissing": p.is_missing,
+                        "openChanges": c.open_changes,
+                        "inProgressChanges": c.in_progress_changes,
+                        "highPriorityChanges": c.high_priority_changes,
+                        "progressCount": c.progress_entries,
+                    })
+                })
+                .collect();
+            Ok(json!({ "total": items.len(), "projects": items }))
+        }
+
+        "get_project_context" => {
+            let projects = db.list_projects()?;
+            let proj = find_project(
+                &projects,
+                args.get("project_id").and_then(|v| v.as_str()),
+                args.get("project_path").and_then(|v| v.as_str()),
+                args.get("project_query").and_then(|v| v.as_str()),
+            )
+            .ok_or_else(|| "未找到匹配的项目，请确认项目路径或先在 AI 项目管理器中扫描收录".to_string())?;
+
+            let settings = db.get_settings().unwrap_or_default();
+            let health = scanner::probe_project_health(
+                Path::new(&proj.path),
+                settings.stale_threshold_minutes,
+            );
+            let delivery = scanner::probe_delivery_status(
+                Path::new(&proj.path),
+                &health.git,
+                proj,
+                settings.release_keep_versions,
+            );
+            let include_closed = args
+                .get("include_closed_changes")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let changes: Vec<_> = db
+                .list_change_items(&proj.id)?
+                .into_iter()
+                .filter(|c| {
+                    include_closed
+                        || c.status == ChangeStatus::Open
+                        || c.status == ChangeStatus::InProgress
+                })
+                .collect();
+            let mut progress = db.list_progress_entries(&proj.id)?;
+            progress.truncate(10);
+
+            Ok(json!({
+                "project": {
+                    "id": proj.id,
+                    "name": proj.display_name.as_deref().unwrap_or(&proj.folder_name),
+                    "path": proj.path,
+                    "stage": proj.stage.as_str(),
+                    "currentFocus": proj.current_focus,
+                    "tags": proj.tags,
+                },
+                "health": health,
+                "delivery": delivery,
+                "releasePolicy": {
+                    "archiveDir": "release/",
+                    "namingPattern": "<工具名>-v<X.Y.Z>[-形态].<扩展名>",
+                    "keepVersions": settings.release_keep_versions,
+                    "gitignoreRule": "release/*.exe, release/*.msi, release/*.zip, release/*.7z 不提交进 Git",
+                    "threeSourceRule": "保持清单版本、release/ 产物文件名版本与 Git Tag (vX.Y.Z) 三源一致"
+                },
+                "changeItems": changes,
+                "recentProgress": progress,
+            }))
+        }
+
+        "create_change_item" => {
+            let projects = db.list_projects()?;
+            let proj = find_project(
+                &projects,
+                args.get("project_id").and_then(|v| v.as_str()),
+                args.get("project_path").and_then(|v| v.as_str()),
+                args.get("project_query").and_then(|v| v.as_str()),
+            )
+            .ok_or_else(|| "未找到目标项目，请传入 project_path 或 project_id".to_string())?;
+
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "缺少必填参数 title".to_string())?
+                .to_string();
+            let description = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let kind = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .map(ChangeKind::from_str);
+            let priority = args
+                .get("priority")
+                .and_then(|v| v.as_str())
+                .map(Priority::from_str);
+            let tags = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            });
+
+            let created = db.create_change_item(CreateChangeItemInput {
+                project_id: proj.id.clone(),
+                title,
+                description,
+                kind,
+                priority,
+                tags,
+            })?;
+            Ok(json!({ "created": created }))
+        }
+
+        "update_change_item_status" => {
+            let item_id = args
+                .get("item_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "缺少必填参数 item_id".to_string())?
+                .to_string();
+            let status_str = args
+                .get("status")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "缺少必填参数 status".to_string())?;
+            let status = ChangeStatus::try_from_str(status_str)?;
+            let updated = db.update_change_item(UpdateChangeItemInput {
+                id: item_id,
+                title: None,
+                description: None,
+                kind: None,
+                priority: None,
+                status: Some(status),
+                tags: None,
+            })?;
+            Ok(json!({ "updated": updated }))
+        }
+
+        "add_progress_entry" => {
+            let projects = db.list_projects()?;
+            let proj = find_project(
+                &projects,
+                args.get("project_id").and_then(|v| v.as_str()),
+                args.get("project_path").and_then(|v| v.as_str()),
+                args.get("project_query").and_then(|v| v.as_str()),
+            )
+            .ok_or_else(|| "未找到目标项目，请传入 project_path 或 project_id".to_string())?;
+
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "缺少必填参数 content".to_string())?;
+            let entry = db.add_progress_entry(&proj.id, content)?;
+
+            if let Some(focus) = args.get("update_current_focus").and_then(|v| v.as_str()) {
+                let _ = db.update_project(UpdateProjectInput {
+                    id: proj.id.clone(),
+                    display_name: None,
+                    stage: None,
+                    current_focus: Some(focus.to_string()),
+                    tags: None,
+                    is_pinned: None,
+                    skip_github_check: None,
+                    skip_version_check: None,
+                    skip_review_check: None,
+                    custom_commands: None,
+                });
+            }
+            Ok(json!({ "entry": entry }))
+        }
+
+        _ => Err(format!("未知工具: {name}")),
+    }
+}
+
+fn handle_jsonrpc(db: &Database, req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+
+    // Notifications (no id) require no response
+    if id.is_none() {
+        return None;
+    }
+    let id_val = id.unwrap();
+
+    match method {
+        "initialize" => {
+            let protocol = req
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("2024-11-05");
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id_val,
+                "result": {
+                    "protocolVersion": protocol,
+                    "capabilities": {
+                        "tools": {}
+                    },
+                    "serverInfo": {
+                        "name": "ai-project-manager",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }
+            }))
+        }
+        "ping" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id_val,
+            "result": {}
+        })),
+        "tools/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id_val,
+            "result": {
+                "tools": tool_definitions()
+            }
+        })),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let tool_args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            match handle_tool_call(db, tool_name, &tool_args) {
+                Ok(data) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id_val,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                            }
+                        ]
+                    }
+                })),
+                Err(msg) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id_val,
+                    "result": {
+                        "isError": true,
+                        "content": [
+                            { "type": "text", "text": msg }
+                        ]
+                    }
+                })),
+            }
+        }
+        _ => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id_val,
+            "error": {
+                "code": -32601,
+                "message": format!("Method not found: {method}")
+            }
+        })),
+    }
+}
+
+fn main() {
+    let db_path = resolve_db_path();
+    let db = match Database::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("ai-pm-mcp failed to open database at {}: {e}", db_path.display());
+            std::process::exit(1);
+        }
+    };
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if let Some(resp) = handle_jsonrpc(&db, &req) {
+            if let Ok(serialized) = serde_json::to_string(&resp) {
+                let _ = writeln!(stdout, "{serialized}");
+                let _ = stdout.flush();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_mcp_full_tool_flow() {
+        let dir = tempdir().unwrap();
+        let db_file = dir.path().join("test.db");
+        let proj_dir = dir.path().join("demo-app");
+        std::fs::create_dir(&proj_dir).unwrap();
+
+        let db = Database::open(&db_file).unwrap();
+        let proj = db
+            .upsert_discovered_project(&proj_dir.to_string_lossy(), true)
+            .unwrap();
+
+        // 1. list_projects
+        let list_res = handle_tool_call(&db, "list_projects", &json!({})).unwrap();
+        assert_eq!(list_res["total"], 1);
+
+        // 2. create_change_item by project_path
+        let created = handle_tool_call(
+            &db,
+            "create_change_item",
+            &json!({
+                "project_path": proj.path,
+                "title": "接入本地 MCP 桥接",
+                "kind": "feature",
+                "priority": "high"
+            }),
+        )
+        .unwrap();
+        let item_id = created["created"]["id"].as_str().unwrap().to_string();
+
+        // 3. update_change_item_status rejects invalid value, accepts valid value
+        let bad = handle_tool_call(
+            &db,
+            "update_change_item_status",
+            &json!({ "item_id": item_id, "status": "completed" }),
+        );
+        assert!(bad.is_err());
+
+        let updated = handle_tool_call(
+            &db,
+            "update_change_item_status",
+            &json!({ "item_id": item_id, "status": "done" }),
+        )
+        .unwrap();
+        assert_eq!(updated["updated"]["status"], "done");
+
+        // 4. add_progress_entry + update_current_focus
+        handle_tool_call(
+            &db,
+            "add_progress_entry",
+            &json!({
+                "project_path": proj.path,
+                "content": "完成 MCP 桥接测试",
+                "update_current_focus": "发布 v2"
+            }),
+        )
+        .unwrap();
+
+        // 5. get_project_context
+        let ctx = handle_tool_call(
+            &db,
+            "get_project_context",
+            &json!({ "project_path": proj.path, "include_closed_changes": true }),
+        )
+        .unwrap();
+        assert_eq!(ctx["project"]["currentFocus"], "发布 v2");
+        assert_eq!(ctx["changeItems"].as_array().unwrap().len(), 1);
+        assert_eq!(ctx["recentProgress"].as_array().unwrap().len(), 1);
+    }
+}

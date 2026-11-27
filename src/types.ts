@@ -1,0 +1,531 @@
+export type LifecycleStage =
+  | "inbox"
+  | "idea"
+  | "active"
+  | "maintained"
+  | "paused"
+  | "archived";
+
+export type ChangeKind = "feature" | "bug" | "polish" | "chore";
+export type Priority = "high" | "medium" | "low";
+export type ChangeStatus = "open" | "in_progress" | "done" | "dropped";
+
+export type GitState = "none" | "clean" | "dirty";
+export type CodeGraphState = "missing" | "indexed" | "stale" | "indexed_no_git";
+
+export interface ScanRoot {
+  id: string;
+  path: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface IgnoredDirectory {
+  id: string;
+  path: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface GitStatus {
+  initialized: boolean;
+  state: GitState;
+  branch: string | null;
+  dirtyCount: number;
+  hasRemote: boolean;
+  lastCommitTs: number | null;
+  lastCommitSubject: string | null;
+}
+
+export interface AiInitStatus {
+  initialized: boolean;
+  hasClaudeMd: boolean;
+  hasAgentsMd: boolean;
+  hasClaudeDir: boolean;
+  bgIsolation: string | null;
+  bgIsolationSource: string | null;
+  bgIsolationNone: boolean;
+}
+
+export interface CodeGraphStatus {
+  exists: boolean;
+  state: CodeGraphState;
+  lastIndexedTs: number | null;
+  lagSeconds: number | null;
+}
+
+export interface PlanningArtifactInfo {
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  modifiedTs: number | null;
+  sizeBytes: number;
+}
+
+export interface EngineeringHealth {
+  git: GitStatus;
+  aiInit: AiInitStatus;
+  codegraph: CodeGraphStatus;
+  planningArtifacts: PlanningArtifactInfo[];
+  checkedAt: string;
+}
+
+export interface ClaudeActivitySummary {
+  lastActiveTs: number | null;
+  lastPromptPreview: string | null;
+  sessionCount: number;
+  memoryCount: number;
+}
+
+export type GitHubSyncState =
+  | "no_git"
+  | "no_remote"
+  | "synced"
+  | "ahead"
+  | "non_github_remote";
+
+export interface ReleaseArtifactInfo {
+  name: string;
+  relativePath: string;
+  fullPath: string;
+  parsedVersion: string | null;
+  modifiedTs: number | null;
+  sizeBytes: number;
+}
+
+export interface RunbookCommand {
+  id: string;
+  label: string;
+  command: string;
+  source: "detected" | "custom";
+}
+
+export interface DeliveryStatus {
+  githubState: GitHubSyncState;
+  remoteUrl: string | null;
+  githubWebUrl: string | null;
+  aheadCount: number;
+  behindCount: number;
+  hasUpstream: boolean;
+  headCommit: string | null;
+  totalCommits: number;
+  latestTag: string | null;
+  commitsSinceTag: number | null;
+  declaredVersion: string | null;
+  manifestFiles: string[];
+  artifacts: ReleaseArtifactInfo[];
+  releaseDirArtifacts: ReleaseArtifactInfo[];
+  prunableArtifacts: ReleaseArtifactInfo[];
+  releaseVersionCount: number;
+  releaseIgnoredInGitignore: boolean;
+  needsGitignoreReleaseRule: boolean;
+  releasePolicyInClaudeMd: boolean;
+  latestArtifactVersion: string | null;
+  hasUnversionedArtifact: boolean;
+  versionConsistent: boolean;
+  versionMismatchDetail: string | null;
+  branchCount: number;
+  mergedBranches: string[];
+  commitsSinceReview: number | null;
+  needsReview: boolean;
+  reviewReason: string | null;
+  alertsActive: boolean;
+}
+
+export interface ProjectView {
+  id: string;
+  path: string;
+  folderName: string;
+  displayName: string | null;
+  stage: LifecycleStage;
+  currentFocus: string;
+  tags: string[];
+  isManual: boolean;
+  isMissing: boolean;
+  isPinned: boolean;
+  lastReviewedCommit: string | null;
+  lastReviewedAt: string | null;
+  skipGithubCheck: boolean;
+  skipVersionCheck: boolean;
+  skipReviewCheck: boolean;
+  customCommands: RunbookCommand[];
+  createdAt: string;
+  updatedAt: string;
+  health: EngineeringHealth;
+  delivery: DeliveryStatus;
+  openChangeCount: number;
+  inProgressChangeCount: number;
+  highPriorityCount: number;
+  progressCount: number;
+  claudeActivity: ClaudeActivitySummary;
+}
+
+export interface SkillItemInfo {
+  name: string;
+  dirName: string;
+  description: string;
+  kind: "skill" | "command" | "agent";
+  entryPath: string;
+}
+
+export interface McpServerView {
+  name: string;
+  transport: string;
+  targetSummary: string;
+  group: "qcc" | "finance" | "general" | "project";
+  scope: "global" | "project";
+  enabled: boolean;
+}
+
+export interface SettingsFileSummary {
+  exists: boolean;
+  relativePath: string;
+  fullPath: string;
+  topLevelKeys: string[];
+  allowPermissionCount: number;
+  denyPermissionCount: number;
+  enabledPlugins: string[];
+  disabledMcpjsonServers: string[];
+}
+
+export interface ProjectAiProfile {
+  projectSkills: SkillItemInfo[];
+  projectCommands: SkillItemInfo[];
+  projectAgents: SkillItemInfo[];
+  globalMcps: McpServerView[];
+  projectMcps: McpServerView[];
+  sharedSettings: SettingsFileSummary;
+  localSettings: SettingsFileSummary;
+  claudeJsonExists: boolean;
+}
+
+export interface ClaudeSessionInfo {
+  sessionId: string;
+  modifiedTs: number;
+  firstPrompt: string | null;
+  filePath: string;
+}
+
+export interface MemoryFileInfo {
+  name: string;
+  fullPath: string;
+  modifiedTs: number | null;
+  sizeBytes: number;
+}
+
+export interface ProjectDocsAndMemory {
+  summary: ClaudeActivitySummary;
+  recentSessions: ClaudeSessionInfo[];
+  memoryFiles: MemoryFileInfo[];
+  memoryDirSharedWarning: boolean;
+}
+
+export interface SelfMcpStatus {
+  serverName: string;
+  binaryPath: string;
+  binaryExists: boolean;
+  dbPath: string;
+  registered: boolean;
+  registeredCommand: string | null;
+}
+
+export interface BatchActionReport {
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface GitChangedFile {
+  path: string;
+  indexStatus: string;
+  worktreeStatus: string;
+  statusLabel: string;
+}
+
+export interface GitStashItem {
+  reference: string;
+  message: string;
+}
+
+export interface GitCommitItem {
+  shortHash: string;
+  subject: string;
+  author: string;
+  timestamp: number;
+}
+
+export interface GitWorkflowSnapshot {
+  currentBranch: string | null;
+  branches: string[];
+  changedFiles: GitChangedFile[];
+  mergingInProgress: boolean;
+  conflictedFiles: string[];
+  stashes: GitStashItem[];
+  recentCommits: GitCommitItem[];
+  aheadCount: number;
+  behindCount: number;
+  hasUpstream: boolean;
+  remoteUrl: string | null;
+}
+
+export interface GitMergeResult {
+  ok: boolean;
+  hasConflicts: boolean;
+  conflictedFiles: string[];
+  message: string;
+}
+
+export interface GithubRepoVisibilityInfo {
+  nameWithOwner: string;
+  visibility: string;
+  url: string;
+}
+
+export interface PeriodReportProjectItem {
+  projectId: string;
+  projectName: string;
+  completedChanges: string[];
+  progressEntries: string[];
+  commitCount: number;
+  commitSubjects: string[];
+}
+
+export interface PeriodReport {
+  days: number;
+  sinceDate: string;
+  untilDate: string;
+  activeProjectCount: number;
+  totalCompletedChanges: number;
+  totalProgressEntries: number;
+  totalCommits: number;
+  projects: PeriodReportProjectItem[];
+  markdown: string;
+}
+
+export interface ProgressEntry {
+  id: string;
+  projectId: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChangeItem {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  kind: ChangeKind;
+  priority: Priority;
+  status: ChangeStatus;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface GlobalChangeItem extends ChangeItem {
+  projectName: string;
+  projectPath: string;
+  projectStage: LifecycleStage;
+}
+
+export interface ProjectDetail {
+  view: ProjectView;
+  progressEntries: ProgressEntry[];
+  changeItems: ChangeItem[];
+  detectedCommands: RunbookCommand[];
+}
+
+export interface AppSettings {
+  editorCommand: string;
+  terminalCommand: string;
+  theme: "system" | "light" | "dark";
+  staleThresholdMinutes: number;
+  closeToTray: boolean;
+  launchAtLogin: boolean;
+  releaseKeepVersions: number;
+}
+
+export interface ActionJobEvent {
+  jobId: string;
+  projectId: string;
+  projectName: string;
+  action: string;
+  status: "running" | "succeeded" | "failed";
+  line: string | null;
+  message: string | null;
+}
+
+export const STAGE_META: Record<
+  LifecycleStage,
+  {
+    label: string;
+    shortLabel: string;
+    dotClass: string;
+    badgeClass: string;
+    selectClass: string;
+    topBarClass: string;
+  }
+> = {
+  inbox: {
+    label: "待整理",
+    shortLabel: "待整理",
+    dotClass: "bg-slate-400",
+    badgeClass:
+      "bg-slate-500/12 text-slate-600 dark:text-slate-300 border-slate-500/25",
+    selectClass:
+      "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-200",
+    topBarClass: "bg-slate-400",
+  },
+  idea: {
+    label: "构思中",
+    shortLabel: "构思",
+    dotClass: "bg-violet-500",
+    badgeClass:
+      "bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30",
+    selectClass:
+      "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
+    topBarClass: "bg-violet-500",
+  },
+  active: {
+    label: "开发中",
+    shortLabel: "开发中",
+    dotClass: "bg-emerald-500",
+    badgeClass:
+      "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    selectClass:
+      "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+    topBarClass: "bg-emerald-500",
+  },
+  maintained: {
+    label: "维护中",
+    shortLabel: "维护",
+    dotClass: "bg-sky-500",
+    badgeClass:
+      "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
+    selectClass:
+      "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
+    topBarClass: "bg-sky-500",
+  },
+  paused: {
+    label: "已暂停",
+    shortLabel: "暂停",
+    dotClass: "bg-amber-500",
+    badgeClass:
+      "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
+    selectClass:
+      "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300",
+    topBarClass: "bg-amber-500",
+  },
+  archived: {
+    label: "已归档",
+    shortLabel: "归档",
+    dotClass: "bg-zinc-400",
+    badgeClass:
+      "bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
+    selectClass:
+      "border-zinc-400/30 bg-zinc-500/10 text-zinc-500 dark:text-zinc-400",
+    topBarClass: "bg-zinc-400",
+  },
+};
+
+export const STAGE_ORDER: LifecycleStage[] = [
+  "inbox",
+  "idea",
+  "active",
+  "maintained",
+  "paused",
+  "archived",
+];
+
+export const KIND_META: Record<
+  ChangeKind,
+  { label: string; badgeClass: string }
+> = {
+  feature: {
+    label: "功能",
+    badgeClass:
+      "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/25",
+  },
+  bug: {
+    label: "修复",
+    badgeClass:
+      "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25",
+  },
+  polish: {
+    label: "优化",
+    badgeClass:
+      "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/25",
+  },
+  chore: {
+    label: "杂项",
+    badgeClass:
+      "bg-zinc-500/12 text-zinc-700 dark:text-zinc-300 border-zinc-500/20",
+  },
+};
+
+export const PRIORITY_META: Record<
+  Priority,
+  { label: string; badgeClass: string; dotClass: string }
+> = {
+  high: {
+    label: "高",
+    badgeClass:
+      "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+    dotClass: "bg-rose-500",
+  },
+  medium: {
+    label: "中",
+    badgeClass:
+      "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25",
+    dotClass: "bg-amber-500",
+  },
+  low: {
+    label: "低",
+    badgeClass:
+      "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
+    dotClass: "bg-zinc-400",
+  },
+};
+
+export const STATUS_META: Record<
+  ChangeStatus,
+  { label: string; badgeClass: string }
+> = {
+  open: {
+    label: "待处理",
+    badgeClass:
+      "bg-zinc-500/12 text-zinc-700 dark:text-zinc-300 border-zinc-500/25",
+  },
+  in_progress: {
+    label: "进行中",
+    badgeClass:
+      "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30",
+  },
+  done: {
+    label: "已完成",
+    badgeClass:
+      "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  },
+  dropped: {
+    label: "已取消",
+    badgeClass:
+      "bg-zinc-500/10 text-zinc-500 dark:text-zinc-500 border-zinc-500/20 line-through",
+  },
+};
+
+export const NEXT_CHANGE_STATUS: Record<ChangeStatus, ChangeStatus> = {
+  open: "in_progress",
+  in_progress: "done",
+  done: "open",
+  dropped: "open",
+};
+
+export function projectTitle(p: {
+  displayName: string | null;
+  folderName: string;
+}): string {
+  return p.displayName?.trim() || p.folderName;
+}

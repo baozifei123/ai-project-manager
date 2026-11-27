@@ -1,0 +1,382 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type {
+  AppSettings,
+  BatchActionReport,
+  ChangeItem,
+  ChangeKind,
+  ChangeStatus,
+  GitMergeResult,
+  GitWorkflowSnapshot,
+  GithubRepoVisibilityInfo,
+  GlobalChangeItem,
+  IgnoredDirectory,
+  LifecycleStage,
+  PeriodReport,
+  Priority,
+  ProgressEntry,
+  ProjectAiProfile,
+  ProjectDetail,
+  ProjectDocsAndMemory,
+  ProjectView,
+  RunbookCommand,
+  ScanRoot,
+  SelfMcpStatus,
+  SkillItemInfo,
+} from "./types";
+
+export const api = {
+  scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
+  getProjectDetail: (projectId: string) =>
+    invoke<ProjectDetail>("get_project_detail", { projectId }),
+  addManualProject: (path: string) =>
+    invoke<ProjectView>("add_manual_project", { path }),
+  createProjectScaffold: (input: {
+    parentDir: string;
+    folderName: string;
+    displayName?: string;
+    stage?: LifecycleStage;
+    initGit: boolean;
+    addGitignore: boolean;
+    setBgIsolationNone: boolean;
+    writeReleasePolicy: boolean;
+  }) => invoke<ProjectView>("create_project_scaffold", { input }),
+  updateProject: (input: {
+    id: string;
+    displayName?: string;
+    stage?: LifecycleStage;
+    currentFocus?: string;
+    tags?: string[];
+    isPinned?: boolean;
+    skipGithubCheck?: boolean;
+    skipVersionCheck?: boolean;
+    skipReviewCheck?: boolean;
+    customCommands?: RunbookCommand[];
+  }) => invoke<ProjectView>("update_project", { input }),
+  relocateProject: (projectId: string, newPath: string) =>
+    invoke<ProjectView>("relocate_project", { projectId, newPath }),
+  ignoreProject: (projectId: string, reason?: string) =>
+    invoke<void>("ignore_project", { projectId, reason: reason ?? null }),
+  deleteProject: (projectId: string) =>
+    invoke<void>("delete_project", { projectId }),
+  removeProjectFromManager: (projectId: string) =>
+    invoke<boolean>("remove_project_from_manager", { projectId }),
+
+  // Scan roots & ignored directories
+  listScanRoots: () => invoke<ScanRoot[]>("list_scan_roots"),
+  addScanRoot: (path: string) => invoke<ScanRoot>("add_scan_root", { path }),
+  toggleScanRoot: (id: string, enabled: boolean) =>
+    invoke<void>("toggle_scan_root", { id, enabled }),
+  deleteScanRoot: (id: string) => invoke<void>("delete_scan_root", { id }),
+  listIgnoredDirectories: () =>
+    invoke<IgnoredDirectory[]>("list_ignored_directories"),
+  unignoreDirectory: (id: string) =>
+    invoke<void>("unignore_directory", { id }),
+
+  // Progress
+  addProgressEntry: (projectId: string, content: string) =>
+    invoke<ProgressEntry>("add_progress_entry", { projectId, content }),
+  updateProgressEntry: (id: string, content: string) =>
+    invoke<ProgressEntry>("update_progress_entry", { id, content }),
+  deleteProgressEntry: (id: string) =>
+    invoke<void>("delete_progress_entry", { id }),
+
+  // Change items
+  listGlobalChangeItems: (includeClosed: boolean) =>
+    invoke<GlobalChangeItem[]>("list_global_change_items", { includeClosed }),
+  createChangeItem: (input: {
+    projectId: string;
+    title: string;
+    description?: string;
+    kind?: ChangeKind;
+    priority?: Priority;
+    tags?: string[];
+  }) => invoke<ChangeItem>("create_change_item", { input }),
+  updateChangeItem: (input: {
+    id: string;
+    title?: string;
+    description?: string;
+    kind?: ChangeKind;
+    priority?: Priority;
+    status?: ChangeStatus;
+    tags?: string[];
+  }) => invoke<ChangeItem>("update_change_item", { input }),
+  batchMarkInProgress: (ids: string[]) =>
+    invoke<void>("batch_mark_in_progress", { ids }),
+  deleteChangeItem: (id: string) => invoke<void>("delete_change_item", { id }),
+
+  // Planning artifacts
+  readPlanningArtifact: (projectId: string, relativePath: string) =>
+    invoke<string>("read_planning_artifact", { projectId, relativePath }),
+
+  // Quick actions
+  openInExplorer: (path: string) => invoke<void>("open_in_explorer", { path }),
+  openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
+  openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
+  openClaudeInitTerminal: (projectPath: string) =>
+    invoke<void>("open_claude_init_terminal", { projectPath }),
+  openClaudeContinueTerminal: (projectPath: string) =>
+    invoke<void>("open_claude_continue_terminal", { projectPath }),
+  runGitInit: (projectId: string) =>
+    invoke<[string, ProjectView]>("run_git_init", { projectId }),
+  openUrlInBrowser: (url: string) =>
+    invoke<void>("open_url_in_browser", { url }),
+  runGitPush: (projectId: string) =>
+    invoke<[string, ProjectView]>("run_git_push", { projectId }),
+  createGithubRepo: (
+    projectId: string,
+    repoName: string,
+    isPrivate: boolean
+  ) =>
+    invoke<[string, ProjectView]>("create_github_repo", {
+      projectId,
+      repoName,
+      isPrivate,
+    }),
+  createGitTag: (
+    projectId: string,
+    tagName: string,
+    message: string | null,
+    pushToRemote: boolean
+  ) =>
+    invoke<[string, ProjectView]>("create_git_tag", {
+      projectId,
+      tagName,
+      message,
+      pushToRemote,
+    }),
+  syncManifestVersions: (projectId: string, version: string) =>
+    invoke<[string, ProjectView]>("sync_manifest_versions", {
+      projectId,
+      version,
+    }),
+  archiveReleaseArtifact: (input: {
+    projectId: string;
+    sourcePath: string | null;
+    toolName: string;
+    version: string;
+    suffix: string | null;
+    alsoZip: boolean;
+    syncManifests: boolean;
+    createTag: boolean;
+    pushTag: boolean;
+  }) => invoke<[string, ProjectView]>("archive_release_artifact", { input }),
+  trashReleaseArtifacts: (projectId: string, filePaths: string[]) =>
+    invoke<[string, ProjectView]>("trash_release_artifacts", {
+      projectId,
+      filePaths,
+    }),
+  ensureReleaseGitignore: (projectId: string) =>
+    invoke<[string, ProjectView]>("ensure_release_gitignore", { projectId }),
+  syncReleasePolicyToProjectClaudeMd: (projectId: string) =>
+    invoke<[string, ProjectView]>("sync_release_policy_to_project_claude_md", {
+      projectId,
+    }),
+  removeReleasePolicyFromProjectClaudeMd: (projectId: string) =>
+    invoke<[string, ProjectView]>(
+      "remove_release_policy_from_project_claude_md",
+      { projectId }
+    ),
+  removeWorktreeBgIsolation: (projectId: string) =>
+    invoke<[string, ProjectView]>("remove_worktree_bg_isolation", {
+      projectId,
+    }),
+  runCommandInTerminal: (projectId: string, command: string) =>
+    invoke<void>("run_command_in_terminal", { projectId, command }),
+  pickArtifactFile: async (defaultPath?: string): Promise<string | null> => {
+    const selected = await open({
+      title: "选择要规范命名的安装包或工具文件",
+      multiple: false,
+      defaultPath,
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+  deleteMergedBranches: (projectId: string, branches: string[]) =>
+    invoke<[string, ProjectView]>("delete_merged_branches", {
+      projectId,
+      branches,
+    }),
+  markProjectReviewed: (projectId: string) =>
+    invoke<ProjectView>("mark_project_reviewed", { projectId }),
+  setWorktreeBgIsolationNone: (
+    projectId: string,
+    scope?: "shared" | "local"
+  ) =>
+    invoke<[string, ProjectView]>("set_worktree_bg_isolation_none", {
+      projectId,
+      scope: scope ?? null,
+    }),
+  startCodegraphJob: (projectId: string, mode: "init" | "index") =>
+    invoke<string>("start_codegraph_job", { projectId, mode }),
+
+  // Batch actions
+  batchUpdateStage: (projectIds: string[], stage: LifecycleStage) =>
+    invoke<BatchActionReport>("batch_update_stage", { projectIds, stage }),
+  batchSetBgIsolationNone: (
+    projectIds: string[],
+    scope?: "shared" | "local"
+  ) =>
+    invoke<BatchActionReport>("batch_set_bg_isolation_none", {
+      projectIds,
+      scope: scope ?? null,
+    }),
+  startBatchCodegraphJob: (projectIds: string[]) =>
+    invoke<string>("start_batch_codegraph_job", { projectIds }),
+
+  // AI Profile: Skills, MCP, Docs & Memory
+  getProjectAiProfile: (projectId: string) =>
+    invoke<ProjectAiProfile>("get_project_ai_profile", { projectId }),
+  listGlobalSkills: () => invoke<SkillItemInfo[]>("list_global_skills"),
+  importGlobalSkill: (projectId: string, skillDirName: string) =>
+    invoke<string>("import_global_skill", { projectId, skillDirName }),
+  removeProjectSkill: (projectId: string, skillDirName: string) =>
+    invoke<string>("remove_project_skill", { projectId, skillDirName }),
+  setProjectDisabledMcpServers: (
+    projectId: string,
+    disabledNames: string[]
+  ) =>
+    invoke<void>("set_project_disabled_mcp_servers", {
+      projectId,
+      disabledNames,
+    }),
+  upsertProjectMcpServer: (
+    projectId: string,
+    input: {
+      name: string;
+      transport: "stdio" | "http" | "sse";
+      command?: string;
+      args?: string[];
+      url?: string;
+    }
+  ) => invoke<string>("upsert_project_mcp_server", { projectId, input }),
+  removeProjectMcpServer: (projectId: string, name: string) =>
+    invoke<string>("remove_project_mcp_server", { projectId, name }),
+  toggleProjectMcpjsonServer: (
+    projectId: string,
+    serverName: string,
+    enabled: boolean,
+    scope: "shared" | "local"
+  ) =>
+    invoke<string>("toggle_project_mcpjson_server", {
+      projectId,
+      serverName,
+      enabled,
+      scope,
+    }),
+  getProjectDocsAndMemory: (projectId: string) =>
+    invoke<ProjectDocsAndMemory>("get_project_docs_and_memory", { projectId }),
+  readMemoryFile: (fullPath: string) =>
+    invoke<string>("read_memory_file", { fullPath }),
+  getSelfMcpStatus: () => invoke<SelfMcpStatus>("get_self_mcp_status"),
+  registerSelfMcpServer: () => invoke<SelfMcpStatus>("register_self_mcp_server"),
+
+  // Settings & backup
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("save_settings", { settings }),
+  exportBackupToFile: (filePath: string) =>
+    invoke<string>("export_backup_to_file", { filePath }),
+  importBackupFromFile: (filePath: string) =>
+    invoke<void>("import_backup_from_file", { filePath }),
+
+  // Git workflow, GitHub visibility & Period report
+  getGitWorkflow: (projectId: string) =>
+    invoke<GitWorkflowSnapshot>("get_git_workflow", { projectId }),
+  gitCommitChanges: (
+    projectId: string,
+    files: string[],
+    message: string,
+    pushAfter: boolean
+  ) =>
+    invoke<[string, ProjectView]>("git_commit_changes", {
+      projectId,
+      files,
+      message,
+      pushAfter,
+    }),
+  gitCreateBranch: (projectId: string, branchName: string) =>
+    invoke<[string, ProjectView]>("git_create_branch", {
+      projectId,
+      branchName,
+    }),
+  gitSwitchBranch: (projectId: string, branchName: string) =>
+    invoke<[string, ProjectView]>("git_switch_branch", {
+      projectId,
+      branchName,
+    }),
+  gitMergeBranch: (projectId: string, sourceBranch: string, noFf: boolean) =>
+    invoke<[GitMergeResult, ProjectView]>("git_merge_branch", {
+      projectId,
+      sourceBranch,
+      noFf,
+    }),
+  gitAbortMerge: (projectId: string) =>
+    invoke<[string, ProjectView]>("git_abort_merge", { projectId }),
+  gitPullRebase: (projectId: string) =>
+    invoke<[string, ProjectView]>("git_pull_rebase", { projectId }),
+  gitStashPush: (projectId: string, message: string | null) =>
+    invoke<[string, ProjectView]>("git_stash_push", { projectId, message }),
+  gitStashPop: (projectId: string, stashRef: string | null) =>
+    invoke<[string, ProjectView]>("git_stash_pop", { projectId, stashRef }),
+  gitStashDrop: (projectId: string, stashRef: string) =>
+    invoke<string>("git_stash_drop", { projectId, stashRef }),
+  getGithubRepoVisibility: (projectId: string) =>
+    invoke<GithubRepoVisibilityInfo>("get_github_repo_visibility", {
+      projectId,
+    }),
+  setGithubRepoVisibility: (projectId: string, isPrivate: boolean) =>
+    invoke<GithubRepoVisibilityInfo>("set_github_repo_visibility", {
+      projectId,
+      isPrivate,
+    }),
+  generatePeriodReport: (days: number) =>
+    invoke<PeriodReport>("generate_period_report", { days }),
+  writeTextFile: (filePath: string, content: string) =>
+    invoke<string>("write_text_file", { filePath, content }),
+  pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
+    const selected = await save({
+      title: "导出进展复盘报告 (Markdown)",
+      defaultPath: defaultName,
+      filters: [{ name: "Markdown 文件", extensions: ["md"] }],
+    });
+    return selected ?? null;
+  },
+
+  // Native dialogs
+  pickDirectory: async (title: string): Promise<string | null> => {
+    const selected = await open({ directory: true, multiple: false, title });
+    return typeof selected === "string" ? selected : null;
+  },
+  pickSaveBackupFile: async (): Promise<string | null> => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const selected = await save({
+      title: "导出 JSON 备份",
+      defaultPath: `ai-project-manager-backup-${stamp}.json`,
+      filters: [{ name: "JSON 备份", extensions: ["json"] }],
+    });
+    return selected ?? null;
+  },
+  pickOpenBackupFile: async (): Promise<string | null> => {
+    const selected = await open({
+      title: "选择备份 JSON 文件",
+      multiple: false,
+      filters: [{ name: "JSON 备份", extensions: ["json"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+};
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  document.body.removeChild(textarea);
+}
