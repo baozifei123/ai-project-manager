@@ -46,6 +46,7 @@ export function OverviewKanbanView({
   onQuickChangeGroup,
   onQuickChangeKind,
   onRenameGroup,
+  onCompleteNextChange,
   onOpenEditor,
   onOpenTerminal,
 }: {
@@ -61,6 +62,7 @@ export function OverviewKanbanView({
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
   onQuickChangeKind: (id: string, kind: ProjectKind) => void;
   onRenameGroup: (oldName: string, newName: string) => void;
+  onCompleteNextChange?: (p: ProjectView) => void;
   onOpenEditor: (path: string) => void;
   onOpenTerminal: (path: string) => void;
 }) {
@@ -423,9 +425,23 @@ export function OverviewKanbanView({
                                 .filter(Boolean)
                                 .join("\n")}
                             >
-                              <span
-                                className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                              />
+                              {onCompleteNextChange ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCompleteNextChange(p);
+                                  }}
+                                  title="一键完成此下一步（5 秒内可撤销）"
+                                  className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                >
+                                  <span className="text-[9px] leading-none">✓</span>
+                                </button>
+                              ) : (
+                                <span
+                                  className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                />
+                              )}
                               <span className="line-clamp-2">
                                 {p.nextChange.title}
                               </span>

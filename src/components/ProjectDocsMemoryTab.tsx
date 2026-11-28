@@ -16,6 +16,7 @@ import type {
   PlanningArtifactInfo,
   ProjectDocsAndMemory,
 } from "../types";
+import { MarkdownPreview } from "./MarkdownPreview";
 
 export function ProjectDocsMemoryTab({
   projectId,
@@ -36,6 +37,7 @@ export function ProjectDocsMemoryTab({
   const [previewFullPath, setPreviewFullPath] = useState<string | null>(null);
   const [previewContent, setPreviewContent] = useState<string>("");
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"rendered" | "raw">("rendered");
 
   useEffect(() => {
     setLoading(true);
@@ -343,6 +345,32 @@ export function ProjectDocsMemoryTab({
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    data-testid="md-mode-rendered"
+                    onClick={() => setPreviewMode("rendered")}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      previewMode === "rendered"
+                        ? "bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    排版预览
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="md-mode-raw"
+                    onClick={() => setPreviewMode("raw")}
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      previewMode === "raw"
+                        ? "bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-sm"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    源码
+                  </button>
+                </div>
                 {previewFullPath && (
                   <button
                     onClick={() =>
@@ -369,6 +397,8 @@ export function ProjectDocsMemoryTab({
                 <div className="py-12 text-center text-xs text-[var(--text-muted)]">
                   正在读取文件...
                 </div>
+              ) : previewMode === "rendered" ? (
+                <MarkdownPreview content={previewContent} />
               ) : (
                 <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--text-primary)]">
                   {previewContent}

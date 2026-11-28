@@ -26,10 +26,16 @@ import {
   type StealthActionReport,
 } from "./types";
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastMsg {
   id: number;
   text: string;
   tone: "info" | "success" | "error";
+  action?: ToastAction;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -85,12 +91,19 @@ export function App() {
   }, [sidebarCollapsed]);
 
   const pushToast = useCallback(
-    (text: string, tone: "info" | "success" | "error" = "info") => {
+    (
+      text: string,
+      tone: "info" | "success" | "error" = "info",
+      action?: ToastAction
+    ) => {
       const id = Date.now() + Math.random();
-      setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3600);
+      setToasts((prev) => [...prev.slice(-3), { id, text, tone, action }]);
+      window.setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        action ? 5500 : 3600
+      );
     },
     []
   );
@@ -203,6 +216,58 @@ export function App() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [scanAll, loadStealthOverview]);
+
+  // Background auto-hide scheduler (every 10 minutes when enabled)
+  const autoHideEnabled = stealthOverview?.autoHideEnabled ?? false;
+  const autoHideHours = stealthOverview?.autoHideHours ?? 72;
+  const autoHideSkipPinned = stealthOverview?.autoHideSkipPinned ?? true;
+
+  useEffect(() => {
+    if (!autoHideEnabled) return;
+    let cancelled = false;
+    const runAutoHide = async () => {
+      try {
+        const rep = await api.smartHideStaleAgentSessions(
+          autoHideHours,
+          autoHideSkipPinned
+        );
+        if (cancelled) return;
+        if (rep.succeeded.length > 0) {
+          await loadStealthOverview(true);
+          const hiddenIds = [...rep.succeeded];
+          pushToast(
+            `定时智能隐身：已自动收起 ${hiddenIds.length} 个超过 ${autoHideHours}h 的会话`,
+            "info",
+            {
+              label: "撤销",
+              onClick: async () => {
+                try {
+                  await api.restoreAgentSessions(hiddenIds, null);
+                  await loadStealthOverview(true);
+                  pushToast(`已撤销并恢复 ${hiddenIds.length} 个会话`, "success");
+                } catch (err) {
+                  pushToast(`撤销失败: ${String(err)}`, "error");
+                }
+              },
+            }
+          );
+        }
+      } catch {
+        // silent background check
+      }
+    };
+    const timer = window.setInterval(runAutoHide, 10 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    autoHideEnabled,
+    autoHideHours,
+    autoHideSkipPinned,
+    loadStealthOverview,
+    pushToast,
+  ]);
 
   const handleSelectTab = useCallback(
     (tab: NavTab) => {
@@ -479,6 +544,74 @@ export function App() {
     }
   };
 
+  const handleCompleteNextChange = async (p: ProjectView) => {
+    const next = p.nextChange;
+    if (!next) return;
+    const prevStatus = next.status;
+    // Optimistically clear nextChange and decrement pending counters
+    setProjects((prev) =>
+      prev.map((item) => {
+        if (item.id !== p.id) return item;
+        return {
+          ...item,
+          nextChange: null,
+          openChangeCount:
+            prevStatus === "open"
+              ? Math.max(0, item.openChangeCount - 1)
+              : item.openChangeCount,
+          inProgressChangeCount:
+            prevStatus === "in_progress"
+              ? Math.max(0, item.inProgressChangeCount - 1)
+              : item.inProgressChangeCount,
+          highPriorityCount:
+            next.priority === "high"
+              ? Math.max(0, item.highPriorityCount - 1)
+              : item.highPriorityCount,
+        };
+      })
+    );
+    try {
+      await api.updateChangeItem({ id: next.id, status: "done" });
+      await refreshSingleProject(p.id);
+      pushToast(`已完成「${next.title}」`, "success", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await api.updateChangeItem({ id: next.id, status: prevStatus });
+            await refreshSingleProject(p.id);
+            pushToast(`已撤销完成「${next.title}」`, "info");
+          } catch (err) {
+            pushToast(`撤销失败: ${String(err)}`, "error");
+          }
+        },
+      });
+    } catch (err) {
+      await refreshSingleProject(p.id);
+      pushToast(`标记完成失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleQuickAddChange = async (
+    projectId: string,
+    title: string,
+    priority: Priority = "medium"
+  ) => {
+    const clean = title.trim();
+    if (!clean) return;
+    try {
+      await api.createChangeItem({
+        projectId,
+        title: clean,
+        kind: "feature",
+        priority,
+      });
+      await refreshSingleProject(projectId);
+      pushToast(`已新增待改项「${clean}」`, "success");
+    } catch (err) {
+      pushToast(`新增待改项失败: ${String(err)}`, "error");
+    }
+  };
+
   const allGroupNames = Array.from(
     new Set(
       projects
@@ -558,6 +691,7 @@ export function App() {
               setSelectedProjectId(id);
             }}
             onOpenReport={() => setActiveTab("report")}
+            onCompleteNextChange={handleCompleteNextChange}
             onDataChanged={() => syncFastSnapshot()}
             onToast={pushToast}
           />
@@ -572,6 +706,8 @@ export function App() {
             onQuickChangeGroup={handleQuickChangeGroup}
             onQuickChangeProjectKind={handleQuickChangeProjectKind}
             onTogglePin={handleTogglePin}
+            onCompleteNextChange={handleCompleteNextChange}
+            onQuickAddChange={handleQuickAddChange}
             onNewProject={() => setNewProjectOpen(true)}
             onAddManualProject={handleOpenBatchImport}
             onOpenChangePool={() => setActiveTab("pool")}
@@ -686,7 +822,7 @@ export function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-sm ${
+              className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-sm ${
                 t.tone === "success"
                   ? "border-emerald-500/40 bg-emerald-600 text-white"
                   : t.tone === "error"
@@ -694,7 +830,25 @@ export function App() {
                   : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-primary)]"
               }`}
             >
-              {t.text}
+              <span>{t.text}</span>
+              {t.action && (
+                <button
+                  type="button"
+                  data-testid="toast-undo-btn"
+                  onClick={() => {
+                    const fn = t.action!.onClick;
+                    setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                    fn();
+                  }}
+                  className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                    t.tone === "info"
+                      ? "bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300"
+                      : "bg-white/20 text-white hover:bg-white/30"
+                  }`}
+                >
+                  {t.action.label}
+                </button>
+              )}
             </div>
           ))}
         </div>

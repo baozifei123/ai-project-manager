@@ -1,7 +1,10 @@
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
+  Clock,
+  Edit3,
   Eye,
   EyeOff,
   FolderLock,
@@ -13,17 +16,21 @@ import {
   Search,
   Shield,
   ShieldCheck,
+  Sparkles,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, normalizeWinPathKey } from "../lib/stealthUtils";
 import {
+  PRIORITY_RANK,
   projectTitle,
   type AgentSessionEntry,
   type AgentStealthOverview,
   type HiddenAgentEntry,
+  type Priority,
   type ProjectView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
@@ -31,6 +38,35 @@ import type { ConfirmState } from "./ConfirmModal";
 type StealthViewMode = "projects" | "sessions";
 type VisibleFilter = "active_pinned" | "live" | "protected" | "all";
 type ProjectFilter = "has_agents" | "hidden" | "protected" | "all";
+type AgeFilter = "all" | "24h" | "stale_3d" | "stale_7d";
+
+const AUTO_HIDE_PRESETS = [
+  { hours: 24, label: "24 小时前" },
+  { hours: 72, label: "3 天前" },
+  { hours: 168, label: "7 天前" },
+  { hours: 336, label: "14 天前" },
+] as const;
+
+function parseIsoMs(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function matchesAgeFilter(
+  iso: string | null | undefined,
+  filter: AgeFilter,
+  nowMs: number
+): boolean {
+  if (filter === "all") return true;
+  const ms = parseIsoMs(iso);
+  if (ms === null) return filter !== "24h";
+  const ageHours = (nowMs - ms) / 3600_000;
+  if (filter === "24h") return ageHours <= 24;
+  if (filter === "stale_3d") return ageHours >= 72;
+  if (filter === "stale_7d") return ageHours >= 168;
+  return true;
+}
 
 function stateDot(entry: AgentSessionEntry): {
   label: string;
@@ -79,6 +115,7 @@ interface ProjectGroup {
   path: string;
   title: string;
   fromManager: boolean;
+  priority: Priority;
   isProtected: boolean;
   visible: AgentSessionEntry[];
   hidden: HiddenAgentEntry[];
@@ -107,6 +144,7 @@ export function AgentStealthPage({
     useState<ProjectFilter>("has_agents");
   const [visibleFilter, setVisibleFilter] =
     useState<VisibleFilter>("active_pinned");
+  const [ageFilter, setAgeFilter] = useState<AgeFilter>("all");
   const [query, setQuery] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
     new Set()
@@ -114,6 +152,9 @@ export function AgentStealthPage({
   const [showAllHistoryInProject, setShowAllHistoryInProject] = useState<
     Set<string>
   >(new Set());
+  const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(
     new Set()
@@ -124,6 +165,24 @@ export function AgentStealthPage({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleProjectGroupSelection = (group: ProjectGroup) => {
+    const ids = [
+      ...group.visible.map((a) => a.id),
+      ...group.hidden.map((h) => h.id),
+    ];
+    if (ids.length === 0) return;
+    const allChecked = ids.every((id) => selectedSessionIds.has(id));
+    setSelectedSessionIds((prev) => {
+      const next = new Set(prev);
+      if (allChecked) {
+        ids.forEach((id) => next.delete(id));
+      } else {
+        ids.forEach((id) => next.add(id));
+      }
       return next;
     });
   };
@@ -347,6 +406,7 @@ export function AgentStealthPage({
         path: p.path,
         title: projectTitle(p),
         fromManager: true,
+        priority: p.priority,
         isProtected: protectedKeys.has(key),
         visible: [],
         hidden: [],
@@ -364,6 +424,7 @@ export function AgentStealthPage({
           path: p,
           title: leaf,
           fromManager: false,
+          priority: "medium",
           isProtected: true,
           visible: [],
           hidden: [],
@@ -383,6 +444,7 @@ export function AgentStealthPage({
             path: "",
             title: "未记录目录",
             fromManager: false,
+            priority: "low",
             isProtected: false,
             visible: [],
             hidden: [],
@@ -408,6 +470,7 @@ export function AgentStealthPage({
         path: cwd,
         title: leaf,
         fromManager: false,
+        priority: "medium",
         isProtected: protectedKeys.has(exactKey),
         visible: [],
         hidden: [],
@@ -438,6 +501,8 @@ export function AgentStealthPage({
         return a.liveCount > 0 ? -1 : 1;
       }
       if (a.isProtected !== b.isProtected) return a.isProtected ? -1 : 1;
+      const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (pr !== 0) return pr;
       const totalA = a.visible.length + a.hidden.length;
       const totalB = b.visible.length + b.hidden.length;
       if (totalA !== totalB) return totalB - totalA;
@@ -468,11 +533,13 @@ export function AgentStealthPage({
         g.visible.some(
           (a) =>
             (a.name ?? "").toLowerCase().includes(q) ||
+            (a.note ?? "").toLowerCase().includes(q) ||
             a.id.toLowerCase().includes(q)
         ) ||
         g.hidden.some(
           (h) =>
             (h.name ?? "").toLowerCase().includes(q) ||
+            (h.note ?? "").toLowerCase().includes(q) ||
             h.id.toLowerCase().includes(q)
         )
       );
@@ -495,10 +562,20 @@ export function AgentStealthPage({
     [allProjectGroups]
   );
 
+  const projectPriorityByCwd = useMemo(() => {
+    const sorted = [...projects].sort((a, b) => b.path.length - a.path.length);
+    return (cwd: string | null): Priority => {
+      if (!cwd) return "medium";
+      const match = sorted.find((p) => cwdMatchesProject(cwd, p.path));
+      return match?.priority ?? "medium";
+    };
+  }, [projects]);
+
   const filteredVisibleFlat = useMemo(() => {
     if (!overview) return [];
     const q = query.trim().toLowerCase();
-    return overview.visibleAgents.filter((a) => {
+    const nowMs = Date.now();
+    const list = overview.visibleAgents.filter((a) => {
       if (visibleFilter === "active_pinned") {
         if (!a.isLive && !a.isPinned && a.state === "done") return false;
       } else if (visibleFilter === "live") {
@@ -506,13 +583,149 @@ export function AgentStealthPage({
       } else if (visibleFilter === "protected") {
         if (!a.isProtected) return false;
       }
+      if (!matchesAgeFilter(a.updatedAt ?? a.createdAt, ageFilter, nowMs)) {
+        return false;
+      }
       if (!q) return true;
-      const hay = [a.id, a.name ?? "", a.cwd ?? "", a.detail ?? ""]
+      const hay = [
+        a.id,
+        a.name ?? "",
+        a.note ?? "",
+        a.cwd ?? "",
+        a.detail ?? "",
+      ]
         .join(" ")
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [overview, visibleFilter, query]);
+    return [...list].sort((a, b) => {
+      const aWork = a.isLive && a.state === "working" ? 0 : a.isLive ? 1 : 2;
+      const bWork = b.isLive && b.state === "working" ? 0 : b.isLive ? 1 : 2;
+      if (aWork !== bWork) return aWork - bWork;
+      if (a.isProtected !== b.isProtected) return a.isProtected ? -1 : 1;
+      const pr =
+        PRIORITY_RANK[projectPriorityByCwd(a.cwd)] -
+        PRIORITY_RANK[projectPriorityByCwd(b.cwd)];
+      if (pr !== 0) return pr;
+      return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+    });
+  }, [overview, visibleFilter, ageFilter, query, projectPriorityByCwd]);
+
+  const autoHideEnabled = overview?.autoHideEnabled ?? false;
+  const autoHideHours = overview?.autoHideHours ?? 72;
+  const autoHideSkipPinned = overview?.autoHideSkipPinned ?? true;
+
+  const smartHideCandidateCount = useMemo(() => {
+    if (!overview) return 0;
+    const cutoffMs = Date.now() - autoHideHours * 3600_000;
+    return overview.visibleAgents.filter((a) => {
+      if (a.isProtected) return false;
+      if (a.isLive && a.state === "working") return false;
+      if (autoHideSkipPinned && a.isPinned) return false;
+      const ms = parseIsoMs(a.updatedAt ?? a.createdAt);
+      return ms !== null && ms <= cutoffMs;
+    }).length;
+  }, [overview, autoHideHours, autoHideSkipPinned]);
+
+  const prunableVaultCount = useMemo(() => {
+    if (!overview) return 0;
+    const cutoffMs = Date.now() - 30 * 86400_000;
+    return overview.hiddenAgents.filter((h) => {
+      if (h.isProtected) return false;
+      const ms = parseIsoMs(h.hiddenAt);
+      return ms !== null && ms <= cutoffMs;
+    }).length;
+  }, [overview]);
+
+  const { recentHiddenAgents, olderHiddenAgents } = useMemo(() => {
+    const all = overview?.hiddenAgents ?? [];
+    const q = query.trim().toLowerCase();
+    const matched = q
+      ? all.filter((h) =>
+          [h.id, h.name ?? "", h.note ?? "", h.cwd ?? ""]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)
+        )
+      : all;
+    const cutoffMs = Date.now() - 7 * 86400_000;
+    const recent: HiddenAgentEntry[] = [];
+    const older: HiddenAgentEntry[] = [];
+    for (const h of matched) {
+      const ms = parseIsoMs(h.hiddenAt);
+      if (ms !== null && ms < cutoffMs && !q) {
+        older.push(h);
+      } else {
+        recent.push(h);
+      }
+    }
+    return { recentHiddenAgents: recent, olderHiddenAgents: older };
+  }, [overview, query]);
+
+  const handleSmartHideNow = async () => {
+    setBusyId("__smart_hide__");
+    setLastSkippedMsg(null);
+    try {
+      const rep = await api.smartHideStaleAgentSessions(
+        autoHideHours,
+        autoHideSkipPinned
+      );
+      onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+      await onReloadOverview(true);
+    } catch (err) {
+      onToast(`智能隐身失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUpdateAutoHideConfig = async (patch: {
+    autoHideEnabled?: boolean;
+    autoHideHours?: number;
+    autoHideSkipPinned?: boolean;
+  }) => {
+    try {
+      await api.updateAgentStealthConfig(patch);
+      await onReloadOverview(true);
+    } catch (err) {
+      onToast(`保存智能隐身配置失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleSaveSessionNote = async (id: string) => {
+    const draft = noteDraft.trim();
+    setEditingNoteId(null);
+    try {
+      await api.setAgentSessionNote(id, draft);
+      await onReloadOverview(true);
+      onToast(draft ? "已保存会话备注" : "已清除会话备注", "success");
+    } catch (err) {
+      onToast(`保存备注失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handlePruneOldVault = () => {
+    if (prunableVaultCount === 0) return;
+    onConfirm({
+      title: `清理 30 天前的已隐身旧卡片（${prunableVaultCount} 条）`,
+      description:
+        "将移除隐身保险箱（~/.claude/jobs-stealth/）中超过 30 天且未受保护的旧任务卡片文件夹。\n\n• 绝不会删除 ~/.claude/projects/*.jsonl 中的真实对话历史；\n• 随时仍可在对应项目详情的「文档与记忆」中续聊。",
+      confirmLabel: "确认清理旧卡片",
+      danger: true,
+      onConfirm: async () => {
+        setBusyId("__prune_vault__");
+        try {
+          const [pruned] = await api.pruneHiddenAgentVault(30);
+          onToast(`已清理 ${pruned} 条 30 天前旧隐身卡片`, "success");
+          await onReloadOverview(true);
+        } catch (err) {
+          onToast(`清理失败: ${String(err)}`, "error");
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
+  };
 
   const selectedVisibleSessions = useMemo(
     () =>
@@ -682,13 +895,52 @@ export function AgentStealthPage({
           <span
             className="truncate font-medium text-[var(--text-primary)]"
             title={
-              [entry.name || entry.id, entry.cwd, entry.detail]
+              [entry.name || entry.id, entry.note, entry.cwd, entry.detail]
                 .filter(Boolean)
                 .join("\n")
             }
           >
             {entry.name || entry.id}
           </span>
+          {editingNoteId === entry.id ? (
+            <div className="inline-flex items-center gap-1">
+              <input
+                autoFocus
+                data-testid={`session-note-input-${entry.id}`}
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleSaveSessionNote(entry.id);
+                  if (e.key === "Escape") setEditingNoteId(null);
+                }}
+                onBlur={() => handleSaveSessionNote(entry.id)}
+                placeholder="写一句备注（回车保存）..."
+                className="w-36 rounded border border-sky-500 bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleSaveSessionNote(entry.id);
+                }}
+                className="rounded bg-sky-600 p-0.5 text-white"
+              >
+                <Check className="h-3 w-3" />
+              </button>
+            </div>
+          ) : entry.note ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingNoteId(entry.id);
+                setNoteDraft(entry.note ?? "");
+              }}
+              title="点击修改会话备注"
+              className="max-w-[160px] shrink-0 truncate rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+            >
+              {entry.note}
+            </button>
+          ) : null}
           {entry.isPinned && (
             <Pin className="h-3 w-3 shrink-0 text-amber-500/80" />
           )}
@@ -705,6 +957,18 @@ export function AgentStealthPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100">
+          <button
+            data-testid={`session-note-btn-${entry.id}`}
+            onClick={() => {
+              setEditingNoteId(entry.id);
+              setNoteDraft(entry.note ?? "");
+            }}
+            title={entry.note ? "编辑会话备注" : "添加会话备注"}
+            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Edit3 className="h-3 w-3" />
+          </button>
+
           <button
             onClick={() => handleToggleProtectSession(entry.id)}
             disabled={busyId !== null}
@@ -778,6 +1042,11 @@ export function AgentStealthPage({
         >
           {h.name || h.id}
         </span>
+        {h.note && (
+          <span className="max-w-[160px] shrink-0 truncate rounded bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            {h.note}
+          </span>
+        )}
         {showCwd && h.cwd && (
           <span className="hidden truncate font-mono text-[11px] text-[var(--text-muted)] md:inline">
             {h.cwd.split(/[\\/]/).filter(Boolean).pop()}
@@ -1019,6 +1288,129 @@ export function AgentStealthPage({
             全选
           </button>
         </div>
+
+        {/* Layer 3: Smart Auto-Hide & Age Filter Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/65 pt-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              data-testid="smart-hide-now-btn"
+              onClick={handleSmartHideNow}
+              disabled={busyId !== null || smartHideCandidateCount === 0}
+              title="将超过阈值的非受保护、非运行中会话一键移入隐身保险箱（100% 可逆）"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-medium text-white shadow-2xs transition hover:bg-sky-700 disabled:opacity-45"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>一键智能隐身</span>
+              <span className="rounded-full bg-white/20 px-1.5 py-0.2 font-mono text-[10px]">
+                {smartHideCandidateCount}
+              </span>
+            </button>
+
+            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
+              <Clock className="h-3 w-3 text-[var(--text-muted)]" />
+              <select
+                data-testid="smart-hide-hours-select"
+                value={autoHideHours}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHideHours: Number(e.target.value),
+                  })
+                }
+                title="智能隐身时间阈值"
+                className="cursor-pointer bg-transparent text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
+              >
+                {AUTO_HIDE_PRESETS.map((opt) => (
+                  <option
+                    key={opt.hours}
+                    value={opt.hours}
+                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label
+              title="智能隐身时保留已在 Agent View 置顶的会话"
+              className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <input
+                type="checkbox"
+                checked={autoHideSkipPinned}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHideSkipPinned: e.target.checked,
+                  })
+                }
+                className="rounded accent-sky-600"
+              />
+              跳过置顶
+            </label>
+
+            <label
+              title="开启后，应用运行期间每 10 分钟自动隐身超过阈值的非受保护、非运行中会话"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition ${
+                autoHideEnabled
+                  ? "bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <input
+                data-testid="auto-hide-toggle"
+                type="checkbox"
+                checked={autoHideEnabled}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHideEnabled: e.target.checked,
+                  })
+                }
+                className="rounded accent-emerald-600"
+              />
+              后台自动隐身
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {viewMode === "sessions" && (
+              <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                {(
+                  [
+                    ["all", "全部时间"],
+                    ["24h", "24h内"],
+                    ["stale_3d", "3天前"],
+                    ["stale_7d", "7天前"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    onClick={() => setAgeFilter(key)}
+                    className={`rounded px-2 py-0.5 transition ${
+                      ageFilter === key
+                        ? "bg-[var(--surface-panel)] font-medium text-sky-600 shadow-2xs dark:text-sky-400"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {prunableVaultCount > 0 && (
+              <button
+                data-testid="prune-vault-btn"
+                onClick={handlePruneOldVault}
+                disabled={busyId !== null}
+                title="仅清理 jobs-stealth 保险箱中超过 30 天的旧卡片，绝不删除真实 .jsonl 对话记录"
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/8 px-2 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
+              >
+                <Trash2 className="h-3 w-3" />
+                清理30天前旧卡片 ({prunableVaultCount})
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Main Content */}
@@ -1138,47 +1530,66 @@ export function AgentStealthPage({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3 px-4 py-3">
-                      <button
-                        type="button"
-                        onClick={() => toggleExpandProject(group.key)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <span className="text-[var(--text-muted)]">
-                          {expanded ? (
-                            <ChevronDown className="h-4 w-4" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4" />
-                          )}
-                        </span>
-                        <span
-                          className="truncate text-sm font-medium text-[var(--text-primary)]"
-                          title={group.path || undefined}
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        {group.visible.length + group.hidden.length > 0 && (
+                          <input
+                            type="checkbox"
+                            data-testid={`stealth-project-select-${group.title}`}
+                            checked={
+                              group.visible.every((a) =>
+                                selectedSessionIds.has(a.id)
+                              ) &&
+                              group.hidden.every((h) =>
+                                selectedSessionIds.has(h.id)
+                              )
+                            }
+                            onChange={() => toggleProjectGroupSelection(group)}
+                            title={`一键全选/取消勾选「${group.title}」的全部会话`}
+                            className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleExpandProject(group.key)}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                         >
-                          {group.title}
-                        </span>
-                        {group.hidden.length > 0 && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                            隐 {group.hidden.length}
+                          <span className="text-[var(--text-muted)]">
+                            {expanded ? (
+                              <ChevronDown className="h-4 w-4" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4" />
+                            )}
                           </span>
-                        )}
-                        {group.liveCount > 0 && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
-                            <span
-                              className={`h-1.5 w-1.5 rounded-full ${
-                                group.workingLiveCount > 0
-                                  ? "animate-pulse bg-emerald-500"
-                                  : "bg-sky-500"
-                              }`}
-                            />
-                            {group.liveCount} 活
+                          <span
+                            className="truncate text-sm font-medium text-[var(--text-primary)]"
+                            title={group.path || undefined}
+                          >
+                            {group.title}
                           </span>
-                        )}
-                        {group.visible.length > 0 && (
-                          <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                            {group.visible.length}
-                          </span>
-                        )}
-                      </button>
+                          {group.hidden.length > 0 && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                              隐 {group.hidden.length}
+                            </span>
+                          )}
+                          {group.liveCount > 0 && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  group.workingLiveCount > 0
+                                    ? "animate-pulse bg-emerald-500"
+                                    : "bg-sky-500"
+                                }`}
+                              />
+                              {group.liveCount} 活
+                            </span>
+                          )}
+                          {group.visible.length > 0 && (
+                            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                              {group.visible.length}
+                            </span>
+                          )}
+                        </button>
+                      </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         {group.path && (
@@ -1267,13 +1678,38 @@ export function AgentStealthPage({
           )
         ) : (
           <div className="space-y-3">
-            {overview && overview.hiddenAgents.length > 0 && (
-              <div className="divide-y divide-violet-500/15 overflow-hidden rounded-xl border border-violet-500/30 bg-[var(--surface-panel)]">
-                {overview.hiddenAgents.map((h) =>
-                  renderHiddenSessionRow(h, true)
-                )}
-              </div>
-            )}
+            {overview &&
+              (recentHiddenAgents.length > 0 || olderHiddenAgents.length > 0) && (
+                <div className="divide-y divide-violet-500/15 overflow-hidden rounded-xl border border-violet-500/30 bg-[var(--surface-panel)]">
+                  {recentHiddenAgents.map((h) =>
+                    renderHiddenSessionRow(h, true)
+                  )}
+                  {olderHiddenAgents.length > 0 && (
+                    <>
+                      <div className="flex items-center justify-between bg-violet-500/5 px-4 py-2 text-[11px] text-violet-700 dark:text-violet-300">
+                        <button
+                          type="button"
+                          onClick={() => setShowOlderHiddenVault((v) => !v)}
+                          className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                        >
+                          {showOlderHiddenVault ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                          {showOlderHiddenVault
+                            ? `收起更早的隐身记录（${olderHiddenAgents.length} 条）`
+                            : `展开 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`}
+                        </button>
+                      </div>
+                      {showOlderHiddenVault &&
+                        olderHiddenAgents.map((h) =>
+                          renderHiddenSessionRow(h, true)
+                        )}
+                    </>
+                  )}
+                </div>
+              )}
 
             {filteredVisibleFlat.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">

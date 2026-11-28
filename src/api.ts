@@ -361,6 +361,9 @@ export const api = {
     invoke<AgentStealthOverview>("get_agent_stealth_overview"),
   updateAgentStealthConfig: (input: {
     pinOnRestore?: boolean;
+    autoHideEnabled?: boolean;
+    autoHideHours?: number;
+    autoHideSkipPinned?: boolean;
     protectedSessionIds?: string[];
     protectedProjectPaths?: string[];
   }) => invoke<AgentStealthOverview>("update_agent_stealth_config", { input }),
@@ -406,10 +409,23 @@ export const api = {
     }),
   toggleGlobalAgentStealth: () =>
     invoke<StealthActionReport>("toggle_global_agent_stealth"),
+  smartHideStaleAgentSessions: (olderThanHours: number, skipPinned: boolean) =>
+    invoke<StealthActionReport>("smart_hide_stale_agent_sessions", {
+      olderThanHours,
+      skipPinned,
+    }),
+  setAgentSessionNote: (id: string, note: string) =>
+    invoke<AgentStealthOverview>("set_agent_session_note", { id, note }),
+  pruneHiddenAgentVault: (olderThanDays: number) =>
+    invoke<[number, AgentStealthOverview]>("prune_hidden_agent_vault", {
+      olderThanDays,
+    }),
   openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
     invoke<void>("open_claude_resume_terminal", { projectPath, sessionId }),
   openClaudeResumePickerTerminal: (projectPath: string) =>
     invoke<void>("open_claude_resume_picker_terminal", { projectPath }),
+  openClaudeWithPromptTerminal: (projectPath: string, prompt: string) =>
+    invoke<void>("open_claude_with_prompt_terminal", { projectPath, prompt }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

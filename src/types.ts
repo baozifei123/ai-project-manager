@@ -367,6 +367,7 @@ export interface AgentSessionEntry {
   id: string;
   sessionId: string | null;
   name: string | null;
+  note?: string | null;
   cwd: string | null;
   state: string;
   tempo: string | null;
@@ -385,6 +386,7 @@ export interface HiddenAgentEntry {
   id: string;
   sessionId: string | null;
   name: string | null;
+  note?: string | null;
   cwd: string | null;
   detail: string | null;
   originalState: string;
@@ -399,6 +401,9 @@ export interface HiddenAgentEntry {
 export interface AgentStealthOverview {
   stealthActive: boolean;
   pinOnRestore: boolean;
+  autoHideEnabled?: boolean;
+  autoHideHours?: number;
+  autoHideSkipPinned?: boolean;
   vaultDir: string;
   manifestPath: string;
   protectedSessionIds: string[];

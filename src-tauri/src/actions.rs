@@ -147,6 +147,35 @@ pub fn open_claude_resume_picker_terminal(project_path: &str) -> Result<(), Stri
     open_claude_terminal(project_path, &["--resume"])
 }
 
+pub fn open_claude_with_prompt_terminal(project_path: &str, prompt: &str) -> Result<(), String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return open_claude_terminal(project_path, &[]);
+    }
+    #[cfg(windows)]
+    {
+        let dir = std::env::temp_dir().join("ai-project-manager-launchers");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+        let prompt_path = dir.join("claude-task-prompt.txt");
+        fs::write(&prompt_path, clean.as_bytes())
+            .map_err(|e| format!("写入临时任务清单失败: {e}"))?;
+        let safe_prompt_path = ps_single_quote(&prompt_path.to_string_lossy());
+        let cmd_block = format!(
+            "$taskPrompt = Get-Content -LiteralPath '{safe_prompt_path}' -Raw -Encoding UTF8\r\n& claude $taskPrompt"
+        );
+        let script_path = write_ps_launcher_script("claude-task.ps1", project_path, &cmd_block)?;
+        launch_powershell_script(project_path, &script_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project_path, clean);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
 pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<(), String> {
     if !Path::new(project_path).is_dir() {
         return Err("项目目录不存在".to_string());

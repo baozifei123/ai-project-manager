@@ -594,6 +594,24 @@ export function ProjectDetailPage({
     }
   };
 
+  const handleLaunchClaudeWithPrompt = async () => {
+    if (selectedItems.length === 0) return;
+    try {
+      const text = buildPromptBundle(view, selectedItems);
+      await api.openClaudeWithPromptTerminal(view.path, text);
+      await api.batchMarkInProgress(selectedItems.map((i) => i.id));
+      await loadDetail(true);
+      onProjectUpdated();
+      setSelectedIds(new Set());
+      onToast(
+        `已带上 ${selectedItems.length} 条任务直启 Claude，并标为「进行中」`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`直启 Claude 失败: ${String(err)}`, "error");
+    }
+  };
+
   const startEditItem = (item: ChangeItem) => {
     setEditingItemId(item.id);
     setEditItemDraft({
@@ -1763,7 +1781,7 @@ export function ProjectDetailPage({
                   <span className="font-medium text-sky-700 dark:text-sky-300">
                     已勾选 {selectedItems.length} 条待改项
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       onClick={() => handleCopyPrompt(false)}
                       className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
@@ -1773,10 +1791,19 @@ export function ProjectDetailPage({
                     </button>
                     <button
                       onClick={() => handleCopyPrompt(true)}
-                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
                     >
                       <Send className="h-3.5 w-3.5" />
                       复制并标为进行中
+                    </button>
+                    <button
+                      data-testid="launch-claude-with-bundle"
+                      onClick={handleLaunchClaudeWithPrompt}
+                      title="在项目目录打开终端，直接将勾选的待改项作为初始任务发给 Claude"
+                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      直启 Claude 执行
                     </button>
                     <button
                       onClick={() => setSelectedIds(new Set())}
