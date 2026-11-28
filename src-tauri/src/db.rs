@@ -1,8 +1,8 @@
 use crate::models::{
     normalize_display_path, path_key, AppSettings, BackupPayload, ChangeItem, ChangeKind,
     ChangeStatus, CreateChangeItemInput, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
-    Priority, ProgressEntry, ProjectRecord, RunbookCommand, ScanRoot, UpdateChangeItemInput,
-    UpdateProjectInput, WindowGeometry,
+    NextChange, Priority, ProgressEntry, ProjectKind, ProjectRecord, RunbookCommand, ScanRoot,
+    UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -130,6 +130,7 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN skip_review_check INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE projects ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE projects ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE projects ADD COLUMN project_kind TEXT",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -286,7 +287,7 @@ impl Database {
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
-                commands_json, created_at, updated_at
+                commands_json, created_at, updated_at, project_kind
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -314,12 +315,14 @@ impl Database {
         let commands_json: String = row.get(15)?;
         let custom_commands: Vec<RunbookCommand> =
             serde_json::from_str(&commands_json).unwrap_or_default();
+        let kind_str: Option<String> = row.get(18)?;
         Ok(ProjectRecord {
             id: row.get(0)?,
             path: row.get(1)?,
             folder_name: row.get(2)?,
             display_name: row.get(3)?,
             stage: LifecycleStage::from_str(&stage_str),
+            project_kind: kind_str.as_deref().and_then(ProjectKind::from_str),
             current_focus: row.get(5)?,
             tags,
             is_manual: row.get::<_, i64>(7)? != 0,
@@ -395,6 +398,7 @@ impl Database {
             folder_name,
             display_name: None,
             stage: LifecycleStage::Inbox,
+            project_kind: None,
             current_focus: String::new(),
             tags: Vec::new(),
             is_manual,
@@ -471,6 +475,9 @@ impl Database {
         if let Some(stage) = input.stage {
             proj.stage = stage;
         }
+        if let Some(kind) = input.project_kind {
+            proj.project_kind = Some(kind);
+        }
         if let Some(focus) = input.current_focus {
             proj.current_focus = focus.trim().to_string();
         }
@@ -524,8 +531,9 @@ impl Database {
         conn.execute(
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
-                 skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9, updated_at = ?10
-             WHERE id = ?11",
+                 skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9,
+                 project_kind = ?10, updated_at = ?11
+             WHERE id = ?12",
             params![
                 proj.display_name,
                 proj.stage.as_str(),
@@ -536,12 +544,23 @@ impl Database {
                 if proj.skip_version_check { 1 } else { 0 },
                 if proj.skip_review_check { 1 } else { 0 },
                 commands_json,
+                proj.project_kind.map(|k| k.as_str()),
                 proj.updated_at,
                 proj.id
             ],
         )
         .map_err(|e| e.to_string())?;
         Ok(proj)
+    }
+
+    pub fn set_project_kind(&self, id: &str, kind: ProjectKind) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET project_kind = ?1 WHERE id = ?2",
+            params![kind.as_str(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn mark_project_reviewed(
@@ -640,6 +659,67 @@ impl Database {
         }
 
         Ok(map)
+    }
+
+    /// Pick the single best "next" change item per project.
+    /// Ordering is global, so the first row seen for a project is its best one.
+    pub fn next_changes_map(&self) -> Result<HashMap<String, NextChange>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT project_id, id, title, status, priority
+                 FROM change_items
+                 WHERE status IN ('open', 'in_progress')
+                 ORDER BY
+                    CASE status WHEN 'in_progress' THEN 0 ELSE 1 END,
+                    CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                    updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    NextChange {
+                        id: r.get(1)?,
+                        title: r.get(2)?,
+                        status: ChangeStatus::from_str(&r.get::<_, String>(3)?),
+                        priority: Priority::from_str(&r.get::<_, String>(4)?),
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (project_id, change) = row.map_err(|e| e.to_string())?;
+            map.entry(project_id).or_insert(change);
+        }
+        Ok(map)
+    }
+
+    pub fn next_change_for_project(&self, project_id: &str) -> Result<Option<NextChange>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, title, status, priority
+             FROM change_items
+             WHERE project_id = ?1 AND status IN ('open', 'in_progress')
+             ORDER BY
+                CASE status WHEN 'in_progress' THEN 0 ELSE 1 END,
+                CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                updated_at DESC
+             LIMIT 1",
+            params![project_id],
+            |r| {
+                Ok(NextChange {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    status: ChangeStatus::from_str(&r.get::<_, String>(2)?),
+                    priority: Priority::from_str(&r.get::<_, String>(3)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     // --- Progress Entries ---
@@ -1256,6 +1336,7 @@ mod tests {
                 id: proj.id.clone(),
                 display_name: Some("示例项目".to_string()),
                 stage: Some(LifecycleStage::Active),
+                project_kind: Some(ProjectKind::General),
                 current_focus: Some("完成核心看板".to_string()),
                 tags: Some(vec!["AI".to_string(), "桌面端".to_string()]),
                 is_pinned: Some(true),
@@ -1267,6 +1348,7 @@ mod tests {
             .unwrap();
         assert_eq!(updated.display_name.as_deref(), Some("示例项目"));
         assert_eq!(updated.stage, LifecycleStage::Active);
+        assert_eq!(updated.project_kind, Some(ProjectKind::General));
 
         db.add_progress_entry(&proj.id, "搭建完成数据库层").unwrap();
         let item = db
@@ -1284,6 +1366,20 @@ mod tests {
         db.batch_mark_in_progress(&[item.id.clone()]).unwrap();
         let items = db.list_change_items(&proj.id).unwrap();
         assert_eq!(items[0].status, ChangeStatus::InProgress);
+
+        let next = db
+            .next_change_for_project(&proj.id)
+            .unwrap()
+            .expect("next change");
+        assert_eq!(next.id, item.id);
+        assert_eq!(next.status, ChangeStatus::InProgress);
+        assert_eq!(
+            db.next_changes_map()
+                .unwrap()
+                .get(&proj.id)
+                .map(|n| n.id.clone()),
+            Some(item.id.clone())
+        );
 
         let done = db
             .update_change_item(UpdateChangeItemInput {

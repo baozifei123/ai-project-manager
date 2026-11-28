@@ -24,8 +24,11 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  PRIORITY_META,
+  PROJECT_KIND_META,
   STAGE_META,
   STAGE_ORDER,
+  STATUS_META,
   projectTitle,
   type AgentStealthOverview,
   type LifecycleStage,
@@ -480,6 +483,7 @@ export function OverviewPage({
           p.folderName,
           p.path,
           p.currentFocus,
+          p.nextChange?.title ?? "",
           p.tags.join(" "),
         ]
           .join(" ")
@@ -613,7 +617,10 @@ export function OverviewPage({
 
   const handleBatchCodegraph = () => {
     const eligible = selectedList.filter(
-      (p) => !p.isMissing && !p.health.codegraph.exists
+      (p) =>
+        !p.isMissing &&
+        p.projectKind !== "general" &&
+        !p.health.codegraph.exists
     );
     if (eligible.length === 0) {
       onToast("所选项目均已建有 CodeGraph 索引或路径失效", "info");
@@ -672,7 +679,7 @@ export function OverviewPage({
                 <strong className="font-mono text-emerald-600 dark:text-emerald-400">
                   {summaryStats.active}
                 </strong>{" "}
-                开发中
+                进行中
               </button>
               {summaryStats.pendingChanges > 0 && (
                 <>
@@ -1023,7 +1030,7 @@ export function OverviewPage({
                       ["stage", "阶段", "text-left"],
                       ["health", "基建", "text-left"],
                       ["delivery", "交付", "text-left"],
-                      ["focus", "当前焦点", "text-left"],
+                      ["focus", "下一步", "text-left"],
                       ["active", "活跃", "text-left"],
                       ["changes", "待改", "text-center"],
                       ["actions", "", "text-right"],
@@ -1202,11 +1209,18 @@ export function OverviewPage({
                         </div>
                       </td>
 
-                      {/* 4-Icon Aligned Health Strip */}
+                      {/* Engineering health, or a quiet kind badge for general projects */}
                       <td className="overflow-hidden px-2 py-3">
                         {p.isMissing ? (
                           <span className="text-xs text-[var(--text-muted)]/50">
                             —
+                          </span>
+                        ) : p.projectKind === "general" ? (
+                          <span
+                            title="普通项目：不参与 Git / CodeGraph / 交付检查"
+                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
+                          >
+                            {PROJECT_KIND_META.general.label}
                           </span>
                         ) : (
                           <HealthIconStrip health={p.health} />
@@ -1215,17 +1229,33 @@ export function OverviewPage({
 
                       {/* Quiet Delivery Indicator */}
                       <td className="overflow-hidden px-2 py-3">
-                        <DeliveryCompactIndicator project={p} />
+                        {p.projectKind === "general" ? (
+                          <span className="text-xs text-[var(--text-muted)]/50">
+                            —
+                          </span>
+                        ) : (
+                          <DeliveryCompactIndicator project={p} />
+                        )}
                       </td>
 
-                      {/* Single-line Focus */}
+                      {/* Derived next step */}
                       <td className="overflow-hidden px-2.5 py-3">
-                        {p.currentFocus ? (
+                        {p.nextChange ? (
                           <span
-                            className="block truncate text-xs text-[var(--text-secondary)]"
-                            title={p.currentFocus}
+                            className="flex items-center gap-1.5"
+                            title={[
+                              `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
+                              p.currentFocus ? `项目目标：${p.currentFocus}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join("\n")}
                           >
-                            {p.currentFocus}
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                            />
+                            <span className="block truncate text-xs text-[var(--text-secondary)]">
+                              {p.nextChange.title}
+                            </span>
                           </span>
                         ) : (
                           <span className="text-xs text-[var(--text-muted)]/40">
@@ -1419,13 +1449,46 @@ export function OverviewPage({
                       </div>
                     ) : (
                       <div className="mt-3 flex items-center justify-between gap-2">
-                        <HealthIconStrip health={p.health} />
-                        <DeliveryCompactIndicator project={p} />
+                        {p.projectKind === "general" ? (
+                          <span
+                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
+                          >
+                            {PROJECT_KIND_META.general.label}
+                          </span>
+                        ) : (
+                          <HealthIconStrip health={p.health} />
+                        )}
+                        {p.projectKind !== "general" && (
+                          <DeliveryCompactIndicator project={p} />
+                        )}
                       </div>
                     )}
 
                     <p className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {p.currentFocus || "—"}
+                      {p.nextChange ? (
+                        <span
+                          className="flex items-start gap-1.5"
+                          title={[
+                            `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
+                            p.currentFocus
+                              ? `项目目标：${p.currentFocus}`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join("\n")}
+                        >
+                          <span
+                            className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                          />
+                          <span className="line-clamp-2">
+                            {p.nextChange.title}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-[var(--text-muted)]/60">
+                          暂无待改项
+                        </span>
+                      )}
                     </p>
                   </div>
 

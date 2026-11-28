@@ -35,6 +35,30 @@ impl LifecycleStage {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    Dev,
+    General,
+}
+
+impl ProjectKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::General => "general",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "dev" => Some(Self::Dev),
+            "general" => Some(Self::General),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
@@ -171,6 +195,10 @@ pub struct ProjectRecord {
     pub folder_name: String,
     pub display_name: Option<String>,
     pub stage: LifecycleStage,
+    /// `None` means "not inferred yet"; once set (auto or manual) it is never
+    /// re-inferred, so a manual override survives later scans.
+    #[serde(default)]
+    pub project_kind: Option<ProjectKind>,
     pub current_focus: String,
     pub tags: Vec<String>,
     pub is_manual: bool,
@@ -453,6 +481,15 @@ pub struct PeriodReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NextChange {
+    pub id: String,
+    pub title: String,
+    pub status: ChangeStatus,
+    pub priority: Priority,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectView {
     #[serde(flatten)]
     pub project: ProjectRecord,
@@ -462,6 +499,9 @@ pub struct ProjectView {
     pub in_progress_change_count: u32,
     pub high_priority_count: u32,
     pub progress_count: u32,
+    /// Best "what to do next" derived from open change items:
+    /// in_progress first, then high priority, then latest updated.
+    pub next_change: Option<NextChange>,
     pub claude_activity: ClaudeActivitySummary,
 }
 
@@ -719,6 +759,7 @@ pub struct UpdateProjectInput {
     pub id: String,
     pub display_name: Option<String>,
     pub stage: Option<LifecycleStage>,
+    pub project_kind: Option<ProjectKind>,
     pub current_focus: Option<String>,
     pub tags: Option<Vec<String>>,
     pub is_pinned: Option<bool>,

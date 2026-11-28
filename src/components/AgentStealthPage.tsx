@@ -115,6 +115,18 @@ export function AgentStealthPage({
     Set<string>
   >(new Set());
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(
+    new Set()
+  );
+
+  const toggleSelectedSession = (id: string) => {
+    setSelectedSessionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const toggleExpandProject = (key: string) => {
     setExpandedProjects((prev) => {
@@ -502,6 +514,122 @@ export function AgentStealthPage({
     });
   }, [overview, visibleFilter, query]);
 
+  const selectedVisibleSessions = useMemo(
+    () =>
+      (overview?.visibleAgents ?? []).filter((a) =>
+        selectedSessionIds.has(a.id)
+      ),
+    [overview, selectedSessionIds]
+  );
+  const selectedHiddenSessions = useMemo(
+    () =>
+      (overview?.hiddenAgents ?? []).filter((h) =>
+        selectedSessionIds.has(h.id)
+      ),
+    [overview, selectedSessionIds]
+  );
+  const selectedWorkingSessions = selectedVisibleSessions.filter(
+    (a) => a.isLive && a.state === "working"
+  );
+  const selectedProtectableIds = selectedVisibleSessions
+    .map((a) => a.sessionId)
+    .filter((id): id is string => Boolean(id));
+
+  const selectAllInCurrentView = () => {
+    const next = new Set(selectedSessionIds);
+    if (viewMode === "projects") {
+      for (const group of filteredProjectGroups) {
+        group.visible.forEach((a) => next.add(a.id));
+        group.hidden.forEach((h) => next.add(h.id));
+      }
+    } else {
+      filteredVisibleFlat.forEach((a) => next.add(a.id));
+      (overview?.hiddenAgents ?? []).forEach((h) => next.add(h.id));
+    }
+    setSelectedSessionIds(next);
+  };
+
+  const clearSelectedSessions = () => setSelectedSessionIds(new Set());
+
+  const executeBatchHide = async (forceWorking: boolean) => {
+    const ids = selectedVisibleSessions.map((a) => a.id);
+    if (ids.length === 0) return;
+    setBusyId("__batch_hide__");
+    setLastSkippedMsg(null);
+    try {
+      const rep = await api.hideAgentSessions(ids, forceWorking);
+      if (rep.skippedWorking.length > 0) {
+        const names = rep.skippedWorking
+          .map((s) => s.name || s.id)
+          .join("、");
+        setLastSkippedMsg(
+          `跳过 ${rep.skippedWorking.length} 条运行中会话：${names}`
+        );
+      }
+      if (rep.failed.length > 0) {
+        onToast(rep.failed.join("；"), "error");
+      } else {
+        onToast(rep.message, "success");
+      }
+      clearSelectedSessions();
+      await onReloadOverview(true);
+    } catch (err) {
+      onToast(`批量隐身失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmBatchForceHide = () => {
+    if (selectedVisibleSessions.length === 0) return;
+    onConfirm({
+      title: `强制中止并隐身 ${selectedWorkingSessions.length} 条运行中会话`,
+      description: `所选 ${selectedVisibleSessions.length} 条会话中有 ${selectedWorkingSessions.length} 条正在运行中（working）。\n\n确认立即中止这些进程并移入隐身箱吗？（对话记录完好保留）`,
+      confirmLabel: "确认强停并隐身",
+      danger: true,
+      onConfirm: async () => {
+        await executeBatchHide(true);
+      },
+    });
+  };
+
+  const handleBatchHide = () => {
+    if (selectedVisibleSessions.length === 0) return;
+    if (
+      selectedWorkingSessions.length > 0 &&
+      selectedWorkingSessions.length === selectedVisibleSessions.length
+    ) {
+      confirmBatchForceHide();
+      return;
+    }
+    executeBatchHide(false);
+  };
+
+  const handleBatchRestore = async () => {
+    const ids = selectedHiddenSessions.map((h) => h.id);
+    if (ids.length === 0) return;
+    await handleRestore(ids);
+    clearSelectedSessions();
+  };
+
+  const handleBatchProtect = async (protect: boolean) => {
+    if (!overview || selectedProtectableIds.length === 0) return;
+    const next = new Set(overview.protectedSessionIds);
+    for (const sessionId of selectedProtectableIds) {
+      if (protect) next.add(sessionId);
+      else next.delete(sessionId);
+    }
+    try {
+      await api.updateAgentStealthConfig({
+        protectedSessionIds: [...next],
+      });
+      await onReloadOverview(true);
+      onToast(protect ? "已加入保护名单" : "已移出保护名单", "success");
+    } catch (err) {
+      onToast(`更新保护名单失败: ${String(err)}`, "error");
+    }
+  };
+
   const activePinnedCount = useMemo(() => {
     if (!overview) return 0;
     return overview.visibleAgents.filter(
@@ -537,6 +665,13 @@ export function AgentStealthPage({
         key={entry.id}
         className="group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
       >
+        <input
+          type="checkbox"
+          checked={selectedSessionIds.has(entry.id)}
+          onChange={() => toggleSelectedSession(entry.id)}
+          title="选择此会话以批量操作"
+          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+        />
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
             title={st.label}
@@ -628,6 +763,13 @@ export function AgentStealthPage({
       key={h.id}
       className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs"
     >
+      <input
+        type="checkbox"
+        checked={selectedSessionIds.has(h.id)}
+        onChange={() => toggleSelectedSession(h.id)}
+        title="选择此会话以批量操作"
+        className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+      />
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         <EyeOff className="h-3.5 w-3.5 shrink-0 text-violet-500" />
         <span
@@ -869,11 +1011,87 @@ export function AgentStealthPage({
               className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
             />
           </div>
+          <button
+            onClick={selectAllInCurrentView}
+            title="全选当前筛选下的全部会话"
+            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            全选
+          </button>
         </div>
       </div>
 
       {/* Main Content */}
       <div className="flex-1 space-y-3 overflow-y-auto px-6 py-4">
+        {selectedSessionIds.size > 0 && (
+          <div
+            data-testid="stealth-batch-bar"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs"
+          >
+            <span className="font-medium text-sky-700 dark:text-sky-300">
+              已选 {selectedSessionIds.size} 条（可见{" "}
+              {selectedVisibleSessions.length} / 隐身{" "}
+              {selectedHiddenSessions.length}）
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedVisibleSessions.length > 0 && (
+                <button
+                  onClick={handleBatchHide}
+                  disabled={busyId !== null}
+                  className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                >
+                  <EyeOff className="h-3 w-3" />
+                  隐身
+                </button>
+              )}
+              {selectedWorkingSessions.length > 0 && (
+                <button
+                  onClick={confirmBatchForceHide}
+                  disabled={busyId !== null}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-rose-600 hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
+                >
+                  强停隐身
+                </button>
+              )}
+              {selectedHiddenSessions.length > 0 && (
+                <button
+                  onClick={handleBatchRestore}
+                  disabled={busyId !== null}
+                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Eye className="h-3 w-3" />
+                  恢复
+                </button>
+              )}
+              {selectedProtectableIds.length > 0 && (
+                <>
+                  <button
+                    onClick={() => handleBatchProtect(true)}
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  >
+                    <Shield className="h-3 w-3" />
+                    加入保护
+                  </button>
+                  <button
+                    onClick={() => handleBatchProtect(false)}
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    移出保护
+                  </button>
+                </>
+              )}
+              <button
+                onClick={clearSelectedSessions}
+                className="px-1.5 py-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                取消选择
+              </button>
+            </div>
+          </div>
+        )}
         {lastSkippedMsg && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/8 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
             <span className="flex items-center gap-2">

@@ -6,6 +6,8 @@ export type LifecycleStage =
   | "paused"
   | "archived";
 
+export type ProjectKind = "dev" | "general";
+
 export type ChangeKind = "feature" | "bug" | "polish" | "chore";
 export type Priority = "high" | "medium" | "low";
 export type ChangeStatus = "open" | "in_progress" | "done" | "dropped";
@@ -77,6 +79,13 @@ export interface ClaudeActivitySummary {
   memoryCount: number;
 }
 
+export interface NextChange {
+  id: string;
+  title: string;
+  status: ChangeStatus;
+  priority: Priority;
+}
+
 export type GitHubSyncState =
   | "no_git"
   | "no_remote"
@@ -138,6 +147,7 @@ export interface ProjectView {
   folderName: string;
   displayName: string | null;
   stage: LifecycleStage;
+  projectKind: ProjectKind | null;
   currentFocus: string;
   tags: string[];
   isManual: boolean;
@@ -157,6 +167,7 @@ export interface ProjectView {
   inProgressChangeCount: number;
   highPriorityCount: number;
   progressCount: number;
+  nextChange: NextChange | null;
   claudeActivity: ClaudeActivitySummary;
 }
 
@@ -466,8 +477,8 @@ export const STAGE_META: Record<
     topBarClass: "bg-violet-500",
   },
   active: {
-    label: "开发中",
-    shortLabel: "开发中",
+    label: "进行中",
+    shortLabel: "进行中",
     dotClass: "bg-emerald-500",
     badgeClass:
       "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
@@ -504,6 +515,22 @@ export const STAGE_META: Record<
     selectClass:
       "border-zinc-400/30 bg-zinc-500/10 text-zinc-500 dark:text-zinc-400",
     topBarClass: "bg-zinc-400",
+  },
+};
+
+export const PROJECT_KIND_META: Record<
+  ProjectKind,
+  { label: string; badgeClass: string }
+> = {
+  dev: {
+    label: "开发",
+    badgeClass:
+      "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25",
+  },
+  general: {
+    label: "普通",
+    badgeClass:
+      "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
   },
 };
 

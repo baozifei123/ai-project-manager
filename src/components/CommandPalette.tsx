@@ -69,6 +69,7 @@ export function CommandPalette({
           p.folderName,
           p.path,
           p.currentFocus,
+          p.nextChange?.title ?? "",
           p.tags.join(" "),
         ]
           .join(" ")
@@ -82,7 +83,7 @@ export function CommandPalette({
           id: `proj:${p.id}`,
           kind: "project",
           title: projectTitle(p),
-          subtitle: p.currentFocus || p.path,
+          subtitle: p.nextChange?.title || p.currentFocus || p.path,
           badge: pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
           dotClass: STAGE_META[p.stage].dotClass,
           pinned: p.isPinned,

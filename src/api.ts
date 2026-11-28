@@ -20,6 +20,7 @@ import type {
   ProjectAiProfile,
   ProjectDetail,
   ProjectDocsAndMemory,
+  ProjectKind,
   ProjectView,
   RunbookCommand,
   ScanRoot,
@@ -54,6 +55,7 @@ export const api = {
     id: string;
     displayName?: string;
     stage?: LifecycleStage;
+    projectKind?: ProjectKind;
     currentFocus?: string;
     tags?: string[];
     isPinned?: boolean;
