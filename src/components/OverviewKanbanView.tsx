@@ -16,8 +16,8 @@ import {
 } from "../lib/overviewUtils";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import {
-  NEXT_PRIORITY,
   PRIORITY_META,
+  PRIORITY_ORDER,
   PROJECT_KIND_META,
   STATUS_META,
   projectTitle,
@@ -340,9 +340,9 @@ export function OverviewKanbanView({
                           if (didDragRef.current) return;
                           onOpenProject(p.id);
                         }}
-                        className={`group cursor-grab rounded-xl border bg-[var(--surface-panel)] p-3 shadow-2xs transition active:cursor-grabbing hover:border-sky-500/45 hover:shadow-sm ${
+                        className={`pm-card pm-card-interactive group cursor-grab rounded-xl border p-3 active:cursor-grabbing ${
                           isDragging
-                            ? "border-sky-500/60 opacity-45"
+                            ? "border-[var(--accent)] opacity-45"
                             : "border-[var(--border-hairline)]"
                         }`}
                       >
@@ -366,19 +366,29 @@ export function OverviewKanbanView({
                               }`}
                             />
                           </button>
-                          <button
-                            onClick={(e) => {
+                          <select
+                            value={p.priority}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
                               e.stopPropagation();
                               onQuickChangePriority(
                                 p.id,
-                                NEXT_PRIORITY[p.priority]
+                                e.target.value as Priority
                               );
                             }}
-                            title={`优先级：${PRIORITY_META[p.priority].label}（点击切换）`}
-                            className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold transition hover:opacity-80 ${PRIORITY_META[p.priority].badgeClass}`}
+                            title="选择项目优先级"
+                            className={`shrink-0 cursor-pointer rounded-md border px-1 py-0.5 text-[10px] font-semibold focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
                           >
-                            {PRIORITY_META[p.priority].label}
-                          </button>
+                            {PRIORITY_ORDER.map((pr) => (
+                              <option
+                                key={pr}
+                                value={pr}
+                                className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                              >
+                                {PRIORITY_META[pr].label}
+                              </option>
+                            ))}
+                          </select>
                           <span
                             className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
                             title={p.path}

@@ -100,6 +100,7 @@ pub fn create_project_scaffold(
             current_focus: None,
             tags: None,
             is_pinned: None,
+            is_hidden: None,
             skip_github_check: None,
             skip_version_check: None,
             skip_review_check: None,
@@ -658,6 +659,7 @@ pub fn batch_update_stage(
             current_focus: None,
             tags: None,
             is_pinned: None,
+            is_hidden: None,
             skip_github_check: None,
             skip_version_check: None,
             skip_review_check: None,
@@ -691,6 +693,16 @@ pub async fn batch_update_group(
 ) -> Result<u32, String> {
     let db = db.inner().clone();
     run_blocking(move || db.batch_update_project_group(&project_ids, group_name.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn batch_update_hidden(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    is_hidden: bool,
+) -> Result<u32, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.batch_update_project_hidden(&project_ids, is_hidden)).await
 }
 
 #[tauri::command]
@@ -1135,6 +1147,15 @@ pub async fn generate_period_report(
 ) -> Result<PeriodReport, String> {
     let db = db.inner().clone();
     run_blocking(move || git_ops::generate_period_report(&db, days)).await
+}
+
+#[tauri::command]
+pub async fn get_token_usage_overview(
+    db: State<'_, Database>,
+    days: Option<u32>,
+) -> Result<crate::token_usage::TokenUsageOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::token_usage::get_token_usage_overview(&db, days.unwrap_or(84))).await
 }
 
 #[tauri::command]

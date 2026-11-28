@@ -6,6 +6,7 @@ pub mod db;
 pub mod git_ops;
 pub mod models;
 pub mod scanner;
+pub mod token_usage;
 
 use db::Database;
 use models::WindowGeometry;
@@ -316,6 +317,7 @@ pub fn run() {
             commands::batch_update_stage,
             commands::batch_update_priority,
             commands::batch_update_group,
+            commands::batch_update_hidden,
             commands::rename_project_group,
             commands::batch_set_bg_isolation_none,
             commands::start_batch_codegraph_job,
@@ -348,6 +350,7 @@ pub fn run() {
             commands::get_github_repo_visibility,
             commands::set_github_repo_visibility,
             commands::generate_period_report,
+            commands::get_token_usage_overview,
             commands::write_text_file,
             commands::get_agent_stealth_overview,
             commands::update_agent_stealth_config,

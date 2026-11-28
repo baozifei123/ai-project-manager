@@ -152,6 +152,12 @@ export function AgentStealthPage({
   const [showAllHistoryInProject, setShowAllHistoryInProject] = useState<
     Set<string>
   >(new Set());
+  const [expandedHiddenInProject, setExpandedHiddenInProject] = useState<
+    Set<string>
+  >(new Set());
+  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState(false);
+  const [hiddenOnlyProjectsExpanded, setHiddenOnlyProjectsExpanded] =
+    useState(false);
   const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -1082,8 +1088,8 @@ export function AgentStealthPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Compact 2-Layer Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3.5">
+      {/* Compact Header */}
+      <div className="pm-glass shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] px-6 py-3.5">
         {/* Layer 1: Title + Inline Stats + Global Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -1505,11 +1511,27 @@ export function AgentStealthPage({
               当前筛选下没有匹配的项目
             </div>
           ) : (
-            <div className="space-y-2">
-              {filteredProjectGroups.map((group) => {
+            (() => {
+              const splitHiddenOnly =
+                projectFilter !== "hidden" && query.trim().length === 0;
+              const primaryGroups = splitHiddenOnly
+                ? filteredProjectGroups.filter(
+                    (g) => !(g.visible.length === 0 && g.hidden.length > 0)
+                  )
+                : filteredProjectGroups;
+              const hiddenOnlyGroups = splitHiddenOnly
+                ? filteredProjectGroups.filter(
+                    (g) => g.visible.length === 0 && g.hidden.length > 0
+                  )
+                : [];
+
+              const renderProjectGroupCard = (group: ProjectGroup) => {
                 const expanded = expandedProjects.has(group.key);
                 const isBusy = busyId === `proj:${group.key}`;
                 const showAllDone = showAllHistoryInProject.has(group.key);
+                const showHiddenInProj =
+                  group.visible.length === 0 ||
+                  expandedHiddenInProject.has(group.key);
                 const activeVisible = group.visible.filter(
                   (a) => a.isLive || a.isPinned || a.state !== "done"
                 );
@@ -1523,9 +1545,9 @@ export function AgentStealthPage({
                 return (
                   <div
                     key={group.key}
-                    className={`overflow-hidden rounded-xl border bg-[var(--surface-panel)] transition ${
-                      group.hidden.length > 0
-                        ? "border-violet-500/35"
+                    className={`pm-card overflow-hidden rounded-xl border transition ${
+                      group.hidden.length > 0 && group.visible.length === 0
+                        ? "border-violet-500/30"
                         : "border-[var(--border-hairline)]"
                     }`}
                   >
@@ -1621,7 +1643,7 @@ export function AgentStealthPage({
                           <button
                             onClick={() => handleRestoreProject(group)}
                             disabled={busyId !== null}
-                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                           >
                             <Eye className="h-3 w-3" />
                             {isBusy ? "..." : "恢复"}
@@ -1632,7 +1654,7 @@ export function AgentStealthPage({
                           <button
                             onClick={() => handleHideProject(group)}
                             disabled={busyId !== null}
-                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
                           >
                             <EyeOff className="h-3 w-3" />
                             {isBusy ? "..." : "隐身"}
@@ -1643,9 +1665,6 @@ export function AgentStealthPage({
 
                     {expanded && (
                       <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40">
-                        {group.hidden.map((h) =>
-                          renderHiddenSessionRow(h, false)
-                        )}
                         {shownVisible.map((entry) =>
                           renderVisibleSessionRow(entry, false)
                         )}
@@ -1669,59 +1688,190 @@ export function AgentStealthPage({
                             </button>
                           </div>
                         )}
+                        {group.hidden.length > 0 && (
+                          <>
+                            {group.visible.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedHiddenInProject((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(group.key))
+                                      next.delete(group.key);
+                                    else next.add(group.key);
+                                    return next;
+                                  })
+                                }
+                                className="flex w-full items-center justify-between bg-violet-500/[0.04] px-4 py-2 text-[11px] font-medium text-violet-700 transition hover:bg-violet-500/[0.08] dark:text-violet-300"
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  {showHiddenInProj ? (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  )}
+                                  <EyeOff className="h-3 w-3 opacity-80" />
+                                  已隐身会话（{group.hidden.length} 条）
+                                </span>
+                                <span className="text-[10.5px] opacity-75">
+                                  {showHiddenInProj ? "收起" : "展开查看"}
+                                </span>
+                              </button>
+                            )}
+                            {showHiddenInProj &&
+                              group.hidden.map((h) =>
+                                renderHiddenSessionRow(h, false)
+                              )}
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
                 );
-              })}
-            </div>
-          )
-        ) : (
-          <div className="space-y-3">
-            {overview &&
-              (recentHiddenAgents.length > 0 || olderHiddenAgents.length > 0) && (
-                <div className="divide-y divide-violet-500/15 overflow-hidden rounded-xl border border-violet-500/30 bg-[var(--surface-panel)]">
-                  {recentHiddenAgents.map((h) =>
-                    renderHiddenSessionRow(h, true)
+              };
+
+              return (
+                <div className="space-y-3">
+                  {primaryGroups.length > 0 && (
+                    <div className="space-y-2">
+                      {primaryGroups.map(renderProjectGroupCard)}
+                    </div>
                   )}
-                  {olderHiddenAgents.length > 0 && (
-                    <>
-                      <div className="flex items-center justify-between bg-violet-500/5 px-4 py-2 text-[11px] text-violet-700 dark:text-violet-300">
-                        <button
-                          type="button"
-                          onClick={() => setShowOlderHiddenVault((v) => !v)}
-                          className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                        >
-                          {showOlderHiddenVault ? (
+
+                  {hiddenOnlyGroups.length > 0 && (
+                    <div className="pm-card overflow-hidden rounded-xl border border-violet-500/25">
+                      <button
+                        type="button"
+                        data-testid="stealth-hidden-projects-toggle"
+                        onClick={() =>
+                          setHiddenOnlyProjectsExpanded((v) => !v)
+                        }
+                        className="flex w-full items-center justify-between bg-violet-500/[0.045] px-4 py-2.5 text-left text-xs transition hover:bg-violet-500/[0.08]"
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium text-violet-700 dark:text-violet-300">
+                          {hiddenOnlyProjectsExpanded ? (
                             <ChevronDown className="h-3.5 w-3.5" />
                           ) : (
                             <ChevronRight className="h-3.5 w-3.5" />
                           )}
-                          {showOlderHiddenVault
-                            ? `收起更早的隐身记录（${olderHiddenAgents.length} 条）`
-                            : `展开 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`}
-                        </button>
-                      </div>
-                      {showOlderHiddenVault &&
-                        olderHiddenAgents.map((h) =>
-                          renderHiddenSessionRow(h, true)
-                        )}
-                    </>
+                          <EyeOff className="h-3.5 w-3.5 opacity-80" />
+                          仅含已隐身记录的项目
+                          <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px]">
+                            {hiddenOnlyGroups.length}
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {hiddenOnlyProjectsExpanded ? "收起" : "展开查看"}
+                        </span>
+                      </button>
+                      {hiddenOnlyProjectsExpanded && (
+                        <div className="space-y-2 border-t border-violet-500/15 bg-[var(--surface-base)]/40 p-2.5">
+                          {hiddenOnlyGroups.map(renderProjectGroupCard)}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-
+              );
+            })()
+          )
+        ) : (
+          <div className="space-y-3">
+            {/* Active / visible sessions first */}
             {filteredVisibleFlat.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
-                当前筛选下没有匹配的会话
+                当前筛选下没有匹配的活跃会话
               </div>
             ) : (
-              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+              <div className="pm-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
                 {filteredVisibleFlat.map((entry) =>
                   renderVisibleSessionRow(entry, true)
                 )}
               </div>
             )}
+
+            {/* Collapsible Hidden Vault below active sessions (collapsed by default) */}
+            {overview &&
+              (recentHiddenAgents.length > 0 || olderHiddenAgents.length > 0) && (
+                <div
+                  data-testid="stealth-hidden-vault-section"
+                  className="pm-card overflow-hidden rounded-xl border border-violet-500/25"
+                >
+                  <div className="flex items-center justify-between gap-2 bg-violet-500/[0.045] px-4 py-2.5">
+                    <button
+                      type="button"
+                      data-testid="stealth-hidden-vault-toggle"
+                      onClick={() => setHiddenVaultExpanded((v) => !v)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-violet-700 transition hover:opacity-85 dark:text-violet-300"
+                    >
+                      {hiddenVaultExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <EyeOff className="h-3.5 w-3.5 shrink-0 opacity-85" />
+                      <span>已隐身保险箱</span>
+                      <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px]">
+                        {recentHiddenAgents.length + olderHiddenAgents.length}
+                      </span>
+                      {!hiddenVaultExpanded && (
+                        <span className="truncate text-[11px] font-normal text-[var(--text-muted)]">
+                          · 点击展开查看或勾选恢复
+                        </span>
+                      )}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRestore(
+                            [...recentHiddenAgents, ...olderHiddenAgents].map(
+                              (h) => h.id
+                            )
+                          )
+                        }
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                      >
+                        <Eye className="h-3 w-3" />
+                        全部恢复
+                      </button>
+                    </div>
+                  </div>
+
+                  {hiddenVaultExpanded && (
+                    <div className="divide-y divide-violet-500/12 border-t border-violet-500/15">
+                      {recentHiddenAgents.map((h) =>
+                        renderHiddenSessionRow(h, true)
+                      )}
+                      {olderHiddenAgents.length > 0 && (
+                        <>
+                          <div className="flex items-center justify-between bg-violet-500/[0.03] px-4 py-2 text-[11px] text-violet-700 dark:text-violet-300">
+                            <button
+                              type="button"
+                              onClick={() => setShowOlderHiddenVault((v) => !v)}
+                              className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                            >
+                              {showOlderHiddenVault ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                              {showOlderHiddenVault
+                                ? `收起 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`
+                                : `展开 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`}
+                            </button>
+                          </div>
+                          {showOlderHiddenVault &&
+                            olderHiddenAgents.map((h) =>
+                              renderHiddenSessionRow(h, true)
+                            )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
           </div>
         )}
 

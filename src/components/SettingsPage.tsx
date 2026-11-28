@@ -377,6 +377,84 @@ export function SettingsPage({
             </div>
           </div>
 
+          {/* Visual Style Preset */}
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
+              视觉风格预设（支持浅色与深色自动适配）
+            </label>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              {(
+                [
+                  {
+                    id: "neutral",
+                    name: "精密中性",
+                    desc: "瓷白灰 / 深石墨 · 默认",
+                    bg: "bg-[#f5f6f8] dark:bg-[#0b0e14]",
+                    bar: "bg-[#fbfcfd] dark:bg-[#0e121a]",
+                    accent: "bg-[#3b82f6]",
+                  },
+                  {
+                    id: "paper",
+                    name: "暖纸柔光",
+                    desc: "象牙暖底 · 久看护眼",
+                    bg: "bg-[#f6f3ec] dark:bg-[#141210]",
+                    bar: "bg-[#fbf9f4] dark:bg-[#181512]",
+                    accent: "bg-[#d97706]",
+                  },
+                  {
+                    id: "obsidian",
+                    name: "深海曜石",
+                    desc: "冰川清透 / 靛蓝深邃",
+                    bg: "bg-[#f0f4f8] dark:bg-[#070a12]",
+                    bar: "bg-[#f7fafe] dark:bg-[#0a0f1c]",
+                    accent: "bg-[#6366f1]",
+                  },
+                ] as const
+              ).map((preset) => {
+                const active = (draft.visualPreset ?? "neutral") === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`visual-preset-${preset.id}`}
+                    onClick={() => {
+                      const next = { ...draft, visualPreset: preset.id };
+                      setDraft(next);
+                      handleSaveSettings(next);
+                    }}
+                    className={`flex items-center gap-3 rounded-xl border p-2.5 text-left transition ${
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)]"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-base)]/60 hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div
+                      className={`flex h-10 w-12 shrink-0 overflow-hidden rounded-lg border border-black/10 dark:border-white/10 ${preset.bg}`}
+                    >
+                      <div
+                        className={`w-3.5 border-r border-black/10 p-1 dark:border-white/10 ${preset.bar}`}
+                      >
+                        <div className={`h-1.5 w-1.5 rounded-full ${preset.accent}`} />
+                      </div>
+                      <div className="flex flex-1 flex-col gap-1 p-1.5">
+                        <div className="h-1.5 w-4 rounded-full bg-current opacity-20" />
+                        <div className="h-2.5 w-full rounded bg-white/80 shadow-2xs dark:bg-white/10" />
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">
+                        {preset.name}
+                      </div>
+                      <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                        {preset.desc}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Commands */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>

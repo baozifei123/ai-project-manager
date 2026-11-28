@@ -1,11 +1,17 @@
 import {
+  Code2,
+  EyeOff,
   FolderKanban,
   FolderPlus,
   ListChecks,
+  Palette,
   Pin,
+  Play,
+  Plus,
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -24,6 +30,7 @@ interface PaletteItem {
   badge?: string;
   dotClass?: string;
   pinned?: boolean;
+  projectPath?: string;
   onSelect: () => void;
 }
 
@@ -32,17 +39,29 @@ export function CommandPalette({
   onClose,
   projects,
   onOpenProject,
+  onContinueClaude,
+  onOpenEditor,
   onSelectTab,
   onRefreshAll,
   onAddManualProject,
+  onQuickCapture,
+  onSmartHideStale,
+  onToggleOverviewHidden,
+  onCycleVisualPreset,
 }: {
   open: boolean;
   onClose: () => void;
   projects: ProjectView[];
   onOpenProject: (id: string) => void;
+  onContinueClaude?: (path: string) => void;
+  onOpenEditor?: (path: string) => void;
   onSelectTab: (tab: NavTab) => void;
   onRefreshAll: () => void;
   onAddManualProject: () => void;
+  onQuickCapture?: () => void;
+  onSmartHideStale?: () => void;
+  onToggleOverviewHidden?: () => void;
+  onCycleVisualPreset?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -70,7 +89,7 @@ export function CommandPalette({
         );
       })
       .filter((p) => {
-        if (!q) return p.stage !== "archived";
+        if (!q) return p.stage !== "archived" && !p.isHidden;
         const hay = [
           p.displayName ?? "",
           p.folderName,
@@ -96,6 +115,7 @@ export function CommandPalette({
           badge: pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
           dotClass: STAGE_META[p.stage].dotClass,
           pinned: p.isPinned,
+          projectPath: p.isMissing ? undefined : p.path,
           onSelect: () => {
             onClose();
             onOpenProject(p.id);
@@ -104,6 +124,62 @@ export function CommandPalette({
       });
 
     const rawActions: PaletteItem[] = [
+      ...(onQuickCapture
+        ? [
+            {
+              id: "act:capture",
+              kind: "action" as const,
+              title: "快速记一条待改项",
+              subtitle: "Ctrl+Shift+N · 在任意页面 1 秒记录待改需求",
+              onSelect: () => {
+                onClose();
+                onQuickCapture();
+              },
+            },
+          ]
+        : []),
+      ...(onSmartHideStale
+        ? [
+            {
+              id: "act:smart-hide",
+              kind: "action" as const,
+              title: "一键智能隐身超期 Agent 会话",
+              subtitle: "按当前阈值将超期且非运行中会话收进保险箱",
+              onSelect: () => {
+                onClose();
+                onSmartHideStale();
+              },
+            },
+          ]
+        : []),
+      ...(onToggleOverviewHidden
+        ? [
+            {
+              id: "act:toggle-hidden",
+              kind: "action" as const,
+              title: "切换项目总览隐藏区显示",
+              subtitle: "在项目总览底部显示或收起已隐藏与已归档项目",
+              onSelect: () => {
+                onClose();
+                onToggleOverviewHidden();
+              },
+            },
+          ]
+        : []),
+      ...(onCycleVisualPreset
+        ? [
+            {
+              id: "act:preset",
+              kind: "action" as const,
+              title: "切换界面视觉风格预设",
+              subtitle: "在精密中性 / 暖纸柔光 / 深海曜石之间快速循环切换",
+              onSelect: () => {
+                onClose();
+                onCycleVisualPreset();
+              },
+            },
+          ]
+        : []),
       {
         id: "act:today",
         kind: "action",
@@ -118,7 +194,7 @@ export function CommandPalette({
         id: "act:overview",
         kind: "action",
         title: "前往项目总览",
-        subtitle: "查看全部项目与工程基建矩阵",
+        subtitle: "查看全部项目、看板视图与工程基建矩阵",
         onSelect: () => {
           onClose();
           onSelectTab("overview");
@@ -128,7 +204,7 @@ export function CommandPalette({
         id: "act:pool",
         kind: "action",
         title: "前往全局待改池",
-        subtitle: "跨项目查看和快录待改需求",
+        subtitle: "跨项目查看和直启 Claude 执行待改需求",
         onSelect: () => {
           onClose();
           onSelectTab("pool");
@@ -138,7 +214,7 @@ export function CommandPalette({
         id: "act:stealth",
         kind: "action",
         title: "前往 Agent View 隐身管理",
-        subtitle: "隐藏/恢复 Claude Agent View 会话与一键隐身保护名单",
+        subtitle: "智能隐身、按项目全选、行内备注与可折叠保险箱",
         onSelect: () => {
           onClose();
           onSelectTab("stealth");
@@ -178,7 +254,7 @@ export function CommandPalette({
         id: "act:settings",
         kind: "action",
         title: "打开扫描与设置",
-        subtitle: "配置托盘、开机自启、扫描根目录与 MCP 桥接",
+        subtitle: "配置视觉风格预设、托盘、开机自启、扫描根目录与 MCP 桥接",
         onSelect: () => {
           onClose();
           onSelectTab("settings");
@@ -201,6 +277,10 @@ export function CommandPalette({
     onSelectTab,
     onRefreshAll,
     onAddManualProject,
+    onQuickCapture,
+    onSmartHideStale,
+    onToggleOverviewHidden,
+    onCycleVisualPreset,
   ]);
 
   useEffect(() => {
@@ -223,11 +303,36 @@ export function CommandPalette({
       );
     } else if (e.key === "Enter" && items[activeIdx]) {
       e.preventDefault();
-      items[activeIdx].onSelect();
+      const cur = items[activeIdx];
+      if (
+        cur.kind === "project" &&
+        cur.projectPath &&
+        (e.ctrlKey || e.metaKey) &&
+        onContinueClaude
+      ) {
+        onClose();
+        onContinueClaude(cur.projectPath);
+        return;
+      }
+      if (
+        cur.kind === "project" &&
+        cur.projectPath &&
+        e.altKey &&
+        onOpenEditor
+      ) {
+        onClose();
+        onOpenEditor(cur.projectPath);
+        return;
+      }
+      cur.onSelect();
     }
   };
 
   const renderActionIcon = (id: string) => {
+    if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
+    if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
+    if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-indigo-500" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;
     if (id === "act:pool") return <ListChecks className="h-3.5 w-3.5" />;
     if (id === "act:refresh") return <RefreshCw className="h-3.5 w-3.5" />;
@@ -237,11 +342,14 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[14vh] backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[13vh] backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
+        data-testid="command-palette"
+        className="pm-popover w-full max-w-xl overflow-hidden rounded-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -249,9 +357,10 @@ export function CommandPalette({
           <Search className="h-4 w-4 text-[var(--text-muted)]" />
           <input
             ref={inputRef}
+            data-testid="command-palette-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="快速跳转项目，或输入命令（↑↓ 选择，Enter 进入，Esc 关闭）..."
+            placeholder="搜索项目或命令（Enter 详情 · Ctrl+Enter 续聊 · Alt+Enter 编辑器）"
             className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -268,14 +377,14 @@ export function CommandPalette({
             items.map((item, idx) => {
               const selected = idx === activeIdx;
               return (
-                <button
+                <div
                   key={item.id}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={item.onSelect}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
+                  className={`group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition ${
                     selected
-                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                      : "text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                      ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                      : "text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]/70"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -303,15 +412,60 @@ export function CommandPalette({
                       </div>
                     </div>
                   </div>
-                  {item.badge && (
-                    <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {item.kind === "project" && item.projectPath && (
+                      <div
+                        className={`flex items-center gap-1 transition ${
+                          selected
+                            ? "opacity-100"
+                            : "opacity-0 group-hover:opacity-100"
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {onContinueClaude && (
+                          <button
+                            type="button"
+                            title="续聊 Claude (Ctrl+Enter)"
+                            onClick={() => {
+                              onClose();
+                              onContinueClaude(item.projectPath!);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                          >
+                            <Play className="h-2.5 w-2.5" />
+                            续聊
+                          </button>
+                        )}
+                        {onOpenEditor && (
+                          <button
+                            type="button"
+                            title="在编辑器打开 (Alt+Enter)"
+                            onClick={() => {
+                              onClose();
+                              onOpenEditor(item.projectPath!);
+                            }}
+                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          >
+                            <Code2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {item.badge && (
+                      <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                </div>
               );
             })
           )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-4 py-2 text-[10.5px] text-[var(--text-muted)]">
+          <span>↑↓ 选择 · Enter 打开</span>
+          <span>Ctrl+Enter 续聊 Claude · Alt+Enter 编辑器</span>
         </div>
       </div>
     </div>

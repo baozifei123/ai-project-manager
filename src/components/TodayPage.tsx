@@ -5,6 +5,7 @@ import {
   FileBarChart2,
   Flame,
   Pin,
+  Play,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -27,12 +28,14 @@ import {
   HealthIconStrip,
   StageBadge,
 } from "./HealthBadges";
+import { TokenHeatmapCard } from "./TokenHeatmapCard";
 
 export function TodayPage({
   projects,
   onOpenProject,
   onOpenReport,
   onCompleteNextChange,
+  onContinueClaude,
   onDataChanged,
   onToast,
 }: {
@@ -40,6 +43,7 @@ export function TodayPage({
   onOpenProject: (id: string) => void;
   onOpenReport: () => void;
   onCompleteNextChange?: (p: ProjectView) => void;
+  onContinueClaude?: (path: string) => void;
   onDataChanged: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
@@ -115,17 +119,51 @@ export function TodayPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
+      <div className="pm-glass shrink-0 border-b border-[var(--border-hairline)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex flex-wrap items-center gap-4">
             <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)]">
-              <Sparkles className="h-4 w-4 text-sky-500" />
+              <Sparkles className="h-4 w-4 text-[var(--accent)]" />
               今日聚焦
             </h1>
+            <div className="hidden items-center gap-3 text-xs text-[var(--text-muted)] sm:flex">
+              <span>
+                重点项目{" "}
+                <strong className="font-mono text-[var(--text-primary)]">
+                  {pinnedProjects.length}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                高优待改{" "}
+                <strong
+                  className={`font-mono ${
+                    highItems.length > 0
+                      ? "text-rose-500"
+                      : "text-[var(--text-primary)]"
+                  }`}
+                >
+                  {highItems.length}
+                </strong>
+              </span>
+              <span>·</span>
+              <span>
+                交付提醒{" "}
+                <strong
+                  className={`font-mono ${
+                    deliveryAlerts.length > 0
+                      ? "text-amber-500"
+                      : "text-[var(--text-primary)]"
+                  }`}
+                >
+                  {deliveryAlerts.length}
+                </strong>
+              </span>
+            </div>
           </div>
           <button
             onClick={onOpenReport}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-2xs transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]"
           >
             <FileBarChart2 className="h-3.5 w-3.5 text-violet-500" />
             复盘报告
@@ -135,6 +173,9 @@ export function TodayPage({
 
       {/* Scrollable Body */}
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
+        {/* 0. Daily Token Usage Heatmap */}
+        <TokenHeatmapCard onOpenProject={onOpenProject} />
+
         {/* 1. Pinned & High Priority Projects */}
         <section>
           <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -153,7 +194,7 @@ export function TodayPage({
                   <div
                     key={p.id}
                     onClick={() => onOpenProject(p.id)}
-                    className={`group cursor-pointer rounded-xl border bg-[var(--surface-panel)] p-4 shadow-xs transition hover:border-sky-500/50 ${
+                    className={`pm-card pm-card-interactive group cursor-pointer rounded-xl border p-4 ${
                       p.isPinned
                         ? "border-amber-500/25"
                         : "border-rose-500/25"
@@ -239,9 +280,26 @@ export function TodayPage({
                           <DeliveryCompactIndicator project={p} />
                         )}
                       </div>
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        待改 {pending}
-                      </span>
+                      <div
+                        className="flex items-center gap-2"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {!p.isMissing && onContinueClaude && (
+                          <button
+                            type="button"
+                            data-testid={`today-continue-claude-${p.id}`}
+                            onClick={() => onContinueClaude(p.path)}
+                            title="一键续聊 Claude (--continue)"
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                          >
+                            <Play className="h-2.5 w-2.5" />
+                            续聊
+                          </button>
+                        )}
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          待改 {pending}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );

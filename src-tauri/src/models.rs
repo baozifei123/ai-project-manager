@@ -216,6 +216,8 @@ pub struct ProjectRecord {
     #[serde(default)]
     pub is_pinned: bool,
     #[serde(default)]
+    pub is_hidden: bool,
+    #[serde(default)]
     pub last_reviewed_commit: Option<String>,
     #[serde(default)]
     pub last_reviewed_at: Option<String>,
@@ -690,6 +692,8 @@ pub struct AppSettings {
     pub release_keep_versions: u32,
     #[serde(default = "default_true")]
     pub stealth_shortcut_enabled: bool,
+    #[serde(default = "default_visual_preset")]
+    pub visual_preset: String,
 }
 
 fn default_true() -> bool {
@@ -698,6 +702,10 @@ fn default_true() -> bool {
 
 fn default_keep_versions() -> u32 {
     3
+}
+
+fn default_visual_preset() -> String {
+    "neutral".to_string()
 }
 
 impl Default for AppSettings {
@@ -711,6 +719,7 @@ impl Default for AppSettings {
             launch_at_login: false,
             release_keep_versions: 3,
             stealth_shortcut_enabled: true,
+            visual_preset: default_visual_preset(),
         }
     }
 }
@@ -775,6 +784,8 @@ pub struct UpdateProjectInput {
     pub current_focus: Option<String>,
     pub tags: Option<Vec<String>>,
     pub is_pinned: Option<bool>,
+    #[serde(default)]
+    pub is_hidden: Option<bool>,
     pub skip_github_check: Option<bool>,
     pub skip_version_check: Option<bool>,
     pub skip_review_check: Option<bool>,

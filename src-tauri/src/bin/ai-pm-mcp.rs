@@ -387,6 +387,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                     current_focus: Some(focus.to_string()),
                     tags: None,
                     is_pinned: None,
+                    is_hidden: None,
                     skip_github_check: None,
                     skip_version_check: None,
                     skip_review_check: None,

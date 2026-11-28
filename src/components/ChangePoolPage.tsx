@@ -2,6 +2,7 @@ import {
   ArrowUpRight,
   ChevronDown,
   Copy,
+  Play,
   Plus,
   Search,
   Send,
@@ -367,7 +368,7 @@ export function ChangePoolPage({
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+          <div className="pm-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
             {filtered.map((item) => {
               const checked = selectedIds.has(item.id);
               return (
@@ -439,17 +440,53 @@ export function ChangePoolPage({
                     </div>
                   </div>
 
-                  <button
-                    onClick={async () => {
-                      await api.deleteChangeItem(item.id);
-                      await loadPool(true);
-                      onDataChanged();
-                    }}
-                    title="删除"
-                    className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {item.status !== "done" && item.status !== "dropped" && (
+                      <button
+                        type="button"
+                        data-testid={`pool-launch-claude-${item.id}`}
+                        onClick={async () => {
+                          const proj = projects.find(
+                            (p) => p.id === item.projectId
+                          );
+                          const prompt = proj
+                            ? buildPromptBundle(proj, [item])
+                            : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
+                          try {
+                            await api.openClaudeWithPromptTerminal(
+                              item.projectPath,
+                              prompt
+                            );
+                            await api.batchMarkInProgress([item.id]);
+                            await loadPool(true);
+                            onDataChanged();
+                            onToast(
+                              `已带上「${item.title}」直启 Claude，并标为进行中`,
+                              "success"
+                            );
+                          } catch (err) {
+                            onToast(`直启 Claude 失败: ${String(err)}`, "error");
+                          }
+                        }}
+                        title="直接带上这条待改项启动 Claude 执行"
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 opacity-75 transition group-hover:opacity-100 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <Play className="h-3 w-3" />
+                        执行
+                      </button>
+                    )}
+                    <button
+                      onClick={async () => {
+                        await api.deleteChangeItem(item.id);
+                        await loadPool(true);
+                        onDataChanged();
+                      }}
+                      title="删除"
+                      className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}

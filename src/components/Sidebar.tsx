@@ -6,6 +6,7 @@ import {
   ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
+  Plus,
   RefreshCw,
   Search,
   Settings,
@@ -26,6 +27,7 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   onOpenCommandPalette,
+  onOpenQuickCapture,
   projects,
   stealthHiddenCount,
   scanning,
@@ -37,6 +39,7 @@ export function Sidebar({
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenCommandPalette: () => void;
+  onOpenQuickCapture?: () => void;
   projects: ProjectView[];
   stealthHiddenCount: number;
   scanning: boolean;
@@ -45,7 +48,9 @@ export function Sidebar({
   collapsed: boolean;
   onToggleCollapsed: () => void;
 }) {
-  const nonArchivedCount = projects.filter((p) => p.stage !== "archived").length;
+  const nonArchivedCount = projects.filter(
+    (p) => p.stage !== "archived" && !p.isHidden
+  ).length;
   const openChangesTotal = projects.reduce(
     (acc, p) => acc + p.openChangeCount + p.inProgressChangeCount,
     0
@@ -106,29 +111,29 @@ export function Sidebar({
 
   return (
     <aside
-      className={`flex h-full shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-panel)] transition-[width] duration-200 ${
+      className={`flex h-full shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-sidebar)] transition-[width] duration-200 ${
         collapsed ? "w-14" : "w-52"
       }`}
     >
       {/* Brand + collapse toggle */}
       {collapsed ? (
-        <div className="flex justify-center px-2 py-3">
+        <div className="flex justify-center px-2 py-3.5">
           <button
             onClick={onToggleCollapsed}
             title="展开侧边栏 (Ctrl+B)"
             aria-label="展开侧边栏"
             aria-expanded={false}
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-sky-400 ring-1 ring-sky-400/25 transition hover:ring-sky-400/60 dark:bg-sky-500/15"
+            className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15 transition hover:brightness-110"
           >
             <Sparkles className="h-3.5 w-3.5" />
           </button>
         </div>
       ) : (
-        <div className="flex items-center gap-2.5 px-4 py-4">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-sky-400 shadow-xs ring-1 ring-sky-400/25 dark:bg-sky-500/15">
+        <div className="flex items-center gap-2.5 px-3.5 py-3.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15">
             <Sparkles className="h-3.5 w-3.5" />
           </div>
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
             AI 项目管理器
           </span>
           <button
@@ -136,16 +141,16 @@ export function Sidebar({
             title="收起侧边栏 (Ctrl+B)"
             aria-label="收起侧边栏"
             aria-expanded={true}
-            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            className="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Quick Search */}
+      {/* Quick Search + Global Quick Capture */}
       {collapsed ? (
-        <div className="flex justify-center pb-2">
+        <div className="flex flex-col items-center gap-1 pb-2">
           <button
             onClick={onOpenCommandPalette}
             title="快速跳转 (Ctrl+K)"
@@ -154,21 +159,45 @@ export function Sidebar({
           >
             <Search className="h-4 w-4" />
           </button>
+          {onOpenQuickCapture && (
+            <button
+              type="button"
+              data-testid="sidebar-quick-capture-btn"
+              onClick={onOpenQuickCapture}
+              title="全局快速记待改 (Ctrl+Shift+N)"
+              aria-label="快速记待改"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] shadow-2xs transition hover:border-sky-500/40 hover:text-sky-600 dark:hover:text-sky-400"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       ) : (
-        <div className="px-3 pb-2">
+        <div className="flex items-center gap-1.5 px-3 pb-2.5">
           <button
             onClick={onOpenCommandPalette}
-            className="flex w-full items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] transition hover:border-sky-500/40 hover:text-[var(--text-primary)]"
+            className="flex min-w-0 flex-1 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] shadow-2xs transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
-            <span className="flex items-center gap-2">
-              <Search className="h-3.5 w-3.5" />
-              快速跳转
+            <span className="flex items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span className="truncate">快速跳转</span>
             </span>
-            <kbd className="rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[10px]">
-              Ctrl K
+            <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1 py-0.5 font-mono text-[10px] leading-none">
+              ⌘K
             </kbd>
           </button>
+          {onOpenQuickCapture && (
+            <button
+              type="button"
+              data-testid="sidebar-quick-capture-btn"
+              onClick={onOpenQuickCapture}
+              title="全局快速记待改 (Ctrl+Shift+N)"
+              aria-label="快速记待改"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] shadow-2xs transition hover:border-sky-500/45 hover:bg-sky-500/8 hover:text-sky-600 dark:hover:text-sky-400"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -196,17 +225,19 @@ export function Sidebar({
                 aria-current={active ? "page" : undefined}
                 className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-lg transition ${
                   active
-                    ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-border)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon
+                  className={`h-4 w-4 ${active ? "text-[var(--accent)]" : ""}`}
+                />
                 {item.badge !== undefined && (
                   <span
                     className={`absolute -top-0.5 -right-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-0.5 font-mono text-[9px] leading-none font-semibold ${
                       item.badgeTone ??
                       (active
-                        ? "bg-sky-500/20 text-sky-700 dark:text-sky-300"
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                         : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
                     }`}
                   >
@@ -221,14 +252,24 @@ export function Sidebar({
             <button
               key={item.id}
               onClick={() => onSelectTab(item.id)}
-              className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
+              className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
                 active
-                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 bottom-1.5 left-0.5 w-[3px] rounded-full bg-[var(--accent)]"
+                />
+              )}
               <span className="flex items-center gap-2.5">
-                <Icon className="h-4 w-4 shrink-0 opacity-85" />
+                <Icon
+                  className={`h-4 w-4 shrink-0 transition-colors ${
+                    active ? "text-[var(--accent)]" : "opacity-75"
+                  }`}
+                />
                 {item.label}
               </span>
               {item.badge !== undefined && (

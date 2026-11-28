@@ -27,6 +27,7 @@ import type {
   SelfMcpStatus,
   SkillItemInfo,
   StealthActionReport,
+  TokenUsageOverview,
 } from "./types";
 
 export const api = {
@@ -64,6 +65,7 @@ export const api = {
     currentFocus?: string;
     tags?: string[];
     isPinned?: boolean;
+    isHidden?: boolean;
     skipGithubCheck?: boolean;
     skipVersionCheck?: boolean;
     skipReviewCheck?: boolean;
@@ -232,6 +234,8 @@ export const api = {
     invoke<number>("batch_update_priority", { projectIds, priority }),
   batchUpdateGroup: (projectIds: string[], groupName: string | null) =>
     invoke<number>("batch_update_group", { projectIds, groupName }),
+  batchUpdateHidden: (projectIds: string[], isHidden: boolean) =>
+    invoke<number>("batch_update_hidden", { projectIds, isHidden }),
   renameProjectGroup: (oldName: string, newName: string) =>
     invoke<number>("rename_project_group", { oldName, newName }),
   batchSetBgIsolationNone: (
@@ -353,6 +357,8 @@ export const api = {
     }),
   generatePeriodReport: (days: number) =>
     invoke<PeriodReport>("generate_period_report", { days }),
+  getTokenUsageOverview: (days = 84) =>
+    invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
   writeTextFile: (filePath: string, content: string) =>
     invoke<string>("write_text_file", { filePath, content }),
 
