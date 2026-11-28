@@ -4,7 +4,10 @@ use ai_project_manager_lib::models::{
     ProjectRecord, UpdateChangeItemInput, UpdateProjectInput,
 };
 use ai_project_manager_lib::scanner;
+use ai_project_manager_lib::token_usage_range;
+use chrono::{Duration, Local};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -42,11 +45,10 @@ fn find_project<'a>(
         for p in projects {
             let pk = path_key(&p.path);
             let prefix = format!("{pk}\\");
-            if key.starts_with(&prefix) {
-                if best.map_or(true, |b| pk.len() > path_key(&b.path).len()) {
+            if key.starts_with(&prefix)
+                && best.is_none_or(|b| pk.len() > path_key(&b.path).len()) {
                     best = Some(p);
                 }
-            }
         }
         if best.is_some() {
             return best;
@@ -156,6 +158,21 @@ fn tool_definitions() -> Value {
                     "project_query": { "type": "string" },
                     "content": { "type": "string", "description": "进度日志内容" },
                     "update_current_focus": { "type": "string", "description": "可选，顺带更新项目的项目目标（Project Goal，历史字段名 Current Focus）" }
+                }
+            }
+        },
+        {
+            "name": "get_token_usage_summary",
+            "description": "统计指定本地日期范围或最近 N 天内 Claude Code 的本地 Token 消耗汇总与 Top 项目排行（数据来自 ~/.claude/projects/**/*.jsonl）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": { "type": "integer", "description": "统计最近 N 天（含今天，默认 7，范围 1..=365）；如传入 start_date/end_date 则优先按显式日期" },
+                    "start_date": { "type": "string", "description": "可选开始日期 YYYY-MM-DD（本地时区）" },
+                    "end_date": { "type": "string", "description": "可选结束日期 YYYY-MM-DD（本地时区）" },
+                    "project_id": { "type": "string", "description": "可选，仅筛选某个已管项目" },
+                    "project_path": { "type": "string", "description": "可选，按项目路径匹配筛选" },
+                    "project_query": { "type": "string", "description": "可选，按项目名称模糊匹配筛选" }
                 }
             }
         }
@@ -397,6 +414,118 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
             Ok(json!({ "entry": entry }))
         }
 
+        "get_token_usage_summary" => {
+            let today = Local::now().date_naive();
+            let (start_date, end_date) = match (
+                args.get("start_date").and_then(|v| v.as_str()),
+                args.get("end_date").and_then(|v| v.as_str()),
+            ) {
+                (Some(s), Some(e)) => (s.to_string(), e.to_string()),
+                _ => {
+                    let days = args
+                        .get("days")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(7)
+                        .clamp(1, 365);
+                    let start = today - Duration::days(days - 1);
+                    (
+                        start.format("%Y-%m-%d").to_string(),
+                        today.format("%Y-%m-%d").to_string(),
+                    )
+                }
+            };
+
+            let target_project_id = if args.get("project_id").is_some()
+                || args.get("project_path").is_some()
+                || args.get("project_query").is_some()
+            {
+                let projects = db.list_projects()?;
+                let proj = find_project(
+                    &projects,
+                    args.get("project_id").and_then(|v| v.as_str()),
+                    args.get("project_path").and_then(|v| v.as_str()),
+                    args.get("project_query").and_then(|v| v.as_str()),
+                )
+                .ok_or_else(|| "未找到匹配的筛选项目".to_string())?;
+                Some(proj.id.clone())
+            } else {
+                None
+            };
+
+            let overview = token_usage_range::get_token_usage_range(db, &start_date, &end_date)?;
+            let mut input_tokens = 0u64;
+            let mut output_tokens = 0u64;
+            let mut cache_creation_tokens = 0u64;
+            let mut cache_read_tokens = 0u64;
+            let mut messages = 0u64;
+            let mut active_dates = std::collections::HashSet::new();
+            let mut by_project: HashMap<String, (Option<String>, String, u64, u64, u64)> =
+                HashMap::new();
+
+            for row in overview.rows {
+                if row.date < overview.start_date || row.date > overview.end_date {
+                    continue;
+                }
+                if let Some(ref pid) = target_project_id {
+                    if row.project_id.as_deref() != Some(pid.as_str()) {
+                        continue;
+                    }
+                }
+                active_dates.insert(row.date.clone());
+                input_tokens = input_tokens.saturating_add(row.usage.input_tokens);
+                output_tokens = output_tokens.saturating_add(row.usage.output_tokens);
+                cache_creation_tokens =
+                    cache_creation_tokens.saturating_add(row.usage.cache_creation_tokens);
+                cache_read_tokens = cache_read_tokens.saturating_add(row.usage.cache_read_tokens);
+                messages = messages.saturating_add(row.usage.messages);
+
+                let key = row
+                    .project_id
+                    .clone()
+                    .unwrap_or_else(|| "__unassigned__".to_string());
+                let entry = by_project
+                    .entry(key)
+                    .or_insert_with(|| (row.project_id.clone(), row.project_name.clone(), 0, 0, 0));
+                entry.2 = entry.2.saturating_add(row.usage.total_tokens());
+                entry.3 = entry.3.saturating_add(row.usage.billed_tokens());
+                entry.4 = entry.4.saturating_add(row.usage.messages);
+            }
+
+            let billed_tokens = input_tokens
+                .saturating_add(output_tokens)
+                .saturating_add(cache_creation_tokens);
+            let total_tokens = billed_tokens.saturating_add(cache_read_tokens);
+            let mut top_projects: Vec<Value> = by_project
+                .into_values()
+                .map(|(project_id, project_name, total, billed, msgs)| {
+                    json!({
+                        "projectId": project_id,
+                        "projectName": project_name,
+                        "totalTokens": total,
+                        "billedTokens": billed,
+                        "messages": msgs,
+                    })
+                })
+                .collect();
+            top_projects.sort_by_key(|v| std::cmp::Reverse(v["totalTokens"].as_u64().unwrap_or(0)));
+            top_projects.truncate(10);
+
+            Ok(json!({
+                "startDate": overview.start_date,
+                "endDate": overview.end_date,
+                "activeDays": active_dates.len(),
+                "totalTokens": total_tokens,
+                "billedTokens": billed_tokens,
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "cacheCreationTokens": cache_creation_tokens,
+                "cacheReadTokens": cache_read_tokens,
+                "messages": messages,
+                "topProjects": top_projects,
+                "coverage": overview.coverage,
+            }))
+        }
+
         _ => Err(format!("未知工具: {name}")),
     }
 }
@@ -406,9 +535,7 @@ fn handle_jsonrpc(db: &Database, req: &Value) -> Option<Value> {
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
 
     // Notifications (no id) require no response
-    if id.is_none() {
-        return None;
-    }
+    id.as_ref()?;
     let id_val = id.unwrap();
 
     match method {

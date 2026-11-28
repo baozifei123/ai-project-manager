@@ -1,12 +1,25 @@
-import { Copy, Download, FileBarChart2, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  Columns2,
+  Copy,
+  Download,
+  Eye,
+  FileBarChart2,
+  Pencil,
+  RefreshCw,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import type { PeriodReport } from "../types";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { formatTokenCount } from "../lib/tokenHeatmap";
+
+type EditorViewMode = "split" | "edit" | "preview";
 
 const DAY_PRESETS = [
   { days: 7, label: "近 7 天（周报）" },
   { days: 14, label: "近 14 天" },
   { days: 30, label: "近 30 天（月报）" },
+  { days: 90, label: "近 90 天（季报）" },
 ];
 
 export function ReportPage({
@@ -18,23 +31,32 @@ export function ReportPage({
   const [report, setReport] = useState<PeriodReport | null>(null);
   const [markdownDraft, setMarkdownDraft] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
+  const [viewMode, setViewMode] = useState<EditorViewMode>("split");
+  const requestIdRef = useRef(0);
 
-  const generate = async (targetDays: number) => {
-    setLoading(true);
-    try {
-      const res = await api.generatePeriodReport(targetDays);
-      setReport(res);
-      setMarkdownDraft(res.markdown);
-    } catch (err) {
-      onToast(`生成复盘报告失败: ${String(err)}`, "error");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const generate = useCallback(
+    async (targetDays: number) => {
+      const reqId = requestIdRef.current + 1;
+      requestIdRef.current = reqId;
+      setLoading(true);
+      try {
+        const res = await api.generatePeriodReport(targetDays);
+        if (requestIdRef.current !== reqId) return;
+        setReport(res);
+        setMarkdownDraft(res.markdown);
+      } catch (err) {
+        if (requestIdRef.current !== reqId) return;
+        onToast(`生成复盘报告失败: ${String(err)}`, "error");
+      } finally {
+        if (requestIdRef.current === reqId) setLoading(false);
+      }
+    },
+    [onToast]
+  );
 
   useEffect(() => {
     generate(days);
-  }, [days]);
+  }, [days, generate]);
 
   const handleCopy = async () => {
     try {
@@ -59,8 +81,13 @@ export function ReportPage({
     }
   };
 
+  const hasTokenData = Boolean(
+    report &&
+      ((report.totalTokens ?? 0) > 0 || (report.totalTokenMessages ?? 0) > 0)
+  );
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden" data-testid="report-page">
       {/* Header */}
       <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -70,7 +97,7 @@ export function ReportPage({
               进展复盘与周报导出
             </h1>
             <p className="text-xs text-[var(--text-muted)]">
-              自动汇总指定时间段内所有项目的已完成待改项、进度日志与 Git 提交记录
+              按本地日历自动汇总指定区间内各项目的已完成待改项、进度日志、Git 提交与 Claude Token 消耗
             </p>
           </div>
 
@@ -78,6 +105,8 @@ export function ReportPage({
             {DAY_PRESETS.map((p) => (
               <button
                 key={p.days}
+                type="button"
+                data-testid={`report-preset-${p.days}`}
                 onClick={() => setDays(p.days)}
                 className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                   days === p.days
@@ -89,6 +118,7 @@ export function ReportPage({
               </button>
             ))}
             <button
+              type="button"
               onClick={() => generate(days)}
               disabled={loading}
               className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
@@ -106,36 +136,90 @@ export function ReportPage({
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-6">
         {/* KPI Strip */}
         {report && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             {[
-              ["活跃项目", `${report.activeProjectCount} 个`],
-              ["已完成待改项", `${report.totalCompletedChanges} 项`],
-              ["进度日志", `${report.totalProgressEntries} 条`],
-              ["Git 提交", `${report.totalCommits} 次`],
-            ].map(([label, val]) => (
+              { label: "活跃项目", val: `${report.activeProjectCount} 个` },
+              {
+                label: "已完成待改项",
+                val: `${report.totalCompletedChanges} 项`,
+              },
+              { label: "进度日志", val: `${report.totalProgressEntries} 条` },
+              { label: "Git 提交", val: `${report.totalCommits} 次` },
+              {
+                label: "Claude Token（含缓存）",
+                val: hasTokenData
+                  ? formatTokenCount(report.totalTokens ?? 0)
+                  : "无本地记录",
+                sub:
+                  hasTokenData && report.tokenCacheHitRate != null
+                    ? `仅新增 ${formatTokenCount(
+                        report.totalBilledTokens ?? 0
+                      )} · 缓存读 ${(
+                        Math.round(report.tokenCacheHitRate * 1000) / 10
+                      ).toFixed(1)}%`
+                    : `${report.sinceDate} ~ ${report.untilDate}`,
+              },
+            ].map((card) => (
               <div
-                key={label}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-3"
+                key={card.label}
+                className="pm-card rounded-xl border border-[var(--border-hairline)] px-4 py-3"
               >
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  {label}
+                  {card.label}
                 </div>
                 <div className="mt-1 font-mono text-lg font-semibold text-[var(--text-primary)]">
-                  {val}
+                  {card.val}
                 </div>
+                {card.sub && (
+                  <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
+                    {card.sub}
+                  </div>
+                )}
               </div>
             ))}
           </div>
         )}
 
         {/* Markdown Editor / Preview */}
-        <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2.5">
-            <span className="text-xs font-medium text-[var(--text-secondary)]">
-              Markdown 报告内容（可直接微调后复制或导出）
-            </span>
+        <div className="pm-card flex min-h-[420px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
             <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">
+                Markdown 报告
+              </span>
+              {report && (
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {report.sinceDate} ~ {report.untilDate}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                {(
+                  [
+                    ["edit", "编辑", Pencil],
+                    ["split", "分栏", Columns2],
+                    ["preview", "预览", Eye],
+                  ] as const
+                ).map(([mode, label, Icon]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`report-view-${mode}`}
+                    onClick={() => setViewMode(mode)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                      viewMode === mode
+                        ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3" />
+                    {label}
+                  </button>
+                ))}
+              </div>
               <button
+                type="button"
                 onClick={handleCopy}
                 disabled={loading}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
@@ -144,6 +228,7 @@ export function ReportPage({
                 一键复制
               </button>
               <button
+                type="button"
                 onClick={handleExport}
                 disabled={loading}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
@@ -153,16 +238,38 @@ export function ReportPage({
               </button>
             </div>
           </div>
-          {loading ? (
+
+          {loading && !report ? (
             <div className="flex flex-1 items-center justify-center py-16 text-xs text-[var(--text-muted)]">
-              正在并发汇总所有项目的 Git 提交、进度与待改项...
+              正在并发汇总所有项目的 Git 提交、进度、待改项与 Token 消耗...
             </div>
           ) : (
-            <textarea
-              value={markdownDraft}
-              onChange={(e) => setMarkdownDraft(e.target.value)}
-              className="min-h-[380px] flex-1 resize-none bg-transparent p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none"
-            />
+            <div
+              className={`grid flex-1 overflow-hidden ${
+                viewMode === "split" ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"
+              } ${loading ? "opacity-55 transition-opacity" : ""}`}
+            >
+              {viewMode !== "preview" && (
+                <textarea
+                  data-testid="report-markdown-editor"
+                  value={markdownDraft}
+                  onChange={(e) => setMarkdownDraft(e.target.value)}
+                  className={`min-h-[380px] w-full flex-1 resize-none bg-transparent p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none ${
+                    viewMode === "split"
+                      ? "border-b border-[var(--border-hairline)] lg:border-r lg:border-b-0"
+                      : ""
+                  }`}
+                />
+              )}
+              {viewMode !== "edit" && (
+                <div
+                  data-testid="report-markdown-preview"
+                  className="min-h-[380px] overflow-y-auto bg-[var(--surface-base)]/30 p-5"
+                >
+                  <MarkdownPreview content={markdownDraft} />
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

@@ -3,6 +3,7 @@ import {
   FileBarChart2,
   Flame,
   FolderKanban,
+  Keyboard,
   ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
@@ -28,6 +29,7 @@ export function Sidebar({
   onSelectTab,
   onOpenCommandPalette,
   onOpenQuickCapture,
+  onOpenShortcuts,
   projects,
   stealthHiddenCount,
   scanning,
@@ -40,6 +42,7 @@ export function Sidebar({
   onSelectTab: (tab: NavTab) => void;
   onOpenCommandPalette: () => void;
   onOpenQuickCapture?: () => void;
+  onOpenShortcuts?: () => void;
   projects: ProjectView[];
   stealthHiddenCount: number;
   scanning: boolean;
@@ -308,6 +311,18 @@ export function Sidebar({
               }`}
             />
           </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              data-testid="sidebar-shortcuts-btn"
+              onClick={onOpenShortcuts}
+              title="快捷键速查表 (?)"
+              aria-label="快捷键速查表"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             onClick={onToggleCollapsed}
             title="展开侧边栏 (Ctrl+B)"
@@ -319,7 +334,7 @@ export function Sidebar({
           </button>
         </div>
       ) : (
-        <div className="border-t border-[var(--border-hairline)] px-3 py-2.5">
+        <div className="flex items-center gap-1 border-t border-[var(--border-hairline)] px-3 py-2.5">
           <button
             onClick={onRefreshAll}
             disabled={scanning}
@@ -328,7 +343,7 @@ export function Sidebar({
                 ? `上次扫描：${formatRelativeTime(lastScannedAt)}`
                 : "刷新全部项目状态"
             }
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <span className="flex items-center gap-2">
               <RefreshCw
@@ -342,6 +357,18 @@ export function Sidebar({
               {lastScannedAt ? formatRelativeTime(lastScannedAt) : ""}
             </span>
           </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              data-testid="sidebar-shortcuts-btn"
+              onClick={onOpenShortcuts}
+              title="快捷键速查表 (?)"
+              aria-label="快捷键速查表"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
     </aside>

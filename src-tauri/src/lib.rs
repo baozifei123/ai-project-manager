@@ -244,23 +244,20 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            match event {
-                WindowEvent::CloseRequested { api, .. } => {
-                    let app = window.app_handle();
-                    if let Some(wv) = app.get_webview_window("main") {
-                        persist_window_geometry(app, &wv);
-                    }
-                    let close_to_tray = app
-                        .try_state::<Database>()
-                        .and_then(|db| db.get_settings().ok())
-                        .map(|s| s.close_to_tray)
-                        .unwrap_or(true);
-                    if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(wv) = app.get_webview_window("main") {
+                    persist_window_geometry(app, &wv);
                 }
-                _ => {}
+                let close_to_tray = app
+                    .try_state::<Database>()
+                    .and_then(|db| db.get_settings().ok())
+                    .map(|s| s.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -353,6 +350,9 @@ pub fn run() {
             commands::generate_period_report,
             commands::get_token_usage_overview,
             commands::get_token_usage_range,
+            commands::get_token_cache_stats,
+            commands::clear_token_usage_cache,
+            commands::open_app_data_dir,
             commands::write_text_file,
             commands::get_agent_stealth_overview,
             commands::update_agent_stealth_config,

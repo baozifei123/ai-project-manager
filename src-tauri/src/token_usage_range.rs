@@ -3,7 +3,7 @@ use crate::token_usage::{match_managed_project, norm_path_lower, DailyTokenBucke
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -290,7 +290,10 @@ pub fn get_token_usage_range_at(
     let zone = timezone_key();
     let mut summaries = Vec::new();
     let mut to_parse = Vec::new();
+    let mut discovered_keys = HashSet::with_capacity(files.len());
     for path in files {
+        let key = path.to_string_lossy().to_string();
+        discovered_keys.insert(key.clone());
         let metadata = match fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(_) => {
@@ -303,7 +306,6 @@ pub fn get_token_usage_range_at(
         }
         let file_size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
         let mtime_nanos = modification_key(&metadata).unwrap_or_default();
-        let key = path.to_string_lossy().to_string();
         if !mtime_nanos.is_empty() {
             if let Some(entry) = cache.get(&key) {
                 if entry.mtime_nanos == mtime_nanos && entry.file_size == file_size && entry.timezone_key == zone {
@@ -352,10 +354,15 @@ pub fn get_token_usage_range_at(
     if db.upsert_token_range_cache(&cache_entries).is_err() {
         coverage.cache_error = true;
     }
+    // Prune orphan cache rows only after a clean directory traversal so a transient
+    // filesystem hiccup never discards valid cached summaries.
+    if coverage.source_exists && coverage.failed_files == 0 && !coverage.cache_error {
+        let _ = db.prune_token_range_cache(&discovered_keys);
+    }
 
     let projects = db.list_projects()?;
     let mut sorted_projects: Vec<_> = projects.iter().map(|project| (norm_path_lower(&project.path), project)).collect();
-    sorted_projects.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
     let earliest = previous_start.format("%Y-%m-%d").to_string();
     let latest = end.format("%Y-%m-%d").to_string();
     let mut aggregated: BTreeMap<(String, String), TokenRangeRow> = BTreeMap::new();
@@ -462,5 +469,26 @@ mod tests {
         assert!(parse_dates("2025-02-01", "2025-01-01", today).is_err());
         assert!(parse_dates("2025-01-01", "2026-01-01", today).is_err());
         assert!(parse_dates("bad", "2025-01-01", today).is_err());
+    }
+
+    #[test]
+    fn prunes_deleted_files_from_cache_when_scan_succeeds() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("db.sqlite")).unwrap();
+        let logs = temp.path().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let keep = logs.join("keep.jsonl");
+        let gone = logs.join("gone.jsonl");
+        fs::write(&keep, record("2024-01-03", None, "a", 10, 2, 0)).unwrap();
+        fs::write(&gone, record("2024-01-03", None, "b", 20, 4, 0)).unwrap();
+        let _ = get_token_usage_range_at(&db, &logs, "2024-01-03", "2024-01-03").unwrap();
+        assert_eq!(db.get_token_cache_stats().unwrap().range_entry_count, 2);
+        fs::remove_file(&gone).unwrap();
+        let second = get_token_usage_range_at(&db, &logs, "2024-01-03", "2024-01-03").unwrap();
+        assert_eq!(second.coverage.cached_files, 1);
+        assert_eq!(db.get_token_cache_stats().unwrap().range_entry_count, 1);
+        let cleared = db.clear_token_usage_cache().unwrap();
+        assert_eq!(cleared, 1);
+        assert_eq!(db.get_token_cache_stats().unwrap().range_entry_count, 0);
     }
 }

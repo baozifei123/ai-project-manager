@@ -124,7 +124,7 @@ fn read_skills_in_dir(skills_root: &Path) -> Vec<SkillItemInfo> {
             entry_path: skill_md.to_string_lossy().to_string(),
         });
     }
-    out.sort_by(|a, b| a.dir_name.to_lowercase().cmp(&b.dir_name.to_lowercase()));
+    out.sort_by_key(|a| a.dir_name.to_lowercase());
     out
 }
 
@@ -1271,7 +1271,7 @@ fn read_claude_json_activity_map() -> HashMap<String, (Option<i64>, Option<Strin
 
         let entry = map.entry(key).or_insert((None, None));
         if let Some(t) = ts {
-            if entry.0.map_or(true, |cur| t > cur) {
+            if entry.0.is_none_or(|cur| t > cur) {
                 entry.0 = Some(t);
                 if prompt.is_some() {
                     entry.1 = prompt;
@@ -1304,13 +1304,13 @@ pub fn build_all_claude_activity_map() -> HashMap<String, ClaudeActivitySummary>
     for dir_info in scanned {
         let mem_count = dir_info.memory_files.len() as u32;
         for (cwd_key, mut sessions) in dir_info.sessions_by_cwd {
-            sessions.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
+            sessions.sort_by_key(|s| std::cmp::Reverse(s.modified_ts));
             let entry = out.entry(cwd_key).or_default();
             entry.session_count += sessions.len() as u32;
             entry.memory_count = entry.memory_count.max(mem_count);
             if let Some(latest) = sessions.first() {
                 if latest.modified_ts > 0
-                    && entry.last_active_ts.map_or(true, |cur| latest.modified_ts > cur)
+                    && entry.last_active_ts.is_none_or(|cur| latest.modified_ts > cur)
                 {
                     entry.last_active_ts = Some(latest.modified_ts);
                     if latest.first_prompt.is_some() {
@@ -1382,14 +1382,14 @@ pub fn inspect_project_docs_and_memory(project_path: &str) -> ProjectDocsAndMemo
         }
     }
 
-    recent_sessions.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
+    recent_sessions.sort_by_key(|s| std::cmp::Reverse(s.modified_ts));
     summary.session_count = recent_sessions.len() as u32;
     summary.memory_count = memory_files.len() as u32;
     if let Some(latest) = recent_sessions.first() {
         if latest.modified_ts > 0
             && summary
                 .last_active_ts
-                .map_or(true, |cur| latest.modified_ts > cur)
+                .is_none_or(|cur| latest.modified_ts > cur)
         {
             summary.last_active_ts = Some(latest.modified_ts);
             if latest.first_prompt.is_some() {

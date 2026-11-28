@@ -726,10 +726,9 @@ pub fn parse_github_web_url(remote: &str) -> Option<String> {
         rest
     } else if let Some(idx) = lower.find("github.com/") {
         &r[idx + "github.com/".len()..]
-    } else if let Some(idx) = lower.find("github.com:") {
-        &r[idx + "github.com:".len()..]
     } else {
-        return None;
+        let idx = lower.find("github.com:")?;
+        &r[idx + "github.com:".len()..]
     };
     let clean = path_part.trim_end_matches('/').trim_end_matches(".git");
     if clean.split('/').count() >= 2 {

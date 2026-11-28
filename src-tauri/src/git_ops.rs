@@ -4,9 +4,10 @@ use crate::models::{
     ChangeStatus, GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, PeriodReport, PeriodReportProjectItem,
 };
-use chrono::{Duration, Utc};
+use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
 use rayon::prelude::*;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -429,13 +430,78 @@ pub fn set_github_repo_visibility(
 
 // --- Period Progress Report (Weekly / Monthly) ---
 
+fn format_compact_tokens(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
+        let m = n as f64 / 1_000_000.0;
+        if n >= 10_000_000 {
+            format!("{m:.1}M")
+        } else {
+            format!("{m:.2}M")
+        }
+    } else if n >= 1_000 {
+        let k = n as f64 / 1_000.0;
+        if n >= 100_000 {
+            format!("{k:.0}K")
+        } else {
+            format!("{k:.1}K")
+        }
+    } else {
+        n.to_string()
+    }
+}
+
+fn local_day_start_utc_rfc3339(date: NaiveDate) -> String {
+    let naive = date.and_hms_opt(0, 0, 0).unwrap_or_default();
+    let local_dt = Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&naive).latest());
+    match local_dt {
+        Some(dt) => dt.with_timezone(&Utc).to_rfc3339(),
+        None => Utc.from_utc_datetime(&naive).to_rfc3339(),
+    }
+}
+
 pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, String> {
     let clamped_days = days.clamp(1, 365);
-    let now = Utc::now();
-    let cutoff = now - Duration::days(clamped_days);
-    let cutoff_iso = cutoff.to_rfc3339();
-    let since_date = cutoff.format("%Y-%m-%d").to_string();
-    let until_date = now.format("%Y-%m-%d").to_string();
+    let today = Local::now().date_naive();
+    let start_day = today - Duration::days(clamped_days - 1);
+    let cutoff_iso = local_day_start_utc_rfc3339(start_day);
+    let since_date = start_day.format("%Y-%m-%d").to_string();
+    let until_date = today.format("%Y-%m-%d").to_string();
+
+    // Reuse cached range token usage so report totals match the Today heatmap 1:1.
+    let mut total_tokens = 0u64;
+    let mut total_billed_tokens = 0u64;
+    let mut total_cache_read = 0u64;
+    let mut total_token_messages = 0u64;
+    let mut project_tokens: HashMap<String, (u64, u64, u64)> = HashMap::new();
+    if let Ok(token_ov) = crate::token_usage_range::get_token_usage_range(db, &since_date, &until_date) {
+        for row in token_ov.rows {
+            if row.date < since_date || row.date > until_date {
+                continue;
+            }
+            let t_total = row.usage.total_tokens();
+            let t_billed = row.usage.billed_tokens();
+            total_tokens = total_tokens.saturating_add(t_total);
+            total_billed_tokens = total_billed_tokens.saturating_add(t_billed);
+            total_cache_read = total_cache_read.saturating_add(row.usage.cache_read_tokens);
+            total_token_messages = total_token_messages.saturating_add(row.usage.messages);
+            if let Some(pid) = row.project_id {
+                let entry = project_tokens.entry(pid).or_insert((0, 0, 0));
+                entry.0 = entry.0.saturating_add(t_total);
+                entry.1 = entry.1.saturating_add(t_billed);
+                entry.2 = entry.2.saturating_add(row.usage.messages);
+            }
+        }
+    }
+    let token_cache_hit_rate = if total_tokens > 0 {
+        Some(total_cache_read as f64 / total_tokens as f64)
+    } else {
+        None
+    };
 
     let projects = db.list_projects()?;
 
@@ -462,15 +528,16 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
             .map(|e| e.content)
             .collect();
 
-        project_db_data.push((proj, completed_changes, progress_entries));
+        let token_stat = project_tokens.get(&proj.id).copied().unwrap_or((0, 0, 0));
+        project_db_data.push((proj, completed_changes, progress_entries, token_stat));
     }
 
-    let since_arg = format!("--since={since_date}T00:00:00Z");
+    let since_arg = format!("--since={cutoff_iso}");
 
     // Collect git commits in parallel across projects
     let mut report_items: Vec<PeriodReportProjectItem> = project_db_data
         .into_par_iter()
-        .filter_map(|(proj, completed_changes, progress_entries)| {
+        .filter_map(|(proj, completed_changes, progress_entries, (token_total, token_billed, token_messages))| {
             let mut commit_subjects = Vec::new();
             let dir = Path::new(&proj.path);
             if !proj.is_missing && dir.join(".git").exists() {
@@ -498,6 +565,9 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
                 progress_entries,
                 commit_count,
                 commit_subjects,
+                token_total,
+                token_billed,
+                token_messages,
             })
         })
         .collect();
@@ -529,6 +599,18 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     md.push(format!(
         "- 活跃项目：**{active_project_count}** 个 · 已完成待改项：**{total_completed_changes}** 项 · 进度日志：**{total_progress_entries}** 条 · Git 提交：**{total_commits}** 次"
     ));
+    if total_tokens > 0 || total_token_messages > 0 {
+        let hit = token_cache_hit_rate
+            .map(|r| format!(" · 缓存读取占比 **{:.1}%**", r * 100.0))
+            .unwrap_or_default();
+        md.push(format!(
+            "- Claude 本地 Token 消耗：含缓存 **{}** · 仅新增 **{}** · 助手消息 **{}** 条{}",
+            format_compact_tokens(total_tokens),
+            format_compact_tokens(total_billed_tokens),
+            total_token_messages,
+            hit
+        ));
+    }
     md.push(String::new());
 
     if report_items.is_empty() {
@@ -536,6 +618,14 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     } else {
         for item in &report_items {
             md.push(format!("## {}", item.project_name));
+            if item.token_total > 0 || item.token_messages > 0 {
+                md.push(format!(
+                    "> 本期 Claude Token：含缓存 **{}**（仅新增 {}，{} 条助手消息）",
+                    format_compact_tokens(item.token_total),
+                    format_compact_tokens(item.token_billed),
+                    item.token_messages
+                ));
+            }
             if !item.completed_changes.is_empty() {
                 md.push("### 已完成待改项".to_string());
                 for c in &item.completed_changes {
@@ -566,6 +656,10 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
         total_completed_changes,
         total_progress_entries,
         total_commits,
+        total_tokens,
+        total_billed_tokens,
+        total_token_messages,
+        token_cache_hit_rate,
         projects: report_items,
         markdown: md.join("\n"),
     })
@@ -586,5 +680,18 @@ mod tests {
         assert_eq!(files[1].status_label, "未跟踪");
         assert_eq!(files[2].path, "new.rs");
         assert_eq!(files[2].status_label, "重命名");
+    }
+
+    #[test]
+    fn test_format_compact_tokens_and_local_day_start() {
+        assert_eq!(format_compact_tokens(950), "950");
+        assert_eq!(format_compact_tokens(1_250), "1.2K");
+        assert_eq!(format_compact_tokens(250_000), "250K");
+        assert_eq!(format_compact_tokens(3_450_000), "3.45M");
+        assert_eq!(format_compact_tokens(12_300_000), "12.3M");
+        assert_eq!(format_compact_tokens(2_500_000_000), "2.50B");
+        let day = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        let iso = local_day_start_utc_rfc3339(day);
+        assert!(chrono::DateTime::parse_from_rfc3339(&iso).is_ok());
     }
 }

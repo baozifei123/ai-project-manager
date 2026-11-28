@@ -48,6 +48,7 @@ export function CommandPalette({
   onSmartHideStale,
   onToggleOverviewHidden,
   onCycleVisualPreset,
+  onOpenShortcuts,
 }: {
   open: boolean;
   onClose: () => void;
@@ -62,6 +63,7 @@ export function CommandPalette({
   onSmartHideStale?: () => void;
   onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
+  onOpenShortcuts?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -180,6 +182,20 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: "act:shortcuts",
+              kind: "action" as const,
+              title: "查看快捷键速查表",
+              subtitle: "按 ? 随时呼出所有页面导航、快速记录与全局热键",
+              onSelect: () => {
+                onClose();
+                onOpenShortcuts();
+              },
+            },
+          ]
+        : []),
       {
         id: "act:today",
         kind: "action",
@@ -281,6 +297,7 @@ export function CommandPalette({
     onSmartHideStale,
     onToggleOverviewHidden,
     onCycleVisualPreset,
+    onOpenShortcuts,
   ]);
 
   useEffect(() => {

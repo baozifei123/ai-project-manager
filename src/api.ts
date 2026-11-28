@@ -27,6 +27,7 @@ import type {
   SelfMcpStatus,
   SkillItemInfo,
   StealthActionReport,
+  TokenCacheStats,
   TokenUsageOverview,
   TokenRangeOverview,
 } from "./types";
@@ -362,6 +363,9 @@ export const api = {
     invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
   getTokenUsageRange: (startDate: string, endDate: string) =>
     invoke<TokenRangeOverview>("get_token_usage_range", { startDate, endDate }),
+  getTokenCacheStats: () => invoke<TokenCacheStats>("get_token_cache_stats"),
+  clearTokenUsageCache: () => invoke<number>("clear_token_usage_cache"),
+  openAppDataDir: () => invoke<void>("open_app_data_dir"),
   writeTextFile: (filePath: string, content: string) =>
     invoke<string>("write_text_file", { filePath, content }),
 

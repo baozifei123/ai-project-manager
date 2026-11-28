@@ -1197,11 +1197,9 @@ pub fn batch_restore_project_agent_sessions(
 }
 
 fn entry_activity_unix_secs(paths: &StealthPaths, entry: &AgentSessionEntry) -> Option<i64> {
-    for raw in [entry.updated_at.as_deref(), entry.created_at.as_deref()] {
-        if let Some(s) = raw {
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-                return Some(dt.timestamp());
-            }
+    for s in [entry.updated_at.as_deref(), entry.created_at.as_deref()].into_iter().flatten() {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+            return Some(dt.timestamp());
         }
     }
     let dir = paths.jobs_dir.join(&entry.id);
@@ -1327,7 +1325,7 @@ pub fn prune_hidden_vault_at(
         let hidden_ts = chrono::DateTime::parse_from_rfc3339(&rec.hidden_at)
             .ok()
             .map(|dt| dt.timestamp());
-        if hidden_ts.map_or(false, |ts| ts <= cutoff_ts) {
+        if hidden_ts.is_some_and(|ts| ts <= cutoff_ts) {
             to_remove.push(id.clone());
         }
     }
@@ -1335,11 +1333,10 @@ pub fn prune_hidden_vault_at(
     let mut pruned = 0usize;
     for id in to_remove {
         let folder = paths.vault_dir.join(&id);
-        if folder.is_dir() {
-            if fs::remove_dir_all(&folder).is_err() {
+        if folder.is_dir()
+            && fs::remove_dir_all(&folder).is_err() {
                 continue;
             }
-        }
         manifest.hidden.remove(&id);
         manifest.session_notes.remove(&id);
         pruned += 1;
@@ -1431,7 +1428,7 @@ fn find_managed_ancestor(
             format!("{pk}\\")
         };
         if key.starts_with(&prefix)
-            && best.map_or(true, |(best_key, _)| pk.len() > best_key.len())
+            && best.is_none_or(|(best_key, _)| pk.len() > best_key.len())
         {
             best = Some((pk, original));
         }

@@ -23,6 +23,7 @@ impl LifecycleStage {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "idea" => Self::Idea,
@@ -50,6 +51,7 @@ impl ProjectKind {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "dev" => Some(Self::Dev),
@@ -78,6 +80,7 @@ impl ChangeKind {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "feature" => Self::Feature,
@@ -88,19 +91,15 @@ impl ChangeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     High,
+    #[default]
     Medium,
     Low,
 }
 
-impl Default for Priority {
-    fn default() -> Self {
-        Self::Medium
-    }
-}
 
 impl Priority {
     pub fn as_str(&self) -> &'static str {
@@ -111,6 +110,7 @@ impl Priority {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "high" => Self::High,
@@ -139,6 +139,7 @@ impl ChangeStatus {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "in_progress" => Self::InProgress,
@@ -475,6 +476,12 @@ pub struct PeriodReportProjectItem {
     pub progress_entries: Vec<String>,
     pub commit_count: u32,
     pub commit_subjects: Vec<String>,
+    #[serde(default)]
+    pub token_total: u64,
+    #[serde(default)]
+    pub token_billed: u64,
+    #[serde(default)]
+    pub token_messages: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,6 +494,14 @@ pub struct PeriodReport {
     pub total_completed_changes: u32,
     pub total_progress_entries: u32,
     pub total_commits: u32,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub total_billed_tokens: u64,
+    #[serde(default)]
+    pub total_token_messages: u64,
+    #[serde(default)]
+    pub token_cache_hit_rate: Option<f64>,
     pub projects: Vec<PeriodReportProjectItem>,
     pub markdown: String,
 }

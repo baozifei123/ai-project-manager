@@ -1169,6 +1169,25 @@ pub async fn get_token_usage_range(
 }
 
 #[tauri::command]
+pub fn get_token_cache_stats(db: State<'_, Database>) -> Result<crate::db::TokenCacheStats, String> {
+    db.get_token_cache_stats()
+}
+
+#[tauri::command]
+pub fn clear_token_usage_cache(db: State<'_, Database>) -> Result<u64, String> {
+    db.clear_token_usage_cache()
+}
+
+#[tauri::command]
+pub fn open_app_data_dir(paths: State<'_, AppPaths>) -> Result<(), String> {
+    let dir = paths
+        .db_path
+        .parent()
+        .ok_or_else(|| "无法定位应用数据目录".to_string())?;
+    actions::open_in_explorer(&dir.to_string_lossy())
+}
+
+#[tauri::command]
 pub fn write_text_file(file_path: String, content: String) -> Result<String, String> {
     fs::write(&file_path, content).map_err(|e| format!("写入文件失败: {e}"))?;
     Ok(file_path)

@@ -6,7 +6,8 @@ use crate::models::{
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -24,6 +25,8 @@ pub struct ProjectCounts {
     pub progress_entries: u32,
 }
 
+pub type LegacyTokenCacheRow = (i64, i64, Option<String>, String);
+
 #[derive(Debug, Clone)]
 pub struct TokenRangeCacheEntry {
     pub file_path: String,
@@ -31,6 +34,15 @@ pub struct TokenRangeCacheEntry {
     pub file_size: i64,
     pub timezone_key: String,
     pub summary_json: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenCacheStats {
+    pub range_entry_count: u64,
+    pub range_bytes: u64,
+    pub legacy_entry_count: u64,
+    pub legacy_bytes: u64,
 }
 
 impl Database {
@@ -1282,7 +1294,7 @@ impl Database {
 
     pub fn load_jsonl_token_cache(
         &self,
-    ) -> Result<std::collections::HashMap<String, (i64, i64, Option<String>, String)>, String> {
+    ) -> Result<HashMap<String, LegacyTokenCacheRow>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare("SELECT file_path, mtime_secs, file_size, cwd, daily_json FROM jsonl_token_cache")
@@ -1380,6 +1392,79 @@ impl Database {
             }
         }
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn prune_token_range_cache(&self, valid_paths: &HashSet<String>) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT file_path FROM jsonl_token_range_cache")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r.map_err(|e| e.to_string())?);
+            }
+            list
+        };
+        let stale: Vec<String> = existing
+            .into_iter()
+            .filter(|fp| !valid_paths.contains(fp))
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM jsonl_token_range_cache WHERE file_path = ?1")
+                .map_err(|e| e.to_string())?;
+            for fp in &stale {
+                removed += stmt.execute(params![fp]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
+
+    pub fn get_token_cache_stats(&self) -> Result<TokenCacheStats, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let (range_entry_count, range_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(summary_json)), 0) FROM jsonl_token_range_cache",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let (legacy_entry_count, legacy_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(daily_json)), 0) FROM jsonl_token_cache",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(TokenCacheStats {
+            range_entry_count: range_entry_count.max(0) as u64,
+            range_bytes: range_bytes.max(0) as u64,
+            legacy_entry_count: legacy_entry_count.max(0) as u64,
+            legacy_bytes: legacy_bytes.max(0) as u64,
+        })
+    }
+
+    pub fn clear_token_usage_cache(&self) -> Result<u64, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let a = tx
+            .execute("DELETE FROM jsonl_token_range_cache", [])
+            .map_err(|e| e.to_string())? as u64;
+        let b = tx
+            .execute("DELETE FROM jsonl_token_cache", [])
+            .map_err(|e| e.to_string())? as u64;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(a + b)
     }
 
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {
@@ -1628,9 +1713,9 @@ mod tests {
         assert_eq!(updated.priority, Priority::High);
         assert_eq!(updated.group_name.as_deref(), Some("核心产品"));
         assert!(updated.is_hidden);
-        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], false).unwrap(), 1);
+        assert_eq!(db.batch_update_project_hidden(std::slice::from_ref(&proj.id), false).unwrap(), 1);
         assert!(!db.get_project(&proj.id).unwrap().unwrap().is_hidden);
-        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], true).unwrap(), 1);
+        assert_eq!(db.batch_update_project_hidden(std::slice::from_ref(&proj.id), true).unwrap(), 1);
         assert!(db.get_project(&proj.id).unwrap().unwrap().is_hidden);
 
         assert_eq!(db.rename_project_group("核心产品", "主力产品").unwrap(), 1);
@@ -1639,12 +1724,12 @@ mod tests {
             Some("主力产品")
         );
         assert_eq!(
-            db.batch_update_project_priority(&[proj.id.clone()], Priority::Low).unwrap(),
+            db.batch_update_project_priority(std::slice::from_ref(&proj.id), Priority::Low).unwrap(),
             1
         );
         assert_eq!(db.get_project(&proj.id).unwrap().unwrap().priority, Priority::Low);
         assert_eq!(
-            db.batch_update_project_priority(&[proj.id.clone()], Priority::High).unwrap(),
+            db.batch_update_project_priority(std::slice::from_ref(&proj.id), Priority::High).unwrap(),
             1
         );
 
@@ -1661,7 +1746,7 @@ mod tests {
             .unwrap();
         assert_eq!(item.status, ChangeStatus::Open);
 
-        db.batch_mark_in_progress(&[item.id.clone()]).unwrap();
+        db.batch_mark_in_progress(std::slice::from_ref(&item.id)).unwrap();
         let items = db.list_change_items(&proj.id).unwrap();
         assert_eq!(items[0].status, ChangeStatus::InProgress);
 

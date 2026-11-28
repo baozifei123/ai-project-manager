@@ -1,7 +1,9 @@
 import {
   CheckCircle2,
   Copy,
+  Database,
   Download,
+  FolderOpen,
   FolderPlus,
   Monitor,
   Moon,
@@ -20,6 +22,7 @@ import type {
   IgnoredDirectory,
   ScanRoot,
   SelfMcpStatus,
+  TokenCacheStats,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
 
@@ -39,18 +42,22 @@ export function SettingsPage({
   const [roots, setRoots] = useState<ScanRoot[]>([]);
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
   const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
+  const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
   const [draft, setDraft] = useState<AppSettings>(settings);
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt] = await Promise.all([
+      const [r, ig, mcpSt, tokStats] = await Promise.all([
         api.listScanRoots(),
         api.listIgnoredDirectories(),
         api.getSelfMcpStatus(),
+        api.getTokenCacheStats().catch(() => null),
       ]);
       setRoots(r);
       setIgnored(ig);
       setSelfMcp(mcpSt);
+      setCacheStats(tokStats);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -697,15 +704,41 @@ export function SettingsPage({
 
         {/* Backup & Restore */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            数据存放与 JSON 备份
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+            <Database className="h-4 w-4 text-sky-500" />
+            数据存放、Token 缓存与 JSON 备份
           </h2>
-          <p className="mt-1 mb-4 text-xs leading-relaxed text-[var(--text-muted)]">
+          <p className="mt-1 mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
             所有项目别名、阶段、进度日志与待改项均集中保存在本机应用数据目录的
             SQLite 数据库中，不会向任何被管理代码仓库写入额外文件。
           </p>
+          {cacheStats && (
+            <div
+              data-testid="settings-token-cache-stats"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
+            >
+              <span>
+                本地 Token 统计缓存：
+                <strong className="ml-1 font-mono text-[var(--text-primary)]">
+                  {cacheStats.rangeEntryCount + cacheStats.legacyEntryCount} 条
+                </strong>
+                <span className="ml-2 font-mono text-[var(--text-muted)]">
+                  (
+                  {(
+                    (cacheStats.rangeBytes + cacheStats.legacyBytes) /
+                    1024
+                  ).toFixed(1)}{" "}
+                  KB)
+                </span>
+              </span>
+              <span className="text-[10.5px] text-[var(--text-muted)]">
+                仅保存解析摘要，清理不会影响任何 Claude 原始日志
+              </span>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
+              type="button"
               onClick={handleExportBackup}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
@@ -713,11 +746,52 @@ export function SettingsPage({
               导出 JSON 备份
             </button>
             <button
+              type="button"
               onClick={handleImportBackup}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
               <Upload className="h-3.5 w-3.5 text-amber-500" />
               从 JSON 恢复备份
+            </button>
+            <button
+              type="button"
+              data-testid="settings-open-data-dir-btn"
+              onClick={() =>
+                api
+                  .openAppDataDir()
+                  .catch((err) => onToast(`打开目录失败: ${String(err)}`, "error"))
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-emerald-500" />
+              打开数据目录
+            </button>
+            <button
+              type="button"
+              data-testid="settings-clear-token-cache-btn"
+              disabled={clearingCache}
+              onClick={async () => {
+                setClearingCache(true);
+                try {
+                  const removed = await api.clearTokenUsageCache();
+                  const nextStats = await api.getTokenCacheStats().catch(() => null);
+                  setCacheStats(nextStats);
+                  onToast(
+                    removed > 0
+                      ? `已清空 ${removed} 条 Token 缓存，下次查看热力图将自动重建`
+                      : "Token 缓存已是空的",
+                    "success"
+                  );
+                } catch (err) {
+                  onToast(`清空缓存失败: ${String(err)}`, "error");
+                } finally {
+                  setClearingCache(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-500/35 hover:text-rose-600 disabled:opacity-50 dark:hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {clearingCache ? "清空中..." : "清空 Token 缓存"}
             </button>
           </div>
         </section>

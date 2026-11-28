@@ -5,7 +5,7 @@ import {
   legendLabels,
   levelFor,
   presetRange,
-} from "./TokenHeatmapCard";
+} from "../lib/tokenHeatmap";
 import type { TokenRangeRow } from "../types";
 
 function row(

@@ -304,6 +304,9 @@ export interface PeriodReportProjectItem {
   progressEntries: string[];
   commitCount: number;
   commitSubjects: string[];
+  tokenTotal?: number;
+  tokenBilled?: number;
+  tokenMessages?: number;
 }
 
 export interface PeriodReport {
@@ -314,8 +317,19 @@ export interface PeriodReport {
   totalCompletedChanges: number;
   totalProgressEntries: number;
   totalCommits: number;
+  totalTokens?: number;
+  totalBilledTokens?: number;
+  totalTokenMessages?: number;
+  tokenCacheHitRate?: number | null;
   projects: PeriodReportProjectItem[];
   markdown: string;
+}
+
+export interface TokenCacheStats {
+  rangeEntryCount: number;
+  rangeBytes: number;
+  legacyEntryCount: number;
+  legacyBytes: number;
 }
 
 export interface DailyTokenUsage {

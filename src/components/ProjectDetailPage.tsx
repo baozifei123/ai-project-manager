@@ -34,6 +34,7 @@ import {
   formatRelativeTime,
 } from "../lib/promptBundle";
 import { getProjectStealthStats } from "../lib/stealthUtils";
+import { ProjectTokenStrip } from "./ProjectTokenStrip";
 import {
   KIND_META,
   NEXT_CHANGE_STATUS,
@@ -1279,6 +1280,9 @@ export function ProjectDetailPage({
           />
         ) : (
           <>
+        {/* 30-day Project Token Usage Strip */}
+        <ProjectTokenStrip projectId={view.id} refreshNonce={refreshNonce} />
+
         {/* Engineering Health: compact summary, details on demand */}
         {!view.isMissing && (
           <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
