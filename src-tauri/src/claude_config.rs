@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 fn home_dir() -> Option<PathBuf> {
@@ -965,7 +966,46 @@ struct ScannedProjectDir {
     memory_files: Vec<MemoryFileInfo>,
 }
 
+#[derive(Clone)]
+struct JsonlMetaCacheEntry {
+    mtime_secs: i64,
+    size_bytes: u64,
+    cwd: Option<String>,
+    first_prompt: Option<String>,
+    session_name: Option<String>,
+}
+
+fn jsonl_meta_cache() -> &'static Mutex<HashMap<PathBuf, JsonlMetaCacheEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, JsonlMetaCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>, Option<String>) {
+    let meta = fs::metadata(file_path).ok();
+    let sig = meta.as_ref().and_then(|m| {
+        let mtime = m
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        Some((mtime, m.len()))
+    });
+
+    if let Some((mtime_secs, size_bytes)) = sig {
+        if let Ok(cache) = jsonl_meta_cache().lock() {
+            if let Some(hit) = cache.get(file_path) {
+                if hit.mtime_secs == mtime_secs && hit.size_bytes == size_bytes {
+                    return (
+                        hit.cwd.clone(),
+                        hit.first_prompt.clone(),
+                        hit.session_name.clone(),
+                    );
+                }
+            }
+        }
+    }
+
     let Ok(mut file) = fs::File::open(file_path) else {
         return (None, None, None);
     };
@@ -1041,6 +1081,23 @@ fn read_jsonl_metadata(file_path: &Path) -> (Option<String>, Option<String>, Opt
         }
         if cwd.is_some() && first_prompt.is_some() && session_name.is_some() {
             break;
+        }
+    }
+    if let Some((mtime_secs, size_bytes)) = sig {
+        if let Ok(mut cache) = jsonl_meta_cache().lock() {
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache.insert(
+                file_path.to_path_buf(),
+                JsonlMetaCacheEntry {
+                    mtime_secs,
+                    size_bytes,
+                    cwd: cwd.clone(),
+                    first_prompt: first_prompt.clone(),
+                    session_name: session_name.clone(),
+                },
+            );
         }
     }
     (cwd, first_prompt, session_name)

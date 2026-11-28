@@ -8,7 +8,12 @@ import {
   Settings,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { STAGE_META, projectTitle, type ProjectView } from "../types";
+import {
+  PRIORITY_RANK,
+  STAGE_META,
+  projectTitle,
+  type ProjectView,
+} from "../types";
 import type { NavTab } from "./Sidebar";
 
 interface PaletteItem {
@@ -57,6 +62,8 @@ export function CommandPalette({
     const projectItems: PaletteItem[] = [...projects]
       .sort((a, b) => {
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+        if (pr !== 0) return pr;
         return (
           (b.claudeActivity.lastActiveTs ?? 0) -
           (a.claudeActivity.lastActiveTs ?? 0)
@@ -68,6 +75,7 @@ export function CommandPalette({
           p.displayName ?? "",
           p.folderName,
           p.path,
+          p.groupName ?? "",
           p.currentFocus,
           p.nextChange?.title ?? "",
           p.tags.join(" "),
@@ -79,11 +87,12 @@ export function CommandPalette({
       .slice(0, 12)
       .map((p) => {
         const pending = p.openChangeCount + p.inProgressChangeCount;
+        const subtitleCore = p.nextChange?.title || p.currentFocus || p.path;
         return {
           id: `proj:${p.id}`,
           kind: "project",
           title: projectTitle(p),
-          subtitle: p.nextChange?.title || p.currentFocus || p.path,
+          subtitle: p.groupName ? `[${p.groupName}] ${subtitleCore}` : subtitleCore,
           badge: pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
           dotClass: STAGE_META[p.stage].dotClass,
           pinned: p.isPinned,

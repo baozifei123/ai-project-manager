@@ -30,7 +30,10 @@ import type {
 } from "./types";
 
 export const api = {
+  listProjectsFast: () => invoke<ProjectView[]>("list_projects_fast"),
   scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
+  refreshProjectView: (projectId: string) =>
+    invoke<ProjectView>("refresh_project_view", { projectId }),
   getProjectDetail: (projectId: string) =>
     invoke<ProjectDetail>("get_project_detail", { projectId }),
   addManualProject: (path: string) =>
@@ -56,6 +59,8 @@ export const api = {
     displayName?: string;
     stage?: LifecycleStage;
     projectKind?: ProjectKind;
+    priority?: Priority;
+    groupName?: string;
     currentFocus?: string;
     tags?: string[];
     isPinned?: boolean;
@@ -223,6 +228,12 @@ export const api = {
   // Batch actions
   batchUpdateStage: (projectIds: string[], stage: LifecycleStage) =>
     invoke<BatchActionReport>("batch_update_stage", { projectIds, stage }),
+  batchUpdatePriority: (projectIds: string[], priority: Priority) =>
+    invoke<number>("batch_update_priority", { projectIds, priority }),
+  batchUpdateGroup: (projectIds: string[], groupName: string | null) =>
+    invoke<number>("batch_update_group", { projectIds, groupName }),
+  renameProjectGroup: (oldName: string, newName: string) =>
+    invoke<number>("rename_project_group", { oldName, newName }),
   batchSetBgIsolationNone: (
     projectIds: string[],
     scope?: "shared" | "local"

@@ -9,8 +9,9 @@ use crate::models::{
     AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport, ChangeItem,
     CreateChangeItemInput, CreateProjectScaffoldInput, GitMergeResult, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage, PeriodReport,
-    ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput,
-    ProjectView, ScanRoot, SelfMcpStatus, SkillItemInfo, UpdateChangeItemInput, UpdateProjectInput,
+    Priority, ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory,
+    ProjectMcpServerInput, ProjectView, ScanRoot, SelfMcpStatus, SkillItemInfo,
+    UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::scanner;
 use crate::AppPaths;
@@ -18,30 +19,60 @@ use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, State};
 
-#[tauri::command]
-pub fn scan_all_projects(db: State<'_, Database>) -> Result<Vec<ProjectView>, String> {
-    scanner::sync_and_scan_all(&db)
+async fn run_blocking<F, T>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("后台任务执行异常: {e}"))?
 }
 
 #[tauri::command]
-pub fn get_project_detail(
+pub async fn list_projects_fast(db: State<'_, Database>) -> Result<Vec<ProjectView>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || scanner::load_projects_snapshot(&db)).await
+}
+
+#[tauri::command]
+pub async fn scan_all_projects(db: State<'_, Database>) -> Result<Vec<ProjectView>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || scanner::sync_and_scan_all(&db)).await
+}
+
+#[tauri::command]
+pub async fn refresh_project_view(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectView, String> {
+    let db = db.inner().clone();
+    run_blocking(move || scanner::build_single_project_view(&db, &project_id)).await
+}
+
+#[tauri::command]
+pub async fn get_project_detail(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<ProjectDetail, String> {
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    let progress_entries = db.list_progress_entries(&project_id)?;
-    let change_items = db.list_change_items(&project_id)?;
-    let detected_commands = if view.project.is_missing {
-        Vec::new()
-    } else {
-        scanner::detect_runbook_commands(Path::new(&view.project.path))
-    };
-    Ok(ProjectDetail {
-        view,
-        progress_entries,
-        change_items,
-        detected_commands,
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        let progress_entries = db.list_progress_entries(&project_id)?;
+        let change_items = db.list_change_items(&project_id)?;
+        let detected_commands = if view.project.is_missing {
+            Vec::new()
+        } else {
+            scanner::detect_runbook_commands(Path::new(&view.project.path))
+        };
+        Ok(ProjectDetail {
+            view,
+            progress_entries,
+            change_items,
+            detected_commands,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -64,6 +95,8 @@ pub fn create_project_scaffold(
             display_name: input.display_name,
             stage: input.stage,
             project_kind: None,
+            priority: None,
+            group_name: None,
             current_focus: None,
             tags: None,
             is_pinned: None,
@@ -164,20 +197,33 @@ pub fn list_child_directories(parent_path: String) -> Result<Vec<String>, String
 }
 
 #[tauri::command]
-pub fn list_unmanaged_agent_view_dirs(
+pub async fn list_unmanaged_agent_view_dirs(
     db: State<'_, Database>,
 ) -> Result<Vec<DiscoveredAgentDir>, String> {
-    let managed: Vec<String> = db.list_projects()?.into_iter().map(|p| p.path).collect();
-    agent_stealth::list_unmanaged_agent_view_dirs(&managed)
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let managed: Vec<String> = db.list_projects()?.into_iter().map(|p| p.path).collect();
+        agent_stealth::list_unmanaged_agent_view_dirs(&managed)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn update_project(
+pub async fn update_project(
     db: State<'_, Database>,
     input: UpdateProjectInput,
 ) -> Result<ProjectView, String> {
-    let rec = db.update_project(input)?;
-    scanner::build_single_project_view(&db, &rec.id)
+    let db = db.inner().clone();
+    let kind_changed = input.project_kind.is_some();
+    run_blocking(move || {
+        let rec = db.update_project(input)?;
+        if kind_changed {
+            scanner::build_single_project_view(&db, &rec.id)
+        } else {
+            scanner::build_project_view_fast(&db, &rec.id)
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -607,6 +653,8 @@ pub fn batch_update_stage(
             display_name: None,
             stage: Some(stage.clone()),
             project_kind: None,
+            priority: None,
+            group_name: None,
             current_focus: None,
             tags: None,
             is_pinned: None,
@@ -623,6 +671,36 @@ pub fn batch_update_stage(
         }
     }
     Ok(report)
+}
+
+#[tauri::command]
+pub async fn batch_update_priority(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    priority: Priority,
+) -> Result<u32, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.batch_update_project_priority(&project_ids, priority)).await
+}
+
+#[tauri::command]
+pub async fn batch_update_group(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    group_name: Option<String>,
+) -> Result<u32, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.batch_update_project_group(&project_ids, group_name.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn rename_project_group(
+    db: State<'_, Database>,
+    old_name: String,
+    new_name: String,
+) -> Result<u32, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.rename_project_group(&old_name, &new_name)).await
 }
 
 #[tauri::command]
@@ -681,14 +759,18 @@ pub fn start_batch_codegraph_job(
 // --- Claude Config: Skills, MCP, Docs & Memory ---
 
 #[tauri::command]
-pub fn get_project_ai_profile(
+pub async fn get_project_ai_profile(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<ProjectAiProfile, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    claude_config::inspect_project_ai_profile(&proj.path)
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        claude_config::inspect_project_ai_profile(&proj.path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -771,14 +853,18 @@ pub fn toggle_project_mcpjson_server(
 }
 
 #[tauri::command]
-pub fn get_project_docs_and_memory(
+pub async fn get_project_docs_and_memory(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<ProjectDocsAndMemory, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    Ok(claude_config::inspect_project_docs_and_memory(&proj.path))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        Ok(claude_config::inspect_project_docs_and_memory(&proj.path))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -840,127 +926,163 @@ pub fn import_backup_from_file(db: State<'_, Database>, file_path: String) -> Re
 // --- Git Workflow, GitHub Visibility, Period Report ---
 
 #[tauri::command]
-pub fn get_git_workflow(
+pub async fn get_git_workflow(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<GitWorkflowSnapshot, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    git_ops::inspect_git_workflow(&proj.path)
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        git_ops::inspect_git_workflow(&proj.path)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_commit_changes(
+pub async fn git_commit_changes(
     db: State<'_, Database>,
     project_id: String,
     files: Vec<String>,
     message: String,
     push_after: bool,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_commit(&proj.path, &files, &message, push_after)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_commit(&proj.path, &files, &message, push_after)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_create_branch(
+pub async fn git_create_branch(
     db: State<'_, Database>,
     project_id: String,
     branch_name: String,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_create_branch(&proj.path, &branch_name)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_create_branch(&proj.path, &branch_name)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_switch_branch(
+pub async fn git_switch_branch(
     db: State<'_, Database>,
     project_id: String,
     branch_name: String,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_switch_branch(&proj.path, &branch_name)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_switch_branch(&proj.path, &branch_name)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_merge_branch(
+pub async fn git_merge_branch(
     db: State<'_, Database>,
     project_id: String,
     source_branch: String,
     no_ff: bool,
 ) -> Result<(GitMergeResult, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let res = git_ops::git_merge_branch(&proj.path, &source_branch, no_ff)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((res, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let res = git_ops::git_merge_branch(&proj.path, &source_branch, no_ff)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((res, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_abort_merge(
+pub async fn git_abort_merge(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_abort_merge(&proj.path)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_abort_merge(&proj.path)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_pull_rebase(
+pub async fn git_pull_rebase(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_pull_rebase(&proj.path)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_pull_rebase(&proj.path)?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_stash_push(
+pub async fn git_stash_push(
     db: State<'_, Database>,
     project_id: String,
     message: Option<String>,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_stash_push(&proj.path, message.as_deref())?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_stash_push(&proj.path, message.as_deref())?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn git_stash_pop(
+pub async fn git_stash_pop(
     db: State<'_, Database>,
     project_id: String,
     stash_ref: Option<String>,
 ) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let msg = git_ops::git_stash_pop(&proj.path, stash_ref.as_deref())?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    Ok((msg, view))
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let msg = git_ops::git_stash_pop(&proj.path, stash_ref.as_deref())?;
+        let view = scanner::build_single_project_view(&db, &project_id)?;
+        Ok((msg, view))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -976,34 +1098,43 @@ pub fn git_stash_drop(
 }
 
 #[tauri::command]
-pub fn get_github_repo_visibility(
+pub async fn get_github_repo_visibility(
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<GithubRepoVisibilityInfo, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    git_ops::get_github_repo_visibility(&proj.path)
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        git_ops::get_github_repo_visibility(&proj.path)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn set_github_repo_visibility(
+pub async fn set_github_repo_visibility(
     db: State<'_, Database>,
     project_id: String,
     is_private: bool,
 ) -> Result<GithubRepoVisibilityInfo, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    git_ops::set_github_repo_visibility(&proj.path, is_private)
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        git_ops::set_github_repo_visibility(&proj.path, is_private)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn generate_period_report(
+pub async fn generate_period_report(
     db: State<'_, Database>,
     days: i64,
 ) -> Result<PeriodReport, String> {
-    git_ops::generate_period_report(&db, days)
+    let db = db.inner().clone();
+    run_blocking(move || git_ops::generate_period_report(&db, days)).await
 }
 
 #[tauri::command]
@@ -1015,101 +1146,112 @@ pub fn write_text_file(file_path: String, content: String) -> Result<String, Str
 // --- Agent View Stealth ---
 
 #[tauri::command]
-pub fn get_agent_stealth_overview(app: AppHandle) -> Result<AgentStealthOverview, String> {
-    let ov = agent_stealth::inspect_agent_stealth_state()?;
+pub async fn get_agent_stealth_overview(app: AppHandle) -> Result<AgentStealthOverview, String> {
+    let ov = run_blocking(agent_stealth::inspect_agent_stealth_state).await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
     Ok(ov)
 }
 
 #[tauri::command]
-pub fn update_agent_stealth_config(
+pub async fn update_agent_stealth_config(
     app: AppHandle,
     input: UpdateStealthConfigInput,
 ) -> Result<AgentStealthOverview, String> {
-    let ov = agent_stealth::update_stealth_config(input)?;
+    let ov = run_blocking(move || agent_stealth::update_stealth_config(input)).await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
     Ok(ov)
 }
 
 #[tauri::command]
-pub fn hide_agent_sessions(
+pub async fn hide_agent_sessions(
     app: AppHandle,
     ids: Vec<String>,
     force_working: bool,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::hide_agent_sessions(&ids, force_working)?;
+    let rep = run_blocking(move || agent_stealth::hide_agent_sessions(&ids, force_working)).await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn restore_agent_sessions(
+pub async fn restore_agent_sessions(
     app: AppHandle,
     ids: Vec<String>,
     pin_after: Option<bool>,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::restore_agent_sessions(&ids, pin_after)?;
+    let rep = run_blocking(move || agent_stealth::restore_agent_sessions(&ids, pin_after)).await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn hide_project_agent_sessions(
+pub async fn hide_project_agent_sessions(
     app: AppHandle,
     project_path: String,
     force_working: bool,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::hide_project_agent_sessions(&project_path, force_working)?;
+    let rep =
+        run_blocking(move || agent_stealth::hide_project_agent_sessions(&project_path, force_working))
+            .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn restore_project_agent_sessions(
+pub async fn restore_project_agent_sessions(
     app: AppHandle,
     project_path: String,
     pin_after: Option<bool>,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::restore_project_agent_sessions(&project_path, pin_after)?;
+    let rep =
+        run_blocking(move || agent_stealth::restore_project_agent_sessions(&project_path, pin_after))
+            .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn batch_hide_project_agent_sessions(
+pub async fn batch_hide_project_agent_sessions(
     app: AppHandle,
     project_paths: Vec<String>,
     force_working: bool,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::batch_hide_project_agent_sessions(&project_paths, force_working)?;
+    let rep = run_blocking(move || {
+        agent_stealth::batch_hide_project_agent_sessions(&project_paths, force_working)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn batch_restore_project_agent_sessions(
+pub async fn batch_restore_project_agent_sessions(
     app: AppHandle,
     project_paths: Vec<String>,
     pin_after: Option<bool>,
 ) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::batch_restore_project_agent_sessions(&project_paths, pin_after)?;
+    let rep = run_blocking(move || {
+        agent_stealth::batch_restore_project_agent_sessions(&project_paths, pin_after)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
-pub fn batch_add_protected_projects(
+pub async fn batch_add_protected_projects(
     app: AppHandle,
     project_paths: Vec<String>,
 ) -> Result<(usize, AgentStealthOverview), String> {
-    let (added, ov) = agent_stealth::batch_add_protected_projects(&project_paths)?;
+    let (added, ov) =
+        run_blocking(move || agent_stealth::batch_add_protected_projects(&project_paths)).await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
     Ok((added, ov))
 }
 
 #[tauri::command]
-pub fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthActionReport, String> {
-    let rep = agent_stealth::toggle_global_stealth()?;
+pub async fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthActionReport, String> {
+    let rep = run_blocking(agent_stealth::toggle_global_stealth).await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }

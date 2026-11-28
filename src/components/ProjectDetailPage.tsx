@@ -38,6 +38,7 @@ import {
   KIND_META,
   NEXT_CHANGE_STATUS,
   PRIORITY_META,
+  PRIORITY_ORDER,
   PROJECT_KIND_META,
   STAGE_META,
   STAGE_ORDER,
@@ -91,6 +92,7 @@ function loadDetailTab(projectId: string): DetailTab {
 export function ProjectDetailPage({
   projectId,
   refreshNonce,
+  allGroupNames = [],
   stealthOverview,
   onStealthChanged,
   onBack,
@@ -101,6 +103,7 @@ export function ProjectDetailPage({
 }: {
   projectId: string;
   refreshNonce: number;
+  allGroupNames?: string[];
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
   onBack: () => void;
@@ -329,6 +332,33 @@ export function ProjectDetailPage({
       );
     } catch (err) {
       onToast(`切换项目类型失败: ${String(err)}`, "error");
+    }
+  };
+
+  const changePriority = async (priority: Priority) => {
+    if (view.priority === priority) return;
+    try {
+      const updated = await api.updateProject({ id: view.id, priority });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+    } catch (err) {
+      onToast(`切换优先级失败: ${String(err)}`, "error");
+    }
+  };
+
+  const changeGroup = async (groupName: string) => {
+    const clean = groupName.trim();
+    if (clean === (view.groupName ?? "")) return;
+    try {
+      const updated = await api.updateProject({
+        id: view.id,
+        groupName: clean,
+      });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+      onToast(clean ? `已移入分组「${clean}」` : "已移出分组", "success");
+    } catch (err) {
+      onToast(`更新分组失败: ${String(err)}`, "error");
     }
   };
 
@@ -787,6 +817,61 @@ export function ProjectDetailPage({
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Project Priority switch */}
+                <div
+                  className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]"
+                  title="项目优先级（高优项目会在总览和今日聚焦置前）"
+                >
+                  {PRIORITY_ORDER.map((pr) => {
+                    const active = view.priority === pr;
+                    return (
+                      <button
+                        key={pr}
+                        onClick={() => changePriority(pr)}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          active
+                            ? PRIORITY_META[pr].badgeClass
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {PRIORITY_META[pr].label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom Group input with datalist */}
+                <div className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px]">
+                  <FolderOpen className="h-3 w-3 text-[var(--text-muted)]" />
+                  <input
+                    key={`grp-${view.id}-${view.groupName ?? ""}`}
+                    defaultValue={view.groupName ?? ""}
+                    list="detail-project-groups"
+                    placeholder="分组..."
+                    onBlur={(e) => changeGroup(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    className="w-24 bg-transparent text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
+                  />
+                  <datalist id="detail-project-groups">
+                    {allGroupNames.map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
+                  {view.groupName && (
+                    <button
+                      onClick={() => changeGroup("")}
+                      title="移出分组"
+                      className="text-[var(--text-muted)] hover:text-rose-500"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Tags */}

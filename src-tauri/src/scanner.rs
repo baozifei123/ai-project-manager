@@ -7,10 +7,11 @@ use crate::models::{
 };
 use chrono::Utc;
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 #[cfg(windows)]
@@ -36,6 +37,321 @@ fn file_mtime_secs(path: &Path) -> Option<i64> {
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs() as i64)
+}
+
+fn file_mtime_and_len(path: &Path) -> Option<(i64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some((mtime, meta.len()))
+}
+
+/// Resolve `(git_dir, common_dir)` for standard `.git` folders and linked worktrees.
+fn resolve_git_dirs(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = project_dir.join(".git");
+    if dot_git.is_dir() {
+        return Some((dot_git.clone(), dot_git));
+    }
+    if dot_git.is_file() {
+        let raw = fs::read_to_string(&dot_git).ok()?;
+        let line = raw.lines().next()?.trim();
+        let target = line.strip_prefix("gitdir:")?.trim();
+        let git_dir = {
+            let p = PathBuf::from(target);
+            if p.is_absolute() {
+                p
+            } else {
+                project_dir.join(p)
+            }
+        };
+        let common_dir = fs::read_to_string(git_dir.join("commondir"))
+            .ok()
+            .map(|c| {
+                let rel = c.trim();
+                let cp = PathBuf::from(rel);
+                if cp.is_absolute() {
+                    cp
+                } else {
+                    git_dir.join(cp)
+                }
+            })
+            .unwrap_or_else(|| git_dir.clone());
+        return Some((git_dir, common_dir));
+    }
+    None
+}
+
+/// Parse remote URL from `.git/config` without spawning `git remote`.
+/// Prefers `[remote "origin"]`, falling back to the first `[remote "..."]`.
+pub fn parse_git_config_remote_url(raw: &str) -> Option<String> {
+    let mut current_remote: Option<String> = None;
+    let mut origin_url: Option<String> = None;
+    let mut first_url: Option<String> = None;
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            let inner = &t[1..t.len() - 1];
+            let lower = inner.to_lowercase();
+            if lower.starts_with("remote ") {
+                if let (Some(q1), Some(q2)) = (inner.find('"'), inner.rfind('"')) {
+                    if q2 > q1 {
+                        current_remote = Some(inner[q1 + 1..q2].to_string());
+                        continue;
+                    }
+                }
+            }
+            current_remote = None;
+            continue;
+        }
+        if let Some(ref remote_name) = current_remote {
+            if let Some((k, v)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("url") {
+                    let url = v.trim().to_string();
+                    if !url.is_empty() {
+                        if remote_name == "origin" {
+                            origin_url = Some(url);
+                            break;
+                        }
+                        if first_url.is_none() {
+                            first_url = Some(url);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    origin_url.or(first_url)
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ParsedPorcelainV2 {
+    pub branch: Option<String>,
+    pub head_commit: Option<String>,
+    pub has_upstream: bool,
+    pub ahead_count: u32,
+    pub behind_count: u32,
+    pub dirty_count: u32,
+}
+
+pub fn parse_porcelain_v2_status(stdout: &str) -> ParsedPorcelainV2 {
+    let mut res = ParsedPorcelainV2::default();
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.oid ") {
+            let oid = rest.trim();
+            if !oid.is_empty() && oid != "(initial)" {
+                res.head_commit = Some(oid.chars().take(8).collect());
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.head ") {
+            let head = rest.trim();
+            if head == "(detached)" {
+                res.branch = Some("HEAD (detached)".to_string());
+            } else if !head.is_empty() {
+                res.branch = Some(head.to_string());
+            }
+        } else if line.starts_with("# branch.upstream ") {
+            res.has_upstream = true;
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for token in rest.split_whitespace() {
+                if let Some(a) = token.strip_prefix('+') {
+                    res.ahead_count = a.parse::<u32>().unwrap_or(0);
+                } else if let Some(b) = token.strip_prefix('-') {
+                    res.behind_count = b.parse::<u32>().unwrap_or(0);
+                }
+            }
+        } else if !line.starts_with('#') && !line.trim().is_empty() {
+            res.dirty_count += 1;
+        }
+    }
+    res
+}
+
+#[derive(Debug, Clone)]
+struct CachedGitGraph {
+    fingerprint: String,
+    last_commit_ts: Option<i64>,
+    last_commit_subject: Option<String>,
+    total_commits: u32,
+    latest_tag: Option<String>,
+    commits_since_tag: Option<u32>,
+    branch_count: u32,
+    merged_branches: Vec<String>,
+    commits_since_review: Option<u32>,
+}
+
+fn git_graph_cache() -> &'static Mutex<HashMap<String, CachedGitGraph>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedGitGraph>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Debug, Clone)]
+struct CachedProjectProbe {
+    health: EngineeringHealth,
+    delivery: DeliveryStatus,
+    claude_activity: ClaudeActivitySummary,
+}
+
+fn project_probe_cache() -> &'static Mutex<HashMap<String, CachedProjectProbe>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedProjectProbe>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn git_graph_fingerprint(
+    git_dir: &Path,
+    common_dir: &Path,
+    head_commit: Option<&str>,
+    last_reviewed_commit: Option<&str>,
+) -> String {
+    let head_raw = fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let head_trimmed = head_raw.trim();
+    let ref_sig = if let Some(ref_path) = head_trimmed.strip_prefix("ref:") {
+        let p = common_dir.join(ref_path.trim());
+        let val = fs::read_to_string(&p).unwrap_or_default();
+        format!("{}|{:?}", val.trim(), file_mtime_and_len(&p))
+    } else {
+        String::new()
+    };
+    let packed = file_mtime_and_len(&common_dir.join("packed-refs"));
+    let heads_dir = file_mtime_secs(&common_dir.join("refs").join("heads"));
+    let tags_dir = file_mtime_secs(&common_dir.join("refs").join("tags"));
+    format!(
+        "{}|{}|{}|{:?}|{:?}|{:?}|{}",
+        head_trimmed,
+        head_commit.unwrap_or(""),
+        ref_sig,
+        packed,
+        heads_dir,
+        tags_dir,
+        last_reviewed_commit.unwrap_or("")
+    )
+}
+
+fn probe_git_graph_cached(
+    project_dir: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    head_commit: Option<&str>,
+    last_reviewed_commit: Option<&str>,
+) -> CachedGitGraph {
+    let key = path_key(&project_dir.to_string_lossy());
+    let fp = git_graph_fingerprint(git_dir, common_dir, head_commit, last_reviewed_commit);
+
+    if let Ok(cache) = git_graph_cache().lock() {
+        if let Some(hit) = cache.get(&key) {
+            if hit.fingerprint == fp {
+                return hit.clone();
+            }
+        }
+    }
+
+    let (last_commit_ts, last_commit_subject) = if head_commit.is_some() {
+        run_git_stdout(project_dir, &["log", "-1", "--format=%ct\x1f%s"])
+            .and_then(|s| {
+                let mut parts = s.splitn(2, '\x1f');
+                let ts = parts.next()?.trim().parse::<i64>().ok();
+                let subj = parts.next().map(|v| v.trim().to_string());
+                Some((ts, subj))
+            })
+            .unwrap_or((None, None))
+    } else {
+        (None, None)
+    };
+
+    let total_commits = if head_commit.is_some() {
+        run_git_stdout(project_dir, &["rev-list", "--count", "HEAD"])
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let latest_tag = if total_commits > 0 {
+        run_git_stdout(project_dir, &["describe", "--tags", "--abbrev=0"]).or_else(|| {
+            run_git_stdout(project_dir, &["tag", "--sort=-creatordate"])
+                .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
+                .filter(|s| !s.is_empty())
+        })
+    } else {
+        None
+    };
+
+    let commits_since_tag = if let Some(ref tag) = latest_tag {
+        run_git_stdout(project_dir, &["rev-list", &format!("{tag}..HEAD"), "--count"])
+            .and_then(|s| s.parse::<u32>().ok())
+    } else if total_commits > 0 {
+        Some(total_commits)
+    } else {
+        None
+    };
+
+    let branch_count = run_git_stdout(
+        project_dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
+    .unwrap_or(0);
+
+    let merged_branches: Vec<String> = if total_commits > 0 && branch_count > 1 {
+        run_git_stdout(project_dir, &["branch", "--merged"])
+            .map(|s| {
+                s.lines()
+                    .filter_map(|line| {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty()
+                            || trimmed.starts_with('*')
+                            || trimmed.starts_with('+')
+                        {
+                            return None;
+                        }
+                        let lower = trimmed.to_lowercase();
+                        if matches!(lower.as_str(), "main" | "master" | "develop" | "dev") {
+                            return None;
+                        }
+                        Some(trimmed.to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let commits_since_review = match (last_reviewed_commit, total_commits) {
+        (Some(anchor), n) if n > 0 => {
+            run_git_stdout(project_dir, &["rev-list", &format!("{anchor}..HEAD"), "--count"])
+                .and_then(|s| s.parse::<u32>().ok())
+                .or(Some(n))
+        }
+        (None, n) if n > 0 => Some(n),
+        _ => None,
+    };
+
+    let entry = CachedGitGraph {
+        fingerprint: fp,
+        last_commit_ts,
+        last_commit_subject,
+        total_commits,
+        latest_tag,
+        commits_since_tag,
+        branch_count,
+        merged_branches,
+        commits_since_review,
+    };
+
+    if let Ok(mut cache) = git_graph_cache().lock() {
+        if cache.len() > 1024 {
+            cache.clear();
+        }
+        cache.insert(key, entry.clone());
+    }
+    entry
 }
 
 fn read_bg_isolation_from_file(path: &Path) -> Option<String> {
@@ -105,9 +421,20 @@ pub fn parse_git_branch_header(header: &str) -> Option<String> {
     }
 }
 
-pub fn probe_git(project_dir: &Path) -> GitStatus {
-    if !project_dir.join(".git").exists() {
-        return GitStatus {
+#[derive(Debug, Clone)]
+struct GitBundle {
+    status: GitStatus,
+    remote_url: Option<String>,
+    head_commit: Option<String>,
+    has_upstream: bool,
+    ahead_count: u32,
+    behind_count: u32,
+    graph: CachedGitGraph,
+}
+
+fn empty_git_bundle() -> GitBundle {
+    GitBundle {
+        status: GitStatus {
             initialized: false,
             state: GitState::None,
             branch: None,
@@ -115,67 +442,79 @@ pub fn probe_git(project_dir: &Path) -> GitStatus {
             has_remote: false,
             last_commit_ts: None,
             last_commit_subject: None,
-        };
+        },
+        remote_url: None,
+        head_commit: None,
+        has_upstream: false,
+        ahead_count: 0,
+        behind_count: 0,
+        graph: CachedGitGraph {
+            fingerprint: String::new(),
+            last_commit_ts: None,
+            last_commit_subject: None,
+            total_commits: 0,
+            latest_tag: None,
+            commits_since_tag: None,
+            branch_count: 0,
+            merged_branches: Vec::new(),
+            commits_since_review: None,
+        },
     }
+}
 
-    let mut branch = None;
-    let mut dirty_count: u32 = 0;
+fn probe_git_bundle(project_dir: &Path, last_reviewed_commit: Option<&str>) -> GitBundle {
+    let Some((git_dir, common_dir)) = resolve_git_dirs(project_dir) else {
+        return empty_git_bundle();
+    };
 
-    if let Ok(out) = hidden_command("git")
-        .args(["status", "--porcelain=v1", "-b"])
-        .current_dir(project_dir)
-        .output()
-    {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for (idx, line) in stdout.lines().enumerate() {
-                if idx == 0 && line.starts_with("## ") {
-                    branch = parse_git_branch_header(line);
-                } else if !line.trim().is_empty() {
-                    dirty_count += 1;
-                }
-            }
-        }
-    }
-
-    let has_remote = hidden_command("git")
-        .arg("remote")
-        .current_dir(project_dir)
-        .output()
-        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        .unwrap_or(false);
-
-    let (last_commit_ts, last_commit_subject) = hidden_command("git")
-        .args(["log", "-1", "--format=%ct\x1f%s"])
+    let parsed = hidden_command("git")
+        .args(["status", "--porcelain=v2", "-b"])
         .current_dir(project_dir)
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if s.is_empty() {
-                return None;
-            }
-            let mut parts = s.splitn(2, '\x1f');
-            let ts = parts.next()?.trim().parse::<i64>().ok();
-            let subj = parts.next().map(|v| v.trim().to_string());
-            Some((ts, subj))
-        })
-        .unwrap_or((None, None));
+        .map(|o| parse_porcelain_v2_status(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
 
-    GitStatus {
+    let remote_url = fs::read_to_string(common_dir.join("config"))
+        .ok()
+        .and_then(|raw| parse_git_config_remote_url(&raw));
+
+    let graph = probe_git_graph_cached(
+        project_dir,
+        &git_dir,
+        &common_dir,
+        parsed.head_commit.as_deref(),
+        last_reviewed_commit,
+    );
+
+    let status = GitStatus {
         initialized: true,
-        state: if dirty_count > 0 {
+        state: if parsed.dirty_count > 0 {
             GitState::Dirty
         } else {
             GitState::Clean
         },
-        branch,
-        dirty_count,
-        has_remote,
-        last_commit_ts,
-        last_commit_subject,
+        branch: parsed.branch,
+        dirty_count: parsed.dirty_count,
+        has_remote: remote_url.is_some(),
+        last_commit_ts: graph.last_commit_ts,
+        last_commit_subject: graph.last_commit_subject.clone(),
+    };
+
+    GitBundle {
+        status,
+        remote_url,
+        head_commit: parsed.head_commit,
+        has_upstream: parsed.has_upstream,
+        ahead_count: parsed.ahead_count,
+        behind_count: parsed.behind_count,
+        graph,
     }
+}
+
+pub fn probe_git(project_dir: &Path) -> GitStatus {
+    probe_git_bundle(project_dir, None).status
 }
 
 pub fn evaluate_codegraph_status(
@@ -841,6 +1180,27 @@ pub fn probe_delivery_status(
     proj: &ProjectRecord,
     keep_versions: u32,
 ) -> DeliveryStatus {
+    if proj.project_kind == Some(ProjectKind::General) {
+        return DeliveryStatus::default();
+    }
+    let bundle = if proj.is_missing || !git.initialized {
+        empty_git_bundle()
+    } else {
+        probe_git_bundle(project_dir, proj.last_reviewed_commit.as_deref())
+    };
+    probe_delivery_status_with_bundle(project_dir, git, &bundle, proj, keep_versions)
+}
+
+fn probe_delivery_status_with_bundle(
+    project_dir: &Path,
+    git: &GitStatus,
+    bundle: &GitBundle,
+    proj: &ProjectRecord,
+    keep_versions: u32,
+) -> DeliveryStatus {
+    if proj.project_kind == Some(ProjectKind::General) {
+        return DeliveryStatus::default();
+    }
     let alerts_active =
         !proj.is_missing && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
 
@@ -886,30 +1246,14 @@ pub fn probe_delivery_status(
         };
     }
 
-    let remote_url = run_git_stdout(project_dir, &["remote", "get-url", "origin"]).or_else(|| {
-        let first_remote = run_git_stdout(project_dir, &["remote"])?
-            .lines()
-            .next()?
-            .trim()
-            .to_string();
-        run_git_stdout(project_dir, &["remote", "get-url", &first_remote])
-    });
+    let remote_url = bundle.remote_url.clone();
     let github_web_url = remote_url.as_deref().and_then(parse_github_web_url);
 
-    let head_commit = run_git_stdout(project_dir, &["rev-parse", "--short=8", "HEAD"]);
-    let total_commits = run_git_stdout(project_dir, &["rev-list", "--count", "HEAD"])
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-
-    let (has_upstream, ahead_count, behind_count) =
-        if let Some(lr) = run_git_stdout(project_dir, &["rev-list", "--left-right", "--count", "@{u}...HEAD"]) {
-            let mut parts = lr.split_whitespace();
-            let behind = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            let ahead = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-            (true, ahead, behind)
-        } else {
-            (false, 0, 0)
-        };
+    let head_commit = bundle.head_commit.clone();
+    let total_commits = bundle.graph.total_commits;
+    let has_upstream = bundle.has_upstream;
+    let ahead_count = bundle.ahead_count;
+    let behind_count = bundle.behind_count;
 
     let github_state = match (&remote_url, &github_web_url) {
         (None, _) => GitHubSyncState::NoRemote,
@@ -923,20 +1267,8 @@ pub fn probe_delivery_status(
         }
     };
 
-    // Latest tag + commits since tag
-    let latest_tag = run_git_stdout(project_dir, &["describe", "--tags", "--abbrev=0"]).or_else(|| {
-        run_git_stdout(project_dir, &["tag", "--sort=-creatordate"])
-            .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
-            .filter(|s| !s.is_empty())
-    });
-    let commits_since_tag = if let Some(ref tag) = latest_tag {
-        run_git_stdout(project_dir, &["rev-list", &format!("{tag}..HEAD"), "--count"])
-            .and_then(|s| s.parse::<u32>().ok())
-    } else if total_commits > 0 {
-        Some(total_commits)
-    } else {
-        None
-    };
+    let latest_tag = bundle.graph.latest_tag.clone();
+    let commits_since_tag = bundle.graph.commits_since_tag;
 
     let (declared_version, manifest_files) = detect_manifest_versions(project_dir);
     let artifacts = probe_release_artifacts(project_dir);
@@ -956,8 +1288,6 @@ pub fn probe_delivery_status(
     let latest_artifact_version = artifacts
         .iter()
         .find_map(|a| a.parsed_version.clone());
-    // Flag unversioned artifact only when deliverable folders (release/releases/dist/output/root) have an artifact
-    // with no SemVer in its name AND no versioned release archive exists yet (or the newest release/dist file lacks one)
     let deliverable_artifacts: Vec<&ReleaseArtifactInfo> = artifacts
         .iter()
         .filter(|a| !a.relative_path.starts_with("src-tauri/target/release/"))
@@ -976,50 +1306,9 @@ pub fn probe_delivery_status(
         latest_artifact_version.as_deref(),
     );
 
-    // Branches & safely cleanable merged branches
-    let branch_count = run_git_stdout(
-        project_dir,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-    )
-    .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count() as u32)
-    .unwrap_or(0);
-
-    let merged_branches: Vec<String> = if total_commits > 0 {
-        run_git_stdout(project_dir, &["branch", "--merged"])
-            .map(|s| {
-                s.lines()
-                    .filter_map(|line| {
-                        let trimmed = line.trim();
-                        // Skip current branch (*), active worktree branch (+), and protected names
-                        if trimmed.is_empty()
-                            || trimmed.starts_with('*')
-                            || trimmed.starts_with('+')
-                        {
-                            return None;
-                        }
-                        let lower = trimmed.to_lowercase();
-                        if matches!(lower.as_str(), "main" | "master" | "develop" | "dev") {
-                            return None;
-                        }
-                        Some(trimmed.to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    // Review delta
-    let commits_since_review = match (&proj.last_reviewed_commit, total_commits) {
-        (Some(anchor), n) if n > 0 => {
-            run_git_stdout(project_dir, &["rev-list", &format!("{anchor}..HEAD"), "--count"])
-                .and_then(|s| s.parse::<u32>().ok())
-                .or(Some(n))
-        }
-        (None, n) if n > 0 => Some(n),
-        _ => None,
-    };
+    let branch_count = bundle.graph.branch_count;
+    let merged_branches = bundle.graph.merged_branches.clone();
+    let commits_since_review = bundle.graph.commits_since_review;
 
     let (needs_review, review_reason) = evaluate_review_need(
         total_commits,
@@ -1060,6 +1349,57 @@ pub fn probe_delivery_status(
         review_reason,
         alerts_active,
     }
+}
+
+fn probe_general_project_health(project_dir: &Path) -> EngineeringHealth {
+    if !project_dir.is_dir() {
+        return empty_engineering_health();
+    }
+    let mut health = empty_engineering_health();
+    health.ai_init = probe_ai_init(project_dir);
+    health.planning_artifacts = probe_planning_artifacts(project_dir);
+    health.checked_at = Utc::now().to_rfc3339();
+    health
+}
+
+fn probe_project_health_and_delivery(
+    proj: &ProjectRecord,
+    stale_threshold_minutes: i64,
+    keep_versions: u32,
+) -> (EngineeringHealth, DeliveryStatus) {
+    if proj.is_missing {
+        return (empty_engineering_health(), DeliveryStatus::default());
+    }
+    let project_dir = Path::new(&proj.path);
+    if !project_dir.is_dir() {
+        return (empty_engineering_health(), DeliveryStatus::default());
+    }
+    if proj.project_kind == Some(ProjectKind::General) {
+        return (
+            probe_general_project_health(project_dir),
+            DeliveryStatus::default(),
+        );
+    }
+
+    let checked_at = Utc::now().to_rfc3339();
+    let bundle = probe_git_bundle(project_dir, proj.last_reviewed_commit.as_deref());
+    let ai_init = probe_ai_init(project_dir);
+    let codegraph = probe_codegraph(
+        project_dir,
+        bundle.status.last_commit_ts,
+        stale_threshold_minutes,
+    );
+    let planning_artifacts = probe_planning_artifacts(project_dir);
+    let delivery =
+        probe_delivery_status_with_bundle(project_dir, &bundle.status, &bundle, proj, keep_versions);
+    let health = EngineeringHealth {
+        git: bundle.status,
+        ai_init,
+        codegraph,
+        planning_artifacts,
+        checked_at,
+    };
+    (health, delivery)
 }
 
 pub fn probe_project_health(project_dir: &Path, stale_threshold_minutes: i64) -> EngineeringHealth {
@@ -1203,19 +1543,24 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
     let mut views: Vec<ProjectView> = projects
         .into_par_iter()
         .map(|proj: ProjectRecord| {
-            let health = if proj.is_missing {
-                empty_engineering_health()
-            } else {
-                probe_project_health(Path::new(&proj.path), threshold)
-            };
-            let delivery =
-                probe_delivery_status(Path::new(&proj.path), &health.git, &proj, keep_versions);
+            let (health, delivery) =
+                probe_project_health_and_delivery(&proj, threshold, keep_versions);
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
             let claude_activity = activity_map
                 .get(&path_key(&proj.path))
                 .cloned()
                 .unwrap_or_default();
             let next_change = next_changes.get(&proj.id).cloned();
+            if let Ok(mut cache) = project_probe_cache().lock() {
+                cache.insert(
+                    proj.id.clone(),
+                    CachedProjectProbe {
+                        health: health.clone(),
+                        delivery: delivery.clone(),
+                        claude_activity: claude_activity.clone(),
+                    },
+                );
+            }
             ProjectView {
                 project: proj,
                 health,
@@ -1232,6 +1577,78 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
 
     views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
     Ok(views)
+}
+
+/// Fast SQLite-only snapshot for instant first paint; reuses in-memory probe cache when available.
+pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String> {
+    let projects = db.list_projects()?;
+    let counts = db.project_counts()?;
+    let next_changes = db.next_changes_map()?;
+    let cache = project_probe_cache().lock().ok();
+
+    let mut views: Vec<ProjectView> = projects
+        .into_iter()
+        .map(|proj| {
+            let c = counts.get(&proj.id).cloned().unwrap_or_default();
+            let next_change = next_changes.get(&proj.id).cloned();
+            let cached = cache.as_ref().and_then(|m| m.get(&proj.id).cloned());
+            let (health, delivery, claude_activity) = if let Some(hit) = cached {
+                (hit.health, hit.delivery, hit.claude_activity)
+            } else {
+                (
+                    empty_engineering_health(),
+                    DeliveryStatus::default(),
+                    ClaudeActivitySummary::default(),
+                )
+            };
+            ProjectView {
+                project: proj,
+                health,
+                delivery,
+                open_change_count: c.open_changes,
+                in_progress_change_count: c.in_progress_changes,
+                high_priority_count: c.high_priority_changes,
+                progress_count: c.progress_entries,
+                next_change,
+                claude_activity,
+            }
+        })
+        .collect();
+
+    views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
+    Ok(views)
+}
+
+/// Fast single-project view after DB-only metadata mutations (priority, group, pin, stage, focus).
+/// Reuses cached disk probe when available; falls back to full single-project probe if needed.
+pub fn build_project_view_fast(db: &Database, project_id: &str) -> Result<ProjectView, String> {
+    let proj = db
+        .get_project(project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let cached = project_probe_cache()
+        .lock()
+        .ok()
+        .and_then(|m| m.get(project_id).cloned());
+    let Some(mut hit) = cached else {
+        return build_single_project_view(db, project_id);
+    };
+    hit.delivery.alerts_active = !proj.is_missing
+        && proj.project_kind != Some(ProjectKind::General)
+        && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+    let counts = db.project_counts()?;
+    let c = counts.get(&proj.id).cloned().unwrap_or_default();
+    let next_change = db.next_change_for_project(&proj.id)?;
+    Ok(ProjectView {
+        project: proj,
+        health: hit.health,
+        delivery: hit.delivery,
+        open_change_count: c.open_changes,
+        in_progress_change_count: c.in_progress_changes,
+        high_priority_count: c.high_priority_changes,
+        progress_count: c.progress_entries,
+        next_change,
+        claude_activity: hit.claude_activity,
+    })
 }
 
 pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<ProjectView, String> {
@@ -1251,15 +1668,9 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
             proj.project_kind = Some(kind);
         }
     }
-    let health = if proj.is_missing {
-        empty_engineering_health()
-    } else {
-        probe_project_health(Path::new(&proj.path), settings.stale_threshold_minutes)
-    };
-    let delivery = probe_delivery_status(
-        Path::new(&proj.path),
-        &health.git,
+    let (health, delivery) = probe_project_health_and_delivery(
         &proj,
+        settings.stale_threshold_minutes,
         settings.release_keep_versions,
     );
     let counts = db.project_counts()?;
@@ -1270,6 +1681,16 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         claude_config::inspect_project_docs_and_memory(&proj.path).summary
     };
     let next_change = db.next_change_for_project(&proj.id)?;
+    if let Ok(mut cache) = project_probe_cache().lock() {
+        cache.insert(
+            proj.id.clone(),
+            CachedProjectProbe {
+                health: health.clone(),
+                delivery: delivery.clone(),
+                claude_activity: claude_activity.clone(),
+            },
+        );
+    }
     Ok(ProjectView {
         project: proj,
         health,
@@ -1304,6 +1725,44 @@ mod tests {
         let with_csproj = tempdir().unwrap();
         std::fs::write(with_csproj.path().join("App.csproj"), "<Project />").unwrap();
         assert_eq!(infer_project_kind(with_csproj.path()), ProjectKind::Dev);
+    }
+
+    #[test]
+    fn test_parse_git_config_remote_url_and_porcelain_v2() {
+        let cfg = r#"
+[core]
+    repositoryformatversion = 0
+[remote "upstream"]
+    url = https://github.com/other/repo.git
+[remote "origin"]
+    url = git@github.com:demo/app.git
+"#;
+        assert_eq!(
+            parse_git_config_remote_url(cfg).as_deref(),
+            Some("git@github.com:demo/app.git")
+        );
+
+        let fallback = "[remote \"fork\"]\n\turl = https://github.com/u/fork.git\n";
+        assert_eq!(
+            parse_git_config_remote_url(fallback).as_deref(),
+            Some("https://github.com/u/fork.git")
+        );
+
+        let v2 = "\
+# branch.oid 0123456789abcdef
+# branch.head feat/perf
+# branch.upstream origin/feat/perf
+# branch.ab +3 -1
+1 .M N... 100644 100644 100644 abc def src/lib.rs
+? untracked.txt
+";
+        let parsed = parse_porcelain_v2_status(v2);
+        assert_eq!(parsed.head_commit.as_deref(), Some("01234567"));
+        assert_eq!(parsed.branch.as_deref(), Some("feat/perf"));
+        assert!(parsed.has_upstream);
+        assert_eq!(parsed.ahead_count, 3);
+        assert_eq!(parsed.behind_count, 1);
+        assert_eq!(parsed.dirty_count, 2);
     }
 
     #[test]

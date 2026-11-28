@@ -13,6 +13,7 @@ import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
 import {
   NEXT_CHANGE_STATUS,
   PRIORITY_META,
+  PRIORITY_RANK,
   PROJECT_KIND_META,
   STATUS_META,
   projectTitle,
@@ -55,12 +56,19 @@ export function TodayPage({
   const pinnedProjects = useMemo(
     () =>
       projects
-        .filter((p) => p.isPinned && p.stage !== "archived")
-        .sort(
-          (a, b) =>
+        .filter(
+          (p) =>
+            p.stage !== "archived" && (p.isPinned || p.priority === "high")
+        )
+        .sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+          if (pr !== 0) return pr;
+          return (
             (b.claudeActivity.lastActiveTs ?? 0) -
             (a.claudeActivity.lastActiveTs ?? 0)
-        ),
+          );
+        }),
     [projects]
   );
 
@@ -124,15 +132,15 @@ export function TodayPage({
 
       {/* Scrollable Body */}
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
-        {/* 1. Pinned Projects */}
+        {/* 1. Pinned & High Priority Projects */}
         <section>
           <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             <Pin className="h-3.5 w-3.5 text-amber-500" />
-            置顶关注项目（{pinnedProjects.length}）
+            置顶与高优项目（{pinnedProjects.length}）
           </div>
           {pinnedProjects.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-panel)]/50 p-5 text-center text-xs text-[var(--text-muted)]">
-              暂无置顶项目
+              暂无置顶或高优先级项目
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -142,15 +150,31 @@ export function TodayPage({
                   <div
                     key={p.id}
                     onClick={() => onOpenProject(p.id)}
-                    className="group cursor-pointer rounded-xl border border-amber-500/25 bg-[var(--surface-panel)] p-4 shadow-xs transition hover:border-sky-500/50"
+                    className={`group cursor-pointer rounded-xl border bg-[var(--surface-panel)] p-4 shadow-xs transition hover:border-sky-500/50 ${
+                      p.isPinned
+                        ? "border-amber-500/25"
+                        : "border-rose-500/25"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
-                          <Pin className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500" />
+                          {p.isPinned && (
+                            <Pin className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-500" />
+                          )}
+                          <span
+                            className={`inline-flex shrink-0 rounded px-1 py-0.5 text-[10px] font-medium ${PRIORITY_META[p.priority].badgeClass}`}
+                          >
+                            {PRIORITY_META[p.priority].label}
+                          </span>
                           <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400">
                             {projectTitle(p)}
                           </h3>
+                          {p.groupName && (
+                            <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              {p.groupName}
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1.5 flex items-start gap-1.5 text-xs text-[var(--text-secondary)]">
                           {p.nextChange ? (
