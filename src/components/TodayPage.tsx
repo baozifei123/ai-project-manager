@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  Check,
   Clock,
   FileBarChart2,
   Flame,
@@ -31,12 +32,14 @@ export function TodayPage({
   projects,
   onOpenProject,
   onOpenReport,
+  onCompleteNextChange,
   onDataChanged,
   onToast,
 }: {
   projects: ProjectView[];
   onOpenProject: (id: string) => void;
   onOpenReport: () => void;
+  onCompleteNextChange?: (p: ProjectView) => void;
   onDataChanged: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
@@ -176,12 +179,27 @@ export function TodayPage({
                             </span>
                           )}
                         </div>
-                        <p className="mt-1.5 flex items-start gap-1.5 text-xs text-[var(--text-secondary)]">
+                        <div className="mt-1.5 flex items-start gap-1.5 text-xs text-[var(--text-secondary)]">
                           {p.nextChange ? (
                             <>
-                              <span
-                                className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                              />
+                              {onCompleteNextChange ? (
+                                <button
+                                  type="button"
+                                  data-testid={`today-complete-next-${p.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCompleteNextChange(p);
+                                  }}
+                                  title="勾选完成此下一步（5 秒内可撤销）"
+                                  className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                >
+                                  <Check className="h-2.5 w-2.5" />
+                                </button>
+                              ) : (
+                                <span
+                                  className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                />
+                              )}
                               <span
                                 className="line-clamp-2"
                                 title={`${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`}
@@ -194,7 +212,7 @@ export function TodayPage({
                               暂无待改项
                             </span>
                           )}
-                        </p>
+                        </div>
                         {p.currentFocus && (
                           <p
                             className="mt-1 line-clamp-1 text-[11px] text-[var(--text-muted)]"

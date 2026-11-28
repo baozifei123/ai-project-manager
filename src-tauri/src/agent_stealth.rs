@@ -79,9 +79,17 @@ pub struct StealthManifest {
     #[serde(default = "default_true")]
     pub pin_on_restore: bool,
     #[serde(default)]
+    pub auto_hide_enabled: bool,
+    #[serde(default = "default_auto_hide_hours")]
+    pub auto_hide_hours: u32,
+    #[serde(default = "default_true")]
+    pub auto_hide_skip_pinned: bool,
+    #[serde(default)]
     pub protected_session_ids: Vec<String>,
     #[serde(default)]
     pub protected_project_paths: Vec<String>,
+    #[serde(default)]
+    pub session_notes: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden: BTreeMap<String, HiddenAgentRecord>,
 }
@@ -94,14 +102,22 @@ fn default_true() -> bool {
     true
 }
 
+fn default_auto_hide_hours() -> u32 {
+    72
+}
+
 impl Default for StealthManifest {
     fn default() -> Self {
         Self {
             version: 1,
             stealth_active: false,
             pin_on_restore: true,
+            auto_hide_enabled: false,
+            auto_hide_hours: default_auto_hide_hours(),
+            auto_hide_skip_pinned: true,
             protected_session_ids: Vec::new(),
             protected_project_paths: Vec::new(),
+            session_notes: BTreeMap::new(),
             hidden: BTreeMap::new(),
         }
     }
@@ -113,6 +129,8 @@ pub struct AgentSessionEntry {
     pub id: String,
     pub session_id: Option<String>,
     pub name: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
     pub cwd: Option<String>,
     pub state: String, // "working" | "blocked" | "done" | "stopped" | "unknown"
     pub tempo: Option<String>,
@@ -132,6 +150,8 @@ pub struct AgentSessionEntry {
 pub struct HiddenAgentEntry {
     #[serde(flatten)]
     pub record: HiddenAgentRecord,
+    #[serde(default)]
+    pub note: Option<String>,
     pub is_protected: bool,
     pub vault_folder_exists: bool,
 }
@@ -141,6 +161,9 @@ pub struct HiddenAgentEntry {
 pub struct AgentStealthOverview {
     pub stealth_active: bool,
     pub pin_on_restore: bool,
+    pub auto_hide_enabled: bool,
+    pub auto_hide_hours: u32,
+    pub auto_hide_skip_pinned: bool,
     pub vault_dir: String,
     pub manifest_path: String,
     pub protected_session_ids: Vec<String>,
@@ -176,6 +199,12 @@ pub struct StealthActionReport {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStealthConfigInput {
     pub pin_on_restore: Option<bool>,
+    #[serde(default)]
+    pub auto_hide_enabled: Option<bool>,
+    #[serde(default)]
+    pub auto_hide_hours: Option<u32>,
+    #[serde(default)]
+    pub auto_hide_skip_pinned: Option<bool>,
     pub protected_session_ids: Option<Vec<String>>,
     pub protected_project_paths: Option<Vec<String>>,
 }
@@ -584,10 +613,12 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
             let is_protected_by_project =
                 is_cwd_protected(raw.cwd.as_deref(), &protected_path_keys);
 
+            let note = manifest.session_notes.get(&id).cloned();
             visible_agents.push(AgentSessionEntry {
                 id,
                 session_id: raw.session_id,
                 name: raw.name,
+                note,
                 cwd: raw.cwd,
                 state: raw.state,
                 tempo: raw.tempo,
@@ -635,8 +666,10 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
             let is_prot = protected_sessions.contains(&rec.id)
                 || is_cwd_protected(rec.cwd.as_deref(), &protected_path_keys);
             let vault_folder_exists = paths.vault_dir.join(&rec.id).is_dir();
+            let note = manifest.session_notes.get(&rec.id).cloned();
             HiddenAgentEntry {
                 record: rec.clone(),
+                note,
                 is_protected: is_prot,
                 vault_folder_exists,
             }
@@ -654,6 +687,9 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
     Ok(AgentStealthOverview {
         stealth_active: manifest.stealth_active,
         pin_on_restore: manifest.pin_on_restore,
+        auto_hide_enabled: manifest.auto_hide_enabled,
+        auto_hide_hours: manifest.auto_hide_hours.clamp(1, 2160),
+        auto_hide_skip_pinned: manifest.auto_hide_skip_pinned,
         vault_dir: paths.vault_dir.to_string_lossy().to_string(),
         manifest_path: paths.manifest_file.to_string_lossy().to_string(),
         protected_session_ids: manifest.protected_session_ids,
@@ -682,6 +718,15 @@ pub fn update_stealth_config_at(
 
     if let Some(pin) = input.pin_on_restore {
         manifest.pin_on_restore = pin;
+    }
+    if let Some(enabled) = input.auto_hide_enabled {
+        manifest.auto_hide_enabled = enabled;
+    }
+    if let Some(hours) = input.auto_hide_hours {
+        manifest.auto_hide_hours = hours.clamp(1, 2160);
+    }
+    if let Some(skip_pinned) = input.auto_hide_skip_pinned {
+        manifest.auto_hide_skip_pinned = skip_pinned;
     }
     if let Some(ids) = input.protected_session_ids {
         let mut clean = Vec::new();
@@ -1151,6 +1196,171 @@ pub fn batch_restore_project_agent_sessions(
     batch_restore_project_agent_sessions_at(&paths, project_paths, pin_after)
 }
 
+fn entry_activity_unix_secs(paths: &StealthPaths, entry: &AgentSessionEntry) -> Option<i64> {
+    for raw in [entry.updated_at.as_deref(), entry.created_at.as_deref()] {
+        if let Some(s) = raw {
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+                return Some(dt.timestamp());
+            }
+        }
+    }
+    let dir = paths.jobs_dir.join(&entry.id);
+    fs::metadata(&dir)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
+/// Hide stale non-protected, non-working visible sessions older than `older_than_hours`.
+pub fn smart_hide_stale_sessions_at(
+    paths: &StealthPaths,
+    older_than_hours: u32,
+    skip_pinned: bool,
+) -> Result<StealthActionReport, String> {
+    let hours = older_than_hours.clamp(1, 2160) as i64;
+    let cutoff_ts = Utc::now().timestamp() - hours * 3600;
+    let overview = inspect_agent_stealth_state_at(paths)?;
+
+    let mut ids = Vec::new();
+    for a in &overview.visible_agents {
+        if a.is_protected {
+            continue;
+        }
+        if a.is_live && a.state == "working" {
+            continue;
+        }
+        if skip_pinned && a.is_pinned {
+            continue;
+        }
+        if let Some(ts) = entry_activity_unix_secs(paths, a) {
+            if ts <= cutoff_ts {
+                ids.push(a.id.clone());
+            }
+        }
+    }
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "没有符合超时条件的会话需要隐身".to_string(),
+        });
+    }
+
+    hide_agent_sessions_at(paths, &ids, false, false)
+}
+
+pub fn smart_hide_stale_sessions(
+    older_than_hours: u32,
+    skip_pinned: bool,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    smart_hide_stale_sessions_at(&paths, older_than_hours, skip_pinned)
+}
+
+pub fn set_session_note_at(
+    paths: &StealthPaths,
+    id: &str,
+    note: &str,
+) -> Result<AgentStealthOverview, String> {
+    validate_job_id(id)?;
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut manifest = load_manifest(paths);
+    let clean: String = note.trim().chars().take(120).collect();
+    if clean.is_empty() {
+        manifest.session_notes.remove(id);
+    } else {
+        manifest.session_notes.insert(id.to_string(), clean);
+    }
+    save_manifest(paths, &manifest)?;
+    drop(_guard);
+    inspect_agent_stealth_state_at(paths)
+}
+
+pub fn set_session_note(id: &str, note: &str) -> Result<AgentStealthOverview, String> {
+    let paths = StealthPaths::default_user()?;
+    set_session_note_at(&paths, id, note)
+}
+
+/// Remove old job-card folders ONLY inside `jobs-stealth/` vault whose `hidden_at` is older than
+/// `older_than_days` and not protected. NEVER touches `~/.claude/projects/*.jsonl`.
+pub fn prune_hidden_vault_at(
+    paths: &StealthPaths,
+    older_than_days: u32,
+) -> Result<(usize, AgentStealthOverview), String> {
+    let days = older_than_days.clamp(1, 3650) as i64;
+    let cutoff_ts = Utc::now().timestamp() - days * 86400;
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut manifest = load_manifest(paths);
+    reconcile_manifest_with_vault(paths, &mut manifest);
+
+    let protected_sessions: HashSet<String> = manifest
+        .protected_session_ids
+        .iter()
+        .cloned()
+        .collect();
+    let protected_path_keys: HashSet<String> = manifest
+        .protected_project_paths
+        .iter()
+        .map(|p| path_key(p))
+        .collect();
+
+    let mut to_remove = Vec::new();
+    for (id, rec) in &manifest.hidden {
+        if validate_job_id(id).is_err() {
+            continue;
+        }
+        let is_prot = protected_sessions.contains(id)
+            || is_cwd_protected(rec.cwd.as_deref(), &protected_path_keys);
+        if is_prot {
+            continue;
+        }
+        let hidden_ts = chrono::DateTime::parse_from_rfc3339(&rec.hidden_at)
+            .ok()
+            .map(|dt| dt.timestamp());
+        if hidden_ts.map_or(false, |ts| ts <= cutoff_ts) {
+            to_remove.push(id.clone());
+        }
+    }
+
+    let mut pruned = 0usize;
+    for id in to_remove {
+        let folder = paths.vault_dir.join(&id);
+        if folder.is_dir() {
+            if fs::remove_dir_all(&folder).is_err() {
+                continue;
+            }
+        }
+        manifest.hidden.remove(&id);
+        manifest.session_notes.remove(&id);
+        pruned += 1;
+    }
+
+    if manifest.hidden.is_empty() {
+        manifest.stealth_active = false;
+    }
+    if pruned > 0 {
+        save_manifest(paths, &manifest)?;
+    }
+    drop(_guard);
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    Ok((pruned, overview))
+}
+
+pub fn prune_hidden_vault(older_than_days: u32) -> Result<(usize, AgentStealthOverview), String> {
+    let paths = StealthPaths::default_user()?;
+    prune_hidden_vault_at(&paths, older_than_days)
+}
+
 pub fn batch_add_protected_projects_at(
     paths: &StealthPaths,
     project_paths: &[String],
@@ -1564,6 +1774,9 @@ mod tests {
             &paths,
             UpdateStealthConfigInput {
                 pin_on_restore: Some(true),
+                auto_hide_enabled: None,
+                auto_hide_hours: None,
+                auto_hide_skip_pinned: None,
                 protected_session_ids: Some(vec!["2222bbbb".to_string()]),
                 protected_project_paths: Some(vec![r"e:/code/privaterepo/".to_string()]),
             },
@@ -1708,6 +1921,77 @@ mod tests {
         assert!(rep.succeeded.is_empty());
         assert_eq!(rep.failed.len(), 1);
         assert!(paths.vault_dir.join("deadbeef").is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn smart_hide_notes_and_prune_vault() {
+        let (root, paths) = make_temp_claude_env();
+        let old_ts = (Utc::now() - chrono::Duration::hours(96)).to_rfc3339();
+        let fresh_ts = Utc::now().to_rfc3339();
+
+        let write_ts_job = |id: &str, name: &str, ts: &str| {
+            let dir = paths.jobs_dir.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let state = json!({
+                "id": id,
+                "name": name,
+                "cwd": r"E:\code\Demo",
+                "state": "done",
+                "updatedAt": ts,
+                "createdAt": ts,
+            });
+            fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        };
+
+        write_ts_job("old11111", "旧会话A", &old_ts);
+        write_ts_job("old22222", "旧置顶B", &old_ts);
+        write_ts_job("old33333", "旧保护C", &old_ts);
+        write_ts_job("new44444", "新会话D", &fresh_ts);
+        save_pins(&paths, &["old22222".to_string()]).unwrap();
+
+        update_stealth_config_at(
+            &paths,
+            UpdateStealthConfigInput {
+                pin_on_restore: None,
+                auto_hide_enabled: Some(true),
+                auto_hide_hours: Some(72),
+                auto_hide_skip_pinned: Some(true),
+                protected_session_ids: Some(vec!["old33333".to_string()]),
+                protected_project_paths: None,
+            },
+        )
+        .unwrap();
+
+        let ov_note = set_session_note_at(&paths, "old11111", "核心排查备注").unwrap();
+        assert_eq!(
+            ov_note
+                .visible_agents
+                .iter()
+                .find(|a| a.id == "old11111")
+                .and_then(|a| a.note.as_deref()),
+            Some("核心排查备注")
+        );
+
+        let rep = smart_hide_stale_sessions_at(&paths, 72, true).unwrap();
+        assert_eq!(rep.succeeded, vec!["old11111"]);
+        assert!(paths.vault_dir.join("old11111").is_dir());
+        assert!(paths.jobs_dir.join("old22222").is_dir()); // pinned skipped
+        assert!(paths.jobs_dir.join("old33333").is_dir()); // protected skipped
+        assert!(paths.jobs_dir.join("new44444").is_dir()); // fresh skipped
+
+        // Backdate hidden_at to 40 days ago and verify vault pruning removes only old unprotected entry
+        let mut manifest = load_manifest(&paths);
+        if let Some(rec) = manifest.hidden.get_mut("old11111") {
+            rec.hidden_at = (Utc::now() - chrono::Duration::days(40)).to_rfc3339();
+        }
+        save_manifest(&paths, &manifest).unwrap();
+
+        let (pruned, ov_after) = prune_hidden_vault_at(&paths, 30).unwrap();
+        assert_eq!(pruned, 1);
+        assert_eq!(ov_after.hidden_count, 0);
+        assert!(!paths.vault_dir.join("old11111").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

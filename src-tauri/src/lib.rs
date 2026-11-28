@@ -359,8 +359,12 @@ pub fn run() {
             commands::batch_restore_project_agent_sessions,
             commands::batch_add_protected_projects,
             commands::toggle_global_agent_stealth,
+            commands::smart_hide_stale_agent_sessions,
+            commands::set_agent_session_note,
+            commands::prune_hidden_agent_vault,
             commands::open_claude_resume_terminal,
             commands::open_claude_resume_picker_terminal,
+            commands::open_claude_with_prompt_terminal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

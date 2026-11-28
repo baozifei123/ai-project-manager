@@ -1257,6 +1257,42 @@ pub async fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthAction
 }
 
 #[tauri::command]
+pub async fn smart_hide_stale_agent_sessions(
+    app: AppHandle,
+    older_than_hours: u32,
+    skip_pinned: bool,
+) -> Result<StealthActionReport, String> {
+    let rep = run_blocking(move || {
+        agent_stealth::smart_hide_stale_sessions(older_than_hours, skip_pinned)
+    })
+    .await?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn set_agent_session_note(
+    app: AppHandle,
+    id: String,
+    note: String,
+) -> Result<AgentStealthOverview, String> {
+    let ov = run_blocking(move || agent_stealth::set_session_note(&id, &note)).await?;
+    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok(ov)
+}
+
+#[tauri::command]
+pub async fn prune_hidden_agent_vault(
+    app: AppHandle,
+    older_than_days: u32,
+) -> Result<(usize, AgentStealthOverview), String> {
+    let (pruned, ov) =
+        run_blocking(move || agent_stealth::prune_hidden_vault(older_than_days)).await?;
+    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok((pruned, ov))
+}
+
+#[tauri::command]
 pub fn open_claude_resume_terminal(project_path: String, session_id: String) -> Result<(), String> {
     actions::open_claude_resume_terminal(&project_path, &session_id)
 }
@@ -1264,4 +1300,9 @@ pub fn open_claude_resume_terminal(project_path: String, session_id: String) -> 
 #[tauri::command]
 pub fn open_claude_resume_picker_terminal(project_path: String) -> Result<(), String> {
     actions::open_claude_resume_picker_terminal(&project_path)
+}
+
+#[tauri::command]
+pub fn open_claude_with_prompt_terminal(project_path: String, prompt: String) -> Result<(), String> {
+    actions::open_claude_with_prompt_terminal(&project_path, &prompt)
 }

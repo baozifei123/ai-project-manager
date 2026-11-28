@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpDown,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -222,6 +223,8 @@ export function OverviewPage({
   onQuickChangeGroup,
   onQuickChangeProjectKind,
   onTogglePin,
+  onCompleteNextChange,
+  onQuickAddChange,
   onNewProject,
   onAddManualProject,
   onOpenChangePool,
@@ -242,6 +245,12 @@ export function OverviewPage({
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
   onQuickChangeProjectKind: (id: string, kind: ProjectKind) => void;
   onTogglePin: (p: ProjectView) => void;
+  onCompleteNextChange?: (p: ProjectView) => void;
+  onQuickAddChange?: (
+    projectId: string,
+    title: string,
+    priority?: Priority
+  ) => Promise<void> | void;
   onNewProject: () => void;
   onAddManualProject: () => void;
   onOpenChangePool: () => void;
@@ -268,6 +277,10 @@ export function OverviewPage({
   const [columnsOpen, setColumnsOpen] = useState(false);
   const columnsRef = useRef<HTMLDivElement | null>(null);
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
+  const [quickAddTitle, setQuickAddTitle] = useState("");
+  const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
+  const [quickAddBusy, setQuickAddBusy] = useState(false);
 
   useEffect(() => {
     if (!filterOpen && !columnsOpen && !openRowMenuId) return;
@@ -1391,6 +1404,7 @@ export function OverviewPage({
             onQuickChangeGroup={onQuickChangeGroup}
             onQuickChangeKind={onQuickChangeProjectKind}
             onRenameGroup={handleRenameGroup}
+            onCompleteNextChange={onCompleteNextChange}
             onOpenEditor={onOpenEditor}
             onOpenTerminal={onOpenTerminal}
           />
@@ -1816,7 +1830,7 @@ export function OverviewPage({
                               {visibleCols.focus && (
                                 <td className="overflow-hidden px-2 py-2.5">
                                   {p.nextChange ? (
-                                    <span
+                                    <div
                                       className="flex items-center gap-1.5"
                                       title={[
                                         `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
@@ -1827,17 +1841,67 @@ export function OverviewPage({
                                         .filter(Boolean)
                                         .join("\n")}
                                     >
-                                      <span
-                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                                      />
-                                      <span className="block truncate text-xs text-[var(--text-secondary)]">
+                                      {onCompleteNextChange ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`quick-complete-next-${p.id}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onCompleteNextChange(p);
+                                          }}
+                                          title="勾选完成此下一步（5 秒内可撤销）"
+                                          className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                        >
+                                          <Check className="h-2.5 w-2.5" />
+                                        </button>
+                                      ) : (
+                                        <span
+                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                        />
+                                      )}
+                                      <span className="block min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
                                         {p.nextChange.title}
                                       </span>
-                                    </span>
+                                      {onQuickAddChange && (
+                                        <button
+                                          type="button"
+                                          data-testid={`quick-add-change-trigger-${p.id}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setQuickAddTarget(p);
+                                            setQuickAddTitle("");
+                                            setQuickAddPriority("medium");
+                                          }}
+                                          title="快速新增一条待改项"
+                                          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                                        >
+                                          <Plus className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                    </div>
                                   ) : (
-                                    <span className="text-xs text-[var(--text-muted)]/40">
-                                      —
-                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs text-[var(--text-muted)]/40">
+                                        —
+                                      </span>
+                                      {onQuickAddChange && (
+                                        <button
+                                          type="button"
+                                          data-testid={`quick-add-change-trigger-${p.id}`}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setQuickAddTarget(p);
+                                            setQuickAddTitle("");
+                                            setQuickAddPriority("medium");
+                                          }}
+                                          title="快速记一条待改项"
+                                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                                        >
+                                          <Plus className="h-2.5 w-2.5" />
+                                          记待改
+                                        </button>
+                                      )}
+                                    </div>
                                   )}
                                 </td>
                               )}
@@ -2179,7 +2243,7 @@ export function OverviewPage({
                                 </div>
                               )}
 
-                              <p className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
+                              <div className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
                                 {p.nextChange ? (
                                   <span
                                     className="flex items-start gap-1.5"
@@ -2192,9 +2256,23 @@ export function OverviewPage({
                                       .filter(Boolean)
                                       .join("\n")}
                                   >
-                                    <span
-                                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                                    />
+                                    {onCompleteNextChange ? (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onCompleteNextChange(p);
+                                        }}
+                                        title="勾选完成此下一步（5 秒内可撤销）"
+                                        className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                      >
+                                        <Check className="h-2.5 w-2.5" />
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                      />
+                                    )}
                                     <span className="line-clamp-2">
                                       {p.nextChange.title}
                                     </span>
@@ -2204,7 +2282,7 @@ export function OverviewPage({
                                     暂无待改项
                                   </span>
                                 )}
-                              </p>
+                              </div>
                             </div>
 
                             <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs">
@@ -2470,6 +2548,94 @@ export function OverviewPage({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Quick Add Change Item Modal */}
+      {quickAddTarget && onQuickAddChange && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
+          onClick={() => !quickAddBusy && setQuickAddTarget(null)}
+        >
+          <form
+            data-testid="quick-add-change-modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!quickAddTitle.trim() || quickAddBusy) return;
+              setQuickAddBusy(true);
+              try {
+                await onQuickAddChange(
+                  quickAddTarget.id,
+                  quickAddTitle.trim(),
+                  quickAddPriority
+                );
+                setQuickAddTarget(null);
+                setQuickAddTitle("");
+              } finally {
+                setQuickAddBusy(false);
+              }
+            }}
+            className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                快速记待改 · {projectTitle(quickAddTarget)}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setQuickAddTarget(null)}
+                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              data-testid="quick-add-change-input"
+              value={quickAddTitle}
+              onChange={(e) => setQuickAddTitle(e.target.value)}
+              placeholder="输入下一步要改的内容，回车立即保存..."
+              className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+            />
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 text-[11px]">
+                <span className="text-[var(--text-muted)]">优先级：</span>
+                {PRIORITY_ORDER.map((pr) => (
+                  <button
+                    key={pr}
+                    type="button"
+                    onClick={() => setQuickAddPriority(pr)}
+                    className={`rounded-md border px-2 py-0.5 font-medium transition-colors ${
+                      quickAddPriority === pr
+                        ? PRIORITY_META[pr].badgeClass
+                        : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {PRIORITY_META[pr].label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setQuickAddTarget(null)}
+                  className="rounded-md border border-[var(--border-hairline)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  data-testid="quick-add-change-submit"
+                  disabled={!quickAddTitle.trim() || quickAddBusy}
+                  className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                >
+                  {quickAddBusy ? "保存中..." : "添加"}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>
