@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildDayMap,
+  formatTokenCount,
+  legendLabels,
+  levelFor,
+  presetRange,
+} from "./TokenHeatmapCard";
+import type { TokenRangeRow } from "../types";
+
+function row(
+  date: string,
+  projectId: string | null,
+  projectName: string,
+  inputTokens: number,
+  outputTokens: number,
+  cacheCreationTokens: number,
+  cacheReadTokens: number,
+  messages: number
+): TokenRangeRow {
+  return {
+    date,
+    projectId,
+    projectName,
+    inputTokens,
+    outputTokens,
+    cacheCreationTokens,
+    cacheReadTokens,
+    messages,
+  };
+}
+
+describe("TokenHeatmapCard helpers", () => {
+  it("uses fixed thresholds so a value keeps its color across ranges", () => {
+    expect(levelFor(0, "total")).toBe(0);
+    expect(levelFor(1_000_000, "total")).toBe(1);
+    expect(levelFor(1_000_001, "total")).toBe(2);
+    expect(levelFor(10_000_000, "total")).toBe(2);
+    expect(levelFor(50_000_001, "total")).toBe(4);
+    expect(levelFor(100_000, "billed")).toBe(1);
+    expect(levelFor(500_001, "billed")).toBe(3);
+    expect(levelFor(2_000_001, "billed")).toBe(4);
+  });
+
+  it("labels the legend with the fixed bucket boundaries", () => {
+    expect(legendLabels("total")).toEqual([
+      "无",
+      "≤1M",
+      "≤10M",
+      "≤50M",
+      ">50M",
+    ]);
+    expect(legendLabels("billed")).toEqual([
+      "无",
+      "≤100K",
+      "≤500K",
+      "≤2M",
+      ">2M",
+    ]);
+  });
+
+  it("anchors preset ranges on the local today", () => {
+    expect(presetRange("30d", "2026-11-29")).toEqual({
+      start: "2026-10-31",
+      end: "2026-11-29",
+    });
+    expect(presetRange("12w", "2026-11-29")).toEqual({
+      start: "2026-09-07",
+      end: "2026-11-29",
+    });
+    expect(presetRange("month", "2026-11-29")).toEqual({
+      start: "2026-11-01",
+      end: "2026-11-29",
+    });
+    expect(presetRange("6m", "2026-11-29")).toEqual({
+      start: "2026-05-30",
+      end: "2026-11-29",
+    });
+    expect(presetRange("1y", "2026-11-29")).toEqual({
+      start: "2025-11-30",
+      end: "2026-11-29",
+    });
+  });
+
+  it("merges sparse day/project rows without inventing missing days", () => {
+    const days = buildDayMap([
+      row("2026-11-29", "p1", "项目一", 100, 20, 30, 850, 2),
+      row("2026-11-29", "p1", "项目一", 50, 10, 5, 100, 1),
+      row("2026-11-29", null, "未归属", 7, 3, 0, 0, 1),
+      row("2026-11-28", "p1", "项目一", 1000, 200, 300, 5000, 4),
+    ]);
+    expect(days.size).toBe(2);
+    const today = days.get("2026-11-29");
+    expect(today).toBeDefined();
+    expect(today!.totalTokens).toBe(1175);
+    expect(today!.billedTokens).toBe(225);
+    expect(today!.messages).toBe(4);
+    expect(today!.projects).toHaveLength(2);
+    expect(today!.projects[0].totalTokens).toBe(1165);
+    expect(today!.projects[1].projectId).toBeNull();
+    expect(formatTokenCount(today!.totalTokens)).toBe("1.2K");
+  });
+});

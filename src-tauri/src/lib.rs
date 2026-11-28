@@ -7,6 +7,7 @@ pub mod git_ops;
 pub mod models;
 pub mod scanner;
 pub mod token_usage;
+pub mod token_usage_range;
 
 use db::Database;
 use models::WindowGeometry;
@@ -351,6 +352,7 @@ pub fn run() {
             commands::set_github_repo_visibility,
             commands::generate_period_report,
             commands::get_token_usage_overview,
+            commands::get_token_usage_range,
             commands::write_text_file,
             commands::get_agent_stealth_overview,
             commands::update_agent_stealth_config,

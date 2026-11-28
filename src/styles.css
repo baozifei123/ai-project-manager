@@ -23,6 +23,12 @@
     --accent: #3b82f6;
     --accent-soft: rgba(59, 130, 246, 0.11);
     --accent-border: rgba(59, 130, 246, 0.28);
+    /* Token heatmap: fixed sequential blue ramp (validated against all light
+       preset surfaces: #ffffff, #fffefb). Same value always gets same color. */
+    --heat-1: #86b6ef;
+    --heat-2: #5598e7;
+    --heat-3: #256abf;
+    --heat-4: #104281;
     --ambient-glow: radial-gradient(
       900px 320px at 55% -120px,
       rgba(59, 130, 246, 0.065),
@@ -56,6 +62,11 @@
     --accent: #60a5fa;
     --accent-soft: rgba(96, 165, 250, 0.14);
     --accent-border: rgba(96, 165, 250, 0.34);
+    /* Token heatmap dark ramp (validated against #131823, #1e1a16, #0f1629). */
+    --heat-1: #184f95;
+    --heat-2: #2a78d6;
+    --heat-3: #86b6ef;
+    --heat-4: #cde2fb;
     --ambient-glow: radial-gradient(
       900px 340px at 55% -120px,
       rgba(56, 189, 248, 0.09),

@@ -1159,6 +1159,16 @@ pub async fn get_token_usage_overview(
 }
 
 #[tauri::command]
+pub async fn get_token_usage_range(
+    db: State<'_, Database>,
+    start_date: String,
+    end_date: String,
+) -> Result<crate::token_usage_range::TokenRangeOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::token_usage_range::get_token_usage_range(&db, &start_date, &end_date)).await
+}
+
+#[tauri::command]
 pub fn write_text_file(file_path: String, content: String) -> Result<String, String> {
     fs::write(&file_path, content).map_err(|e| format!("写入文件失败: {e}"))?;
     Ok(file_path)
