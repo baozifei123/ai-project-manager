@@ -262,7 +262,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::list_projects_fast,
             commands::scan_all_projects,
+            commands::refresh_project_view,
             commands::get_project_detail,
             commands::create_project_scaffold,
             commands::add_manual_project,
@@ -312,6 +314,9 @@ pub fn run() {
             commands::run_command_in_terminal,
             commands::start_codegraph_job,
             commands::batch_update_stage,
+            commands::batch_update_priority,
+            commands::batch_update_group,
+            commands::rename_project_group,
             commands::batch_set_bg_isolation_none,
             commands::start_batch_codegraph_job,
             commands::get_project_ai_profile,

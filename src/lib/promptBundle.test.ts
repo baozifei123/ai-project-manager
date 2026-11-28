@@ -15,6 +15,8 @@ function makeProject(overrides?: Partial<ProjectView>): ProjectView {
     displayName: "工作鼓励师",
     stage: "active",
     projectKind: "dev",
+    priority: "medium",
+    groupName: null,
     currentFocus: "优化目标通知提醒",
     tags: ["桌面", "AI"],
     isManual: false,

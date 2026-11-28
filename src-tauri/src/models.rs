@@ -88,12 +88,18 @@ impl ChangeKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     High,
     Medium,
     Low,
+}
+
+impl Default for Priority {
+    fn default() -> Self {
+        Self::Medium
+    }
 }
 
 impl Priority {
@@ -199,6 +205,10 @@ pub struct ProjectRecord {
     /// re-inferred, so a manual override survives later scans.
     #[serde(default)]
     pub project_kind: Option<ProjectKind>,
+    #[serde(default)]
+    pub priority: Priority,
+    #[serde(default)]
+    pub group_name: Option<String>,
     pub current_focus: String,
     pub tags: Vec<String>,
     pub is_manual: bool,
@@ -760,6 +770,8 @@ pub struct UpdateProjectInput {
     pub display_name: Option<String>,
     pub stage: Option<LifecycleStage>,
     pub project_kind: Option<ProjectKind>,
+    pub priority: Option<Priority>,
+    pub group_name: Option<String>,
     pub current_focus: Option<String>,
     pub tags: Option<Vec<String>>,
     pub is_pinned: Option<bool>,

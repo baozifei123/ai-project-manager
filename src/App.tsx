@@ -20,6 +20,8 @@ import {
   type AgentStealthOverview,
   type AppSettings,
   type LifecycleStage,
+  type Priority,
+  type ProjectKind,
   type ProjectView,
   type StealthActionReport,
 } from "./types";
@@ -69,6 +71,7 @@ export function App() {
   });
 
   const lastScanTimeRef = useRef<number>(0);
+  const scanningRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -94,6 +97,8 @@ export function App() {
 
   const scanAll = useCallback(
     async (silent = false) => {
+      if (scanningRef.current) return;
+      scanningRef.current = true;
       setScanning(true);
       try {
         const list = await api.scanAllProjects();
@@ -106,11 +111,36 @@ export function App() {
           pushToast(`扫描项目失败: ${String(err)}`, "error");
         }
       } finally {
+        scanningRef.current = false;
         setScanning(false);
       }
     },
     [pushToast]
   );
+
+  const syncFastSnapshot = useCallback(async () => {
+    try {
+      const list = await api.listProjectsFast();
+      if (list.length > 0) {
+        setProjects(list);
+      }
+    } catch {
+      // Fallback to full scan if fast snapshot is unavailable
+    }
+  }, []);
+
+  const refreshSingleProject = useCallback(async (projectId: string) => {
+    try {
+      const updated = await api.refreshProjectView(projectId);
+      setProjects((prev) =>
+        prev.some((p) => p.id === projectId)
+          ? prev.map((p) => (p.id === projectId ? updated : p))
+          : [updated, ...prev]
+      );
+    } catch {
+      // ignore transient single-project refresh failure
+    }
+  }, []);
 
   const loadStealthOverview = useCallback(
     async (silent = false) => {
@@ -129,15 +159,16 @@ export function App() {
     [pushToast]
   );
 
-  // Initial load
+  // Initial load: instant SQLite snapshot first, then background full scan
   useEffect(() => {
     api
       .getSettings()
       .then((s) => setSettings(s))
       .catch(() => {});
+    syncFastSnapshot();
     loadStealthOverview(true);
-    scanAll();
-  }, [scanAll, loadStealthOverview]);
+    scanAll(true);
+  }, [scanAll, syncFastSnapshot, loadStealthOverview]);
 
   // Apply theme
   useEffect(() => {
@@ -160,10 +191,10 @@ export function App() {
     return () => mq.removeEventListener("change", handler);
   }, [settings.theme]);
 
-  // Lightweight refresh when window regains focus (throttled to 8s)
+  // Lightweight refresh when window regains focus (throttled to 15s)
   useEffect(() => {
     const onFocus = () => {
-      if (Date.now() - lastScanTimeRef.current > 8000) {
+      if (Date.now() - lastScanTimeRef.current > 15000) {
         scanAll(true);
         loadStealthOverview(true);
         setRefreshNonce((n) => n + 1);
@@ -324,25 +355,137 @@ export function App() {
   }, [pushToast, scanAll]);
 
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
+    let prevStage: LifecycleStage | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        prevStage = p.stage;
+        return { ...p, stage };
+      })
+    );
     try {
       const updated = await api.updateProject({ id, stage });
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
     } catch (err) {
+      if (prevStage !== null) {
+        const rollback = prevStage;
+        setProjects((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, stage: rollback } : p))
+        );
+      }
       pushToast(`切换阶段失败: ${String(err)}`, "error");
     }
   };
 
+  const handleQuickChangePriority = async (id: string, priority: Priority) => {
+    let prevPriority: Priority | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        prevPriority = p.priority;
+        return { ...p, priority };
+      })
+    );
+    try {
+      const updated = await api.updateProject({ id, priority });
+      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    } catch (err) {
+      if (prevPriority !== null) {
+        const rollback = prevPriority;
+        setProjects((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, priority: rollback } : p))
+        );
+      }
+      pushToast(`切换优先级失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleQuickChangeGroup = async (
+    id: string,
+    groupName: string | null
+  ) => {
+    const clean = groupName?.trim() ? groupName.trim() : null;
+    let prevGroup: string | null | undefined;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        prevGroup = p.groupName;
+        return { ...p, groupName: clean };
+      })
+    );
+    try {
+      const updated = await api.updateProject({
+        id,
+        groupName: clean ?? "",
+      });
+      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    } catch (err) {
+      if (prevGroup !== undefined) {
+        const rollback = prevGroup;
+        setProjects((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, groupName: rollback } : p))
+        );
+      }
+      pushToast(`更新分组失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleQuickChangeProjectKind = async (
+    id: string,
+    projectKind: ProjectKind
+  ) => {
+    let prevKind: ProjectKind | null | undefined;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        prevKind = p.projectKind;
+        return { ...p, projectKind };
+      })
+    );
+    try {
+      const updated = await api.updateProject({ id, projectKind });
+      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    } catch (err) {
+      if (prevKind !== undefined) {
+        const rollback = prevKind;
+        setProjects((prev) =>
+          prev.map((p) => (p.id === id ? { ...p, projectKind: rollback } : p))
+        );
+      }
+      pushToast(`切换项目类型失败: ${String(err)}`, "error");
+    }
+  };
+
   const handleTogglePin = async (p: ProjectView) => {
+    const nextPinned = !p.isPinned;
+    setProjects((prev) =>
+      prev.map((item) =>
+        item.id === p.id ? { ...item, isPinned: nextPinned } : item
+      )
+    );
     try {
       const updated = await api.updateProject({
         id: p.id,
-        isPinned: !p.isPinned,
+        isPinned: nextPinned,
       });
       setProjects((prev) => prev.map((item) => (item.id === p.id ? updated : item)));
     } catch (err) {
+      setProjects((prev) =>
+        prev.map((item) =>
+          item.id === p.id ? { ...item, isPinned: p.isPinned } : item
+        )
+      );
       pushToast(`切换置顶失败: ${String(err)}`, "error");
     }
   };
+
+  const allGroupNames = Array.from(
+    new Set(
+      projects
+        .map((p) => p.groupName?.trim() ?? "")
+        .filter((g) => g.length > 0)
+    )
+  ).sort((a, b) => a.localeCompare(b, "zh-CN"));
 
   const handleOpenBatchImport = () => {
     setBatchImportOpen(true);
@@ -394,13 +537,15 @@ export function App() {
           <ProjectDetailPage
             projectId={selectedProjectId}
             refreshNonce={refreshNonce}
+            allGroupNames={allGroupNames}
             stealthOverview={stealthOverview}
             onStealthChanged={() => loadStealthOverview(true)}
             onBack={() => setSelectedProjectId(null)}
-            onProjectUpdated={() => scanAll(true)}
+            onProjectUpdated={() => refreshSingleProject(selectedProjectId)}
             onProjectRemoved={() => {
+              const removedId = selectedProjectId;
               setSelectedProjectId(null);
-              scanAll(true);
+              setProjects((prev) => prev.filter((p) => p.id !== removedId));
             }}
             onConfirm={setConfirmState}
             onToast={pushToast}
@@ -413,7 +558,7 @@ export function App() {
               setSelectedProjectId(id);
             }}
             onOpenReport={() => setActiveTab("report")}
-            onDataChanged={() => scanAll(true)}
+            onDataChanged={() => syncFastSnapshot()}
             onToast={pushToast}
           />
         ) : activeTab === "overview" ? (
@@ -423,6 +568,9 @@ export function App() {
             onStealthChanged={() => loadStealthOverview(true)}
             onOpenProject={(id) => setSelectedProjectId(id)}
             onQuickChangeStage={handleQuickChangeStage}
+            onQuickChangePriority={handleQuickChangePriority}
+            onQuickChangeGroup={handleQuickChangeGroup}
+            onQuickChangeProjectKind={handleQuickChangeProjectKind}
             onTogglePin={handleTogglePin}
             onNewProject={() => setNewProjectOpen(true)}
             onAddManualProject={handleOpenBatchImport}
@@ -438,7 +586,9 @@ export function App() {
               api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
             }
             onConfirm={setConfirmState}
-            onBatchDone={() => scanAll(true)}
+            onBatchDone={(fastOnly?: boolean) =>
+              fastOnly ? syncFastSnapshot() : scanAll(true)
+            }
             onToast={pushToast}
           />
         ) : activeTab === "pool" ? (
@@ -448,7 +598,7 @@ export function App() {
               setActiveTab("overview");
               setSelectedProjectId(id);
             }}
-            onDataChanged={() => scanAll(true)}
+            onDataChanged={() => syncFastSnapshot()}
             onToast={pushToast}
           />
         ) : activeTab === "stealth" ? (

@@ -2,17 +2,22 @@ import {
   AlertTriangle,
   ArrowUpDown,
   ChevronDown,
+  ChevronRight,
   Clock,
   Code2,
+  Columns3,
+  Edit3,
   Eye,
   EyeOff,
   FolderOpen,
   FolderPlus,
+  Kanban,
+  Layers,
   LayoutGrid,
+  MoreHorizontal,
   Network,
   Pin,
   Plus,
-  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -21,10 +26,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  NEXT_PRIORITY,
   PRIORITY_META,
+  PRIORITY_ORDER,
   PROJECT_KIND_META,
   STAGE_META,
   STAGE_ORDER,
@@ -32,8 +39,25 @@ import {
   projectTitle,
   type AgentStealthOverview,
   type LifecycleStage,
+  type Priority,
+  type ProjectKind,
   type ProjectView,
 } from "../types";
+import {
+  COL_LIMITS,
+  DEFAULT_VISIBLE_COLS,
+  GROUP_BY_OPTIONS,
+  KANBAN_LANE_OPTIONS,
+  TOGGLEABLE_COLS,
+  buildProjectGroups,
+  sortProjects,
+  type ColKey,
+  type GroupByMode,
+  type KanbanLaneMode,
+  type SortKey,
+  type ToggleableColKey,
+} from "../lib/overviewUtils";
+import { OverviewKanbanView } from "./OverviewKanbanView";
 import {
   formatRelativeTime,
   matchesHealthFilter,
@@ -86,67 +110,75 @@ const HEALTH_LABEL_MAP: Record<HealthFilter, string> = {
   missing_path: "路径失效",
 };
 
-type ColKey =
-  | "project"
-  | "stage"
-  | "health"
-  | "delivery"
-  | "focus"
-  | "active"
-  | "changes"
-  | "actions";
+const COL_WIDTHS_STORAGE_KEY = "ai-pm-overview-col-overrides-v3";
+const COL_VISIBLE_STORAGE_KEY = "ai-pm-overview-col-visible-v1";
+const GROUP_BY_STORAGE_KEY = "ai-pm-overview-group-by-v1";
+const KANBAN_LANE_STORAGE_KEY = "ai-pm-overview-kanban-lane-v1";
 
-const COL_LIMITS: Record<
-  ColKey,
-  { defaultWidth: number; min: number; max: number }
-> = {
-  project: { defaultWidth: 240, min: 150, max: 520 },
-  stage: { defaultWidth: 92, min: 78, max: 160 },
-  health: { defaultWidth: 132, min: 120, max: 220 },
-  delivery: { defaultWidth: 120, min: 88, max: 240 },
-  focus: { defaultWidth: 250, min: 120, max: 520 },
-  active: { defaultWidth: 84, min: 70, max: 150 },
-  changes: { defaultWidth: 64, min: 54, max: 110 },
-  actions: { defaultWidth: 128, min: 112, max: 180 },
-};
-
-const COL_STORAGE_KEY = "ai-pm-overview-col-widths-v2";
-
-function defaultColWidths(): Record<ColKey, number> {
-  return {
-    project: COL_LIMITS.project.defaultWidth,
-    stage: COL_LIMITS.stage.defaultWidth,
-    health: COL_LIMITS.health.defaultWidth,
-    delivery: COL_LIMITS.delivery.defaultWidth,
-    focus: COL_LIMITS.focus.defaultWidth,
-    active: COL_LIMITS.active.defaultWidth,
-    changes: COL_LIMITS.changes.defaultWidth,
-    actions: COL_LIMITS.actions.defaultWidth,
-  };
+function loadSavedKanbanLane(): KanbanLaneMode {
+  try {
+    const v = window.localStorage.getItem(KANBAN_LANE_STORAGE_KEY);
+    if (v === "stage" || v === "priority" || v === "custom" || v === "kind") {
+      return v;
+    }
+  } catch {}
+  return "stage";
 }
 
-function loadSavedColWidths(): Record<ColKey, number> {
-  const base = defaultColWidths();
+function loadSavedColOverrides(): Partial<Record<ColKey, number>> {
   try {
-    const raw = window.localStorage.getItem(COL_STORAGE_KEY);
-    if (!raw) return base;
+    const raw = window.localStorage.getItem(COL_WIDTHS_STORAGE_KEY);
+    if (!raw) return {};
     const parsed = JSON.parse(raw) as Partial<Record<ColKey, number>>;
+    const clean: Partial<Record<ColKey, number>> = {};
     (Object.keys(COL_LIMITS) as ColKey[]).forEach((k) => {
       const val = parsed[k];
       if (typeof val === "number" && Number.isFinite(val)) {
-        base[k] = Math.min(
+        clean[k] = Math.min(
           COL_LIMITS[k].max,
           Math.max(COL_LIMITS[k].min, Math.round(val))
         );
       }
     });
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function loadSavedVisibleCols(): Record<ToggleableColKey, boolean> {
+  const base = { ...DEFAULT_VISIBLE_COLS };
+  try {
+    const raw = window.localStorage.getItem(COL_VISIBLE_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Record<ToggleableColKey, boolean>>;
+    for (const { key } of TOGGLEABLE_COLS) {
+      if (typeof parsed[key] === "boolean") {
+        base[key] = parsed[key] as boolean;
+      }
+    }
   } catch {
     // ignore invalid localStorage data
   }
   return base;
 }
 
-type SortKey = "active" | "changes" | "updated" | "name";
+function loadSavedGroupBy(): GroupByMode {
+  try {
+    const v = window.localStorage.getItem(GROUP_BY_STORAGE_KEY);
+    if (
+      v === "none" ||
+      v === "custom" ||
+      v === "kind" ||
+      v === "priority" ||
+      v === "stage"
+    ) {
+      return v;
+    }
+  } catch {}
+  return "none";
+}
+
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
 
 const OVERVIEW_UI_KEY = "ai-pm-overview-ui-v1";
@@ -156,7 +188,7 @@ interface OverviewUiSnapshot {
   stageFilter: LifecycleStage | "all";
   healthFilter: HealthFilter | null;
   agentFilter: "in_agent_view" | "hidden" | null;
-  viewMode: "table" | "card";
+  viewMode: "table" | "card" | "kanban";
   selectedIds: string[];
   scrollTop: number;
 }
@@ -186,6 +218,9 @@ export function OverviewPage({
   onStealthChanged,
   onOpenProject,
   onQuickChangeStage,
+  onQuickChangePriority,
+  onQuickChangeGroup,
+  onQuickChangeProjectKind,
   onTogglePin,
   onNewProject,
   onAddManualProject,
@@ -203,6 +238,9 @@ export function OverviewPage({
   onStealthChanged: () => void;
   onOpenProject: (id: string) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
+  onQuickChangePriority: (id: string, priority: Priority) => void;
+  onQuickChangeGroup: (id: string, groupName: string | null) => void;
+  onQuickChangeProjectKind: (id: string, kind: ProjectKind) => void;
   onTogglePin: (p: ProjectView) => void;
   onNewProject: () => void;
   onAddManualProject: () => void;
@@ -212,7 +250,7 @@ export function OverviewPage({
   onOpenEditor: (path: string) => void;
   onOpenTerminal: (path: string) => void;
   onConfirm: (cfg: ConfirmState) => void;
-  onBatchDone: () => void;
+  onBatchDone: (fastOnly?: boolean) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
@@ -227,16 +265,37 @@ export function OverviewPage({
   const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement | null>(null);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const columnsRef = useRef<HTMLDivElement | null>(null);
+  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!filterOpen) return;
+    if (!filterOpen && !columnsOpen && !openRowMenuId) return;
     const onDocClick = (e: MouseEvent) => {
-      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (filterOpen && filterRef.current && !filterRef.current.contains(target)) {
         setFilterOpen(false);
+      }
+      if (
+        columnsOpen &&
+        columnsRef.current &&
+        !columnsRef.current.contains(target)
+      ) {
+        setColumnsOpen(false);
+      }
+      if (openRowMenuId) {
+        const el = e.target as HTMLElement | null;
+        if (!el?.closest("[data-row-action-menu]")) {
+          setOpenRowMenuId(null);
+        }
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setFilterOpen(false);
+      if (e.key === "Escape") {
+        setFilterOpen(false);
+        setColumnsOpen(false);
+        setOpenRowMenuId(null);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKey);
@@ -244,7 +303,7 @@ export function OverviewPage({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [filterOpen]);
+  }, [filterOpen, columnsOpen, openRowMenuId]);
 
   const handleToggleProjectStealth = async (p: ProjectView) => {
     const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -298,9 +357,12 @@ export function OverviewPage({
     await runHide(false);
   };
 
-  const [viewMode, setViewMode] = useState<"table" | "card">(
+  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(
     initialUi.viewMode ?? "table"
   );
+  const [kanbanLaneMode, setKanbanLaneMode] =
+    useState<KanbanLaneMode>(loadSavedKanbanLane);
+  const [showArchivedLane, setShowArchivedLane] = useState(false);
   const [search, setSearch] = useState(initialUi.search ?? "");
   const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">(
     initialUi.stageFilter ?? "all"
@@ -312,24 +374,59 @@ export function OverviewPage({
     "in_agent_view" | "hidden" | null
   >(initialUi.agentFilter ?? null);
   const [sortKey, setSortKey] = useState<SortKey>(loadSavedSort);
+  const [groupBy, setGroupBy] = useState<GroupByMode>(loadSavedGroupBy);
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(initialUi.selectedIds ?? [])
   );
   const [batchStage, setBatchStage] = useState<LifecycleStage>("active");
-  const [colWidths, setColWidths] = useState<Record<ColKey, number>>(
-    loadSavedColWidths
-  );
+  const [batchPriority, setBatchPriority] = useState<Priority>("high");
+  const [batchGroupInput, setBatchGroupInput] = useState("");
+  const [visibleCols, setVisibleCols] = useState<
+    Record<ToggleableColKey, boolean>
+  >(loadSavedVisibleCols);
+  const [colOverrides, setColOverrides] = useState<
+    Partial<Record<ColKey, number>>
+  >(loadSavedColOverrides);
   const [resizingCol, setResizingCol] = useState<ColKey | null>(null);
-  const colWidthsRef = useRef(colWidths);
-  colWidthsRef.current = colWidths;
+  const colOverridesRef = useRef(colOverrides);
+  colOverridesRef.current = colOverrides;
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(COL_STORAGE_KEY, JSON.stringify(colWidths));
+      window.localStorage.setItem(
+        COL_WIDTHS_STORAGE_KEY,
+        JSON.stringify(colOverrides)
+      );
     } catch {
       // ignore storage quota errors
     }
-  }, [colWidths]);
+  }, [colOverrides]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        COL_VISIBLE_STORAGE_KEY,
+        JSON.stringify(visibleCols)
+      );
+    } catch {}
+  }, [visibleCols]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GROUP_BY_STORAGE_KEY, groupBy);
+    } catch {}
+  }, [groupBy]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(KANBAN_LANE_STORAGE_KEY, kanbanLaneMode);
+    } catch {}
+  }, [kanbanLaneMode]);
 
   // Persist filter/search/selection so navigating into a project and back keeps context
   useEffect(() => {
@@ -372,7 +469,11 @@ export function OverviewPage({
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
-    const startW = colWidthsRef.current[key];
+    const thEl = (e.currentTarget as HTMLElement).closest("th");
+    const measuredW = thEl ? Math.round(thEl.getBoundingClientRect().width) : 0;
+    const startW =
+      colOverridesRef.current[key] ??
+      (measuredW > 0 ? measuredW : COL_LIMITS[key].defaultWidth);
     const { min, max } = COL_LIMITS[key];
     setResizingCol(key);
     document.body.style.userSelect = "none";
@@ -383,7 +484,7 @@ export function OverviewPage({
         max,
         Math.max(min, Math.round(startW + (ev.clientX - startX)))
       );
-      setColWidths((prev) =>
+      setColOverrides((prev) =>
         prev[key] === next ? prev : { ...prev, [key]: next }
       );
     };
@@ -400,14 +501,73 @@ export function OverviewPage({
     window.addEventListener("mouseup", onUp);
   };
 
-  const resetColWidths = () => setColWidths(defaultColWidths());
+  const resetTableLayout = () => {
+    setColOverrides({});
+    setVisibleCols({ ...DEFAULT_VISIBLE_COLS });
+  };
 
-  const totalTableWidth =
-    36 +
-    (Object.keys(COL_LIMITS) as ColKey[]).reduce(
-      (sum, k) => sum + colWidths[k],
-      0
+  const isColVisible = (key: ColKey): boolean => {
+    if (key === "project" || key === "actions") return true;
+    return visibleCols[key];
+  };
+
+  const activeTableCols = useMemo(
+    () =>
+      (
+        [
+          ["project", "项目", "text-left"],
+          ["priority", "优", "text-center"],
+          ["stage", "阶段", "text-left"],
+          ["health", "基建", "text-left"],
+          ["delivery", "交付", "text-left"],
+          ["focus", "下一步", "text-left"],
+          ["active", "活跃", "text-left"],
+          ["changes", "待改", "text-center"],
+          ["actions", "", "text-right"],
+        ] as const
+      ).filter(([key]) => isColVisible(key)),
+    [visibleCols]
+  );
+
+  const hasCustomColWidths = Object.keys(colOverrides).length > 0;
+  const colStyleFor = (key: ColKey): React.CSSProperties => {
+    const override = colOverrides[key];
+    if (override !== undefined) {
+      return { width: `${override}px` };
+    }
+    const spec = COL_LIMITS[key];
+    if (spec.flex) {
+      return { minWidth: `${spec.min}px` };
+    }
+    return { width: `${spec.defaultWidth}px` };
+  };
+
+  const tableMinWidthPx = useMemo(() => {
+    return (
+      32 +
+      activeTableCols.reduce(
+        (sum, [key]) => sum + (colOverrides[key] ?? COL_LIMITS[key].min),
+        0
+      )
     );
+  }, [activeTableCols, colOverrides]);
+
+  const hiddenColCount = useMemo(
+    () => TOGGLEABLE_COLS.filter((c) => !visibleCols[c.key]).length,
+    [visibleCols]
+  );
+
+  const existingGroupNames = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          projects
+            .map((p) => p.groupName?.trim() ?? "")
+            .filter((g) => g.length > 0)
+        )
+      ).sort((a, b) => a.localeCompare(b, "zh-CN")),
+    [projects]
+  );
 
   const stageCounts = useMemo(() => {
     const counts: Record<string, number> = { all: 0 };
@@ -482,6 +642,7 @@ export function OverviewPage({
           p.displayName ?? "",
           p.folderName,
           p.path,
+          p.groupName ?? "",
           p.currentFocus,
           p.nextChange?.title ?? "",
           p.tags.join(" "),
@@ -493,32 +654,7 @@ export function OverviewPage({
       return true;
     });
 
-    list.sort((a, b) => {
-      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-      switch (sortKey) {
-        case "active": {
-          const aTs = a.claudeActivity.lastActiveTs ?? 0;
-          const bTs = b.claudeActivity.lastActiveTs ?? 0;
-          if (aTs !== bTs) return bTs - aTs;
-          return b.updatedAt.localeCompare(a.updatedAt);
-        }
-        case "changes": {
-          const aCnt = a.openChangeCount + a.inProgressChangeCount;
-          const bCnt = b.openChangeCount + b.inProgressChangeCount;
-          if (aCnt !== bCnt) return bCnt - aCnt;
-          if (a.highPriorityCount !== b.highPriorityCount) {
-            return b.highPriorityCount - a.highPriorityCount;
-          }
-          return b.updatedAt.localeCompare(a.updatedAt);
-        }
-        case "name":
-          return projectTitle(a).localeCompare(projectTitle(b), "zh-CN");
-        case "updated":
-        default:
-          return b.updatedAt.localeCompare(a.updatedAt);
-      }
-    });
-    return list;
+    return sortProjects(list, sortKey);
   }, [
     projects,
     search,
@@ -528,6 +664,103 @@ export function OverviewPage({
     stealthOverview,
     sortKey,
   ]);
+
+  const groups = useMemo(
+    () => buildProjectGroups(filtered, groupBy),
+    [filtered, groupBy]
+  );
+
+  const kanbanProjects = useMemo(() => {
+    if (
+      !(
+        viewMode === "kanban" &&
+        kanbanLaneMode === "stage" &&
+        showArchivedLane &&
+        stageFilter === "all"
+      )
+    ) {
+      return filtered;
+    }
+    const q = search.trim().toLowerCase();
+    const list = projects.filter((p) => {
+      if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
+      if (agentFilter) {
+        const stats = getProjectStealthStats(stealthOverview, p.path);
+        if (agentFilter === "in_agent_view" && stats.visible.length === 0)
+          return false;
+        if (agentFilter === "hidden" && stats.hidden.length === 0) return false;
+      }
+      if (q) {
+        const hay = [
+          p.displayName ?? "",
+          p.folderName,
+          p.path,
+          p.groupName ?? "",
+          p.currentFocus,
+          p.nextChange?.title ?? "",
+          p.tags.join(" "),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return sortProjects(list, sortKey);
+  }, [
+    viewMode,
+    kanbanLaneMode,
+    showArchivedLane,
+    stageFilter,
+    filtered,
+    projects,
+    search,
+    healthFilter,
+    agentFilter,
+    stealthOverview,
+    sortKey,
+  ]);
+
+  const toggleGroupCollapsed = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleGroupSelection = (items: ProjectView[]) => {
+    const allSelected =
+      items.length > 0 && items.every((p) => selectedIds.has(p.id));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        items.forEach((p) => next.delete(p.id));
+      } else {
+        items.forEach((p) => next.add(p.id));
+      }
+      return next;
+    });
+  };
+
+  const handleRenameGroup = async (oldName: string, newName: string) => {
+    const trimmed = newName.trim();
+    setRenamingGroup(null);
+    if (trimmed === oldName) return;
+    try {
+      const count = await api.renameProjectGroup(oldName, trimmed);
+      onBatchDone(true);
+      onToast(
+        trimmed
+          ? `已将分组「${oldName}」重命名为「${trimmed}」（${count} 个项目）`
+          : `已解散分组「${oldName}」（${count} 个项目移出分组）`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`操作分组失败: ${String(err)}`, "error");
+    }
+  };
 
   const selectedList = useMemo(
     () => projects.filter((p) => selectedIds.has(p.id)),
@@ -566,13 +799,54 @@ export function OverviewPage({
         batchStage
       );
       setSelectedIds(new Set());
-      onBatchDone();
+      onBatchDone(true);
       onToast(
         `批量修改阶段完成：成功 ${rep.succeeded} 个（${STAGE_META[batchStage].label}）`,
         "success"
       );
     } catch (err) {
       onToast(`批量改阶段失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBatchPriority = async () => {
+    if (selectedList.length === 0) return;
+    try {
+      const count = await api.batchUpdatePriority(
+        selectedList.map((p) => p.id),
+        batchPriority
+      );
+      setSelectedIds(new Set());
+      onBatchDone(true);
+      onToast(
+        `批量设置优先级完成：${count} 个项目设为「${PRIORITY_META[batchPriority].label}」`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`批量设优先级失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBatchGroup = async (targetGroup?: string | null) => {
+    if (selectedList.length === 0) return;
+    const raw = targetGroup === undefined ? batchGroupInput : targetGroup;
+    const clean = raw?.trim() ? raw.trim() : null;
+    try {
+      const count = await api.batchUpdateGroup(
+        selectedList.map((p) => p.id),
+        clean
+      );
+      setSelectedIds(new Set());
+      setBatchGroupInput("");
+      onBatchDone(true);
+      onToast(
+        clean
+          ? `已将 ${count} 个项目移入分组「${clean}」`
+          : `已将 ${count} 个项目移出分组`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`批量分组失败: ${String(err)}`, "error");
     }
   };
 
@@ -714,7 +988,7 @@ export function OverviewPage({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索项目..."
-                className="w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-56 focus:border-sky-500 focus:outline-none"
+                className="w-40 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-sky-500 focus:outline-none xl:w-48"
               />
               {search && (
                 <button
@@ -799,13 +1073,60 @@ export function OverviewPage({
               )}
             </div>
 
+            {/* Group By (Table/Card) OR Kanban Lane Dimension (Kanban) */}
+            {viewMode === "kanban" ? (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/8 px-2 py-1 text-xs text-[var(--text-secondary)]">
+                <Kanban className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                <select
+                  data-testid="overview-kanban-lane-select"
+                  value={kanbanLaneMode}
+                  onChange={(e) =>
+                    setKanbanLaneMode(e.target.value as KanbanLaneMode)
+                  }
+                  title="看板分列维度"
+                  className="cursor-pointer bg-transparent text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                >
+                  {KANBAN_LANE_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.value}
+                      value={opt.value}
+                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
+                <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <select
+                  data-testid="overview-group-select"
+                  value={groupBy}
+                  onChange={(e) => setGroupBy(e.target.value as GroupByMode)}
+                  title="分组方式"
+                  className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
+                >
+                  {GROUP_BY_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.value}
+                      value={opt.value}
+                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Sort */}
             <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
               <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <select
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as SortKey)}
-                title="排序方式（置顶项目始终排在最前）"
+                title="排序方式（置顶与高优项目始终排在最前）"
                 className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="active">最近活跃</option>
@@ -818,6 +1139,7 @@ export function OverviewPage({
             {/* View Switch */}
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
               <button
+                data-testid="view-mode-table"
                 onClick={() => setViewMode("table")}
                 title="表格视图"
                 className={`rounded-md p-1.5 transition ${
@@ -829,6 +1151,7 @@ export function OverviewPage({
                 <TableIcon className="h-3.5 w-3.5" />
               </button>
               <button
+                data-testid="view-mode-card"
                 onClick={() => setViewMode("card")}
                 title="卡片视图"
                 className={`rounded-md p-1.5 transition ${
@@ -839,16 +1162,91 @@ export function OverviewPage({
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
               </button>
+              <button
+                data-testid="view-mode-kanban"
+                onClick={() => setViewMode("kanban")}
+                title="看板视图（支持跨列拖拽）"
+                className={`rounded-md p-1.5 transition ${
+                  viewMode === "kanban"
+                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Kanban className="h-3.5 w-3.5" />
+              </button>
             </div>
 
+            {/* Table Column Visibility & Reset Popover */}
             {viewMode === "table" && (
-              <button
-                onClick={resetColWidths}
-                title="重置列宽（可拖动表头边缘调整）"
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-              </button>
+              <div className="relative" ref={columnsRef}>
+                <button
+                  data-testid="overview-columns-btn"
+                  onClick={() => setColumnsOpen((v) => !v)}
+                  title="列显隐与宽度设置"
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                    hiddenColCount > 0 || hasCustomColWidths
+                      ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Columns3 className="h-3.5 w-3.5" />
+                  <span>列</span>
+                  {hiddenColCount > 0 && (
+                    <span className="font-mono text-[10px]">
+                      -{hiddenColCount}
+                    </span>
+                  )}
+                </button>
+                {columnsOpen && (
+                  <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 shadow-xl">
+                    <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                      显示列（项目与操作常驻）
+                    </div>
+                    <div className="space-y-0.5">
+                      {TOGGLEABLE_COLS.map(({ key, label }) => (
+                        <label
+                          key={key}
+                          className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          <span>{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={visibleCols[key]}
+                            onChange={() =>
+                              setVisibleCols((prev) => ({
+                                ...prev,
+                                [key]: !prev[key],
+                              }))
+                            }
+                            className="rounded border-[var(--border-hairline)] accent-sky-600"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-2 flex items-center gap-1 border-t border-[var(--border-hairline)] pt-2">
+                      <button
+                        onClick={() => {
+                          setVisibleCols({
+                            ...DEFAULT_VISIBLE_COLS,
+                            delivery: false,
+                            active: false,
+                          });
+                          setColOverrides({});
+                        }}
+                        className="flex-1 rounded-lg bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        窄屏精简
+                      </button>
+                      <button
+                        onClick={resetTableLayout}
+                        className="flex-1 rounded-lg px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Batch Import */}
@@ -975,9 +1373,28 @@ export function OverviewPage({
       <div
         ref={scrollRef}
         onScroll={handleContentScroll}
-        className="flex-1 overflow-y-auto px-6 py-4"
+        className={`flex-1 px-6 py-4 ${
+          viewMode === "kanban" ? "overflow-hidden" : "overflow-y-auto"
+        }`}
       >
-        {filtered.length === 0 ? (
+        {viewMode === "kanban" ? (
+          <OverviewKanbanView
+            projects={kanbanProjects}
+            laneMode={kanbanLaneMode}
+            showArchivedLane={showArchivedLane}
+            onToggleShowArchived={setShowArchivedLane}
+            stealthOverview={stealthOverview}
+            onOpenProject={onOpenProject}
+            onTogglePin={onTogglePin}
+            onQuickChangeStage={onQuickChangeStage}
+            onQuickChangePriority={onQuickChangePriority}
+            onQuickChangeGroup={onQuickChangeGroup}
+            onQuickChangeKind={onQuickChangeProjectKind}
+            onRenameGroup={handleRenameGroup}
+            onOpenEditor={onOpenEditor}
+            onOpenTerminal={onOpenTerminal}
+          />
+        ) : filtered.length === 0 ? (
           <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
             <p className="text-sm font-medium text-[var(--text-secondary)]">
               当前筛选条件下没有匹配的项目
@@ -999,23 +1416,19 @@ export function OverviewPage({
         ) : viewMode === "table" ? (
           <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
             <table
-              style={{ width: `${totalTableWidth}px`, minWidth: "100%" }}
-              className="table-fixed border-collapse text-left text-sm"
+              data-testid="overview-table"
+              style={{ minWidth: `${tableMinWidthPx}px` }}
+              className="w-full table-fixed border-collapse text-left text-sm"
             >
               <colgroup>
-                <col style={{ width: "36px" }} />
-                <col style={{ width: `${colWidths.project}px` }} />
-                <col style={{ width: `${colWidths.stage}px` }} />
-                <col style={{ width: `${colWidths.health}px` }} />
-                <col style={{ width: `${colWidths.delivery}px` }} />
-                <col style={{ width: `${colWidths.focus}px` }} />
-                <col style={{ width: `${colWidths.active}px` }} />
-                <col style={{ width: `${colWidths.changes}px` }} />
-                <col style={{ width: `${colWidths.actions}px` }} />
+                <col style={{ width: "32px" }} />
+                {activeTableCols.map(([key]) => (
+                  <col key={key} style={colStyleFor(key)} />
+                ))}
               </colgroup>
               <thead>
                 <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/35 text-[11px] font-medium text-[var(--text-muted)]">
-                  <th className="py-2.5 pr-1 pl-3.5 text-center">
+                  <th className="py-2.5 pr-1 pl-2.5 text-center">
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
@@ -1024,27 +1437,26 @@ export function OverviewPage({
                       className="rounded border-[var(--border-hairline)] accent-sky-600"
                     />
                   </th>
-                  {(
-                    [
-                      ["project", "项目", "text-left"],
-                      ["stage", "阶段", "text-left"],
-                      ["health", "基建", "text-left"],
-                      ["delivery", "交付", "text-left"],
-                      ["focus", "下一步", "text-left"],
-                      ["active", "活跃", "text-left"],
-                      ["changes", "待改", "text-center"],
-                      ["actions", "", "text-right"],
-                    ] as const
-                  ).map(([key, label, align]) => (
+                  {activeTableCols.map(([key, label, align]) => (
                     <th
                       key={key}
-                      className={`group/col relative select-none truncate px-2.5 py-2.5 ${align}`}
+                      className={`group/col relative select-none truncate px-2 py-2.5 ${align} ${
+                        key === "actions"
+                          ? "sticky right-0 z-10 bg-[var(--surface-panel)]/95 backdrop-blur-xs"
+                          : ""
+                      }`}
                     >
                       <span className="block truncate">{label}</span>
                       <div
                         onMouseDown={(e) => startResize(key, e)}
-                        onDoubleClick={resetColWidths}
-                        title="拖动调整列宽（双击重置）"
+                        onDoubleClick={() =>
+                          setColOverrides((prev) => {
+                            const next = { ...prev };
+                            delete next[key];
+                            return next;
+                          })
+                        }
+                        title="拖动调整列宽（双击恢复弹性）"
                         className="absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
                       >
                         <div
@@ -1060,514 +1472,824 @@ export function OverviewPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]/70">
-                {filtered.map((p) => {
-                  const title = projectTitle(p);
-                  const pending = p.openChangeCount + p.inProgressChangeCount;
-                  const checked = selectedIds.has(p.id);
-                  const stealthStats = getProjectStealthStats(
-                    stealthOverview,
-                    p.path
+                {groups.map((bucket) => {
+                  const collapsed =
+                    groupBy !== "none" && collapsedGroups.has(bucket.key);
+                  const allGroupChecked =
+                    bucket.items.length > 0 &&
+                    bucket.items.every((item) => selectedIds.has(item.id));
+                  const groupPending = bucket.items.reduce(
+                    (sum, item) =>
+                      sum + item.openChangeCount + item.inProgressChangeCount,
+                    0
                   );
-                  const hasAnyAgents =
-                    stealthStats.visible.length > 0 ||
-                    stealthStats.hidden.length > 0;
-                  const isStealthHiddenOnly =
-                    stealthStats.hidden.length > 0 &&
-                    stealthStats.visible.length === 0;
+                  const isRenaming =
+                    bucket.isCustomGroup && renamingGroup === bucket.label;
                   return (
-                    <tr
-                      key={p.id}
-                      onClick={() => onOpenProject(p.id)}
-                      className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/50 ${
-                        checked ? "bg-sky-500/6" : ""
-                      }`}
-                    >
-                      <td
-                        className="py-3 pr-1 pl-3.5 text-center"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleOne(p.id)}
-                          className="rounded border-[var(--border-hairline)] accent-sky-600"
-                        />
-                      </td>
-
-                      {/* Single-line clean project cell (full path in tooltip) */}
-                      <td className="overflow-hidden px-2.5 py-3">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onTogglePin(p);
-                            }}
-                            title={p.isPinned ? "取消置顶" : "置顶项目"}
-                            className={`shrink-0 rounded p-0.5 transition ${
-                              p.isPinned
-                                ? "text-amber-500"
-                                : "text-[var(--text-muted)]/35 opacity-0 group-hover:opacity-100 hover:text-amber-500"
-                            }`}
-                          >
-                            <Pin
-                              className={`h-3 w-3 ${
-                                p.isPinned ? "fill-amber-500" : ""
-                              }`}
-                            />
-                          </button>
-                          <span
-                            className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
-                            title={p.path}
-                          >
-                            {title}
-                          </span>
-                          {p.isMissing && (
-                            <span
-                              title="目录不可访问，点击进入重定位"
-                              className="shrink-0 text-rose-500"
-                            >
-                              <AlertTriangle className="h-3.5 w-3.5" />
-                            </span>
-                          )}
-                          {stealthStats.hidden.length > 0 ? (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                api
-                                  .restoreProjectAgentSessions(p.path, null)
-                                  .then((rep) => {
-                                    onToast(
-                                      `【${title}】${rep.message}`,
-                                      rep.failed.length > 0
-                                        ? "error"
-                                        : "success"
-                                    );
-                                    onStealthChanged();
-                                  })
-                                  .catch((err) =>
-                                    onToast(`恢复失败: ${String(err)}`, "error")
-                                  );
-                              }}
-                              title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-                            >
-                              <EyeOff className="h-2.5 w-2.5" />
-                              {stealthStats.hidden.length}
-                            </button>
-                          ) : stealthStats.liveCount > 0 ? (
-                            <span
-                              title={`Claude Agent View 中有 ${stealthStats.liveCount} 个活进程`}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300"
-                            >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  stealthStats.workingLiveCount > 0
-                                    ? "animate-pulse bg-emerald-500"
-                                    : "bg-sky-500"
-                                }`}
-                              />
-                              {stealthStats.liveCount}
-                            </span>
-                          ) : stealthStats.activeInViewCount > 0 ? (
-                            <span
-                              title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
-                              className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
-                            />
-                          ) : null}
-                        </div>
-                      </td>
-
-                      {/* Quiet borderless stage selector */}
-                      <td
-                        className="overflow-hidden px-2 py-3"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div className="inline-flex w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 transition hover:bg-[var(--surface-subtle)]">
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
-                          />
-                          <select
-                            value={p.stage}
-                            onChange={(e) =>
-                              onQuickChangeStage(
-                                p.id,
-                                e.target.value as LifecycleStage
-                              )
-                            }
-                            className="w-full cursor-pointer bg-transparent text-xs text-[var(--text-secondary)] focus:outline-none"
-                          >
-                            {STAGE_ORDER.map((s) => (
-                              <option
-                                key={s}
-                                value={s}
-                                className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                              >
-                                {STAGE_META[s].label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </td>
-
-                      {/* Engineering health, or a quiet kind badge for general projects */}
-                      <td className="overflow-hidden px-2 py-3">
-                        {p.isMissing ? (
-                          <span className="text-xs text-[var(--text-muted)]/50">
-                            —
-                          </span>
-                        ) : p.projectKind === "general" ? (
-                          <span
-                            title="普通项目：不参与 Git / CodeGraph / 交付检查"
-                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
-                          >
-                            {PROJECT_KIND_META.general.label}
-                          </span>
-                        ) : (
-                          <HealthIconStrip health={p.health} />
-                        )}
-                      </td>
-
-                      {/* Quiet Delivery Indicator */}
-                      <td className="overflow-hidden px-2 py-3">
-                        {p.projectKind === "general" ? (
-                          <span className="text-xs text-[var(--text-muted)]/50">
-                            —
-                          </span>
-                        ) : (
-                          <DeliveryCompactIndicator project={p} />
-                        )}
-                      </td>
-
-                      {/* Derived next step */}
-                      <td className="overflow-hidden px-2.5 py-3">
-                        {p.nextChange ? (
-                          <span
-                            className="flex items-center gap-1.5"
-                            title={[
-                              `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
-                              p.currentFocus ? `项目目标：${p.currentFocus}` : null,
-                            ]
-                              .filter(Boolean)
-                              .join("\n")}
-                          >
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                            />
-                            <span className="block truncate text-xs text-[var(--text-secondary)]">
-                              {p.nextChange.title}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[var(--text-muted)]/40">
-                            —
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Last Active */}
-                      <td className="overflow-hidden px-2 py-3">
-                        {p.claudeActivity.lastActiveTs ? (
-                          <span
-                            title={
-                              [
-                                p.claudeActivity.sessionCount > 0
-                                  ? `本地会话 ${p.claudeActivity.sessionCount} 个`
-                                  : null,
-                                p.claudeActivity.lastPromptPreview
-                                  ? `最近提示：${p.claudeActivity.lastPromptPreview}`
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join("\n") || undefined
-                            }
-                            className="block truncate font-mono text-[11px] text-[var(--text-muted)]"
-                          >
-                            {formatRelativeTime(p.claudeActivity.lastActiveTs)}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[var(--text-muted)]/40">
-                            —
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Pending Changes */}
-                      <td className="px-2 py-3 text-center">
-                        {pending > 0 ? (
-                          <span
-                            className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
-                              p.highPriorityCount > 0
-                                ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                            }`}
-                            title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
-                          >
-                            {pending}
-                          </span>
-                        ) : (
-                          <span className="font-mono text-[11px] text-[var(--text-muted)]/35">
-                            —
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Hover-Reveal Quick Actions */}
-                      <td
-                        className="py-3 pr-3 pl-1 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <div
-                          className={`inline-flex items-center gap-0.5 transition ${
-                            isStealthHiddenOnly
-                              ? "opacity-90"
-                              : "opacity-0 group-hover:opacity-100"
-                          }`}
+                    <Fragment key={bucket.key}>
+                      {groupBy !== "none" && (
+                        <tr
+                          data-testid={`overview-group-header-${bucket.key}`}
+                          className="bg-[var(--surface-subtle)]/65 text-xs"
                         >
-                          {!p.isMissing && (
-                            <>
-                              <button
-                                onClick={() => onOpenExplorer(p.path)}
-                                title="打开目录"
-                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                              >
-                                <FolderOpen className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                onClick={() => onOpenEditor(p.path)}
-                                title="打开编辑器"
-                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
-                              >
-                                <Code2 className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                onClick={() => onOpenTerminal(p.path)}
-                                title="打开终端"
-                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                              >
-                                <Terminal className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          )}
-                          {hasAnyAgents && (
-                            <button
-                              onClick={() => handleToggleProjectStealth(p)}
-                              disabled={stealthBusyPath === p.path}
-                              title={
-                                isStealthHiddenOnly
-                                  ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
-                                  : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                          <td className="py-1.5 pr-1 pl-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={allGroupChecked}
+                              onChange={() =>
+                                toggleGroupSelection(bucket.items)
                               }
-                              className={`rounded-md p-1.5 transition disabled:opacity-50 ${
-                                isStealthHiddenOnly
-                                  ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                  : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
+                              title={`全选「${bucket.label}」分组`}
+                              className="rounded border-[var(--border-hairline)] accent-sky-600"
+                            />
+                          </td>
+                          <td
+                            colSpan={activeTableCols.length}
+                            className="px-2 py-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <button
+                                  onClick={() =>
+                                    toggleGroupCollapsed(bucket.key)
+                                  }
+                                  className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
+                                >
+                                  {collapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                                  )}
+                                  {bucket.dotClass && (
+                                    <span
+                                      className={`h-2 w-2 rounded-full ${bucket.dotClass}`}
+                                    />
+                                  )}
+                                  {!isRenaming && <span>{bucket.label}</span>}
+                                </button>
+                                {isRenaming && (
+                                  <input
+                                    autoFocus
+                                    value={renameDraft}
+                                    onChange={(e) =>
+                                      setRenameDraft(e.target.value)
+                                    }
+                                    onBlur={() =>
+                                      handleRenameGroup(
+                                        bucket.label,
+                                        renameDraft
+                                      )
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") {
+                                        handleRenameGroup(
+                                          bucket.label,
+                                          renameDraft
+                                        );
+                                      } else if (e.key === "Escape") {
+                                        setRenamingGroup(null);
+                                      }
+                                    }}
+                                    className="rounded border border-sky-500 bg-[var(--surface-panel)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
+                                  />
+                                )}
+                                <span className="rounded-full bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                  {bucket.items.length}
+                                </span>
+                                {groupPending > 0 && (
+                                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                    待改 {groupPending}
+                                  </span>
+                                )}
+                              </div>
+                              {bucket.isCustomGroup && !isRenaming && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    onClick={() => {
+                                      setRenamingGroup(bucket.label);
+                                      setRenameDraft(bucket.label);
+                                    }}
+                                    title="重命名分组"
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    onClick={() =>
+                                      handleRenameGroup(bucket.label, "")
+                                    }
+                                    title="解散分组（项目移回未分组）"
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      {!collapsed &&
+                        bucket.items.map((p) => {
+                          const title = projectTitle(p);
+                          const pending =
+                            p.openChangeCount + p.inProgressChangeCount;
+                          const checked = selectedIds.has(p.id);
+                          const stealthStats = getProjectStealthStats(
+                            stealthOverview,
+                            p.path
+                          );
+                          const hasAnyAgents =
+                            stealthStats.visible.length > 0 ||
+                            stealthStats.hidden.length > 0;
+                          const isStealthHiddenOnly =
+                            stealthStats.hidden.length > 0 &&
+                            stealthStats.visible.length === 0;
+                          const menuOpen = openRowMenuId === p.id;
+                          return (
+                            <tr
+                              key={p.id}
+                              onClick={() => onOpenProject(p.id)}
+                              className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/50 ${
+                                checked ? "bg-sky-500/6" : ""
                               }`}
                             >
-                              {isStealthHiddenOnly ? (
-                                <Eye className="h-3.5 w-3.5" />
-                              ) : (
-                                <EyeOff className="h-3.5 w-3.5" />
+                              <td
+                                className="py-2.5 pr-1 pl-2.5 text-center"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleOne(p.id)}
+                                  className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                />
+                              </td>
+
+                              {/* Project cell */}
+                              <td className="overflow-hidden px-2 py-2.5">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onTogglePin(p);
+                                    }}
+                                    title={p.isPinned ? "取消置顶" : "置顶项目"}
+                                    className={`shrink-0 rounded p-0.5 transition ${
+                                      p.isPinned
+                                        ? "text-amber-500"
+                                        : "text-[var(--text-muted)]/35 opacity-0 group-hover:opacity-100 hover:text-amber-500"
+                                    }`}
+                                  >
+                                    <Pin
+                                      className={`h-3 w-3 ${
+                                        p.isPinned ? "fill-amber-500" : ""
+                                      }`}
+                                    />
+                                  </button>
+                                  <span
+                                    className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                                    title={p.path}
+                                  >
+                                    {title}
+                                  </span>
+                                  {p.groupName && groupBy !== "custom" && (
+                                    <span
+                                      title={`自定义分组：${p.groupName}`}
+                                      className="hidden shrink-0 max-w-[72px] truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block"
+                                    >
+                                      {p.groupName}
+                                    </span>
+                                  )}
+                                  {p.isMissing && (
+                                    <span
+                                      title="目录不可访问，点击进入重定位"
+                                      className="shrink-0 text-rose-500"
+                                    >
+                                      <AlertTriangle className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                  {stealthStats.hidden.length > 0 ? (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        api
+                                          .restoreProjectAgentSessions(
+                                            p.path,
+                                            null
+                                          )
+                                          .then((rep) => {
+                                            onToast(
+                                              `【${title}】${rep.message}`,
+                                              rep.failed.length > 0
+                                                ? "error"
+                                                : "success"
+                                            );
+                                            onStealthChanged();
+                                          })
+                                          .catch((err) =>
+                                            onToast(
+                                              `恢复失败: ${String(err)}`,
+                                              "error"
+                                            )
+                                          );
+                                      }}
+                                      title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
+                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                                    >
+                                      <EyeOff className="h-2.5 w-2.5" />
+                                      {stealthStats.hidden.length}
+                                    </button>
+                                  ) : stealthStats.liveCount > 0 ? (
+                                    <span
+                                      title={`Claude Agent View 中有 ${stealthStats.liveCount} 个活进程`}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300"
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 rounded-full ${
+                                          stealthStats.workingLiveCount > 0
+                                            ? "animate-pulse bg-emerald-500"
+                                            : "bg-sky-500"
+                                        }`}
+                                      />
+                                      {stealthStats.liveCount}
+                                    </span>
+                                  ) : stealthStats.activeInViewCount > 0 ? (
+                                    <span
+                                      title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
+                                      className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
+                                    />
+                                  ) : null}
+                                </div>
+                              </td>
+
+                              {/* Priority */}
+                              {visibleCols.priority && (
+                                <td
+                                  className="px-1 py-2.5 text-center"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    data-testid={`priority-btn-${p.id}`}
+                                    onClick={() =>
+                                      onQuickChangePriority(
+                                        p.id,
+                                        NEXT_PRIORITY[p.priority]
+                                      )
+                                    }
+                                    title={`优先级：${PRIORITY_META[p.priority].label}（点击切换）`}
+                                    className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold transition hover:opacity-80 ${PRIORITY_META[p.priority].badgeClass}`}
+                                  >
+                                    {PRIORITY_META[p.priority].label}
+                                  </button>
+                                </td>
                               )}
-                            </button>
-                          )}
-                          <button
-                            onClick={() => onRemoveProject(p)}
-                            title="从管理器移除（不删磁盘文件）"
-                            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+
+                              {/* Stage */}
+                              {visibleCols.stage && (
+                                <td
+                                  className="overflow-hidden px-1.5 py-2.5"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="inline-flex w-full items-center gap-1 rounded-md px-1 py-0.5 transition hover:bg-[var(--surface-subtle)]">
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
+                                    />
+                                    <select
+                                      value={p.stage}
+                                      onChange={(e) =>
+                                        onQuickChangeStage(
+                                          p.id,
+                                          e.target.value as LifecycleStage
+                                        )
+                                      }
+                                      className="w-full cursor-pointer truncate bg-transparent text-xs text-[var(--text-secondary)] focus:outline-none"
+                                    >
+                                      {STAGE_ORDER.map((s) => (
+                                        <option
+                                          key={s}
+                                          value={s}
+                                          className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                                        >
+                                          {STAGE_META[s].label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </td>
+                              )}
+
+                              {/* Health */}
+                              {visibleCols.health && (
+                                <td className="overflow-hidden px-1.5 py-2.5">
+                                  {p.isMissing ? (
+                                    <span className="text-xs text-[var(--text-muted)]/50">
+                                      —
+                                    </span>
+                                  ) : p.projectKind === "general" ? (
+                                    <span
+                                      title="普通项目：不参与 Git / CodeGraph / 交付检查"
+                                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
+                                    >
+                                      {PROJECT_KIND_META.general.label}
+                                    </span>
+                                  ) : (
+                                    <HealthIconStrip health={p.health} />
+                                  )}
+                                </td>
+                              )}
+
+                              {/* Delivery */}
+                              {visibleCols.delivery && (
+                                <td className="overflow-hidden px-1.5 py-2.5">
+                                  {p.projectKind === "general" ? (
+                                    <span className="text-xs text-[var(--text-muted)]/50">
+                                      —
+                                    </span>
+                                  ) : (
+                                    <DeliveryCompactIndicator project={p} />
+                                  )}
+                                </td>
+                              )}
+
+                              {/* Next step */}
+                              {visibleCols.focus && (
+                                <td className="overflow-hidden px-2 py-2.5">
+                                  {p.nextChange ? (
+                                    <span
+                                      className="flex items-center gap-1.5"
+                                      title={[
+                                        `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
+                                        p.currentFocus
+                                          ? `项目目标：${p.currentFocus}`
+                                          : null,
+                                      ]
+                                        .filter(Boolean)
+                                        .join("\n")}
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                      />
+                                      <span className="block truncate text-xs text-[var(--text-secondary)]">
+                                        {p.nextChange.title}
+                                      </span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-[var(--text-muted)]/40">
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+
+                              {/* Last Active */}
+                              {visibleCols.active && (
+                                <td className="overflow-hidden px-1.5 py-2.5">
+                                  {p.claudeActivity.lastActiveTs ? (
+                                    <span
+                                      title={
+                                        [
+                                          p.claudeActivity.sessionCount > 0
+                                            ? `本地会话 ${p.claudeActivity.sessionCount} 个`
+                                            : null,
+                                          p.claudeActivity.lastPromptPreview
+                                            ? `最近提示：${p.claudeActivity.lastPromptPreview}`
+                                            : null,
+                                        ]
+                                          .filter(Boolean)
+                                          .join("\n") || undefined
+                                      }
+                                      className="block truncate font-mono text-[11px] text-[var(--text-muted)]"
+                                    >
+                                      {formatRelativeTime(
+                                        p.claudeActivity.lastActiveTs
+                                      )}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-[var(--text-muted)]/40">
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+
+                              {/* Pending Changes */}
+                              {visibleCols.changes && (
+                                <td className="px-1.5 py-2.5 text-center">
+                                  {pending > 0 ? (
+                                    <span
+                                      className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                                        p.highPriorityCount > 0
+                                          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                                          : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                      }`}
+                                      title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
+                                    >
+                                      {pending}
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono text-[11px] text-[var(--text-muted)]/35">
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+
+                              {/* Sticky Compact Quick Actions + More Menu */}
+                              <td
+                                className="sticky right-0 bg-[var(--surface-panel)] py-2.5 pr-2 pl-1 text-right group-hover:bg-[var(--surface-subtle)]"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div
+                                  data-row-action-menu
+                                  className="relative inline-flex items-center justify-end gap-0.5"
+                                >
+                                  {!p.isMissing && (
+                                    <>
+                                      <button
+                                        onClick={() => onOpenEditor(p.path)}
+                                        title="打开编辑器"
+                                        className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-sky-600 ${
+                                          menuOpen
+                                            ? "opacity-100"
+                                            : "opacity-50 group-hover:opacity-100"
+                                        }`}
+                                      >
+                                        <Code2 className="h-3.5 w-3.5" />
+                                      </button>
+                                      <button
+                                        onClick={() => onOpenTerminal(p.path)}
+                                        title="打开终端"
+                                        className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)] ${
+                                          menuOpen
+                                            ? "opacity-100"
+                                            : "opacity-50 group-hover:opacity-100"
+                                        }`}
+                                      >
+                                        <Terminal className="h-3.5 w-3.5" />
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    onClick={() =>
+                                      setOpenRowMenuId((cur) =>
+                                        cur === p.id ? null : p.id
+                                      )
+                                    }
+                                    title="更多操作"
+                                    className={`rounded-md p-1 transition ${
+                                      menuOpen || isStealthHiddenOnly
+                                        ? "bg-[var(--surface-subtle)] text-[var(--text-primary)] opacity-100"
+                                        : "text-[var(--text-muted)] opacity-50 group-hover:opacity-100 hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    <MoreHorizontal className="h-3.5 w-3.5" />
+                                  </button>
+
+                                  {menuOpen && (
+                                    <div className="absolute top-full right-0 z-30 mt-1 w-40 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1 text-left text-xs shadow-xl">
+                                      {!p.isMissing && (
+                                        <button
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            onOpenExplorer(p.path);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                        >
+                                          <FolderOpen className="h-3.5 w-3.5" />
+                                          打开目录
+                                        </button>
+                                      )}
+                                      {hasAnyAgents && (
+                                        <button
+                                          disabled={stealthBusyPath === p.path}
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            handleToggleProjectStealth(p);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                                        >
+                                          {isStealthHiddenOnly ? (
+                                            <>
+                                              <Eye className="h-3.5 w-3.5 text-emerald-500" />
+                                              恢复隐身会话
+                                            </>
+                                          ) : (
+                                            <>
+                                              <EyeOff className="h-3.5 w-3.5 text-violet-500" />
+                                              隐身 Agent 会话
+                                            </>
+                                          )}
+                                        </button>
+                                      )}
+                                      {existingGroupNames.length > 0 && (
+                                        <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
+                                          <div className="px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                            移入分组
+                                          </div>
+                                          {existingGroupNames
+                                            .slice(0, 5)
+                                            .map((g) => (
+                                              <button
+                                                key={g}
+                                                onClick={() => {
+                                                  setOpenRowMenuId(null);
+                                                  onQuickChangeGroup(
+                                                    p.id,
+                                                    p.groupName === g ? null : g
+                                                  );
+                                                }}
+                                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--surface-subtle)] ${
+                                                  p.groupName === g
+                                                    ? "font-semibold text-sky-600 dark:text-sky-400"
+                                                    : "text-[var(--text-secondary)]"
+                                                }`}
+                                              >
+                                                <span className="truncate">
+                                                  {g}
+                                                </span>
+                                                {p.groupName === g && (
+                                                  <span>✓</span>
+                                                )}
+                                              </button>
+                                            ))}
+                                        </div>
+                                      )}
+                                      <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
+                                        <button
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            onRemoveProject(p);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-500 hover:bg-rose-500/10"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          从管理器移除
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </Fragment>
                   );
                 })}
               </tbody>
             </table>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {filtered.map((p) => {
-              const title = projectTitle(p);
-              const pending = p.openChangeCount + p.inProgressChangeCount;
-              const checked = selectedIds.has(p.id);
-              const stealthStats = getProjectStealthStats(
-                stealthOverview,
-                p.path
-              );
-              const hasAnyAgents =
-                stealthStats.visible.length > 0 ||
-                stealthStats.hidden.length > 0;
-              const isStealthHiddenOnly =
-                stealthStats.hidden.length > 0 &&
-                stealthStats.visible.length === 0;
+          <div className="space-y-5">
+            {groups.map((bucket) => {
+              const collapsed =
+                groupBy !== "none" && collapsedGroups.has(bucket.key);
+              const allGroupChecked =
+                bucket.items.length > 0 &&
+                bucket.items.every((item) => selectedIds.has(item.id));
               return (
-                <div
-                  key={p.id}
-                  onClick={() => onOpenProject(p.id)}
-                  className={`group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-panel)] p-4 transition hover:border-sky-500/40 hover:shadow-sm ${
-                    checked
-                      ? "border-sky-500/60 bg-sky-500/5"
-                      : "border-[var(--border-hairline)]"
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+                <div key={bucket.key} className="space-y-2.5">
+                  {groupBy !== "none" && (
+                    <div className="flex items-center justify-between rounded-lg bg-[var(--surface-subtle)]/65 px-3 py-1.5 text-xs">
+                      <div className="flex items-center gap-2">
                         <input
                           type="checkbox"
-                          checked={checked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => toggleOne(p.id)}
+                          checked={allGroupChecked}
+                          onChange={() => toggleGroupSelection(bucket.items)}
                           className="rounded border-[var(--border-hairline)] accent-sky-600"
                         />
-                        <h3
-                          className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
-                          title={p.path}
+                        <button
+                          onClick={() => toggleGroupCollapsed(bucket.key)}
+                          className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
                         >
-                          {title}
-                        </h3>
-                        {stealthStats.hidden.length > 0 ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                            <EyeOff className="h-2.5 w-2.5" />
-                            {stealthStats.hidden.length}
-                          </span>
-                        ) : stealthStats.liveCount > 0 ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                            {stealthStats.liveCount}
-                          </span>
-                        ) : null}
+                          {collapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          )}
+                          {bucket.dotClass && (
+                            <span
+                              className={`h-2 w-2 rounded-full ${bucket.dotClass}`}
+                            />
+                          )}
+                          <span>{bucket.label}</span>
+                        </button>
+                        <span className="rounded-full bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          {bucket.items.length}
+                        </span>
                       </div>
-                      <StageBadge stage={p.stage} />
                     </div>
-
-                    {p.isMissing ? (
-                      <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
-                        <AlertTriangle className="h-3.5 w-3.5" />
-                        路径不可访问
-                      </div>
-                    ) : (
-                      <div className="mt-3 flex items-center justify-between gap-2">
-                        {p.projectKind === "general" ? (
-                          <span
-                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
-                          >
-                            {PROJECT_KIND_META.general.label}
-                          </span>
-                        ) : (
-                          <HealthIconStrip health={p.health} />
-                        )}
-                        {p.projectKind !== "general" && (
-                          <DeliveryCompactIndicator project={p} />
-                        )}
-                      </div>
-                    )}
-
-                    <p className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {p.nextChange ? (
-                        <span
-                          className="flex items-start gap-1.5"
-                          title={[
-                            `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
-                            p.currentFocus
-                              ? `项目目标：${p.currentFocus}`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join("\n")}
-                        >
-                          <span
-                            className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                          />
-                          <span className="line-clamp-2">
-                            {p.nextChange.title}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-[var(--text-muted)]/60">
-                          暂无待改项
-                        </span>
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs">
-                    <div className="flex items-center gap-2 text-[var(--text-muted)]">
-                      {pending > 0 && (
-                        <span>
-                          待改{" "}
-                          <strong
-                            className={`font-mono ${
-                              p.highPriorityCount > 0
-                                ? "text-rose-500"
-                                : "text-[var(--text-primary)]"
+                  )}
+                  {!collapsed && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                      {bucket.items.map((p) => {
+                        const title = projectTitle(p);
+                        const pending =
+                          p.openChangeCount + p.inProgressChangeCount;
+                        const checked = selectedIds.has(p.id);
+                        const stealthStats = getProjectStealthStats(
+                          stealthOverview,
+                          p.path
+                        );
+                        const hasAnyAgents =
+                          stealthStats.visible.length > 0 ||
+                          stealthStats.hidden.length > 0;
+                        const isStealthHiddenOnly =
+                          stealthStats.hidden.length > 0 &&
+                          stealthStats.visible.length === 0;
+                        return (
+                          <div
+                            key={p.id}
+                            onClick={() => onOpenProject(p.id)}
+                            className={`group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-panel)] p-4 transition hover:border-sky-500/40 hover:shadow-sm ${
+                              checked
+                                ? "border-sky-500/60 bg-sky-500/5"
+                                : "border-[var(--border-hairline)]"
                             }`}
                           >
-                            {pending}
-                          </strong>
-                        </span>
-                      )}
-                      {p.claudeActivity.lastActiveTs && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                          <Clock className="h-3 w-3 opacity-55" />
-                          {formatRelativeTime(p.claudeActivity.lastActiveTs)}
-                        </span>
-                      )}
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={() => toggleOne(p.id)}
+                                    className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                  />
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onQuickChangePriority(
+                                        p.id,
+                                        NEXT_PRIORITY[p.priority]
+                                      );
+                                    }}
+                                    title={`优先级：${PRIORITY_META[p.priority].label}（点击切换）`}
+                                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${PRIORITY_META[p.priority].badgeClass}`}
+                                  >
+                                    {PRIORITY_META[p.priority].label}
+                                  </button>
+                                  <h3
+                                    className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                                    title={p.path}
+                                  >
+                                    {title}
+                                  </h3>
+                                  {p.groupName && groupBy !== "custom" && (
+                                    <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                      {p.groupName}
+                                    </span>
+                                  )}
+                                  {stealthStats.hidden.length > 0 ? (
+                                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                                      <EyeOff className="h-2.5 w-2.5" />
+                                      {stealthStats.hidden.length}
+                                    </span>
+                                  ) : stealthStats.liveCount > 0 ? (
+                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                      {stealthStats.liveCount}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <StageBadge stage={p.stage} />
+                              </div>
+
+                              {p.isMissing ? (
+                                <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  路径不可访问
+                                </div>
+                              ) : (
+                                <div className="mt-3 flex items-center justify-between gap-2">
+                                  {p.projectKind === "general" ? (
+                                    <span
+                                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
+                                    >
+                                      {PROJECT_KIND_META.general.label}
+                                    </span>
+                                  ) : (
+                                    <HealthIconStrip health={p.health} />
+                                  )}
+                                  {p.projectKind !== "general" && (
+                                    <DeliveryCompactIndicator project={p} />
+                                  )}
+                                </div>
+                              )}
+
+                              <p className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
+                                {p.nextChange ? (
+                                  <span
+                                    className="flex items-start gap-1.5"
+                                    title={[
+                                      `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
+                                      p.currentFocus
+                                        ? `项目目标：${p.currentFocus}`
+                                        : null,
+                                    ]
+                                      .filter(Boolean)
+                                      .join("\n")}
+                                  >
+                                    <span
+                                      className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                                    />
+                                    <span className="line-clamp-2">
+                                      {p.nextChange.title}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="text-[var(--text-muted)]/60">
+                                    暂无待改项
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+
+                            <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs">
+                              <div className="flex items-center gap-2 text-[var(--text-muted)]">
+                                {pending > 0 && (
+                                  <span>
+                                    待改{" "}
+                                    <strong
+                                      className={`font-mono ${
+                                        p.highPriorityCount > 0
+                                          ? "text-rose-500"
+                                          : "text-[var(--text-primary)]"
+                                      }`}
+                                    >
+                                      {pending}
+                                    </strong>
+                                  </span>
+                                )}
+                                {p.claudeActivity.lastActiveTs && (
+                                  <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                                    <Clock className="h-3 w-3 opacity-55" />
+                                    {formatRelativeTime(
+                                      p.claudeActivity.lastActiveTs
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {!p.isMissing && (
+                                  <>
+                                    <button
+                                      onClick={() => onOpenEditor(p.path)}
+                                      title="打开编辑器"
+                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
+                                    >
+                                      <Code2 className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={() => onOpenTerminal(p.path)}
+                                      title="打开终端"
+                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                    >
+                                      <Terminal className="h-3.5 w-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                                {hasAnyAgents && (
+                                  <button
+                                    onClick={() => handleToggleProjectStealth(p)}
+                                    disabled={stealthBusyPath === p.path}
+                                    title={
+                                      isStealthHiddenOnly
+                                        ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
+                                        : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                                    }
+                                    className={`rounded p-1 transition disabled:opacity-50 ${
+                                      isStealthHiddenOnly
+                                        ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                        : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
+                                    }`}
+                                  >
+                                    {isStealthHiddenOnly ? (
+                                      <Eye className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <EyeOff className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => onRemoveProject(p)}
+                                  title="从管理器移除（不删磁盘文件）"
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div
-                      className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {!p.isMissing && (
-                        <>
-                          <button
-                            onClick={() => onOpenEditor(p.path)}
-                            title="打开编辑器"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
-                          >
-                            <Code2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            onClick={() => onOpenTerminal(p.path)}
-                            title="打开终端"
-                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                          >
-                            <Terminal className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                      {hasAnyAgents && (
-                        <button
-                          onClick={() => handleToggleProjectStealth(p)}
-                          disabled={stealthBusyPath === p.path}
-                          title={
-                            isStealthHiddenOnly
-                              ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
-                              : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
-                          }
-                          className={`rounded p-1 transition disabled:opacity-50 ${
-                            isStealthHiddenOnly
-                              ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                              : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
-                          }`}
-                        >
-                          {isStealthHiddenOnly ? (
-                            <Eye className="h-3.5 w-3.5" />
-                          ) : (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                      )}
-                      <button
-                        onClick={() => onRemoveProject(p)}
-                        title="从管理器移除（不删磁盘文件）"
-                        className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -1577,7 +2299,10 @@ export function OverviewPage({
 
       {/* Floating Batch Action Bar */}
       {selectedList.length > 0 && (
-        <div className="shrink-0 border-t border-sky-500/35 bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg">
+        <div
+          data-testid="overview-batch-bar"
+          className="shrink-0 border-t border-sky-500/35 bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono font-semibold text-sky-700 dark:text-sky-300">
@@ -1611,6 +2336,50 @@ export function OverviewPage({
                   className="rounded-md bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-700"
                 >
                   改阶段
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
+                <select
+                  value={batchPriority}
+                  onChange={(e) => setBatchPriority(e.target.value as Priority)}
+                  className="bg-transparent px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
+                >
+                  {PRIORITY_ORDER.map((pr) => (
+                    <option key={pr} value={pr}>
+                      {PRIORITY_META[pr].label}优先级
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={handleBatchPriority}
+                  className="rounded-md bg-amber-600 px-2 py-1 font-medium text-white hover:bg-amber-700"
+                >
+                  设优先级
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
+                <input
+                  value={batchGroupInput}
+                  onChange={(e) => setBatchGroupInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleBatchGroup();
+                  }}
+                  list="overview-batch-groups"
+                  placeholder="分组名（留空移出）"
+                  className="w-28 bg-transparent px-1.5 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
+                />
+                <datalist id="overview-batch-groups">
+                  {existingGroupNames.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+                <button
+                  onClick={() => handleBatchGroup()}
+                  className="rounded-md bg-indigo-600 px-2 py-1 font-medium text-white hover:bg-indigo-700"
+                >
+                  设分组
                 </button>
               </div>
 

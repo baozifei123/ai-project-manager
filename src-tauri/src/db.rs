@@ -8,11 +8,12 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+#[derive(Clone)]
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -30,7 +31,7 @@ impl Database {
         }
         let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         };
         db.init_schema()?;
         Ok(db)
@@ -40,7 +41,7 @@ impl Database {
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         };
         db.init_schema()?;
         Ok(db)
@@ -131,6 +132,8 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE projects ADD COLUMN commands_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE projects ADD COLUMN project_kind TEXT",
+            "ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'",
+            "ALTER TABLE projects ADD COLUMN group_name TEXT",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -287,7 +290,7 @@ impl Database {
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
-                commands_json, created_at, updated_at, project_kind
+                commands_json, created_at, updated_at, project_kind, priority, group_name
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -316,6 +319,8 @@ impl Database {
         let custom_commands: Vec<RunbookCommand> =
             serde_json::from_str(&commands_json).unwrap_or_default();
         let kind_str: Option<String> = row.get(18)?;
+        let priority_str: Option<String> = row.get(19)?;
+        let group_name: Option<String> = row.get(20)?;
         Ok(ProjectRecord {
             id: row.get(0)?,
             path: row.get(1)?,
@@ -323,6 +328,11 @@ impl Database {
             display_name: row.get(3)?,
             stage: LifecycleStage::from_str(&stage_str),
             project_kind: kind_str.as_deref().and_then(ProjectKind::from_str),
+            priority: priority_str
+                .as_deref()
+                .map(Priority::from_str)
+                .unwrap_or(Priority::Medium),
+            group_name: group_name.filter(|s| !s.trim().is_empty()),
             current_focus: row.get(5)?,
             tags,
             is_manual: row.get::<_, i64>(7)? != 0,
@@ -399,6 +409,8 @@ impl Database {
             display_name: None,
             stage: LifecycleStage::Inbox,
             project_kind: None,
+            priority: Priority::Medium,
+            group_name: None,
             current_focus: String::new(),
             tags: Vec::new(),
             is_manual,
@@ -478,6 +490,13 @@ impl Database {
         if let Some(kind) = input.project_kind {
             proj.project_kind = Some(kind);
         }
+        if let Some(priority) = input.priority {
+            proj.priority = priority;
+        }
+        if let Some(group) = input.group_name {
+            let trimmed = group.trim().to_string();
+            proj.group_name = if trimmed.is_empty() { None } else { Some(trimmed) };
+        }
         if let Some(focus) = input.current_focus {
             proj.current_focus = focus.trim().to_string();
         }
@@ -532,8 +551,8 @@ impl Database {
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
                  skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9,
-                 project_kind = ?10, updated_at = ?11
-             WHERE id = ?12",
+                 project_kind = ?10, priority = ?11, group_name = ?12, updated_at = ?13
+             WHERE id = ?14",
             params![
                 proj.display_name,
                 proj.stage.as_str(),
@@ -545,6 +564,8 @@ impl Database {
                 if proj.skip_review_check { 1 } else { 0 },
                 commands_json,
                 proj.project_kind.map(|k| k.as_str()),
+                proj.priority.as_str(),
+                proj.group_name,
                 proj.updated_at,
                 proj.id
             ],
@@ -561,6 +582,78 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn batch_update_project_priority(
+        &self,
+        ids: &[String],
+        priority: Priority,
+    ) -> Result<u32, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        let mut updated = 0u32;
+        for id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE projects SET priority = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![priority.as_str(), now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            updated += n as u32;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn batch_update_project_group(
+        &self,
+        ids: &[String],
+        group_name: Option<&str>,
+    ) -> Result<u32, String> {
+        let clean = group_name
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        let mut updated = 0u32;
+        for id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE projects SET group_name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![clean, now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            updated += n as u32;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn rename_project_group(&self, old_name: &str, new_name: &str) -> Result<u32, String> {
+        let old_trimmed = old_name.trim();
+        if old_trimmed.is_empty() {
+            return Err("原分组名称不能为空".to_string());
+        }
+        let clean_new = {
+            let t = new_name.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        };
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let n = conn
+            .execute(
+                "UPDATE projects SET group_name = ?1, updated_at = ?2 WHERE group_name = ?3",
+                params![clean_new, now, old_trimmed],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n as u32)
     }
 
     pub fn mark_project_reviewed(
@@ -1250,9 +1343,10 @@ impl Database {
                 "INSERT OR REPLACE INTO projects (
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
-                    skip_github_check, skip_version_check, skip_review_check, commands_json, created_at, updated_at
+                    skip_github_check, skip_version_check, skip_review_check, commands_json,
+                    project_kind, priority, group_name, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     p.id,
                     norm,
@@ -1271,6 +1365,9 @@ impl Database {
                     if p.skip_version_check { 1 } else { 0 },
                     if p.skip_review_check { 1 } else { 0 },
                     commands_json,
+                    p.project_kind.map(|k| k.as_str()),
+                    p.priority.as_str(),
+                    p.group_name,
                     p.created_at,
                     p.updated_at
                 ],
@@ -1337,6 +1434,8 @@ mod tests {
                 display_name: Some("示例项目".to_string()),
                 stage: Some(LifecycleStage::Active),
                 project_kind: Some(ProjectKind::General),
+                priority: Some(Priority::High),
+                group_name: Some("核心产品".to_string()),
                 current_focus: Some("完成核心看板".to_string()),
                 tags: Some(vec!["AI".to_string(), "桌面端".to_string()]),
                 is_pinned: Some(true),
@@ -1349,6 +1448,23 @@ mod tests {
         assert_eq!(updated.display_name.as_deref(), Some("示例项目"));
         assert_eq!(updated.stage, LifecycleStage::Active);
         assert_eq!(updated.project_kind, Some(ProjectKind::General));
+        assert_eq!(updated.priority, Priority::High);
+        assert_eq!(updated.group_name.as_deref(), Some("核心产品"));
+
+        assert_eq!(db.rename_project_group("核心产品", "主力产品").unwrap(), 1);
+        assert_eq!(
+            db.get_project(&proj.id).unwrap().unwrap().group_name.as_deref(),
+            Some("主力产品")
+        );
+        assert_eq!(
+            db.batch_update_project_priority(&[proj.id.clone()], Priority::Low).unwrap(),
+            1
+        );
+        assert_eq!(db.get_project(&proj.id).unwrap().unwrap().priority, Priority::Low);
+        assert_eq!(
+            db.batch_update_project_priority(&[proj.id.clone()], Priority::High).unwrap(),
+            1
+        );
 
         db.add_progress_entry(&proj.id, "搭建完成数据库层").unwrap();
         let item = db
@@ -1401,6 +1517,9 @@ mod tests {
         let restored_projects = db2.list_projects().unwrap();
         assert_eq!(restored_projects.len(), 1);
         assert_eq!(restored_projects[0].display_name.as_deref(), Some("示例项目"));
+        assert_eq!(restored_projects[0].project_kind, Some(ProjectKind::General));
+        assert_eq!(restored_projects[0].priority, Priority::High);
+        assert_eq!(restored_projects[0].group_name.as_deref(), Some("主力产品"));
         assert_eq!(db2.list_progress_entries(&proj.id).unwrap().len(), 1);
         assert_eq!(db2.list_change_items(&proj.id).unwrap().len(), 1);
 

@@ -148,6 +148,8 @@ export interface ProjectView {
   displayName: string | null;
   stage: LifecycleStage;
   projectKind: ProjectKind | null;
+  priority: Priority;
+  groupName: string | null;
   currentFocus: string;
   tags: string[];
   isManual: boolean;
@@ -444,6 +446,20 @@ export interface ActionJobEvent {
   line: string | null;
   message: string | null;
 }
+
+export const PRIORITY_ORDER: Priority[] = ["high", "medium", "low"];
+
+export const PRIORITY_RANK: Record<Priority, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+export const NEXT_PRIORITY: Record<Priority, Priority> = {
+  high: "medium",
+  medium: "low",
+  low: "high",
+};
 
 export const STAGE_META: Record<
   LifecycleStage,

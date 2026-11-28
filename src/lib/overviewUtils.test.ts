@@ -1,0 +1,229 @@
+import { describe, expect, it } from "vitest";
+import type { ProjectView } from "../types";
+import { buildKanbanLanes, buildProjectGroups, sortProjects } from "./overviewUtils";
+
+function makeProj(id: string, overrides?: Partial<ProjectView>): ProjectView {
+  return {
+    id,
+    path: `E:\\code\\${id}`,
+    folderName: id,
+    displayName: null,
+    stage: "active",
+    projectKind: "dev",
+    priority: "medium",
+    groupName: null,
+    currentFocus: "",
+    tags: [],
+    isManual: false,
+    isMissing: false,
+    isPinned: false,
+    lastReviewedCommit: null,
+    lastReviewedAt: null,
+    skipGithubCheck: false,
+    skipVersionCheck: false,
+    skipReviewCheck: false,
+    customCommands: [],
+    createdAt: "2026-11-01T00:00:00Z",
+    updatedAt: "2026-11-27T00:00:00Z",
+    openChangeCount: 0,
+    inProgressChangeCount: 0,
+    highPriorityCount: 0,
+    progressCount: 0,
+    nextChange: null,
+    delivery: {
+      githubState: "synced",
+      remoteUrl: null,
+      githubWebUrl: null,
+      aheadCount: 0,
+      behindCount: 0,
+      hasUpstream: true,
+      headCommit: null,
+      totalCommits: 0,
+      latestTag: null,
+      commitsSinceTag: null,
+      declaredVersion: null,
+      manifestFiles: [],
+      artifacts: [],
+      releaseDirArtifacts: [],
+      prunableArtifacts: [],
+      releaseVersionCount: 0,
+      releaseIgnoredInGitignore: true,
+      needsGitignoreReleaseRule: false,
+      releasePolicyInClaudeMd: false,
+      latestArtifactVersion: null,
+      hasUnversionedArtifact: false,
+      versionConsistent: true,
+      versionMismatchDetail: null,
+      branchCount: 1,
+      mergedBranches: [],
+      commitsSinceReview: 0,
+      needsReview: false,
+      reviewReason: null,
+      alertsActive: false,
+    },
+    claudeActivity: {
+      lastActiveTs: 1000,
+      lastPromptPreview: null,
+      sessionCount: 0,
+      memoryCount: 0,
+    },
+    health: {
+      git: {
+        initialized: true,
+        state: "clean",
+        branch: "main",
+        dirtyCount: 0,
+        hasRemote: true,
+        lastCommitTs: null,
+        lastCommitSubject: null,
+      },
+      aiInit: {
+        initialized: true,
+        hasClaudeMd: true,
+        hasAgentsMd: false,
+        hasClaudeDir: true,
+        bgIsolation: "none",
+        bgIsolationSource: ".claude/settings.json",
+        bgIsolationNone: true,
+      },
+      codegraph: {
+        exists: true,
+        state: "indexed",
+        lastIndexedTs: 1000,
+        lagSeconds: 0,
+      },
+      planningArtifacts: [],
+      checkedAt: "2026-11-27T00:00:00Z",
+    },
+    ...overrides,
+  };
+}
+
+describe("sortProjects", () => {
+  it("orders pinned first, then priority (high > medium > low), then sort key", () => {
+    const lowPinned = makeProj("p-low-pin", { isPinned: true, priority: "low" });
+    const highOld = makeProj("p-high-old", {
+      priority: "high",
+      claudeActivity: {
+        lastActiveTs: 100,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
+    const medNew = makeProj("p-med-new", {
+      priority: "medium",
+      claudeActivity: {
+        lastActiveTs: 9999,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
+    const lowNew = makeProj("p-low-new", { priority: "low" });
+
+    const sorted = sortProjects([lowNew, medNew, highOld, lowPinned], "active");
+    expect(sorted.map((p) => p.id)).toEqual([
+      "p-low-pin",
+      "p-high-old",
+      "p-med-new",
+      "p-low-new",
+    ]);
+  });
+});
+
+describe("buildProjectGroups", () => {
+  it("groups by custom name with ungrouped last, and by kind/priority/stage", () => {
+    const a = makeProj("a", {
+      projectKind: "dev",
+      priority: "high",
+      stage: "active",
+      groupName: "核心产品",
+    });
+    const b = makeProj("b", {
+      projectKind: "general",
+      priority: "low",
+      stage: "paused",
+      groupName: null,
+    });
+    const c = makeProj("c", {
+      projectKind: "dev",
+      priority: "medium",
+      stage: "active",
+      groupName: "效率工具",
+    });
+
+    const custom = buildProjectGroups([a, b, c], "custom");
+    expect(custom.map((g) => g.label)).toEqual(["核心产品", "效率工具", "未分组"]);
+    expect(custom[0].isCustomGroup).toBe(true);
+    expect(custom[2].isCustomGroup).toBe(false);
+
+    const byKind = buildProjectGroups([a, b, c], "kind");
+    expect(byKind.map((g) => `${g.label}:${g.items.length}`)).toEqual([
+      "开发项目:2",
+      "普通项目:1",
+    ]);
+
+    const byPrio = buildProjectGroups([a, b, c], "priority");
+    expect(byPrio.map((g) => g.key)).toEqual([
+      "priority:high",
+      "priority:medium",
+      "priority:low",
+    ]);
+
+    const byStage = buildProjectGroups([a, b, c], "stage");
+    expect(byStage.map((g) => g.key)).toEqual(["stage:active", "stage:paused"]);
+  });
+});
+
+describe("buildKanbanLanes", () => {
+  it("builds lanes for stage (archived toggle), priority, kind, and custom with empty draft lanes", () => {
+    const a = makeProj("a", {
+      stage: "active",
+      priority: "high",
+      projectKind: "dev",
+      groupName: "核心产品",
+    });
+    const b = makeProj("b", {
+      stage: "archived",
+      priority: "low",
+      projectKind: "general",
+      groupName: null,
+    });
+
+    const stageHidden = buildKanbanLanes([a, b], "stage", {
+      showArchived: false,
+    });
+    expect(stageHidden.map((l) => l.targetValue)).toEqual([
+      "inbox",
+      "idea",
+      "active",
+      "maintained",
+      "paused",
+    ]);
+
+    const stageShown = buildKanbanLanes([a, b], "stage", {
+      showArchived: true,
+    });
+    expect(stageShown.map((l) => l.targetValue)).toContain("archived");
+    expect(
+      stageShown.find((l) => l.targetValue === "archived")?.items.map((p) => p.id)
+    ).toEqual(["b"]);
+
+    const customLanes = buildKanbanLanes([a, b], "custom", {
+      extraCustomGroups: ["新方向"],
+    });
+    expect(customLanes.map((l) => l.label)).toEqual([
+      "核心产品",
+      "新方向",
+      "未分组",
+    ]);
+    expect(customLanes[1].items).toEqual([]);
+
+    const kindLanes = buildKanbanLanes([a, b], "kind");
+    expect(kindLanes.map((l) => `${l.targetValue}:${l.items.length}`)).toEqual([
+      "dev:1",
+      "general:1",
+    ]);
+  });
+});
