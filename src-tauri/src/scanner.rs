@@ -3,7 +3,7 @@ use crate::db::Database;
 use crate::models::{
     path_key, AiInitStatus, ClaudeActivitySummary, CodeGraphState, CodeGraphStatus, DeliveryStatus,
     EngineeringHealth, GitHubSyncState, GitState, GitStatus, LifecycleStage, PlanningArtifactInfo,
-    ProjectRecord, ProjectView, ReleaseArtifactInfo, RunbookCommand,
+    ProjectKind, ProjectRecord, ProjectView, ReleaseArtifactInfo, RunbookCommand,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -1107,8 +1107,39 @@ pub fn read_planning_artifact_content(
     }
 }
 
-pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
-    let settings = db.get_settings()?;
+/// One-shot project kind inference. Callers persist the result; `None` on a
+/// project means "not decided yet", while a stored value is never re-inferred.
+pub fn infer_project_kind(project_dir: &Path) -> ProjectKind {
+    if project_dir.join(".git").exists() || project_dir.join(".codegraph").exists() {
+        return ProjectKind::Dev;
+    }
+    const MANIFESTS: &[&str] = &[
+        "package.json",
+        "Cargo.toml",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "composer.json",
+        "Gemfile",
+        "CMakeLists.txt",
+    ];
+    if MANIFESTS.iter().any(|name| project_dir.join(name).is_file()) {
+        return ProjectKind::Dev;
+    }
+    if let Ok(entries) = fs::read_dir(project_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".csproj") || name.ends_with(".sln") {
+                return ProjectKind::Dev;
+            }
+        }
+    }
+    ProjectKind::General
+}
+
+pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {    let settings = db.get_settings()?;
     let roots = db.list_scan_roots()?;
     let ignored = db.list_ignored_directories()?;
     let ignored_keys: HashSet<String> = ignored.iter().map(|i| path_key(&i.path)).collect();
@@ -1152,7 +1183,18 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
         }
     }
 
+    // One-time kind inference for projects discovered before the field existed.
+    for proj in &mut projects {
+        if proj.project_kind.is_none() && !proj.is_missing {
+            let kind = infer_project_kind(Path::new(&proj.path));
+            if db.set_project_kind(&proj.id, kind).is_ok() {
+                proj.project_kind = Some(kind);
+            }
+        }
+    }
+
     let counts = db.project_counts()?;
+    let next_changes = db.next_changes_map()?;
     let threshold = settings.stale_threshold_minutes;
     let keep_versions = settings.release_keep_versions;
     let activity_map = claude_config::build_all_claude_activity_map();
@@ -1173,6 +1215,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
                 .get(&path_key(&proj.path))
                 .cloned()
                 .unwrap_or_default();
+            let next_change = next_changes.get(&proj.id).cloned();
             ProjectView {
                 project: proj,
                 health,
@@ -1181,6 +1224,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
                 in_progress_change_count: c.in_progress_changes,
                 high_priority_count: c.high_priority_changes,
                 progress_count: c.progress_entries,
+                next_change,
                 claude_activity,
             }
         })
@@ -1201,6 +1245,12 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         let _ = db.set_project_missing(&proj.id, should_be_missing);
         proj.is_missing = should_be_missing;
     }
+    if proj.project_kind.is_none() && !proj.is_missing {
+        let kind = infer_project_kind(Path::new(&proj.path));
+        if db.set_project_kind(&proj.id, kind).is_ok() {
+            proj.project_kind = Some(kind);
+        }
+    }
     let health = if proj.is_missing {
         empty_engineering_health()
     } else {
@@ -1219,6 +1269,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
     } else {
         claude_config::inspect_project_docs_and_memory(&proj.path).summary
     };
+    let next_change = db.next_change_for_project(&proj.id)?;
     Ok(ProjectView {
         project: proj,
         health,
@@ -1227,6 +1278,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         in_progress_change_count: c.in_progress_changes,
         high_priority_count: c.high_priority_changes,
         progress_count: c.progress_entries,
+        next_change,
         claude_activity,
     })
 }
@@ -1235,6 +1287,24 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_infer_project_kind_from_git_and_manifests() {
+        let empty = tempdir().unwrap();
+        assert_eq!(infer_project_kind(empty.path()), ProjectKind::General);
+
+        let with_git = tempdir().unwrap();
+        std::fs::create_dir_all(with_git.path().join(".git")).unwrap();
+        assert_eq!(infer_project_kind(with_git.path()), ProjectKind::Dev);
+
+        let with_manifest = tempdir().unwrap();
+        std::fs::write(with_manifest.path().join("package.json"), "{}").unwrap();
+        assert_eq!(infer_project_kind(with_manifest.path()), ProjectKind::Dev);
+
+        let with_csproj = tempdir().unwrap();
+        std::fs::write(with_csproj.path().join("App.csproj"), "<Project />").unwrap();
+        assert_eq!(infer_project_kind(with_csproj.path()), ProjectKind::Dev);
+    }
 
     #[test]
     fn test_codegraph_staleness_rules() {

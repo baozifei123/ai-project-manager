@@ -146,7 +146,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "add_progress_entry",
-            "description": "向指定项目追加一条进度日志，并可选同时更新该项目的当前焦点（Current Focus）。",
+            "description": "向指定项目追加一条进度日志，并可选同时更新该项目的项目目标（Project Goal，历史字段名 Current Focus）。",
             "inputSchema": {
                 "type": "object",
                 "required": ["content"],
@@ -155,7 +155,7 @@ fn tool_definitions() -> Value {
                     "project_path": { "type": "string" },
                     "project_query": { "type": "string" },
                     "content": { "type": "string", "description": "进度日志内容" },
-                    "update_current_focus": { "type": "string", "description": "可选，顺带更新项目的置顶当前焦点" }
+                    "update_current_focus": { "type": "string", "description": "可选，顺带更新项目的项目目标（Project Goal，历史字段名 Current Focus）" }
                 }
             }
         }
@@ -177,6 +177,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
 
             let projects = db.list_projects()?;
             let counts = db.project_counts()?;
+            let next_changes = db.next_changes_map()?;
             let items: Vec<Value> = projects
                 .into_iter()
                 .filter(|p| {
@@ -211,6 +212,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                         "name": p.display_name.as_deref().unwrap_or(&p.folder_name),
                         "path": p.path,
                         "stage": p.stage.as_str(),
+                        "projectKind": p.project_kind.map(|k| k.as_str()),
                         "currentFocus": p.current_focus,
                         "tags": p.tags,
                         "isMissing": p.is_missing,
@@ -218,6 +220,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                         "inProgressChanges": c.in_progress_changes,
                         "highPriorityChanges": c.high_priority_changes,
                         "progressCount": c.progress_entries,
+                        "nextChange": next_changes.get(&p.id),
                     })
                 })
                 .collect();
@@ -267,8 +270,10 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                     "name": proj.display_name.as_deref().unwrap_or(&proj.folder_name),
                     "path": proj.path,
                     "stage": proj.stage.as_str(),
+                    "projectKind": proj.project_kind.map(|k| k.as_str()),
                     "currentFocus": proj.current_focus,
                     "tags": proj.tags,
+                    "nextChange": db.next_change_for_project(&proj.id)?,
                 },
                 "health": health,
                 "delivery": delivery,
@@ -372,6 +377,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                     id: proj.id.clone(),
                     display_name: None,
                     stage: None,
+                    project_kind: None,
                     current_focus: Some(focus.to_string()),
                     tags: None,
                     is_pinned: None,

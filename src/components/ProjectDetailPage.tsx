@@ -38,6 +38,7 @@ import {
   KIND_META,
   NEXT_CHANGE_STATUS,
   PRIORITY_META,
+  PROJECT_KIND_META,
   STAGE_META,
   STAGE_ORDER,
   STATUS_META,
@@ -50,6 +51,7 @@ import {
   type LifecycleStage,
   type Priority,
   type ProjectDetail,
+  type ProjectKind,
   type RunbookCommand,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
@@ -236,7 +238,9 @@ export function ProjectDetailPage({
     if (!detail || detail.view.id !== projectId) return;
     if (
       (detail.view.isMissing && activeTab !== "overview") ||
-      (activeTab === "git_workflow" && !detail.view.health.git.initialized)
+      (activeTab === "git_workflow" &&
+        (detail.view.projectKind === "general" ||
+          !detail.view.health.git.initialized))
     ) {
       setActiveTab("overview");
     }
@@ -297,9 +301,9 @@ export function ProjectDetailPage({
       });
       setDetail((d) => (d ? { ...d, view: updated } : d));
       onProjectUpdated();
-      onToast("已保存当前焦点", "success");
+      onToast("已保存项目目标", "success");
     } catch (err) {
-      onToast(`保存焦点失败: ${String(err)}`, "error");
+      onToast(`保存项目目标失败: ${String(err)}`, "error");
     }
   };
 
@@ -310,6 +314,21 @@ export function ProjectDetailPage({
       onProjectUpdated();
     } catch (err) {
       onToast(`切换阶段失败: ${String(err)}`, "error");
+    }
+  };
+
+  const changeProjectKind = async (projectKind: ProjectKind) => {
+    if ((view.projectKind ?? "dev") === projectKind) return;
+    try {
+      const updated = await api.updateProject({ id: view.id, projectKind });
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+      onToast(
+        `已切换为${PROJECT_KIND_META[projectKind].label}项目`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`切换项目类型失败: ${String(err)}`, "error");
     }
   };
 
@@ -747,6 +766,29 @@ export function ProjectDetailPage({
                   <Copy className="h-3 w-3 opacity-60" />
                 </button>
 
+                {/* Dev / General switch */}
+                <div
+                  className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]"
+                  title="普通项目会跳过 Git、CodeGraph 与交付检查"
+                >
+                  {(["dev", "general"] as const).map((kind) => {
+                    const active = (view.projectKind ?? "dev") === kind;
+                    return (
+                      <button
+                        key={kind}
+                        onClick={() => changeProjectKind(kind)}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          active
+                            ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {PROJECT_KIND_META[kind].label}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 {/* Tags */}
                 <div className="flex flex-wrap items-center gap-1">
                   {view.tags.map((t) => (
@@ -1015,7 +1057,12 @@ export function ProjectDetailPage({
                   view.claudeActivity.memoryCount,
               ],
             ] as const
-          ).map(([id, label, Icon, badge]) => {
+          )
+            .filter(
+              ([id]) =>
+                id !== "git_workflow" || view.projectKind !== "general"
+            )
+            .map(([id, label, Icon, badge]) => {
             const disabled =
               (view.isMissing && id !== "overview") ||
               (id === "git_workflow" && !view.health.git.initialized);
@@ -1099,6 +1146,7 @@ export function ProjectDetailPage({
         {/* Sub-tab switch */}
         {activeTab === "git_workflow" &&
         !view.isMissing &&
+        view.projectKind !== "general" &&
         view.health.git.initialized ? (
           <ProjectGitTab
             key={view.id}
@@ -1138,9 +1186,17 @@ export function ProjectDetailPage({
             >
               <div className="flex items-center gap-3">
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">
-                  工程基建
+                  {view.projectKind === "general" ? "AI 基建" : "工程基建"}
                 </span>
-                <HealthIconStrip health={view.health} />
+                {view.projectKind === "general" ? (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {view.health.aiInit.initialized
+                      ? "Claude 上下文已就绪"
+                      : "Claude 上下文未初始化"}
+                  </span>
+                ) : (
+                  <HealthIconStrip health={view.health} />
+                )}
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                 {healthExpanded ? "收起" : "查看详情"}
@@ -1153,8 +1209,13 @@ export function ProjectDetailPage({
             </button>
 
             {healthExpanded && (
-              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3 md:grid-cols-3">
-            {/* Git Card */}
+              <div
+                className={`grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3 ${
+                  view.projectKind === "general" ? "" : "md:grid-cols-3"
+                }`}
+              >
+            {/* Git Card (dev projects only) */}
+            {view.projectKind !== "general" && (
             <div
               className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
                 !view.health.git.initialized
@@ -1230,6 +1291,7 @@ export function ProjectDetailPage({
                 </button>
               )}
             </div>
+            )}
 
             {/* AI Init Card */}
             <div
@@ -1368,7 +1430,8 @@ export function ProjectDetailPage({
               </div>
             </div>
 
-            {/* CodeGraph Card */}
+            {/* CodeGraph Card (dev projects only) */}
+            {view.projectKind !== "general" && (
             <div
               className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
                 view.health.codegraph.state === "indexed" ||
@@ -1445,13 +1508,14 @@ export function ProjectDetailPage({
                   : "初始化索引 (codegraph init)"}
               </button>
             </div>
+            )}
               </div>
             )}
           </div>
         )}
 
         {/* Delivery Readiness Pipeline & Actions */}
-        {!view.isMissing && (
+        {!view.isMissing && view.projectKind !== "general" && (
           <DeliveryPanel
             view={view}
             onViewUpdated={(updated) => {
@@ -1471,7 +1535,7 @@ export function ProjectDetailPage({
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  当前焦点 / 下一步
+                  项目目标
                 </span>
                 <span className="text-[11px] text-[var(--text-muted)]">
                   失焦或按 Enter 自动保存
@@ -1487,9 +1551,27 @@ export function ProjectDetailPage({
                     e.currentTarget.blur();
                   }
                 }}
-                placeholder="写一句当前最核心的推进目标或明确下一步..."
+                placeholder="写一句这个项目长期要达成的目标..."
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
               />
+              <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <span className="shrink-0">下一步</span>
+                {view.nextChange ? (
+                  <>
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[view.nextChange.priority].dotClass}`}
+                    />
+                    <span
+                      className="truncate text-[var(--text-secondary)]"
+                      title={`${PRIORITY_META[view.nextChange.priority].label}优先级 · ${STATUS_META[view.nextChange.status].label}`}
+                    >
+                      {view.nextChange.title}
+                    </span>
+                  </>
+                ) : (
+                  <span>暂无待改项，可在下方清单添加</span>
+                )}
+              </div>
             </div>
 
             {/* Change Items */}

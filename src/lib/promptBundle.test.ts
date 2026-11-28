@@ -14,6 +14,7 @@ function makeProject(overrides?: Partial<ProjectView>): ProjectView {
     folderName: "WorkEncourager",
     displayName: "工作鼓励师",
     stage: "active",
+    projectKind: "dev",
     currentFocus: "优化目标通知提醒",
     tags: ["桌面", "AI"],
     isManual: false,
@@ -31,6 +32,7 @@ function makeProject(overrides?: Partial<ProjectView>): ProjectView {
     inProgressChangeCount: 0,
     highPriorityCount: 1,
     progressCount: 3,
+    nextChange: null,
     delivery: {
       githubState: "ahead",
       remoteUrl: "https://github.com/demo/WorkEncourager.git",
@@ -122,7 +124,7 @@ describe("buildPromptBundle", () => {
     const prompt = buildPromptBundle(proj, items);
     expect(prompt).toContain("# 任务清单：工作鼓励师");
     expect(prompt).toContain("E:\\code\\WorkEncourager");
-    expect(prompt).toContain("优化目标通知提醒");
+    expect(prompt).toContain("项目目标：优化目标通知提醒");
     expect(prompt).toContain("CLAUDE.md");
     expect(prompt).toContain("CodeGraph");
     expect(prompt).toContain("[修复 · 优先级:高] 修复通知弹窗闪烁");
@@ -164,6 +166,44 @@ describe("matchesHealthFilter", () => {
     const missing = makeProject({ isMissing: true });
     expect(matchesHealthFilter(missing, "missing_path")).toBe(true);
     expect(matchesHealthFilter(missing, "dirty_git")).toBe(false);
+
+    const general = makeProject({ projectKind: "general" });
+    expect(matchesHealthFilter(general, "dirty_git")).toBe(false);
+    expect(matchesHealthFilter(general, "stale_codegraph")).toBe(false);
+    expect(matchesHealthFilter(general, "needs_review")).toBe(false);
+    expect(matchesHealthFilter(general, "missing_path")).toBe(false);
+    expect(matchesHealthFilter(general, "missing_init")).toBe(false);
+    expect(matchesHealthFilter(general, "missing_bg_isolation")).toBe(false);
+
+    const uninitGeneral = makeProject({
+      projectKind: "general",
+      health: {
+        ...proj.health,
+        aiInit: {
+          ...proj.health.aiInit,
+          initialized: false,
+          hasClaudeMd: false,
+          bgIsolation: null,
+          bgIsolationSource: null,
+          bgIsolationNone: false,
+        },
+      },
+    });
+    expect(matchesHealthFilter(uninitGeneral, "missing_init")).toBe(true);
+    expect(matchesHealthFilter(uninitGeneral, "missing_bg_isolation")).toBe(
+      true
+    );
+    expect(matchesHealthFilter(uninitGeneral, "dirty_git")).toBe(false);
+
+    const missingGeneral = makeProject({
+      projectKind: "general",
+      isMissing: true,
+    });
+    expect(matchesHealthFilter(missingGeneral, "missing_init")).toBe(false);
+    expect(matchesHealthFilter(missingGeneral, "missing_bg_isolation")).toBe(
+      false
+    );
+    expect(matchesHealthFilter(missingGeneral, "missing_path")).toBe(true);
   });
 });
 

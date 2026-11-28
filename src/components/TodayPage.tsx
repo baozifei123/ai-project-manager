@@ -12,6 +12,9 @@ import { api } from "../api";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
 import {
   NEXT_CHANGE_STATUS,
+  PRIORITY_META,
+  PROJECT_KIND_META,
+  STATUS_META,
   projectTitle,
   type GlobalChangeItem,
   type ProjectView,
@@ -66,6 +69,7 @@ export function TodayPage({
       projects.filter(
         (p) =>
           p.stage !== "archived" &&
+          p.projectKind !== "general" &&
           (matchesHealthFilter(p, "unpushed_commits") ||
             matchesHealthFilter(p, "missing_github") ||
             matchesHealthFilter(p, "needs_review") ||
@@ -148,16 +152,50 @@ export function TodayPage({
                             {projectTitle(p)}
                           </h3>
                         </div>
-                        <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">
-                          {p.currentFocus || "暂未填写当前焦点"}
+                        <p className="mt-1.5 flex items-start gap-1.5 text-xs text-[var(--text-secondary)]">
+                          {p.nextChange ? (
+                            <>
+                              <span
+                                className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
+                              />
+                              <span
+                                className="line-clamp-2"
+                                title={`${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`}
+                              >
+                                {p.nextChange.title}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[var(--text-muted)]/60">
+                              暂无待改项
+                            </span>
+                          )}
                         </p>
+                        {p.currentFocus && (
+                          <p
+                            className="mt-1 line-clamp-1 text-[11px] text-[var(--text-muted)]"
+                            title={`项目目标：${p.currentFocus}`}
+                          >
+                            目标：{p.currentFocus}
+                          </p>
+                        )}
                       </div>
                       <StageBadge stage={p.stage} />
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <HealthIconStrip health={p.health} />
-                        <DeliveryCompactIndicator project={p} />
+                        {p.projectKind === "general" ? (
+                          <span
+                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
+                          >
+                            {PROJECT_KIND_META.general.label}
+                          </span>
+                        ) : (
+                          <HealthIconStrip health={p.health} />
+                        )}
+                        {p.projectKind !== "general" && (
+                          <DeliveryCompactIndicator project={p} />
+                        )}
                       </div>
                       <span className="font-mono text-[11px] text-[var(--text-muted)]">
                         待改 {pending}
@@ -243,7 +281,7 @@ export function TodayPage({
               </h2>
               {deliveryAlerts.length === 0 ? (
                 <p className="py-5 text-center text-xs text-emerald-600 dark:text-emerald-400">
-                  所有开发中/维护中项目交付状态良好
+                  所有进行中/维护中项目交付状态良好
                 </p>
               ) : (
                 <div className="max-h-64 space-y-2 overflow-y-auto pr-1">

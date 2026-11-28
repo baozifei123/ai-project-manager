@@ -17,7 +17,7 @@ export function buildPromptBundle(
   lines.push("");
   lines.push(`- 项目目录：\`${project.path}\``);
   if (project.currentFocus.trim()) {
-    lines.push(`- 当前焦点：${project.currentFocus.trim()}`);
+    lines.push(`- 项目目标：${project.currentFocus.trim()}`);
   }
 
   const contextHints: string[] = [];
@@ -80,6 +80,17 @@ export function matchesHealthFilter(
   p: ProjectView,
   filter: HealthFilter
 ): boolean {
+  // General projects opt out of Git / CodeGraph / delivery checks, but AI
+  // initialization and a missing path are still meaningful for them.
+  if (p.projectKind === "general") {
+    if (
+      filter !== "missing_path" &&
+      filter !== "missing_init" &&
+      filter !== "missing_bg_isolation"
+    ) {
+      return false;
+    }
+  }
   switch (filter) {
     case "missing_init":
       return !p.isMissing && !p.health.aiInit.initialized;
