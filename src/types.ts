@@ -155,6 +155,7 @@ export interface ProjectView {
   isManual: boolean;
   isMissing: boolean;
   isPinned: boolean;
+  isHidden?: boolean;
   lastReviewedCommit: string | null;
   lastReviewedAt: string | null;
   skipGithubCheck: boolean;
@@ -317,6 +318,42 @@ export interface PeriodReport {
   markdown: string;
 }
 
+export interface DailyTokenUsage {
+  date: string;
+  totalTokens: number;
+  billedTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  messages: number;
+}
+
+export interface ProjectTokenRank {
+  projectId: string | null;
+  projectName: string;
+  projectPath: string | null;
+  totalTokens: number;
+  billedTokens: number;
+  messages: number;
+}
+
+export interface TokenUsageOverview {
+  days: DailyTokenUsage[];
+  todayTokens: number;
+  todayBilledTokens: number;
+  last7dTokens: number;
+  last7dBilledTokens: number;
+  last30dTokens: number;
+  last30dBilledTokens: number;
+  cacheHitRate: number;
+  activeDays30d: number;
+  topProjects7d: ProjectTokenRank[];
+  scannedFiles: number;
+  parsedFiles: number;
+  elapsedMs: number;
+}
+
 export interface ProgressEntry {
   id: string;
   projectId: string;
@@ -352,6 +389,8 @@ export interface ProjectDetail {
   detectedCommands: RunbookCommand[];
 }
 
+export type VisualPreset = "neutral" | "paper" | "obsidian";
+
 export interface AppSettings {
   editorCommand: string;
   terminalCommand: string;
@@ -361,6 +400,7 @@ export interface AppSettings {
   launchAtLogin: boolean;
   releaseKeepVersions: number;
   stealthShortcutEnabled: boolean;
+  visualPreset?: VisualPreset;
 }
 
 export interface AgentSessionEntry {

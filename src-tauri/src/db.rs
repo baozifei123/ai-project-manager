@@ -118,6 +118,14 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS jsonl_token_cache (
+                file_path TEXT PRIMARY KEY,
+                mtime_secs INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                cwd TEXT,
+                daily_json TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
@@ -134,6 +142,7 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN project_kind TEXT",
             "ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'",
             "ALTER TABLE projects ADD COLUMN group_name TEXT",
+            "ALTER TABLE projects ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -290,7 +299,7 @@ impl Database {
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
-                commands_json, created_at, updated_at, project_kind, priority, group_name
+                commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -321,6 +330,7 @@ impl Database {
         let kind_str: Option<String> = row.get(18)?;
         let priority_str: Option<String> = row.get(19)?;
         let group_name: Option<String> = row.get(20)?;
+        let is_hidden = row.get::<_, i64>(21).unwrap_or(0) != 0;
         Ok(ProjectRecord {
             id: row.get(0)?,
             path: row.get(1)?,
@@ -338,6 +348,7 @@ impl Database {
             is_manual: row.get::<_, i64>(7)? != 0,
             is_missing: row.get::<_, i64>(8)? != 0,
             is_pinned: row.get::<_, i64>(9)? != 0,
+            is_hidden,
             last_reviewed_commit: row.get(10)?,
             last_reviewed_at: row.get(11)?,
             skip_github_check: row.get::<_, i64>(12)? != 0,
@@ -416,6 +427,7 @@ impl Database {
             is_manual,
             is_missing: false,
             is_pinned: false,
+            is_hidden: false,
             last_reviewed_commit: None,
             last_reviewed_at: None,
             skip_github_check: false,
@@ -513,6 +525,9 @@ impl Database {
         if let Some(v) = input.is_pinned {
             proj.is_pinned = v;
         }
+        if let Some(v) = input.is_hidden {
+            proj.is_hidden = v;
+        }
         if let Some(v) = input.skip_github_check {
             proj.skip_github_check = v;
         }
@@ -551,8 +566,8 @@ impl Database {
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
                  skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9,
-                 project_kind = ?10, priority = ?11, group_name = ?12, updated_at = ?13
-             WHERE id = ?14",
+                 project_kind = ?10, priority = ?11, group_name = ?12, is_hidden = ?13, updated_at = ?14
+             WHERE id = ?15",
             params![
                 proj.display_name,
                 proj.stage.as_str(),
@@ -566,12 +581,38 @@ impl Database {
                 proj.project_kind.map(|k| k.as_str()),
                 proj.priority.as_str(),
                 proj.group_name,
+                if proj.is_hidden { 1 } else { 0 },
                 proj.updated_at,
                 proj.id
             ],
         )
         .map_err(|e| e.to_string())?;
         Ok(proj)
+    }
+
+    pub fn batch_update_project_hidden(
+        &self,
+        ids: &[String],
+        is_hidden: bool,
+    ) -> Result<u32, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        let val = if is_hidden { 1 } else { 0 };
+        let mut updated = 0u32;
+        for id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE projects SET is_hidden = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![val, now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            if n > 0 {
+                updated += 1;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
     }
 
     pub fn set_project_kind(&self, id: &str, kind: ProjectKind) -> Result<(), String> {
@@ -1167,6 +1208,12 @@ impl Database {
                 "stealth_shortcut_enabled" => {
                     settings.stealth_shortcut_enabled = v != "false" && v != "0";
                 }
+                "visual_preset" => {
+                    settings.visual_preset = match v.as_str() {
+                        "paper" | "obsidian" | "neutral" => v,
+                        _ => "neutral".to_string(),
+                    };
+                }
                 _ => {}
             }
         }
@@ -1194,6 +1241,13 @@ impl Database {
                 "stealth_shortcut_enabled",
                 settings.stealth_shortcut_enabled.to_string(),
             ),
+            (
+                "visual_preset",
+                match settings.visual_preset.as_str() {
+                    "paper" | "obsidian" | "neutral" => settings.visual_preset.clone(),
+                    _ => "neutral".to_string(),
+                },
+            ),
         ];
         for (k, v) in pairs {
             tx.execute(
@@ -1205,6 +1259,64 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         self.get_settings()
+    }
+
+    // --- JSONL Token Usage Cache ---
+
+    pub fn load_jsonl_token_cache(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (i64, i64, Option<String>, String)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path, mtime_secs, file_size, cwd, daily_json FROM jsonl_token_cache")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (fp, mtime, size, cwd, json) = row.map_err(|e| e.to_string())?;
+            map.insert(fp, (mtime, size, cwd, json));
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_jsonl_token_cache_batch(
+        &self,
+        entries: &[(String, i64, i64, Option<String>, String)],
+    ) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO jsonl_token_cache (file_path, mtime_secs, file_size, cwd, daily_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(file_path) DO UPDATE SET
+                       mtime_secs = excluded.mtime_secs,
+                       file_size = excluded.file_size,
+                       cwd = excluded.cwd,
+                       daily_json = excluded.daily_json",
+                )
+                .map_err(|e| e.to_string())?;
+            for (fp, mtime, size, cwd, json) in entries {
+                stmt.execute(params![fp, mtime, size, cwd, json])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {
@@ -1344,9 +1456,9 @@ impl Database {
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     p.id,
                     norm,
@@ -1368,6 +1480,7 @@ impl Database {
                     p.project_kind.map(|k| k.as_str()),
                     p.priority.as_str(),
                     p.group_name,
+                    if p.is_hidden { 1 } else { 0 },
                     p.created_at,
                     p.updated_at
                 ],
@@ -1439,6 +1552,7 @@ mod tests {
                 current_focus: Some("完成核心看板".to_string()),
                 tags: Some(vec!["AI".to_string(), "桌面端".to_string()]),
                 is_pinned: Some(true),
+                is_hidden: Some(true),
                 skip_github_check: None,
                 skip_version_check: None,
                 skip_review_check: None,
@@ -1450,6 +1564,11 @@ mod tests {
         assert_eq!(updated.project_kind, Some(ProjectKind::General));
         assert_eq!(updated.priority, Priority::High);
         assert_eq!(updated.group_name.as_deref(), Some("核心产品"));
+        assert!(updated.is_hidden);
+        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], false).unwrap(), 1);
+        assert!(!db.get_project(&proj.id).unwrap().unwrap().is_hidden);
+        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], true).unwrap(), 1);
+        assert!(db.get_project(&proj.id).unwrap().unwrap().is_hidden);
 
         assert_eq!(db.rename_project_group("核心产品", "主力产品").unwrap(), 1);
         assert_eq!(

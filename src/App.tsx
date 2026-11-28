@@ -10,20 +10,24 @@ import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
 import { NewProjectModal } from "./components/NewProjectModal";
 import { OverviewPage } from "./components/OverviewPage";
 import { ProjectDetailPage } from "./components/ProjectDetailPage";
+import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { ReportPage } from "./components/ReportPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { SettingsPage } from "./components/SettingsPage";
 import { TodayPage } from "./components/TodayPage";
+import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
 import {
   projectTitle,
   type ActionJobEvent,
   type AgentStealthOverview,
   type AppSettings,
+  type ChangeKind,
   type LifecycleStage,
   type Priority,
   type ProjectKind,
   type ProjectView,
   type StealthActionReport,
+  type VisualPreset,
 } from "./types";
 
 interface ToastAction {
@@ -47,6 +51,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   launchAtLogin: false,
   releaseKeepVersions: 3,
   stealthShortcutEnabled: true,
+  visualPreset: "neutral",
 };
 
 export function App() {
@@ -66,6 +71,9 @@ export function App() {
     useState<AgentStealthOverview | null>(null);
   const [stealthLoading, setStealthLoading] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [showOverviewHiddenSection, setShowOverviewHiddenSection] =
+    useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -97,7 +105,7 @@ export function App() {
       action?: ToastAction
     ) => {
       const id = Date.now() + Math.random();
-      setToasts((prev) => [...prev.slice(-3), { id, text, tone, action }]);
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone, action }]);
       window.setTimeout(
         () => {
           setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -183,9 +191,10 @@ export function App() {
     scanAll(true);
   }, [scanAll, syncFastSnapshot, loadStealthOverview]);
 
-  // Apply theme
+  // Apply theme & visual preset
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.preset = settings.visualPreset ?? "neutral";
     const apply = (dark: boolean) => {
       root.classList.toggle("dark", dark);
     };
@@ -202,7 +211,7 @@ export function App() {
     const handler = (e: MediaQueryListEvent) => apply(e.matches);
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
-  }, [settings.theme]);
+  }, [settings.theme, settings.visualPreset]);
 
   // Lightweight refresh when window regains focus (throttled to 15s)
   useEffect(() => {
@@ -303,6 +312,11 @@ export function App() {
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setQuickCaptureOpen(true);
         return;
       }
       if (mod && e.key.toLowerCase() === "b") {
@@ -594,7 +608,8 @@ export function App() {
   const handleQuickAddChange = async (
     projectId: string,
     title: string,
-    priority: Priority = "medium"
+    priority: Priority = "medium",
+    kind: ChangeKind = "feature"
   ) => {
     const clean = title.trim();
     if (!clean) return;
@@ -602,13 +617,135 @@ export function App() {
       await api.createChangeItem({
         projectId,
         title: clean,
-        kind: "feature",
+        kind,
         priority,
       });
       await refreshSingleProject(projectId);
       pushToast(`已新增待改项「${clean}」`, "success");
     } catch (err) {
       pushToast(`新增待改项失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleToggleProtectProject = async (p: ProjectView) => {
+    const targetKey = normalizeWinPathKey(p.path);
+    const current = stealthOverview?.protectedProjectPaths ?? [];
+    const exists = current.some(
+      (item) => normalizeWinPathKey(item) === targetKey
+    );
+    const nextPaths = exists
+      ? current.filter((item) => normalizeWinPathKey(item) !== targetKey)
+      : [...current, p.path];
+    try {
+      const updatedOv = await api.updateAgentStealthConfig({
+        protectedProjectPaths: nextPaths,
+      });
+      setStealthOverview(updatedOv);
+      pushToast(
+        exists
+          ? `已取消保护「${projectTitle(p)}」`
+          : `已保护「${projectTitle(p)}」（自动跳过 Agent 隐身与总览隐藏）`,
+        exists ? "info" : "success"
+      );
+    } catch (err) {
+      pushToast(`更新保护状态失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleToggleHideProject = async (p: ProjectView) => {
+    const nextHidden = !p.isHidden;
+    if (
+      nextHidden &&
+      getProjectStealthStats(stealthOverview, p.path).isProtected
+    ) {
+      pushToast(
+        `「${projectTitle(p)}」已开启保护，如需在总览隐藏请先取消保护`,
+        "info"
+      );
+      return;
+    }
+    setProjects((prev) =>
+      prev.map((item) =>
+        item.id === p.id ? { ...item, isHidden: nextHidden } : item
+      )
+    );
+    try {
+      const updated = await api.updateProject({
+        id: p.id,
+        isHidden: nextHidden,
+      });
+      setProjects((prev) =>
+        prev.map((item) => (item.id === p.id ? updated : item))
+      );
+      pushToast(
+        nextHidden
+          ? `已将「${projectTitle(p)}」移入总览隐藏区`
+          : `已恢复显示「${projectTitle(p)}」`,
+        "info",
+        {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              const reverted = await api.updateProject({
+                id: p.id,
+                isHidden: !nextHidden,
+              });
+              setProjects((prev) =>
+                prev.map((item) => (item.id === p.id ? reverted : item))
+              );
+            } catch (err) {
+              pushToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        }
+      );
+    } catch (err) {
+      setProjects((prev) =>
+        prev.map((item) =>
+          item.id === p.id ? { ...item, isHidden: Boolean(p.isHidden) } : item
+        )
+      );
+      pushToast(`更新隐藏状态失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleContinueClaude = (path: string) => {
+    api
+      .openClaudeContinueTerminal(path)
+      .then(() => pushToast("已启动 Claude 续聊终端", "success"))
+      .catch((e) => pushToast(`启动续聊失败: ${String(e)}`, "error"));
+  };
+
+  const handleCycleVisualPreset = async () => {
+    const order: VisualPreset[] = ["neutral", "paper", "obsidian"];
+    const names: Record<VisualPreset, string> = {
+      neutral: "精密中性",
+      paper: "暖纸柔光",
+      obsidian: "深海曜石",
+    };
+    const cur = settings.visualPreset ?? "neutral";
+    const nextPreset = order[(order.indexOf(cur) + 1) % order.length];
+    const nextSettings = { ...settings, visualPreset: nextPreset };
+    setSettings(nextSettings);
+    try {
+      const saved = await api.saveSettings(nextSettings);
+      setSettings(saved);
+      pushToast(`已切换风格预设：${names[nextPreset]}`, "success");
+    } catch (err) {
+      pushToast(`保存风格预设失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleSmartHideFromPalette = async () => {
+    try {
+      const rep = await api.smartHideStaleAgentSessions(
+        autoHideHours,
+        autoHideSkipPinned
+      );
+      await loadStealthOverview(true);
+      pushToast(rep.message, rep.succeeded.length > 0 ? "success" : "info");
+    } catch (err) {
+      pushToast(`智能隐身失败: ${String(err)}`, "error");
     }
   };
 
@@ -653,6 +790,7 @@ export function App() {
         activeTab={activeTab}
         onSelectTab={handleSelectTab}
         onOpenCommandPalette={() => setPaletteOpen(true)}
+        onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         projects={projects}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         scanning={scanning}
@@ -665,7 +803,7 @@ export function App() {
         onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
       />
 
-      <main className="min-w-0 flex-1 overflow-hidden">
+      <main className="pm-workspace-bg min-w-0 flex-1 overflow-hidden">
         {selectedProjectId ? (
           <ProjectDetailPage
             projectId={selectedProjectId}
@@ -692,6 +830,7 @@ export function App() {
             }}
             onOpenReport={() => setActiveTab("report")}
             onCompleteNextChange={handleCompleteNextChange}
+            onContinueClaude={handleContinueClaude}
             onDataChanged={() => syncFastSnapshot()}
             onToast={pushToast}
           />
@@ -706,6 +845,12 @@ export function App() {
             onQuickChangeGroup={handleQuickChangeGroup}
             onQuickChangeProjectKind={handleQuickChangeProjectKind}
             onTogglePin={handleTogglePin}
+            onToggleProtectProject={handleToggleProtectProject}
+            onToggleHideProject={handleToggleHideProject}
+            showHiddenSection={showOverviewHiddenSection}
+            onToggleShowHiddenSection={() =>
+              setShowOverviewHiddenSection((v) => !v)
+            }
             onCompleteNextChange={handleCompleteNextChange}
             onQuickAddChange={handleQuickAddChange}
             onNewProject={() => setNewProjectOpen(true)}
@@ -721,6 +866,7 @@ export function App() {
             onOpenTerminal={(path) =>
               api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
             }
+            onContinueClaude={handleContinueClaude}
             onConfirm={setConfirmState}
             onBatchDone={(fastOnly?: boolean) =>
               fastOnly ? syncFastSnapshot() : scanAll(true)
@@ -790,11 +936,31 @@ export function App() {
           setActiveTab("overview");
           setSelectedProjectId(id);
         }}
+        onContinueClaude={handleContinueClaude}
+        onOpenEditor={(path) =>
+          api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
+        }
         onSelectTab={(tab) => {
           handleSelectTab(tab);
         }}
         onRefreshAll={() => scanAll(false)}
         onAddManualProject={handleOpenBatchImport}
+        onQuickCapture={() => setQuickCaptureOpen(true)}
+        onSmartHideStale={handleSmartHideFromPalette}
+        onToggleOverviewHidden={() => {
+          setActiveTab("overview");
+          setSelectedProjectId(null);
+          setShowOverviewHiddenSection((v) => !v);
+        }}
+        onCycleVisualPreset={handleCycleVisualPreset}
+      />
+
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
+        projects={projects}
+        defaultProjectId={selectedProjectId}
+        onSubmit={handleQuickAddChange}
       />
 
       <BatchImportModal
@@ -816,20 +982,29 @@ export function App() {
         }
       />
 
-      {/* Toast Stack */}
+      {/* Refined Frosted Toast Stack */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed top-4 right-4 z-50 flex flex-col gap-2">
+        <div className="pointer-events-none fixed top-3.5 right-4 z-50 flex flex-col gap-2">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg backdrop-blur-sm ${
+              className={`pm-glass pm-toast pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[var(--text-primary)] ${
                 t.tone === "success"
-                  ? "border-emerald-500/40 bg-emerald-600 text-white"
+                  ? "border-emerald-500/35"
                   : t.tone === "error"
-                  ? "border-rose-500/40 bg-rose-600 text-white"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                  ? "border-rose-500/40"
+                  : "border-[var(--border-hairline)]"
               }`}
             >
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  t.tone === "success"
+                    ? "bg-emerald-500"
+                    : t.tone === "error"
+                    ? "bg-rose-500"
+                    : "bg-[var(--accent)]"
+                }`}
+              />
               <span>{t.text}</span>
               {t.action && (
                 <button
@@ -840,11 +1015,7 @@ export function App() {
                     setToasts((prev) => prev.filter((item) => item.id !== t.id));
                     fn();
                   }}
-                  className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                    t.tone === "info"
-                      ? "bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300"
-                      : "bg-white/20 text-white hover:bg-white/30"
-                  }`}
+                  className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition-colors hover:brightness-110"
                 >
                   {t.action.label}
                 </button>

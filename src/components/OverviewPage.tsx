@@ -18,8 +18,10 @@ import {
   MoreHorizontal,
   Network,
   Pin,
+  Play,
   Plus,
   Search,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Table as TableIcon,
@@ -30,7 +32,6 @@ import {
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
-  NEXT_PRIORITY,
   PRIORITY_META,
   PRIORITY_ORDER,
   PROJECT_KIND_META,
@@ -223,6 +224,10 @@ export function OverviewPage({
   onQuickChangeGroup,
   onQuickChangeProjectKind,
   onTogglePin,
+  onToggleProtectProject,
+  onToggleHideProject,
+  showHiddenSection = false,
+  onToggleShowHiddenSection,
   onCompleteNextChange,
   onQuickAddChange,
   onNewProject,
@@ -232,6 +237,7 @@ export function OverviewPage({
   onOpenExplorer,
   onOpenEditor,
   onOpenTerminal,
+  onContinueClaude,
   onConfirm,
   onBatchDone,
   onToast,
@@ -245,6 +251,10 @@ export function OverviewPage({
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
   onQuickChangeProjectKind: (id: string, kind: ProjectKind) => void;
   onTogglePin: (p: ProjectView) => void;
+  onToggleProtectProject?: (p: ProjectView) => void;
+  onToggleHideProject?: (p: ProjectView) => void;
+  showHiddenSection?: boolean;
+  onToggleShowHiddenSection?: () => void;
   onCompleteNextChange?: (p: ProjectView) => void;
   onQuickAddChange?: (
     projectId: string,
@@ -258,6 +268,7 @@ export function OverviewPage({
   onOpenExplorer: (path: string) => void;
   onOpenEditor: (path: string) => void;
   onOpenTerminal: (path: string) => void;
+  onContinueClaude?: (path: string) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onBatchDone: (fastOnly?: boolean) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
@@ -277,13 +288,32 @@ export function OverviewPage({
   const [columnsOpen, setColumnsOpen] = useState(false);
   const columnsRef = useRef<HTMLDivElement | null>(null);
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [groupPicker, setGroupPicker] = useState<{
+    projectId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [groupPickerDraft, setGroupPickerDraft] = useState("");
+  const [contextMenu, setContextMenu] = useState<{
+    project: ProjectView;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [hideStealthProjects, setHideStealthProjects] = useState(false);
   const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
   const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
   const [quickAddBusy, setQuickAddBusy] = useState(false);
 
   useEffect(() => {
-    if (!filterOpen && !columnsOpen && !openRowMenuId) return;
+    if (
+      !filterOpen &&
+      !columnsOpen &&
+      !openRowMenuId &&
+      !contextMenu &&
+      !groupPicker
+    )
+      return;
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node;
       if (filterOpen && filterRef.current && !filterRef.current.contains(target)) {
@@ -302,12 +332,26 @@ export function OverviewPage({
           setOpenRowMenuId(null);
         }
       }
+      if (contextMenu) {
+        const el = e.target as HTMLElement | null;
+        if (!el?.closest("[data-context-menu]")) {
+          setContextMenu(null);
+        }
+      }
+      if (groupPicker) {
+        const el = e.target as HTMLElement | null;
+        if (!el?.closest("[data-group-picker]")) {
+          setGroupPicker(null);
+        }
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setFilterOpen(false);
         setColumnsOpen(false);
         setOpenRowMenuId(null);
+        setContextMenu(null);
+        setGroupPicker(null);
       }
     };
     document.addEventListener("mousedown", onDocClick);
@@ -316,7 +360,7 @@ export function OverviewPage({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [filterOpen, columnsOpen, openRowMenuId]);
+  }, [filterOpen, columnsOpen, openRowMenuId, contextMenu, groupPicker]);
 
   const handleToggleProjectStealth = async (p: ProjectView) => {
     const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -586,11 +630,44 @@ export function OverviewPage({
     const counts: Record<string, number> = { all: 0 };
     for (const s of STAGE_ORDER) counts[s] = 0;
     for (const p of projects) {
+      if (p.isHidden) continue;
       counts[p.stage] = (counts[p.stage] ?? 0) + 1;
       if (p.stage !== "archived") counts.all += 1;
     }
     return counts;
   }, [projects]);
+
+  const hiddenZoneProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = projects.filter((p) => {
+      const isHiddenOrArchived =
+        Boolean(p.isHidden) ||
+        (stageFilter === "all" && p.stage === "archived");
+      if (!isHiddenOrArchived) return false;
+      if (!q) return true;
+      const hay = [
+        p.displayName ?? "",
+        p.folderName,
+        p.path,
+        p.groupName ?? "",
+        p.currentFocus,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+    return sortProjects(list, sortKey);
+  }, [projects, search, stageFilter, sortKey]);
+
+  const hiddenZoneTotalCount = useMemo(
+    () =>
+      projects.filter(
+        (p) =>
+          Boolean(p.isHidden) ||
+          (stageFilter === "all" && p.stage === "archived")
+      ).length,
+    [projects, stageFilter]
+  );
 
   const includeArchived = stageFilter === "archived";
 
@@ -598,6 +675,7 @@ export function OverviewPage({
     let inView = 0;
     let hidden = 0;
     for (const p of projects) {
+      if (p.isHidden) continue;
       if (!includeArchived && p.stage === "archived") continue;
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (stats.visible.length > 0) inView += 1;
@@ -607,17 +685,19 @@ export function OverviewPage({
   }, [projects, stealthOverview, includeArchived]);
 
   const summaryStats = useMemo(() => {
-    const nonArchived = projects.filter((p) => p.stage !== "archived");
-    const pendingChanges = nonArchived.reduce(
+    const visibleMain = projects.filter(
+      (p) => !p.isHidden && p.stage !== "archived"
+    );
+    const pendingChanges = visibleMain.reduce(
       (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
       0
     );
-    const highChanges = nonArchived.reduce(
+    const highChanges = visibleMain.reduce(
       (sum, p) => sum + p.highPriorityCount,
       0
     );
     return {
-      total: nonArchived.length,
+      total: visibleMain.length,
       active: stageCounts.active ?? 0,
       pendingChanges,
       highChanges,
@@ -633,6 +713,7 @@ export function OverviewPage({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
+      if (p.isHidden) return false;
       if (stageFilter === "all") {
         if (p.stage === "archived") return false;
       } else if (p.stage !== stageFilter) {
@@ -641,8 +722,15 @@ export function OverviewPage({
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
       }
+      const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (
+        hideStealthProjects &&
+        stats.hidden.length > 0 &&
+        stats.visible.length === 0
+      ) {
+        return false;
+      }
       if (agentFilter) {
-        const stats = getProjectStealthStats(stealthOverview, p.path);
         if (agentFilter === "in_agent_view" && stats.visible.length === 0) {
           return false;
         }
@@ -674,6 +762,7 @@ export function OverviewPage({
     stageFilter,
     healthFilter,
     agentFilter,
+    hideStealthProjects,
     stealthOverview,
     sortKey,
   ]);
@@ -696,6 +785,7 @@ export function OverviewPage({
     }
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
+      if (p.isHidden) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
       if (agentFilter) {
         const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -937,8 +1027,8 @@ export function OverviewPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Calm 2-Layer Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3.5">
+      {/* Calm 2-Layer Frosted Header */}
+      <div className="pm-glass shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] px-6 py-3.5">
         {/* Layer 1: Title + Inline Summary + Search/Filter/Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -1353,7 +1443,7 @@ export function OverviewPage({
               onClick={() =>
                 setAgentFilter((cur) => (cur === "hidden" ? null : "hidden"))
               }
-              title="筛选当前已隐身的项目"
+              title="只看 Agent View 中有已隐身会话的项目"
               className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
                 agentFilter === "hidden"
                   ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
@@ -1366,11 +1456,57 @@ export function OverviewPage({
               </span>
             </button>
 
-            {(healthFilter || agentFilter) && (
+            <button
+              type="button"
+              data-testid="overview-hide-stealth-toggle"
+              onClick={() => setHideStealthProjects((v) => !v)}
+              title="开启后，在主列表中临时过滤掉「Agent 会话已全部隐身」的项目"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                hideStealthProjects
+                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <EyeOff className="h-3 w-3" />
+              {hideStealthProjects ? "已过滤隐身" : "隐藏已隐身"}
+            </button>
+
+            {onToggleShowHiddenSection && (
+              <button
+                type="button"
+                data-testid="overview-hidden-zone-toggle"
+                onClick={onToggleShowHiddenSection}
+                title={
+                  showHiddenSection
+                    ? "收起底部的隐藏与归档项目区"
+                    : "显示已在总览中隐藏或归档的项目区"
+                }
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
+                  showHiddenSection
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {showHiddenSection ? (
+                  <Eye className="h-3 w-3 text-[var(--accent)]" />
+                ) : (
+                  <EyeOff className="h-3 w-3 opacity-70" />
+                )}
+                {showHiddenSection ? "收起隐藏区" : "显示隐藏区"}
+                {hiddenZoneTotalCount > 0 && (
+                  <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--text-muted)]">
+                    {hiddenZoneTotalCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {(healthFilter || agentFilter || hideStealthProjects) && (
               <button
                 onClick={() => {
                   setHealthFilter(null);
                   setAgentFilter(null);
+                  setHideStealthProjects(false);
                 }}
                 title="清除所有筛选条件"
                 className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -1624,8 +1760,22 @@ export function OverviewPage({
                             <tr
                               key={p.id}
                               onClick={() => onOpenProject(p.id)}
-                              className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/50 ${
-                                checked ? "bg-sky-500/6" : ""
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setOpenRowMenuId(null);
+                                setGroupPicker(null);
+                                const x = Math.min(
+                                  e.clientX,
+                                  window.innerWidth - 210
+                                );
+                                const y = Math.min(
+                                  e.clientY,
+                                  window.innerHeight - 320
+                                );
+                                setContextMenu({ project: p, x, y });
+                              }}
+                              className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
+                                checked ? "bg-[var(--accent-soft)]" : ""
                               }`}
                             >
                               <td
@@ -1667,13 +1817,60 @@ export function OverviewPage({
                                   >
                                     {title}
                                   </span>
-                                  {p.groupName && groupBy !== "custom" && (
-                                    <span
-                                      title={`自定义分组：${p.groupName}`}
-                                      className="hidden shrink-0 max-w-[72px] truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] sm:inline-block"
-                                    >
-                                      {p.groupName}
-                                    </span>
+                                  {groupBy !== "custom" && (
+                                    p.groupName ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`inline-group-btn-${p.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect =
+                                            e.currentTarget.getBoundingClientRect();
+                                          setGroupPickerDraft("");
+                                          setGroupPicker({
+                                            projectId: p.id,
+                                            x: Math.min(
+                                              rect.left,
+                                              window.innerWidth - 220
+                                            ),
+                                            y: Math.min(
+                                              rect.bottom + 6,
+                                              window.innerHeight - 240
+                                            ),
+                                          });
+                                        }}
+                                        title={`自定义分组：${p.groupName}（点击快速修改）`}
+                                        className="hidden shrink-0 max-w-[78px] truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] sm:inline-block"
+                                      >
+                                        {p.groupName}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid={`inline-group-btn-${p.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect =
+                                            e.currentTarget.getBoundingClientRect();
+                                          setGroupPickerDraft("");
+                                          setGroupPicker({
+                                            projectId: p.id,
+                                            x: Math.min(
+                                              rect.left,
+                                              window.innerWidth - 220
+                                            ),
+                                            y: Math.min(
+                                              rect.bottom + 6,
+                                              window.innerHeight - 240
+                                            ),
+                                          });
+                                        }}
+                                        title="点击快速设置项目分组"
+                                        className="hidden shrink-0 rounded-md px-1 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition group-hover:opacity-80 hover:bg-[var(--surface-subtle)] hover:opacity-100 sm:inline-block"
+                                      >
+                                        +分组
+                                      </button>
+                                    )
                                   )}
                                   {p.isMissing && (
                                     <span
@@ -1682,6 +1879,20 @@ export function OverviewPage({
                                     >
                                       <AlertTriangle className="h-3.5 w-3.5" />
                                     </span>
+                                  )}
+                                  {stealthStats.isProtected && (
+                                    <button
+                                      type="button"
+                                      data-testid={`project-shield-${p.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleProtectProject?.(p);
+                                      }}
+                                      title="受保护项目：自动跳过 Agent 隐身与总览隐藏（点击取消保护）"
+                                      className="inline-flex shrink-0 items-center rounded-md bg-violet-500/12 p-0.5 text-violet-600 transition hover:bg-violet-500/22 dark:text-violet-300"
+                                    >
+                                      <ShieldCheck className="h-3 w-3" />
+                                    </button>
                                   )}
                                   {stealthStats.hidden.length > 0 ? (
                                     <button
@@ -1737,25 +1948,35 @@ export function OverviewPage({
                                 </div>
                               </td>
 
-                              {/* Priority */}
+                              {/* Priority Dropdown */}
                               {visibleCols.priority && (
                                 <td
                                   className="px-1 py-2.5 text-center"
                                   onClick={(e) => e.stopPropagation()}
                                 >
-                                  <button
-                                    data-testid={`priority-btn-${p.id}`}
-                                    onClick={() =>
+                                  <select
+                                    data-testid={`priority-select-${p.id}`}
+                                    aria-label={`${title} 优先级`}
+                                    value={p.priority}
+                                    onChange={(e) =>
                                       onQuickChangePriority(
                                         p.id,
-                                        NEXT_PRIORITY[p.priority]
+                                        e.target.value as Priority
                                       )
                                     }
-                                    title={`优先级：${PRIORITY_META[p.priority].label}（点击切换）`}
-                                    className={`inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold transition hover:opacity-80 ${PRIORITY_META[p.priority].badgeClass}`}
+                                    title="选择项目优先级（高 / 中 / 低）"
+                                    className={`cursor-pointer rounded-md border px-1 py-0.5 text-[10.5px] font-semibold transition focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
                                   >
-                                    {PRIORITY_META[p.priority].label}
-                                  </button>
+                                    {PRIORITY_ORDER.map((pr) => (
+                                      <option
+                                        key={pr}
+                                        value={pr}
+                                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                                      >
+                                        {PRIORITY_META[pr].label}
+                                      </option>
+                                    ))}
+                                  </select>
                                 </td>
                               )}
 
@@ -1970,6 +2191,21 @@ export function OverviewPage({
                                 >
                                   {!p.isMissing && (
                                     <>
+                                      {onContinueClaude && (
+                                        <button
+                                          type="button"
+                                          data-testid={`quick-continue-claude-${p.id}`}
+                                          onClick={() => onContinueClaude(p.path)}
+                                          title="一键续聊 Claude (--continue)"
+                                          className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
+                                            menuOpen
+                                              ? "opacity-100"
+                                              : "opacity-55 group-hover:opacity-100"
+                                          }`}
+                                        >
+                                          <Play className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
                                       <button
                                         onClick={() => onOpenEditor(p.path)}
                                         title="打开编辑器"
@@ -2011,7 +2247,19 @@ export function OverviewPage({
                                   </button>
 
                                   {menuOpen && (
-                                    <div className="absolute top-full right-0 z-30 mt-1 w-40 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1 text-left text-xs shadow-xl">
+                                    <div className="pm-popover absolute top-full right-0 z-30 mt-1 w-44 rounded-xl p-1 text-left text-xs">
+                                      {!p.isMissing && onContinueClaude && (
+                                        <button
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            onContinueClaude(p.path);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                                        >
+                                          <Play className="h-3.5 w-3.5" />
+                                          续聊 Claude
+                                        </button>
+                                      )}
                                       {!p.isMissing && (
                                         <button
                                           onClick={() => {
@@ -2022,6 +2270,47 @@ export function OverviewPage({
                                         >
                                           <FolderOpen className="h-3.5 w-3.5" />
                                           打开目录
+                                        </button>
+                                      )}
+                                      {onToggleProtectProject && (
+                                        <button
+                                          data-testid={`row-protect-project-${p.id}`}
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            onToggleProtectProject(p);
+                                          }}
+                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                        >
+                                          {stealthStats.isProtected ? (
+                                            <>
+                                              <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                                              取消保护
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Shield className="h-3.5 w-3.5 text-violet-500" />
+                                              保护项目（防隐身）
+                                            </>
+                                          )}
+                                        </button>
+                                      )}
+                                      {onToggleHideProject && (
+                                        <button
+                                          data-testid={`row-hide-project-${p.id}`}
+                                          onClick={() => {
+                                            setOpenRowMenuId(null);
+                                            onToggleHideProject(p);
+                                          }}
+                                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
+                                            stealthStats.isProtected
+                                              ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
+                                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                          }`}
+                                        >
+                                          <EyeOff className="h-3.5 w-3.5 text-amber-500" />
+                                          {stealthStats.isProtected
+                                            ? "已保护（不可隐藏）"
+                                            : "在总览中隐藏"}
                                         </button>
                                       )}
                                       {hasAnyAgents && (
@@ -2166,9 +2455,21 @@ export function OverviewPage({
                           <div
                             key={p.id}
                             onClick={() => onOpenProject(p.id)}
-                            className={`group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-panel)] p-4 transition hover:border-sky-500/40 hover:shadow-sm ${
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              const x = Math.min(
+                                e.clientX,
+                                window.innerWidth - 210
+                              );
+                              const y = Math.min(
+                                e.clientY,
+                                window.innerHeight - 320
+                              );
+                              setContextMenu({ project: p, x, y });
+                            }}
+                            className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
                               checked
-                                ? "border-sky-500/60 bg-sky-500/5"
+                                ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                                 : "border-[var(--border-hairline)]"
                             }`}
                           >
@@ -2182,25 +2483,43 @@ export function OverviewPage({
                                     onChange={() => toggleOne(p.id)}
                                     className="rounded border-[var(--border-hairline)] accent-sky-600"
                                   />
-                                  <button
-                                    onClick={(e) => {
+                                  <select
+                                    value={p.priority}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => {
                                       e.stopPropagation();
                                       onQuickChangePriority(
                                         p.id,
-                                        NEXT_PRIORITY[p.priority]
+                                        e.target.value as Priority
                                       );
                                     }}
-                                    title={`优先级：${PRIORITY_META[p.priority].label}（点击切换）`}
-                                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold ${PRIORITY_META[p.priority].badgeClass}`}
+                                    title="选择项目优先级"
+                                    className={`shrink-0 cursor-pointer rounded-md border px-1 py-0.5 text-[10px] font-semibold focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
                                   >
-                                    {PRIORITY_META[p.priority].label}
-                                  </button>
+                                    {PRIORITY_ORDER.map((pr) => (
+                                      <option
+                                        key={pr}
+                                        value={pr}
+                                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                                      >
+                                        {PRIORITY_META[pr].label}
+                                      </option>
+                                    ))}
+                                  </select>
                                   <h3
                                     className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
                                     title={p.path}
                                   >
                                     {title}
                                   </h3>
+                                  {stealthStats.isProtected && (
+                                    <span
+                                      title="受保护项目（防隐身与总览隐藏）"
+                                      className="inline-flex shrink-0 text-violet-500"
+                                    >
+                                      <ShieldCheck className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
                                   {p.groupName && groupBy !== "custom" && (
                                     <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                                       {p.groupName}
@@ -2373,6 +2692,94 @@ export function OverviewPage({
             })}
           </div>
         )}
+
+        {/* Collapsible Hidden & Archived Zone at bottom of Overview */}
+        {viewMode !== "kanban" && showHiddenSection && (
+          <div
+            data-testid="overview-hidden-zone"
+            className="pm-card mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-4 py-2.5">
+              <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                <EyeOff className="h-3.5 w-3.5 opacity-75" />
+                <span>总览隐藏区（已隐藏与已归档项目）</span>
+                <span className="rounded-full bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  {hiddenZoneProjects.length}
+                </span>
+              </div>
+              {onToggleShowHiddenSection && (
+                <button
+                  type="button"
+                  onClick={onToggleShowHiddenSection}
+                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  收起
+                </button>
+              )}
+            </div>
+            {hiddenZoneProjects.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                隐藏区为空 — 右键任意项目或点击行末 ··· 即可选择「在总览中隐藏」
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {hiddenZoneProjects.map((p) => (
+                  <div
+                    key={p.id}
+                    onClick={() => onOpenProject(p.id)}
+                    className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="truncate font-medium text-[var(--text-secondary)]">
+                        {projectTitle(p)}
+                      </span>
+                      {p.isHidden && (
+                        <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                          总览隐藏
+                        </span>
+                      )}
+                      {p.stage === "archived" && (
+                        <span className="rounded-full border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                          已归档
+                        </span>
+                      )}
+                      {p.groupName && (
+                        <span className="truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          {p.groupName}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="flex shrink-0 items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {p.isHidden && onToggleHideProject && (
+                        <button
+                          type="button"
+                          data-testid={`unhide-project-${p.id}`}
+                          onClick={() => onToggleHideProject(p)}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                        >
+                          <Eye className="h-3 w-3" />
+                          取消隐藏
+                        </button>
+                      )}
+                      {p.stage === "archived" && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickChangeStage(p.id, "active")}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          恢复进行中
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Floating Batch Action Bar */}
@@ -2540,6 +2947,42 @@ export function OverviewPage({
               </button>
 
               <button
+                onClick={async () => {
+                  const unprotected = selectedList.filter(
+                    (p) => !getProjectStealthStats(stealthOverview, p.path).isProtected
+                  );
+                  const skippedCount = selectedList.length - unprotected.length;
+                  if (unprotected.length === 0) {
+                    onToast(
+                      `所选 ${skippedCount} 个项目均处于保护中，已自动跳过隐藏`,
+                      "info"
+                    );
+                    return;
+                  }
+                  try {
+                    const cnt = await api.batchUpdateHidden(
+                      unprotected.map((p) => p.id),
+                      true
+                    );
+                    onToast(
+                      skippedCount > 0
+                        ? `已隐藏 ${cnt} 个项目，已自动跳过 ${skippedCount} 个受保护项目`
+                        : `已将 ${cnt} 个项目移入总览隐藏区`,
+                      "success"
+                    );
+                    setSelectedIds(new Set());
+                    onBatchDone(true);
+                  } catch (err) {
+                    onToast(`批量隐藏失败: ${String(err)}`, "error");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                总览隐藏
+              </button>
+
+              <button
                 onClick={handleBatchCodegraph}
                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
               >
@@ -2636,6 +3079,253 @@ export function OverviewPage({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Right-click Context Menu for Project Row / Card */}
+      {contextMenu && (
+        <div
+          data-context-menu
+          data-testid="overview-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="pm-popover fixed z-50 w-48 rounded-xl p-1 text-xs"
+        >
+          <div className="truncate border-b border-[var(--border-hairline)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+            {projectTitle(contextMenu.project)}
+          </div>
+          {!contextMenu.project.isMissing && onContinueClaude && (
+            <button
+              type="button"
+              onClick={() => {
+                const p = contextMenu.project;
+                setContextMenu(null);
+                onContinueClaude(p.path);
+              }}
+              className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+            >
+              <Play className="h-3.5 w-3.5" />
+              续聊 Claude (--continue)
+            </button>
+          )}
+          {!contextMenu.project.isMissing && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onOpenEditor(p.path);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                在编辑器中打开
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onOpenTerminal(p.path);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                打开终端
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onOpenExplorer(p.path);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                打开目录
+              </button>
+            </>
+          )}
+          <div className="my-1 border-t border-[var(--border-hairline)]" />
+          {onQuickAddChange && (
+            <button
+              type="button"
+              onClick={() => {
+                const p = contextMenu.project;
+                setContextMenu(null);
+                setQuickAddTarget(p);
+                setQuickAddTitle("");
+                setQuickAddPriority("medium");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3.5 w-3.5 text-sky-500" />
+              快速记待改
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const p = contextMenu.project;
+              setContextMenu(null);
+              onTogglePin(p);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Pin className="h-3.5 w-3.5 text-amber-500" />
+            {contextMenu.project.isPinned ? "取消置顶" : "置顶项目"}
+          </button>
+          {onToggleProtectProject && (() => {
+            const isProt = getProjectStealthStats(
+              stealthOverview,
+              contextMenu.project.path
+            ).isProtected;
+            return (
+              <button
+                type="button"
+                data-testid="ctx-protect-project-btn"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onToggleProtectProject(p);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                {isProt ? (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                    取消项目保护
+                  </>
+                ) : (
+                  <>
+                    <Shield className="h-3.5 w-3.5 text-violet-500" />
+                    保护项目（防隐身）
+                  </>
+                )}
+              </button>
+            );
+          })()}
+          {onToggleHideProject && (() => {
+            const isProt = getProjectStealthStats(
+              stealthOverview,
+              contextMenu.project.path
+            ).isProtected;
+            return (
+              <button
+                type="button"
+                data-testid="ctx-hide-project-btn"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onToggleHideProject(p);
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
+                  isProt && !contextMenu.project.isHidden
+                    ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5 text-amber-500" />
+                {contextMenu.project.isHidden
+                  ? "取消总览隐藏"
+                  : isProt
+                  ? "已保护（不可隐藏）"
+                  : "在总览中隐藏"}
+              </button>
+            );
+          })()}
+          <div className="my-1 border-t border-[var(--border-hairline)]" />
+          <button
+            type="button"
+            onClick={() => {
+              const p = contextMenu.project;
+              setContextMenu(null);
+              onRemoveProject(p);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            从管理器移除
+          </button>
+        </div>
+      )}
+
+      {/* Inline 1-Click Group Picker Popover */}
+      {groupPicker && (
+        <div
+          data-group-picker
+          data-testid="inline-group-picker"
+          style={{ left: groupPicker.x, top: groupPicker.y }}
+          className="pm-popover fixed z-50 w-52 rounded-xl p-2 text-xs"
+        >
+          <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+            选择或新建自定义分组
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = groupPickerDraft.trim();
+              if (!clean) return;
+              onQuickChangeGroup(groupPicker.projectId, clean);
+              setGroupPicker(null);
+              setGroupPickerDraft("");
+            }}
+            className="mb-1.5 flex gap-1"
+          >
+            <input
+              type="text"
+              autoFocus
+              data-testid="inline-group-input"
+              value={groupPickerDraft}
+              onChange={(e) => setGroupPickerDraft(e.target.value)}
+              placeholder="输入新分组名回车..."
+              className="min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </form>
+          <div className="max-h-40 space-y-0.5 overflow-y-auto">
+            {existingGroupNames.map((g) => {
+              const targetProj = projects.find(
+                (item) => item.id === groupPicker.projectId
+              );
+              const active = targetProj?.groupName === g;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => {
+                    onQuickChangeGroup(
+                      groupPicker.projectId,
+                      active ? null : g
+                    );
+                    setGroupPicker(null);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-left text-[11px] transition hover:bg-[var(--surface-subtle)] ${
+                    active
+                      ? "bg-[var(--accent-soft)] font-semibold text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  <span className="truncate">{g}</span>
+                  {active && <span className="text-[var(--accent)]">✓</span>}
+                </button>
+              );
+            })}
+            {projects.find((item) => item.id === groupPicker.projectId)
+              ?.groupName && (
+              <button
+                type="button"
+                onClick={() => {
+                  onQuickChangeGroup(groupPicker.projectId, null);
+                  setGroupPicker(null);
+                }}
+                className="mt-1 flex w-full items-center gap-1 rounded-md border-t border-[var(--border-hairline)] px-2 pt-1.5 pb-1 text-[11px] text-rose-500 hover:bg-rose-500/10"
+              >
+                <X className="h-3 w-3" />
+                清除分组
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
