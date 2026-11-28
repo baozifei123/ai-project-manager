@@ -354,6 +354,38 @@ export interface TokenUsageOverview {
   elapsedMs: number;
 }
 
+export interface TokenRangeRow {
+  date: string;
+  projectId: string | null;
+  projectName: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  messages: number;
+}
+
+export interface TokenRangeCoverage {
+  sourceExists: boolean;
+  discoveredFiles: number;
+  parsedFiles: number;
+  cachedFiles: number;
+  failedFiles: number;
+  changingFiles: number;
+  malformedUsageLines: number;
+  cacheError: boolean;
+  elapsedMs: number;
+}
+
+export interface TokenRangeOverview {
+  startDate: string;
+  endDate: string;
+  previousStartDate: string;
+  previousEndDate: string;
+  rows: TokenRangeRow[];
+  coverage: TokenRangeCoverage;
+}
+
 export interface ProgressEntry {
   id: string;
   projectId: string;

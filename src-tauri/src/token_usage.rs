@@ -33,7 +33,7 @@ impl DailyTokenBucket {
             .saturating_add(self.cache_creation_tokens)
     }
 
-    fn merge_from(&mut self, other: &DailyTokenBucket) {
+    pub(crate) fn merge_from(&mut self, other: &DailyTokenBucket) {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
         self.cache_creation_tokens = self
@@ -242,14 +242,14 @@ fn parse_jsonl_file_usage(path: &Path) -> (Option<String>, HashMap<String, Daily
     (cwd_found, daily)
 }
 
-fn norm_path_lower(p: &str) -> String {
+pub(crate) fn norm_path_lower(p: &str) -> String {
     p.trim()
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_lowercase()
 }
 
-fn match_managed_project<'a>(
+pub(crate) fn match_managed_project<'a>(
     cwd: Option<&str>,
     sorted_projects: &'a [(String, &'a ProjectRecord)],
 ) -> Option<&'a ProjectRecord> {

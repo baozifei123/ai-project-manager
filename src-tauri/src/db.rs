@@ -24,6 +24,15 @@ pub struct ProjectCounts {
     pub progress_entries: u32,
 }
 
+#[derive(Debug, Clone)]
+pub struct TokenRangeCacheEntry {
+    pub file_path: String,
+    pub mtime_nanos: String,
+    pub file_size: i64,
+    pub timezone_key: String,
+    pub summary_json: String,
+}
+
 impl Database {
     pub fn open(db_path: &Path) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
@@ -125,6 +134,14 @@ impl Database {
                 file_size INTEGER NOT NULL,
                 cwd TEXT,
                 daily_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS jsonl_token_range_cache (
+                file_path TEXT PRIMARY KEY,
+                mtime_nanos TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                timezone_key TEXT NOT NULL,
+                summary_json TEXT NOT NULL
             );
             "#,
         )
@@ -1317,6 +1334,52 @@ impl Database {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn load_token_range_cache(&self) -> Result<HashMap<String, TokenRangeCacheEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare(
+            "SELECT file_path, mtime_nanos, file_size, timezone_key, summary_json FROM jsonl_token_range_cache",
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TokenRangeCacheEntry {
+                file_path: row.get(0)?,
+                mtime_nanos: row.get(1)?,
+                file_size: row.get(2)?,
+                timezone_key: row.get(3)?,
+                summary_json: row.get(4)?,
+            })
+        }).map_err(|e| e.to_string())?;
+        let mut entries = HashMap::new();
+        for row in rows {
+            let entry = row.map_err(|e| e.to_string())?;
+            entries.insert(entry.file_path.clone(), entry);
+        }
+        Ok(entries)
+    }
+
+    pub fn upsert_token_range_cache(&self, entries: &[TokenRangeCacheEntry]) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO jsonl_token_range_cache (file_path, mtime_nanos, file_size, timezone_key, summary_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(file_path) DO UPDATE SET mtime_nanos = excluded.mtime_nanos,
+                   file_size = excluded.file_size, timezone_key = excluded.timezone_key,
+                   summary_json = excluded.summary_json",
+            ).map_err(|e| e.to_string())?;
+            for entry in entries {
+                stmt.execute(params![
+                    entry.file_path, entry.mtime_nanos, entry.file_size,
+                    entry.timezone_key, entry.summary_json
+                ]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {

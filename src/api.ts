@@ -28,6 +28,7 @@ import type {
   SkillItemInfo,
   StealthActionReport,
   TokenUsageOverview,
+  TokenRangeOverview,
 } from "./types";
 
 export const api = {
@@ -359,6 +360,8 @@ export const api = {
     invoke<PeriodReport>("generate_period_report", { days }),
   getTokenUsageOverview: (days = 84) =>
     invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
+  getTokenUsageRange: (startDate: string, endDate: string) =>
+    invoke<TokenRangeOverview>("get_token_usage_range", { startDate, endDate }),
   writeTextFile: (filePath: string, content: string) =>
     invoke<string>("write_text_file", { filePath, content }),
 
