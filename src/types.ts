@@ -400,6 +400,60 @@ export interface TokenRangeOverview {
   coverage: TokenRangeCoverage;
 }
 
+export type TokenSeriesPreset =
+  | "today"
+  | "24h"
+  | "14d"
+  | "30d"
+  | "all"
+  | "custom";
+
+export type TokenSeriesSource = "auto" | "cc_switch" | "claude_jsonl";
+export type TokenSeriesAppFilter =
+  | "all"
+  | "claude"
+  | "codex"
+  | "workbuddy"
+  | "other";
+
+export interface TokenUsageSeriesQuery {
+  preset: TokenSeriesPreset;
+  startDate?: string | null;
+  endDate?: string | null;
+  source?: TokenSeriesSource;
+  appFilter?: TokenSeriesAppFilter;
+}
+
+export interface TokenSeriesRow {
+  bucket: string;
+  projectId: string | null;
+  projectName: string;
+  appType: string;
+  isRollup: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  messages: number;
+}
+
+export interface TokenUsageSeriesOverview {
+  preset: TokenSeriesPreset;
+  granularity: "hour" | "day";
+  activeSource: "cc_switch" | "claude_jsonl";
+  ccSwitchAvailable: boolean;
+  appFilter: TokenSeriesAppFilter;
+  availableApps: string[];
+  buckets: string[];
+  startLabel: string;
+  endLabel: string;
+  previousStartLabel: string | null;
+  previousEndLabel: string | null;
+  rows: TokenSeriesRow[];
+  previousRows: TokenSeriesRow[];
+  coverage: TokenRangeCoverage;
+}
+
 export interface ProgressEntry {
   id: string;
   projectId: string;

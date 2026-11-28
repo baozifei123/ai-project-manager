@@ -100,7 +100,7 @@ function makeProj(id: string, overrides?: Partial<ProjectView>): ProjectView {
 }
 
 describe("sortProjects", () => {
-  it("orders pinned first, then priority (high > medium > low), then sort key", () => {
+  it("orders active sort by pinned -> live agent -> recent activity without priority blocking", () => {
     const lowPinned = makeProj("p-low-pin", { isPinned: true, priority: "low" });
     const highOld = makeProj("p-high-old", {
       priority: "high",
@@ -120,14 +120,70 @@ describe("sortProjects", () => {
         memoryCount: 0,
       },
     });
-    const lowNew = makeProj("p-low-new", { priority: "low" });
+    const lowLive = makeProj("p-low-live", {
+      priority: "low",
+      claudeActivity: {
+        lastActiveTs: 50,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
 
-    const sorted = sortProjects([lowNew, medNew, highOld, lowPinned], "active");
-    expect(sorted.map((p) => p.id)).toEqual([
+    const stealth = {
+      stealthActive: false,
+      pinOnRestore: false,
+      vaultDir: "",
+      manifestPath: "",
+      protectedSessionIds: [],
+      protectedProjectPaths: [],
+      hiddenAgents: [],
+      liveCount: 1,
+      workingLiveCount: 1,
+      hiddenCount: 0,
+      visibleAgents: [
+        {
+          id: "live-1",
+          sessionId: "s1",
+          name: "Agent",
+          cwd: lowLive.path,
+          state: "working",
+          tempo: null,
+          detail: null,
+          updatedAt: "2026-11-29T01:00:00Z",
+          createdAt: "2026-11-29T00:00:00Z",
+          isLive: true,
+          livePids: [1],
+          isPinned: false,
+          isProtectedSession: false,
+          isProtectedByProject: false,
+          isProtected: false,
+        },
+      ],
+    };
+
+    const byActive = sortProjects(
+      [highOld, medNew, lowPinned, lowLive],
+      "active",
+      stealth
+    );
+    expect(byActive.map((p) => p.id)).toEqual([
+      "p-low-pin",
+      "p-low-live",
+      "p-med-new",
+      "p-high-old",
+    ]);
+
+    const byPriority = sortProjects(
+      [highOld, medNew, lowPinned, lowLive],
+      "priority",
+      stealth
+    );
+    expect(byPriority.map((p) => p.id)).toEqual([
       "p-low-pin",
       "p-high-old",
       "p-med-new",
-      "p-low-new",
+      "p-low-live",
     ]);
   });
 });

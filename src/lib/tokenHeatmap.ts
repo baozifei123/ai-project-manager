@@ -1,10 +1,41 @@
-import type { TokenRangeRow } from "../types";
+import type {
+  TokenRangeRow,
+  TokenSeriesAppFilter,
+  TokenSeriesPreset,
+  TokenSeriesRow,
+} from "../types";
 
 export type MetricMode = "total" | "billed";
 export type RangePresetKey = "30d" | "12w" | "6m" | "1y" | "month" | "custom";
 
 export const ALL_PROJECTS = "__all__";
 export const UNASSIGNED = "__unassigned__";
+
+export const SERIES_PRESET_ORDER: TokenSeriesPreset[] = [
+  "today",
+  "24h",
+  "14d",
+  "30d",
+  "all",
+  "custom",
+];
+
+export const SERIES_PRESET_LABELS: Record<TokenSeriesPreset, string> = {
+  today: "当天",
+  "24h": "近24小时",
+  "14d": "近14天",
+  "30d": "近30天",
+  all: "全部",
+  custom: "自定义",
+};
+
+export const APP_FILTER_LABELS: Record<TokenSeriesAppFilter, string> = {
+  all: "全部工具",
+  claude: "Claude",
+  codex: "Codex",
+  workbuddy: "WorkBuddy",
+  other: "其他工具",
+};
 
 export const PRESET_LABELS: Record<RangePresetKey, string> = {
   "30d": "近30天",
@@ -24,11 +55,16 @@ export const PRESET_ORDER: RangePresetKey[] = [
   "custom",
 ];
 
-// Fixed buckets: the same token value keeps the same color in every range.
-// Only the metric decides which bucket set applies.
+// Fixed daily thresholds: the same token value keeps the same color in every range.
 export const THRESHOLDS: Record<MetricMode, [number, number, number]> = {
   total: [1_000_000, 10_000_000, 50_000_000],
   billed: [100_000, 500_000, 2_000_000],
+};
+
+// Fixed hourly thresholds for 24h / today bar charts.
+export const HOURLY_THRESHOLDS: Record<MetricMode, [number, number, number]> = {
+  total: [500_000, 5_000_000, 20_000_000],
+  billed: [50_000, 250_000, 1_000_000],
 };
 
 export const LEVEL_CLASS = [
@@ -58,6 +94,7 @@ export interface UsageTotals {
 export interface ProjectAggregate extends UsageTotals {
   projectId: string | null;
   projectName: string;
+  isRollup?: boolean;
 }
 
 export interface DayAggregate extends UsageTotals {
@@ -72,7 +109,7 @@ export function formatTokenCount(n: number): string {
   return String(n);
 }
 
-// All calendar math stays in local time; the backend buckets by local date too.
+// All calendar math stays in local time; the backend buckets by local time too.
 export function toLocalIso(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -172,7 +209,16 @@ export function addTotals(target: UsageTotals, source: UsageTotals): void {
   target.messages += source.messages;
 }
 
-export function rowTotals(row: TokenRangeRow): UsageTotals {
+export function rowTotals(
+  row: Pick<
+    TokenRangeRow,
+    | "inputTokens"
+    | "outputTokens"
+    | "cacheCreationTokens"
+    | "cacheReadTokens"
+    | "messages"
+  >
+): UsageTotals {
   const billedTokens =
     row.inputTokens + row.outputTokens + row.cacheCreationTokens;
   return {
@@ -190,7 +236,10 @@ export function metricOfTotals(totals: UsageTotals, mode: MetricMode): number {
   return mode === "total" ? totals.totalTokens : totals.billedTokens;
 }
 
-export function matchesFilter(row: TokenRangeRow, filter: string): boolean {
+export function matchesFilter(
+  row: Pick<TokenRangeRow, "projectId">,
+  filter: string
+): boolean {
   if (filter === ALL_PROJECTS) return true;
   if (filter === UNASSIGNED) return row.projectId == null;
   return row.projectId === filter;
@@ -222,9 +271,45 @@ export function buildDayMap(rows: TokenRangeRow[]): Map<string, DayAggregate> {
   return map;
 }
 
-export function levelFor(value: number, mode: MetricMode): 0 | 1 | 2 | 3 | 4 {
+export function buildSeriesBucketMap(
+  rows: TokenSeriesRow[]
+): Map<string, DayAggregate> {
+  const map = new Map<string, DayAggregate>();
+  for (const row of rows) {
+    const totals = rowTotals(row);
+    let bucket = map.get(row.bucket);
+    if (!bucket) {
+      bucket = { date: row.bucket, ...emptyTotals(), projects: [] };
+      map.set(row.bucket, bucket);
+    }
+    addTotals(bucket, totals);
+    let project = bucket.projects.find(
+      (entry) =>
+        entry.projectId === row.projectId &&
+        entry.projectName === row.projectName
+    );
+    if (!project) {
+      project = {
+        projectId: row.projectId,
+        projectName: row.projectName,
+        isRollup: row.isRollup,
+        ...emptyTotals(),
+      };
+      bucket.projects.push(project);
+    }
+    addTotals(project, totals);
+  }
+  return map;
+}
+
+export function levelFor(
+  value: number,
+  mode: MetricMode,
+  granularity: "day" | "hour" = "day"
+): 0 | 1 | 2 | 3 | 4 {
   if (value <= 0) return 0;
-  const [first, second, third] = THRESHOLDS[mode];
+  const [first, second, third] =
+    granularity === "hour" ? HOURLY_THRESHOLDS[mode] : THRESHOLDS[mode];
   if (value <= first) return 1;
   if (value <= second) return 2;
   if (value <= third) return 3;
@@ -237,8 +322,12 @@ function formatThreshold(n: number): string {
   return String(n);
 }
 
-export function legendLabels(mode: MetricMode): string[] {
-  const [first, second, third] = THRESHOLDS[mode];
+export function legendLabels(
+  mode: MetricMode,
+  granularity: "day" | "hour" = "day"
+): string[] {
+  const [first, second, third] =
+    granularity === "hour" ? HOURLY_THRESHOLDS[mode] : THRESHOLDS[mode];
   return [
     "无",
     `≤${formatThreshold(first)}`,

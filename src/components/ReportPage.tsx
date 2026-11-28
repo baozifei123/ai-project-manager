@@ -27,12 +27,31 @@ export function ReportPage({
 }: {
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [days, setDays] = useState<number>(7);
+  const [days, setDays] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem("ai-pm-report-days-v1"));
+      if (v === 7 || v === 14 || v === 30 || v === 90) return v;
+    } catch {}
+    return 7;
+  });
   const [report, setReport] = useState<PeriodReport | null>(null);
   const [markdownDraft, setMarkdownDraft] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
-  const [viewMode, setViewMode] = useState<EditorViewMode>("split");
+  const [viewMode, setViewMode] = useState<EditorViewMode>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-report-view-mode-v1");
+      if (v === "split" || v === "edit" || v === "preview") return v;
+    } catch {}
+    return "split";
+  });
   const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-pm-report-days-v1", String(days));
+      window.localStorage.setItem("ai-pm-report-view-mode-v1", viewMode);
+    } catch {}
+  }, [days, viewMode]);
 
   const generate = useCallback(
     async (targetDays: number) => {

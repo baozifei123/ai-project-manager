@@ -14,6 +14,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ["Ctrl", "1 ~ 6"], desc: "切换今日聚焦 / 总览 / 待改池 / 隐身 / 复盘 / 设置" },
       { keys: ["Ctrl", "B"], desc: "折叠或展开左侧导航栏" },
       { keys: ["/"], desc: "聚焦当前页面搜索框" },
+      { keys: ["Esc"], desc: "在项目详情页一键返回项目总览" },
       { keys: ["?"], desc: "打开或关闭本快捷键速查表" },
     ],
   },

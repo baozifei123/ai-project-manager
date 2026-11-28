@@ -210,7 +210,7 @@ export function CommandPalette({
         id: "act:overview",
         kind: "action",
         title: "前往项目总览",
-        subtitle: "查看全部项目、看板视图与工程基建矩阵",
+        subtitle: "查看全部项目、看板视图与开发环境状态",
         onSelect: () => {
           onClose();
           onSelectTab("overview");

@@ -102,7 +102,7 @@ fn local_date(timestamp: &str) -> Option<String> {
     Some(date.to_string())
 }
 
-fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }
 
@@ -177,7 +177,7 @@ fn parse_file(path: &Path) -> Result<FileSummary, String> {
     Ok(summary)
 }
 
-fn collect_files(directory: &Path, files: &mut Vec<PathBuf>, failures: &mut u32) {
+pub(crate) fn collect_files(directory: &Path, files: &mut Vec<PathBuf>, failures: &mut u32) {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(_) => {

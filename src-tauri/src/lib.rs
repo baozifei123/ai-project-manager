@@ -8,6 +8,7 @@ pub mod models;
 pub mod scanner;
 pub mod token_usage;
 pub mod token_usage_range;
+pub mod token_usage_series;
 
 use db::Database;
 use models::WindowGeometry;
@@ -350,6 +351,7 @@ pub fn run() {
             commands::generate_period_report,
             commands::get_token_usage_overview,
             commands::get_token_usage_range,
+            commands::get_token_usage_series,
             commands::get_token_cache_stats,
             commands::clear_token_usage_cache,
             commands::open_app_data_dir,

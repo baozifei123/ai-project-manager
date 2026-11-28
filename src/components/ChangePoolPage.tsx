@@ -37,12 +37,57 @@ export function ChangePoolPage({
 }) {
   const [items, setItems] = useState<GlobalChangeItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [includeClosed, setIncludeClosed] = useState(false);
+  const [includeClosed, setIncludeClosed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-pool-include-closed-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [priorityFilter, setPriorityFilter] = useState<Priority | "all">("all");
-  const [kindFilter, setKindFilter] = useState<ChangeKind | "all">("all");
+  const [search, setSearch] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-pool-search-v1") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [projectFilter, setProjectFilter] = useState<string>(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-pool-project-v1") ?? "all";
+    } catch {
+      return "all";
+    }
+  });
+  const [priorityFilter, setPriorityFilter] = useState<Priority | "all">(() => {
+    try {
+      const v = window.sessionStorage.getItem("ai-pm-pool-priority-v1");
+      if (v === "high" || v === "medium" || v === "low") return v;
+    } catch {}
+    return "all";
+  });
+  const [kindFilter, setKindFilter] = useState<ChangeKind | "all">(() => {
+    try {
+      const v = window.sessionStorage.getItem("ai-pm-pool-kind-v1");
+      if (v === "feature" || v === "bug" || v === "polish" || v === "chore") {
+        return v;
+      }
+    } catch {}
+    return "all";
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-pool-include-closed-v1",
+        includeClosed ? "1" : "0"
+      );
+      window.sessionStorage.setItem("ai-pm-pool-search-v1", search);
+      window.sessionStorage.setItem("ai-pm-pool-project-v1", projectFilter);
+      window.sessionStorage.setItem("ai-pm-pool-priority-v1", priorityFilter);
+      window.sessionStorage.setItem("ai-pm-pool-kind-v1", kindFilter);
+    } catch {}
+  }, [includeClosed, search, projectFilter, priorityFilter, kindFilter]);
 
   // Quick capture
   const [newProjectId, setNewProjectId] = useState<string>("");

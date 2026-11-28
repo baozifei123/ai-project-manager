@@ -52,6 +52,7 @@ import {
   KANBAN_LANE_OPTIONS,
   TOGGLEABLE_COLS,
   buildProjectGroups,
+  effectiveLastActiveTs,
   sortProjects,
   type ColKey,
   type GroupByMode,
@@ -78,7 +79,7 @@ const HEALTH_GROUPS: {
   items: { id: HealthFilter; label: string }[];
 }[] = [
   {
-    title: "工程基建",
+    title: "开发环境",
     items: [
       { id: "missing_init", label: "缺 AI Init" },
       { id: "missing_bg_isolation", label: "未配 bg:none" },
@@ -182,6 +183,8 @@ function loadSavedGroupBy(): GroupByMode {
 }
 
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
+const HIDE_STEALTH_STORAGE_KEY = "ai-pm-overview-hide-stealth-v1";
+const VIEW_MODE_STORAGE_KEY = "ai-pm-overview-view-mode-v1";
 
 const OVERVIEW_UI_KEY = "ai-pm-overview-ui-v1";
 
@@ -189,10 +192,28 @@ interface OverviewUiSnapshot {
   search: string;
   stageFilter: LifecycleStage | "all";
   healthFilter: HealthFilter | null;
-  agentFilter: "in_agent_view" | "hidden" | null;
+  agentFilter: "live" | "in_agent_view" | "hidden" | null;
   viewMode: "table" | "card" | "kanban";
   selectedIds: string[];
   scrollTop: number;
+}
+
+function loadSavedViewMode(
+  fallback?: "table" | "card" | "kanban"
+): "table" | "card" | "kanban" {
+  try {
+    const v = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (v === "table" || v === "card" || v === "kanban") return v;
+  } catch {}
+  return fallback ?? "table";
+}
+
+function loadSavedHideStealth(): boolean {
+  try {
+    return window.localStorage.getItem(HIDE_STEALTH_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 function loadOverviewUi(): Partial<OverviewUiSnapshot> {
@@ -207,7 +228,13 @@ function loadOverviewUi(): Partial<OverviewUiSnapshot> {
 function loadSavedSort(): SortKey {
   try {
     const v = window.localStorage.getItem(SORT_STORAGE_KEY);
-    if (v === "active" || v === "changes" || v === "updated" || v === "name") {
+    if (
+      v === "active" ||
+      v === "priority" ||
+      v === "changes" ||
+      v === "updated" ||
+      v === "name"
+    ) {
       return v;
     }
   } catch {}
@@ -299,7 +326,9 @@ export function OverviewPage({
     x: number;
     y: number;
   } | null>(null);
-  const [hideStealthProjects, setHideStealthProjects] = useState(false);
+  const [hideStealthProjects, setHideStealthProjects] = useState<boolean>(
+    loadSavedHideStealth
+  );
   const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
   const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
@@ -414,8 +443,8 @@ export function OverviewPage({
     await runHide(false);
   };
 
-  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(
-    initialUi.viewMode ?? "table"
+  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(() =>
+    loadSavedViewMode(initialUi.viewMode)
   );
   const [kanbanLaneMode, setKanbanLaneMode] =
     useState<KanbanLaneMode>(loadSavedKanbanLane);
@@ -428,7 +457,7 @@ export function OverviewPage({
     initialUi.healthFilter ?? null
   );
   const [agentFilter, setAgentFilter] = useState<
-    "in_agent_view" | "hidden" | null
+    "live" | "in_agent_view" | "hidden" | null
   >(initialUi.agentFilter ?? null);
   const [sortKey, setSortKey] = useState<SortKey>(loadSavedSort);
   const [groupBy, setGroupBy] = useState<GroupByMode>(loadSavedGroupBy);
@@ -511,6 +540,7 @@ export function OverviewPage({
   }, [projects]);
 
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (e.currentTarget.clientHeight === 0) return;
     scrollTopRef.current = e.currentTarget.scrollTop;
     try {
       const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
@@ -575,7 +605,7 @@ export function OverviewPage({
           ["project", "项目", "text-left"],
           ["priority", "优", "text-center"],
           ["stage", "阶段", "text-left"],
-          ["health", "基建", "text-left"],
+          ["health", "环境", "text-left"],
           ["delivery", "交付", "text-left"],
           ["focus", "下一步", "text-left"],
           ["active", "活跃", "text-left"],
@@ -656,8 +686,8 @@ export function OverviewPage({
         .toLowerCase();
       return hay.includes(q);
     });
-    return sortProjects(list, sortKey);
-  }, [projects, search, stageFilter, sortKey]);
+    return sortProjects(list, sortKey, stealthOverview);
+  }, [projects, search, stageFilter, sortKey, stealthOverview]);
 
   const hiddenZoneTotalCount = useMemo(
     () =>
@@ -672,16 +702,18 @@ export function OverviewPage({
   const includeArchived = stageFilter === "archived";
 
   const agentCounts = useMemo(() => {
+    let live = 0;
     let inView = 0;
     let hidden = 0;
     for (const p of projects) {
       if (p.isHidden) continue;
       if (!includeArchived && p.stage === "archived") continue;
       const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (stats.liveCount > 0) live += 1;
       if (stats.visible.length > 0) inView += 1;
       if (stats.hidden.length > 0) hidden += 1;
     }
-    return { inView, hidden };
+    return { live, inView, hidden };
   }, [projects, stealthOverview, includeArchived]);
 
   const summaryStats = useMemo(() => {
@@ -710,6 +742,21 @@ export function OverviewPage({
     } catch {}
   }, [sortKey]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        HIDE_STEALTH_STORAGE_KEY,
+        hideStealthProjects ? "1" : "0"
+      );
+    } catch {}
+  }, [hideStealthProjects]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, viewMode);
+    } catch {}
+  }, [viewMode]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
@@ -731,6 +778,9 @@ export function OverviewPage({
         return false;
       }
       if (agentFilter) {
+        if (agentFilter === "live" && stats.liveCount === 0) {
+          return false;
+        }
         if (agentFilter === "in_agent_view" && stats.visible.length === 0) {
           return false;
         }
@@ -755,7 +805,7 @@ export function OverviewPage({
       return true;
     });
 
-    return sortProjects(list, sortKey);
+    return sortProjects(list, sortKey, stealthOverview);
   }, [
     projects,
     search,
@@ -787,8 +837,16 @@ export function OverviewPage({
     const list = projects.filter((p) => {
       if (p.isHidden) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
+      const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (
+        hideStealthProjects &&
+        stats.hidden.length > 0 &&
+        stats.visible.length === 0
+      ) {
+        return false;
+      }
       if (agentFilter) {
-        const stats = getProjectStealthStats(stealthOverview, p.path);
+        if (agentFilter === "live" && stats.liveCount === 0) return false;
         if (agentFilter === "in_agent_view" && stats.visible.length === 0)
           return false;
         if (agentFilter === "hidden" && stats.hidden.length === 0) return false;
@@ -809,7 +867,7 @@ export function OverviewPage({
       }
       return true;
     });
-    return sortProjects(list, sortKey);
+    return sortProjects(list, sortKey, stealthOverview);
   }, [
     viewMode,
     kanbanLaneMode,
@@ -820,6 +878,7 @@ export function OverviewPage({
     search,
     healthFilter,
     agentFilter,
+    hideStealthProjects,
     stealthOverview,
     sortKey,
   ]);
@@ -1227,12 +1286,14 @@ export function OverviewPage({
             <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
               <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <select
+                data-testid="overview-sort-select"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as SortKey)}
-                title="排序方式（置顶与高优项目始终排在最前）"
+                title="排序方式（选「最近活跃」时正在对话的项目自动浮至最前）"
                 className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
               >
                 <option value="active">最近活跃</option>
+                <option value="priority">优先级优先</option>
                 <option value="changes">待改数</option>
                 <option value="updated">最近更新</option>
                 <option value="name">名称 A-Z</option>
@@ -1420,6 +1481,32 @@ export function OverviewPage({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="overview-live-filter"
+              onClick={() =>
+                setAgentFilter((cur) => (cur === "live" ? null : "live"))
+              }
+              title="只看当前有在线 Claude Agent 会话的项目"
+              className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition ${
+                agentFilter === "live"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  agentCounts.live > 0
+                    ? "animate-pulse bg-emerald-500"
+                    : "bg-[var(--text-muted)]/40"
+                }`}
+              />
+              对话中
+              <span className="font-mono text-[10px] opacity-65">
+                {agentCounts.live}
+              </span>
+            </button>
+
             <button
               onClick={() =>
                 setAgentFilter((cur) =>
@@ -1880,6 +1967,20 @@ export function OverviewPage({
                                       <AlertTriangle className="h-3.5 w-3.5" />
                                     </span>
                                   )}
+                                  {stealthStats.liveCount > 0 && (
+                                    <span
+                                      data-testid={`project-live-dot-${p.id}`}
+                                      title={
+                                        stealthStats.workingLiveCount > 0
+                                          ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话`
+                                          : `Agent 对话中：${stealthStats.liveCount} 个在线会话`
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
+                                    >
+                                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                                      {stealthStats.liveCount}
+                                    </span>
+                                  )}
                                   {stealthStats.isProtected && (
                                     <button
                                       type="button"
@@ -2128,35 +2229,48 @@ export function OverviewPage({
                               )}
 
                               {/* Last Active */}
-                              {visibleCols.active && (
-                                <td className="overflow-hidden px-1.5 py-2.5">
-                                  {p.claudeActivity.lastActiveTs ? (
-                                    <span
-                                      title={
-                                        [
-                                          p.claudeActivity.sessionCount > 0
-                                            ? `本地会话 ${p.claudeActivity.sessionCount} 个`
-                                            : null,
-                                          p.claudeActivity.lastPromptPreview
-                                            ? `最近提示：${p.claudeActivity.lastPromptPreview}`
-                                            : null,
-                                        ]
-                                          .filter(Boolean)
-                                          .join("\n") || undefined
-                                      }
-                                      className="block truncate font-mono text-[11px] text-[var(--text-muted)]"
-                                    >
-                                      {formatRelativeTime(
-                                        p.claudeActivity.lastActiveTs
-                                      )}
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs text-[var(--text-muted)]/40">
-                                      —
-                                    </span>
-                                  )}
-                                </td>
-                              )}
+                              {visibleCols.active && (() => {
+                                const activeTs = effectiveLastActiveTs(
+                                  p,
+                                  stealthOverview
+                                );
+                                return (
+                                  <td className="overflow-hidden px-1.5 py-2.5">
+                                    {activeTs > 0 ? (
+                                      <span
+                                        title={
+                                          [
+                                            stealthStats.liveCount > 0
+                                              ? `当前在线 Agent ${stealthStats.liveCount} 个`
+                                              : null,
+                                            p.claudeActivity.sessionCount > 0
+                                              ? `本地会话 ${p.claudeActivity.sessionCount} 个`
+                                              : null,
+                                            p.claudeActivity.lastPromptPreview
+                                              ? `最近提示：${p.claudeActivity.lastPromptPreview}`
+                                              : null,
+                                          ]
+                                            .filter(Boolean)
+                                            .join("\n") || undefined
+                                        }
+                                        className={`block truncate font-mono text-[11px] ${
+                                          stealthStats.liveCount > 0
+                                            ? "font-medium text-emerald-600 dark:text-emerald-400"
+                                            : "text-[var(--text-muted)]"
+                                        }`}
+                                      >
+                                        {stealthStats.liveCount > 0
+                                          ? "对话中"
+                                          : formatRelativeTime(activeTs)}
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-[var(--text-muted)]/40">
+                                        —
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })()}
 
                               {/* Pending Changes */}
                               {visibleCols.changes && (

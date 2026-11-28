@@ -6,12 +6,14 @@ import {
   STAGE_META,
   STAGE_ORDER,
   projectTitle,
+  type AgentStealthOverview,
   type LifecycleStage,
   type Priority,
   type ProjectView,
 } from "../types";
+import { getProjectStealthStats } from "./stealthUtils";
 
-export type SortKey = "active" | "changes" | "updated" | "name";
+export type SortKey = "active" | "priority" | "changes" | "updated" | "name";
 export type GroupByMode = "none" | "custom" | "kind" | "priority" | "stage";
 export type KanbanLaneMode = "stage" | "priority" | "custom" | "kind";
 
@@ -48,7 +50,7 @@ export type ToggleableColKey = Exclude<ColKey, "project" | "actions">;
 export const TOGGLEABLE_COLS: { key: ToggleableColKey; label: string }[] = [
   { key: "priority", label: "优先级" },
   { key: "stage", label: "阶段" },
-  { key: "health", label: "基建" },
+  { key: "health", label: "环境" },
   { key: "delivery", label: "交付" },
   { key: "focus", label: "下一步" },
   { key: "active", label: "活跃" },
@@ -97,16 +99,62 @@ export interface ProjectGroupBucket {
   items: ProjectView[];
 }
 
-export function sortProjects(list: ProjectView[], sortKey: SortKey): ProjectView[] {
+export function effectiveLastActiveTs(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null
+): number {
+  const base = project.claudeActivity.lastActiveTs ?? 0;
+  if (!stealthOverview) return base;
+  const stats = getProjectStealthStats(stealthOverview, project.path);
+  return Math.max(base, stats.latestActivityTs ?? 0);
+}
+
+export function sortProjects(
+  list: ProjectView[],
+  sortKey: SortKey,
+  stealthOverview?: AgentStealthOverview | null
+): ProjectView[] {
+  const liveCache = new Map<string, { tier: number; activeTs: number }>();
+  for (const p of list) {
+    const stats = stealthOverview
+      ? getProjectStealthStats(stealthOverview, p.path)
+      : null;
+    const tier = stats
+      ? stats.workingLiveCount > 0
+        ? 2
+        : stats.liveCount > 0
+        ? 1
+        : 0
+      : 0;
+    const activeTs = Math.max(
+      p.claudeActivity.lastActiveTs ?? 0,
+      stats?.latestActivityTs ?? 0
+    );
+    liveCache.set(p.id, { tier, activeTs });
+  }
+
   return [...list].sort((a, b) => {
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+
+    if (sortKey === "active") {
+      const aLive = liveCache.get(a.id)!;
+      const bLive = liveCache.get(b.id)!;
+      if (aLive.tier !== bLive.tier) return bLive.tier - aLive.tier;
+      if (aLive.activeTs !== bLive.activeTs) return bLive.activeTs - aLive.activeTs;
+      const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (pr !== 0) return pr;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    }
+
     const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
     if (pr !== 0) return pr;
+
     switch (sortKey) {
-      case "active": {
-        const aTs = a.claudeActivity.lastActiveTs ?? 0;
-        const bTs = b.claudeActivity.lastActiveTs ?? 0;
-        if (aTs !== bTs) return bTs - aTs;
+      case "priority": {
+        const aLive = liveCache.get(a.id)!;
+        const bLive = liveCache.get(b.id)!;
+        if (aLive.tier !== bLive.tier) return bLive.tier - aLive.tier;
+        if (aLive.activeTs !== bLive.activeTs) return bLive.activeTs - aLive.activeTs;
         return b.updatedAt.localeCompare(a.updatedAt);
       }
       case "changes": {

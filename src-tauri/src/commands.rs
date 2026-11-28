@@ -1169,6 +1169,15 @@ pub async fn get_token_usage_range(
 }
 
 #[tauri::command]
+pub async fn get_token_usage_series(
+    db: State<'_, Database>,
+    query: crate::token_usage_series::TokenUsageSeriesQuery,
+) -> Result<crate::token_usage_series::TokenUsageSeriesOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::token_usage_series::get_token_usage_series(&db, query)).await
+}
+
+#[tauri::command]
 pub fn get_token_cache_stats(db: State<'_, Database>) -> Result<crate::db::TokenCacheStats, String> {
     db.get_token_cache_stats()
 }

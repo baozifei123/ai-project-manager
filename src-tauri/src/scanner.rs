@@ -1545,10 +1545,8 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
             let (health, delivery) =
                 probe_project_health_and_delivery(&proj, threshold, keep_versions);
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
-            let claude_activity = activity_map
-                .get(&path_key(&proj.path))
-                .cloned()
-                .unwrap_or_default();
+            let claude_activity =
+                claude_config::lookup_claude_activity_for_project(&activity_map, &proj.path);
             let next_change = next_changes.get(&proj.id).cloned();
             if let Ok(mut cache) = project_probe_cache().lock() {
                 cache.insert(

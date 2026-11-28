@@ -57,6 +57,14 @@ describe("TokenHeatmapCard helpers", () => {
       "≤2M",
       ">2M",
     ]);
+    expect(legendLabels("total", "hour")).toEqual([
+      "无",
+      "≤500K",
+      "≤5M",
+      "≤20M",
+      ">20M",
+    ]);
+    expect(levelFor(600_000, "total", "hour")).toBe(2);
   });
 
   it("anchors preset ranges on the local today", () => {

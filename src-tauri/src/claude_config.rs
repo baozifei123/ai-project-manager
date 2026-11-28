@@ -1284,6 +1284,81 @@ fn read_claude_json_activity_map() -> HashMap<String, (Option<i64>, Option<Strin
     map
 }
 
+fn merge_live_agent_jobs_activity(
+    out: &mut HashMap<String, ClaudeActivitySummary>,
+    claude_dir: &Path,
+) {
+    let jobs_dir = claude_dir.join("jobs");
+    let Ok(entries) = fs::read_dir(&jobs_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let state_file = entry.path().join("state.json");
+        let Ok(raw) = fs::read_to_string(&state_file) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(cwd) = val
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let parsed_ts = val
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.timestamp());
+        let file_ts = file_mtime_secs(&state_file);
+        let best_ts = match (parsed_ts, file_ts) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(ts) = best_ts.filter(|&t| t > 0) {
+            let key = path_key(cwd);
+            let item = out.entry(key).or_default();
+            if item.last_active_ts.is_none_or(|cur| ts > cur) {
+                item.last_active_ts = Some(ts);
+            }
+        }
+    }
+}
+
+pub fn lookup_claude_activity_for_project(
+    map: &HashMap<String, ClaudeActivitySummary>,
+    project_path: &str,
+) -> ClaudeActivitySummary {
+    let target = path_key(project_path);
+    if target.is_empty() {
+        return ClaudeActivitySummary::default();
+    }
+    let child_prefix = format!("{target}\\");
+    let mut merged = ClaudeActivitySummary::default();
+    for (k, v) in map {
+        if *k == target || k.starts_with(&child_prefix) {
+            merged.session_count = merged.session_count.saturating_add(v.session_count);
+            merged.memory_count = merged.memory_count.max(v.memory_count);
+            if let Some(ts) = v.last_active_ts {
+                if merged.last_active_ts.is_none_or(|cur| ts > cur) {
+                    merged.last_active_ts = Some(ts);
+                    if v.last_prompt_preview.is_some() {
+                        merged.last_prompt_preview = v.last_prompt_preview.clone();
+                    }
+                }
+            } else if merged.last_prompt_preview.is_none() && v.last_prompt_preview.is_some() {
+                merged.last_prompt_preview = v.last_prompt_preview.clone();
+            }
+        }
+    }
+    merged
+}
+
 pub fn build_all_claude_activity_map() -> HashMap<String, ClaudeActivitySummary> {
     let cj_map = read_claude_json_activity_map();
     let scanned = scan_claude_projects_store();
@@ -1319,6 +1394,10 @@ pub fn build_all_claude_activity_map() -> HashMap<String, ClaudeActivitySummary>
                 }
             }
         }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        merge_live_agent_jobs_activity(&mut out, &home.join(".claude"));
     }
 
     out
@@ -1505,5 +1584,44 @@ mod tests {
         let local_after =
             fs::read_to_string(dir.path().join(".claude/settings.local.json")).unwrap();
         assert!(!local_after.contains("demo-srv"));
+    }
+
+    #[test]
+    fn test_live_job_merge_and_subdirectory_activity_prefix_match() {
+        let dir = tempdir().unwrap();
+        let job_dir = dir.path().join("jobs").join("job-1");
+        fs::create_dir_all(&job_dir).unwrap();
+        fs::write(
+            job_dir.join("state.json"),
+            r#"{"cwd":"E:\\code\\alpha\\packages\\web","updatedAt":"2026-11-29T01:30:00Z"}"#,
+        )
+        .unwrap();
+
+        let mut map: HashMap<String, ClaudeActivitySummary> = HashMap::new();
+        map.insert(
+            path_key(r"E:\code\alpha"),
+            ClaudeActivitySummary {
+                last_active_ts: Some(1_700_000_000),
+                last_prompt_preview: Some("old".to_string()),
+                session_count: 2,
+                memory_count: 1,
+            },
+        );
+        map.insert(
+            path_key(r"E:\code\alpha-other"),
+            ClaudeActivitySummary {
+                last_active_ts: Some(1_900_000_000),
+                last_prompt_preview: Some("unrelated".to_string()),
+                session_count: 9,
+                memory_count: 3,
+            },
+        );
+        merge_live_agent_jobs_activity(&mut map, dir.path());
+
+        let merged = lookup_claude_activity_for_project(&map, r"E:\code\alpha");
+        assert!(merged.last_active_ts.unwrap() > 1_700_000_000);
+        // Must not pull sibling prefix E:\code\alpha-other
+        assert!(merged.last_active_ts.unwrap() < 1_900_000_000);
+        assert_eq!(merged.session_count, 2);
     }
 }

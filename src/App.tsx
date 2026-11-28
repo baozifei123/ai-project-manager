@@ -107,9 +107,21 @@ export function App() {
   const [stealthLoading, setStealthLoading] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [quickCaptureProjectId, setQuickCaptureProjectId] = useState<
+    string | null
+  >(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [showOverviewHiddenSection, setShowOverviewHiddenSection] =
-    useState(false);
+  const [showOverviewHiddenSection, setShowOverviewHiddenSection] = useState(
+    () => {
+      try {
+        return (
+          window.localStorage.getItem("ai-pm-overview-show-hidden-v1") === "1"
+        );
+      } catch {
+        return false;
+      }
+    }
+  );
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -133,6 +145,17 @@ export function App() {
       // ignore storage quota errors
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-overview-show-hidden-v1",
+        showOverviewHiddenSection ? "1" : "0"
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [showOverviewHiddenSection]);
 
   const pushToast = useCallback(
     (
@@ -226,6 +249,27 @@ export function App() {
     loadStealthOverview(true);
     scanAll(true);
   }, [scanAll, syncFastSnapshot, loadStealthOverview]);
+
+  // Auto silent refresh when returning to the app window (15s throttle)
+  const lastFocusRefreshRef = useRef<number>(0);
+  useEffect(() => {
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 15_000) return;
+      lastFocusRefreshRef.current = now;
+      loadStealthOverview(true);
+      syncFastSnapshot();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") triggerRefresh();
+    };
+    window.addEventListener("focus", triggerRefresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerRefresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [loadStealthOverview, syncFastSnapshot]);
 
   // Apply theme & visual preset
   useEffect(() => {
@@ -882,12 +926,17 @@ export function App() {
             ) : activeTab === "today" ? (
               <TodayPage
                 projects={projects}
+                stealthOverview={stealthOverview}
                 onOpenProject={(id) => {
                   setActiveTab("overview");
                   setSelectedProjectId(id);
                 }}
                 onOpenReport={() => setActiveTab("report")}
                 onCompleteNextChange={handleCompleteNextChange}
+                onQuickCaptureForProject={(projectId) => {
+                  setQuickCaptureProjectId(projectId);
+                  setQuickCaptureOpen(true);
+                }}
                 onContinueClaude={handleContinueClaude}
                 onDataChanged={() => syncFastSnapshot()}
                 onToast={pushToast}
@@ -969,9 +1018,12 @@ export function App() {
 
       <QuickCaptureModal
         open={quickCaptureOpen}
-        onClose={() => setQuickCaptureOpen(false)}
+        onClose={() => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureProjectId(null);
+        }}
         projects={projects}
-        defaultProjectId={selectedProjectId}
+        defaultProjectId={quickCaptureProjectId ?? selectedProjectId}
         onSubmit={handleQuickAddChange}
       />
 

@@ -6,12 +6,15 @@ import {
   Flame,
   Pin,
   Play,
+  Plus,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
+import { getProjectStealthStats } from "../lib/stealthUtils";
 import {
   NEXT_CHANGE_STATUS,
   PRIORITY_META,
@@ -19,6 +22,7 @@ import {
   PROJECT_KIND_META,
   STATUS_META,
   projectTitle,
+  type AgentStealthOverview,
   type GlobalChangeItem,
   type ProjectView,
 } from "../types";
@@ -32,17 +36,21 @@ import { TokenHeatmapCard } from "./TokenHeatmapCard";
 
 export function TodayPage({
   projects,
+  stealthOverview,
   onOpenProject,
   onOpenReport,
   onCompleteNextChange,
+  onQuickCaptureForProject,
   onContinueClaude,
   onDataChanged,
   onToast,
 }: {
   projects: ProjectView[];
+  stealthOverview?: AgentStealthOverview | null;
   onOpenProject: (id: string) => void;
   onOpenReport: () => void;
   onCompleteNextChange?: (p: ProjectView) => void;
+  onQuickCaptureForProject?: (projectId: string) => void;
   onContinueClaude?: (path: string) => void;
   onDataChanged: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
@@ -105,16 +113,17 @@ export function TodayPage({
       .filter(
         (p) =>
           p.stage !== "archived" &&
-          p.claudeActivity.lastActiveTs &&
+          !p.isHidden &&
+          effectiveLastActiveTs(p, stealthOverview) > 0 &&
           !alreadyShown.has(p.id)
       )
       .sort(
         (a, b) =>
-          (b.claudeActivity.lastActiveTs ?? 0) -
-          (a.claudeActivity.lastActiveTs ?? 0)
+          effectiveLastActiveTs(b, stealthOverview) -
+          effectiveLastActiveTs(a, stealthOverview)
       )
       .slice(0, 6);
-  }, [projects, pinnedProjects, deliveryAlerts]);
+  }, [projects, pinnedProjects, deliveryAlerts, stealthOverview]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -190,6 +199,10 @@ export function TodayPage({
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
               {pinnedProjects.map((p) => {
                 const pending = p.openChangeCount + p.inProgressChangeCount;
+                const liveStats = getProjectStealthStats(
+                  stealthOverview ?? null,
+                  p.path
+                );
                 return (
                   <div
                     key={p.id}
@@ -214,6 +227,16 @@ export function TodayPage({
                           <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400">
                             {projectTitle(p)}
                           </h3>
+                          {liveStats.liveCount > 0 && (
+                            <span
+                              data-testid={`today-live-dot-${p.id}`}
+                              title={`Agent 对话中：${liveStats.liveCount} 个在线会话`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
+                            >
+                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                              {liveStats.liveCount}
+                            </span>
+                          )}
                           {p.groupName && (
                             <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                               {p.groupName}
@@ -281,9 +304,21 @@ export function TodayPage({
                         )}
                       </div>
                       <div
-                        className="flex items-center gap-2"
+                        className="flex items-center gap-1.5"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {onQuickCaptureForProject && (
+                          <button
+                            type="button"
+                            data-testid={`today-quick-add-${p.id}`}
+                            onClick={() => onQuickCaptureForProject(p.id)}
+                            title="为此项目快速记一条待改项"
+                            className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          >
+                            <Plus className="h-2.5 w-2.5" />
+                            待改
+                          </button>
+                        )}
                         {!p.isMissing && onContinueClaude && (
                           <button
                             type="button"

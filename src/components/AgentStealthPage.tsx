@@ -20,7 +20,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, normalizeWinPathKey } from "../lib/stealthUtils";
@@ -139,13 +139,47 @@ export function AgentStealthPage({
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<StealthViewMode>("projects");
-  const [projectFilter, setProjectFilter] =
-    useState<ProjectFilter>("has_agents");
-  const [visibleFilter, setVisibleFilter] =
-    useState<VisibleFilter>("active_pinned");
-  const [ageFilter, setAgeFilter] = useState<AgeFilter>("all");
-  const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<StealthViewMode>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-view-mode-v1");
+      if (v === "projects" || v === "sessions") return v;
+    } catch {}
+    return "projects";
+  });
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-project-filter-v1");
+      if (v === "all" || v === "has_agents" || v === "hidden" || v === "protected") {
+        return v;
+      }
+    } catch {}
+    return "has_agents";
+  });
+  const [visibleFilter, setVisibleFilter] = useState<VisibleFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-visible-filter-v1");
+      if (v === "active_pinned" || v === "live" || v === "protected" || v === "all") {
+        return v;
+      }
+    } catch {}
+    return "active_pinned";
+  });
+  const [ageFilter, setAgeFilter] = useState<AgeFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-age-filter-v1");
+      if (v === "all" || v === "24h" || v === "stale_3d" || v === "stale_7d") {
+        return v;
+      }
+    } catch {}
+    return "all";
+  });
+  const [query, setQuery] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-stealth-query-v1") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
     new Set()
   );
@@ -155,10 +189,50 @@ export function AgentStealthPage({
   const [expandedHiddenInProject, setExpandedHiddenInProject] = useState<
     Set<string>
   >(new Set());
-  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState(false);
+  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-stealth-vault-expanded-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [hiddenOnlyProjectsExpanded, setHiddenOnlyProjectsExpanded] =
-    useState(false);
+    useState<boolean>(() => {
+      try {
+        return (
+          window.localStorage.getItem("ai-pm-stealth-hidden-only-v1") === "1"
+        );
+      } catch {
+        return false;
+      }
+    });
   const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-pm-stealth-view-mode-v1", viewMode);
+      window.localStorage.setItem("ai-pm-stealth-project-filter-v1", projectFilter);
+      window.localStorage.setItem("ai-pm-stealth-visible-filter-v1", visibleFilter);
+      window.localStorage.setItem("ai-pm-stealth-age-filter-v1", ageFilter);
+      window.localStorage.setItem(
+        "ai-pm-stealth-vault-expanded-v1",
+        hiddenVaultExpanded ? "1" : "0"
+      );
+      window.localStorage.setItem(
+        "ai-pm-stealth-hidden-only-v1",
+        hiddenOnlyProjectsExpanded ? "1" : "0"
+      );
+      window.sessionStorage.setItem("ai-pm-stealth-query-v1", query);
+    } catch {}
+  }, [
+    viewMode,
+    projectFilter,
+    visibleFilter,
+    ageFilter,
+    hiddenVaultExpanded,
+    hiddenOnlyProjectsExpanded,
+    query,
+  ]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);

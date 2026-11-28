@@ -42,8 +42,16 @@ export interface ProjectStealthStats {
   liveCount: number;
   activeInViewCount: number;
   workingLiveCount: number;
+  latestActivityTs: number | null;
   isProtected: boolean;
   presenceKind: AgentPresenceKind;
+}
+
+function parseIsoSeconds(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  if (Number.isNaN(ms) || ms <= 0) return null;
+  return Math.floor(ms / 1000);
 }
 
 export function getProjectStealthStats(
@@ -57,6 +65,7 @@ export function getProjectStealthStats(
       liveCount: 0,
       activeInViewCount: 0,
       workingLiveCount: 0,
+      latestActivityTs: null,
       isProtected: false,
       presenceKind: "none",
     };
@@ -75,6 +84,13 @@ export function getProjectStealthStats(
   const workingLiveCount = visible.filter(
     (a) => a.isLive && a.state === "working"
   ).length;
+  let latestActivityTs: number | null = null;
+  for (const a of visible) {
+    const ts = parseIsoSeconds(a.updatedAt) ?? parseIsoSeconds(a.createdAt);
+    if (ts !== null && (latestActivityTs === null || ts > latestActivityTs)) {
+      latestActivityTs = ts;
+    }
+  }
   const isProtected = overview.protectedProjectPaths.some(
     (p) => normalizeWinPathKey(p) === projKey
   );
@@ -96,6 +112,7 @@ export function getProjectStealthStats(
     liveCount,
     activeInViewCount,
     workingLiveCount,
+    latestActivityTs,
     isProtected,
     presenceKind,
   };
