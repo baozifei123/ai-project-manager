@@ -7,6 +7,7 @@ import type {
   ChangeItem,
   ChangeKind,
   ChangeStatus,
+  DiscoveredAgentDir,
   GitMergeResult,
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
@@ -33,6 +34,12 @@ export const api = {
     invoke<ProjectDetail>("get_project_detail", { projectId }),
   addManualProject: (path: string) =>
     invoke<ProjectView>("add_manual_project", { path }),
+  batchAddManualProjects: (paths: string[]) =>
+    invoke<BatchActionReport>("batch_add_manual_projects", { paths }),
+  listChildDirectories: (parentPath: string) =>
+    invoke<string[]>("list_child_directories", { parentPath }),
+  listUnmanagedAgentViewDirs: () =>
+    invoke<DiscoveredAgentDir[]>("list_unmanaged_agent_view_dirs"),
   createProjectScaffold: (input: {
     parentDir: string;
     folderName: string;
@@ -364,6 +371,26 @@ export const api = {
       projectPath,
       pinAfter: pinAfter ?? null,
     }),
+  batchHideProjectAgentSessions: (
+    projectPaths: string[],
+    forceWorking: boolean
+  ) =>
+    invoke<StealthActionReport>("batch_hide_project_agent_sessions", {
+      projectPaths,
+      forceWorking,
+    }),
+  batchRestoreProjectAgentSessions: (
+    projectPaths: string[],
+    pinAfter?: boolean | null
+  ) =>
+    invoke<StealthActionReport>("batch_restore_project_agent_sessions", {
+      projectPaths,
+      pinAfter: pinAfter ?? null,
+    }),
+  batchAddProtectedProjects: (projectPaths: string[]) =>
+    invoke<[number, AgentStealthOverview]>("batch_add_protected_projects", {
+      projectPaths,
+    }),
   toggleGlobalAgentStealth: () =>
     invoke<StealthActionReport>("toggle_global_agent_stealth"),
   openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
@@ -383,6 +410,12 @@ export const api = {
   pickDirectory: async (title: string): Promise<string | null> => {
     const selected = await open({ directory: true, multiple: false, title });
     return typeof selected === "string" ? selected : null;
+  },
+  pickDirectories: async (title: string): Promise<string[]> => {
+    const selected = await open({ directory: true, multiple: true, title });
+    if (Array.isArray(selected)) return selected;
+    if (typeof selected === "string") return [selected];
+    return [];
   },
   pickSaveBackupFile: async (): Promise<string | null> => {
     const stamp = new Date().toISOString().slice(0, 10);

@@ -1061,6 +1061,290 @@ pub fn restore_project_agent_sessions(
     restore_project_agent_sessions_at(&paths, project_path, pin_after)
 }
 
+pub fn batch_hide_project_agent_sessions_at(
+    paths: &StealthPaths,
+    project_paths: &[String],
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let match_set: HashSet<String> = project_paths
+        .iter()
+        .map(|p| path_key(p))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if match_set.is_empty() {
+        return Err("未选择有效的项目目录".to_string());
+    }
+
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let ids: Vec<String> = overview
+        .visible_agents
+        .iter()
+        .filter(|a| is_cwd_protected(a.cwd.as_deref(), &match_set))
+        .map(|a| a.id.clone())
+        .collect();
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "所选项目在 Agent View 中没有可见会话".to_string(),
+        });
+    }
+
+    hide_agent_sessions_at(paths, &ids, force_working, false)
+}
+
+pub fn batch_hide_project_agent_sessions(
+    project_paths: &[String],
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    batch_hide_project_agent_sessions_at(&paths, project_paths, force_working)
+}
+
+pub fn batch_restore_project_agent_sessions_at(
+    paths: &StealthPaths,
+    project_paths: &[String],
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let match_set: HashSet<String> = project_paths
+        .iter()
+        .map(|p| path_key(p))
+        .filter(|k| !k.is_empty())
+        .collect();
+    if match_set.is_empty() {
+        return Err("未选择有效的项目目录".to_string());
+    }
+
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let ids: Vec<String> = overview
+        .hidden_agents
+        .iter()
+        .filter(|h| is_cwd_protected(h.record.cwd.as_deref(), &match_set))
+        .map(|h| h.record.id.clone())
+        .collect();
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            message: "所选项目当前没有已隐身的会话".to_string(),
+        });
+    }
+
+    restore_agent_sessions_at(paths, &ids, pin_after)
+}
+
+pub fn batch_restore_project_agent_sessions(
+    project_paths: &[String],
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    batch_restore_project_agent_sessions_at(&paths, project_paths, pin_after)
+}
+
+pub fn batch_add_protected_projects_at(
+    paths: &StealthPaths,
+    project_paths: &[String],
+) -> Result<(usize, AgentStealthOverview), String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut manifest = load_manifest(paths);
+    let mut existing_keys: HashSet<String> = manifest
+        .protected_project_paths
+        .iter()
+        .map(|p| path_key(p))
+        .collect();
+    let mut added = 0usize;
+    for raw in project_paths {
+        let norm = normalize_display_path(raw);
+        let key = path_key(&norm);
+        if !norm.is_empty() && existing_keys.insert(key) {
+            manifest.protected_project_paths.push(norm);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        save_manifest(paths, &manifest)?;
+    }
+    drop(_guard);
+    let ov = inspect_agent_stealth_state_at(paths)?;
+    Ok((added, ov))
+}
+
+pub fn batch_add_protected_projects(
+    project_paths: &[String],
+) -> Result<(usize, AgentStealthOverview), String> {
+    let paths = StealthPaths::default_user()?;
+    batch_add_protected_projects_at(&paths, project_paths)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredAgentDir {
+    pub path: String,
+    pub folder_name: String,
+    pub visible_count: usize,
+    pub live_count: usize,
+    pub active_in_view_count: usize,
+    pub hidden_count: usize,
+    pub is_user_home: bool,
+    /// Set when this directory lives underneath a project already managed by
+    /// the app (e.g. an umbrella folder imported earlier). The UI groups these
+    /// separately instead of silently dropping them.
+    #[serde(default)]
+    pub managed_parent: Option<String>,
+}
+
+fn find_managed_ancestor(
+    cwd: &str,
+    managed_map: &HashMap<String, String>,
+) -> Option<String> {
+    let key = path_key(cwd);
+    let mut best: Option<(&String, &String)> = None;
+    for (pk, original) in managed_map {
+        if pk.is_empty() || *pk == key {
+            continue;
+        }
+        let prefix = if pk.ends_with('\\') {
+            pk.clone()
+        } else {
+            format!("{pk}\\")
+        };
+        if key.starts_with(&prefix)
+            && best.map_or(true, |(best_key, _)| pk.len() > best_key.len())
+        {
+            best = Some((pk, original));
+        }
+    }
+    best.map(|(_, original)| original.clone())
+}
+
+pub fn list_unmanaged_agent_view_dirs(managed_paths: &[String]) -> Result<Vec<DiscoveredAgentDir>, String> {
+    let paths = StealthPaths::default_user()?;
+    list_unmanaged_agent_view_dirs_at(&paths, managed_paths)
+}
+
+pub fn list_unmanaged_agent_view_dirs_at(
+    paths: &StealthPaths,
+    managed_paths: &[String],
+) -> Result<Vec<DiscoveredAgentDir>, String> {
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let managed_map: HashMap<String, String> = managed_paths
+        .iter()
+        .map(|p| (path_key(p), p.clone()))
+        .collect();
+    let managed_keys: HashSet<String> = managed_map.keys().cloned().collect();
+    let home_key = dirs::home_dir()
+        .map(|h| path_key(&h.to_string_lossy()))
+        .unwrap_or_default();
+
+    struct Acc {
+        path: String,
+        visible: usize,
+        live: usize,
+        active_in_view: usize,
+        hidden: usize,
+        managed_parent: Option<String>,
+    }
+    let mut map: HashMap<String, Acc> = HashMap::new();
+
+    for a in &overview.visible_agents {
+        let Some(ref cwd) = a.cwd else { continue };
+        let key = path_key(cwd);
+        if key.is_empty() || managed_keys.contains(&key) {
+            continue;
+        }
+        // Sub-directories of managed projects are still listed, but tagged with
+        // their managing ancestor so the UI can tuck them into a muted group.
+        let managed_parent = find_managed_ancestor(cwd, &managed_map);
+        if !Path::new(cwd).is_dir() {
+            continue;
+        }
+        let acc = map.entry(key).or_insert_with(|| Acc {
+            path: cwd.clone(),
+            visible: 0,
+            live: 0,
+            active_in_view: 0,
+            hidden: 0,
+            managed_parent,
+        });
+        acc.visible += 1;
+        if a.is_live {
+            acc.live += 1;
+        }
+        if a.is_live || a.is_pinned || a.state != "done" {
+            acc.active_in_view += 1;
+        }
+    }
+
+    for h in &overview.hidden_agents {
+        let Some(ref cwd) = h.record.cwd else {
+            continue;
+        };
+        let key = path_key(cwd);
+        if key.is_empty() || managed_keys.contains(&key) {
+            continue;
+        }
+        let managed_parent = find_managed_ancestor(cwd, &managed_map);
+        if !Path::new(cwd).is_dir() {
+            continue;
+        }
+        let acc = map.entry(key).or_insert_with(|| Acc {
+            path: cwd.clone(),
+            visible: 0,
+            live: 0,
+            active_in_view: 0,
+            hidden: 0,
+            managed_parent,
+        });
+        acc.hidden += 1;
+    }
+
+    let mut out: Vec<DiscoveredAgentDir> = map
+        .into_iter()
+        .map(|(k, acc)| {
+            let folder_name = Path::new(&acc.path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&acc.path)
+                .to_string();
+            DiscoveredAgentDir {
+                is_user_home: !home_key.is_empty() && k == home_key,
+                path: acc.path,
+                folder_name,
+                visible_count: acc.visible,
+                live_count: acc.live,
+                active_in_view_count: acc.active_in_view,
+                hidden_count: acc.hidden,
+                managed_parent: acc.managed_parent,
+            }
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        a.is_user_home
+            .cmp(&b.is_user_home)
+            .then_with(|| a.managed_parent.is_some().cmp(&b.managed_parent.is_some()))
+            .then_with(|| b.live_count.cmp(&a.live_count))
+            .then_with(|| b.active_in_view_count.cmp(&a.active_in_view_count))
+            .then_with(|| b.hidden_count.cmp(&a.hidden_count))
+            .then_with(|| b.visible_count.cmp(&a.visible_count))
+            .then_with(|| a.folder_name.cmp(&b.folder_name))
+    });
+
+    Ok(out)
+}
+
 /// Global boss-key toggle (Alt+Shift+H / Tray / UI button).
 /// - If stealth mode is active (or any protected sessions are hidden while none are newly pending), restores them.
 /// - Otherwise hides all visible sessions matching the protection list (skipping live `working` sessions safely).
@@ -1174,6 +1458,64 @@ mod tests {
     }
 
     #[test]
+    fn discovery_lists_managed_children_without_reimporting_exact_paths() {
+        let (root, paths) = make_temp_claude_env();
+        let parent = root.join("AI测试区");
+        let intermediate = parent.join("软件逆向");
+        let child = intermediate.join("小审同学");
+        let sibling = root.join("AI测试区-other");
+        let missing = parent.join("已删除");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        let parent_path = parent.to_string_lossy().into_owned();
+        let intermediate_path = intermediate.to_string_lossy().into_owned();
+        let child_path = child.to_string_lossy().into_owned();
+        let sibling_path = sibling.to_string_lossy().into_owned();
+        write_job(&paths, "10000001", "已管理", &parent_path, "done");
+        write_job(&paths, "10000002", "子项目", &child_path, "blocked");
+        write_job(&paths, "10000003", "子项目历史", &child_path, "done");
+        write_job(&paths, "10000004", "同前缀目录", &sibling_path, "done");
+        write_job(
+            &paths,
+            "10000005",
+            "已删除目录",
+            &missing.to_string_lossy(),
+            "done",
+        );
+        let hidden =
+            hide_agent_sessions_at(&paths, &["10000003".to_string()], false, false).unwrap();
+        assert_eq!(hidden.succeeded, vec!["10000003"]);
+
+        let found = list_unmanaged_agent_view_dirs_at(
+            &paths,
+            &[parent_path.clone(), intermediate_path.clone()],
+        )
+        .unwrap();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|d| d.path != parent_path));
+        let nested = found.iter().find(|d| d.path == child_path).unwrap();
+        assert_eq!(
+            nested.managed_parent.as_deref(),
+            Some(intermediate_path.as_str())
+        );
+        assert_eq!(
+            (nested.visible_count, nested.active_in_view_count, nested.hidden_count),
+            (1, 1, 1)
+        );
+        let unrelated = found.iter().find(|d| d.path == sibling_path).unwrap();
+        assert!(unrelated.managed_parent.is_none());
+
+        let found_with_child_managed = list_unmanaged_agent_view_dirs_at(
+            &paths,
+            &[parent_path, intermediate_path, child_path.clone()],
+        )
+        .unwrap();
+        assert!(found_with_child_managed.iter().all(|d| d.path != child_path));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn hide_and_restore_preserves_files_and_pins() {
         let (root, paths) = make_temp_claude_env();
         write_job(&paths, "a1b2c3d4", "测试任务", r"E:\code\secret-app", "blocked");
@@ -1276,6 +1618,43 @@ mod tests {
         assert!(!pins.contains(&"aa110001".to_string()));
         assert!(pins.contains(&"aa110002".to_string()));
         assert!(pins.contains(&"aa110003".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_multi_project_hide_restore_and_protect() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "a1000001", "P1会话", r"E:\code\P1", "done");
+        write_job(&paths, "b2000002", "P2会话", r"E:\code\P2", "blocked");
+        write_job(&paths, "c3000003", "P3会话", r"E:\code\P3", "done");
+
+        let (added, ov1) = batch_add_protected_projects_at(
+            &paths,
+            &[r"E:\code\P1".to_string(), r"e:/code/p1/".to_string(), r"E:\code\P2".to_string()],
+        )
+        .unwrap();
+        assert_eq!(added, 2);
+        assert_eq!(ov1.protected_project_paths.len(), 2);
+
+        let hide_rep = batch_hide_project_agent_sessions_at(
+            &paths,
+            &[r"E:\code\P1".to_string(), r"E:\code\P2".to_string()],
+            false,
+        )
+        .unwrap();
+        assert_eq!(hide_rep.succeeded.len(), 2);
+        assert!(paths.jobs_dir.join("c3000003").is_dir());
+
+        let res_rep = batch_restore_project_agent_sessions_at(
+            &paths,
+            &[r"E:\code\P1".to_string(), r"E:\code\P2".to_string()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(res_rep.succeeded.len(), 2);
+        assert!(paths.jobs_dir.join("a1000001").is_dir());
+        assert!(paths.jobs_dir.join("b2000002").is_dir());
 
         let _ = fs::remove_dir_all(&root);
     }

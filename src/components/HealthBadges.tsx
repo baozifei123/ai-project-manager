@@ -19,6 +19,7 @@ import {
   type ChangeKind,
   type ChangeStatus,
   type CodeGraphStatus,
+  type EngineeringHealth,
   type GitStatus,
   type LifecycleStage,
   type Priority,
@@ -352,6 +353,221 @@ export function DeliveryBadges({ project }: { project: ProjectView }) {
           <ShieldCheck className="h-3 w-3 shrink-0" />
           <span>待审</span>
         </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Minimal 4-icon aligned health matrix for Overview table rows.
+ * Quiet green when healthy, amber/rose on attention, faint muted when unset.
+ * Full details live in native hover tooltips.
+ */
+export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
+  const { git, aiInit, codegraph } = health;
+
+  const gitTitle = !git.initialized
+    ? "Git：未初始化"
+    : git.state === "dirty"
+    ? `Git：分支 ${git.branch ?? "-"} · ${git.dirtyCount} 处未提交`
+    : `Git：分支 ${git.branch ?? "-"} · 工作区干净`;
+
+  const initTitle = aiInit.initialized
+    ? `AI Init：已就绪（${[
+        aiInit.hasClaudeMd ? "CLAUDE.md" : null,
+        aiInit.hasAgentsMd ? "AGENTS.md" : null,
+      ]
+        .filter(Boolean)
+        .join(" + ")}）`
+    : aiInit.hasClaudeDir
+    ? "AI Init：仅有 .claude/ 目录，尚未生成 CLAUDE.md"
+    : "AI Init：未初始化（缺少 CLAUDE.md）";
+
+  const graphTitle =
+    codegraph.state === "missing"
+      ? "CodeGraph：未建立索引"
+      : codegraph.state === "stale"
+      ? `CodeGraph：索引滞后（${formatLag(codegraph.lagSeconds)}）`
+      : codegraph.state === "indexed_no_git"
+      ? "CodeGraph：已索引（无 Git 提交基准）"
+      : "CodeGraph：索引同步正常";
+
+  const bgTitle = aiInit.bgIsolationNone
+    ? `bgIsolation："none"（来源：${aiInit.bgIsolationSource ?? ".claude/settings.json"}）`
+    : aiInit.bgIsolation
+    ? `bgIsolation："${aiInit.bgIsolation}"（来源：${aiInit.bgIsolationSource ?? ""}）`
+    : "bgIsolation：未配置";
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      {/* 1. Git */}
+      <span
+        title={gitTitle}
+        className={`relative inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+          !git.initialized
+            ? "text-[var(--text-muted)]/35"
+            : git.state === "dirty"
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+        }`}
+      >
+        <GitBranch className="h-3.5 w-3.5" />
+        {git.initialized && git.state === "dirty" && git.dirtyCount > 0 && (
+          <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500 px-0.5 font-mono text-[9px] font-bold text-white">
+            {git.dirtyCount > 99 ? "99" : git.dirtyCount}
+          </span>
+        )}
+      </span>
+
+      {/* 2. AI Init */}
+      <span
+        title={initTitle}
+        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+          aiInit.initialized
+            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : aiInit.hasClaudeDir
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "text-[var(--text-muted)]/35"
+        }`}
+      >
+        <Sparkles className="h-3.5 w-3.5" />
+      </span>
+
+      {/* 3. CodeGraph */}
+      <span
+        title={graphTitle}
+        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+          codegraph.state === "indexed"
+            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : codegraph.state === "indexed_no_git"
+            ? "bg-sky-500/10 text-sky-600 dark:text-sky-400"
+            : codegraph.state === "stale"
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "text-[var(--text-muted)]/35"
+        }`}
+      >
+        <Network className="h-3.5 w-3.5" />
+      </span>
+
+      {/* 4. bg:none */}
+      <span
+        title={bgTitle}
+        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+          aiInit.bgIsolationNone
+            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : aiInit.bgIsolation
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : "text-[var(--text-muted)]/35"
+        }`}
+      >
+        <ShieldCheck className="h-3.5 w-3.5" />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Quiet delivery indicator for Overview table rows.
+ * Only highlights actionable issues; healthy synced projects stay visually calm.
+ */
+export function DeliveryCompactIndicator({ project }: { project: ProjectView }) {
+  const { delivery, skipGithubCheck, skipVersionCheck, skipReviewCheck } =
+    project;
+  if (project.isMissing) {
+    return <span className="text-xs text-[var(--text-muted)]/40">—</span>;
+  }
+
+  const active = delivery.alertsActive;
+  const verText = delivery.latestTag
+    ? delivery.latestTag
+    : delivery.latestArtifactVersion
+    ? `v${delivery.latestArtifactVersion}`
+    : null;
+
+  const needsPush = delivery.githubState === "ahead";
+  const showPushWarning = needsPush && active && !skipGithubCheck;
+  const missingGh =
+    active &&
+    !skipGithubCheck &&
+    (delivery.githubState === "no_remote" || delivery.githubState === "no_git");
+  const verMismatch =
+    active &&
+    !skipVersionCheck &&
+    (!delivery.versionConsistent || delivery.hasUnversionedArtifact);
+  const needsReview = active && !skipReviewCheck && delivery.needsReview;
+
+  const fullTooltip = [
+    delivery.githubState === "synced"
+      ? `GitHub：已同步`
+      : delivery.githubState === "ahead"
+      ? delivery.aheadCount > 0
+        ? `GitHub：有 ${delivery.aheadCount} 个提交待推送`
+        : "GitHub：当前分支尚未设置上游"
+      : delivery.githubState === "non_github_remote"
+      ? `远程：${delivery.remoteUrl ?? "已绑定"}`
+      : "GitHub：未关联远程",
+    verText ? `版本：${verText}` : null,
+    verMismatch
+      ? `⚠ ${delivery.versionMismatchDetail ?? "存在版本不一致或未命名产物"}`
+      : null,
+    needsReview ? `⚠ ${delivery.reviewReason ?? "建议执行 Code Review"}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const hasWarning = showPushWarning || missingGh || verMismatch || needsReview;
+
+  return (
+    <div title={fullTooltip} className="inline-flex items-center gap-1.5 text-xs">
+      {/* Cloud status icon */}
+      {delivery.githubState === "synced" ? (
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-500/80" />
+      ) : needsPush ? (
+        <span className={`inline-flex items-center gap-0.5 font-mono text-[11px] font-medium ${
+          showPushWarning
+            ? "text-amber-600 dark:text-amber-400"
+            : "text-[var(--text-muted)]"
+        }`}>
+          <Cloud className="h-3.5 w-3.5 shrink-0" />↑{delivery.aheadCount || "!"}
+        </span>
+      ) : missingGh ? (
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-rose-500/80" />
+      ) : delivery.githubState === "non_github_remote" ? (
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-sky-500/80" />
+      ) : (
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/30" />
+      )}
+
+      {/* Version string (plain clean mono, amber only on mismatch) */}
+      {verText && (
+        <span
+          className={`font-mono text-[11px] ${
+            verMismatch
+              ? "font-semibold text-amber-600 dark:text-amber-400"
+              : "text-[var(--text-muted)]"
+          }`}
+        >
+          {verText}
+          {verMismatch ? "!" : ""}
+        </span>
+      )}
+
+      {!verText && verMismatch && (
+        <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+          !
+        </span>
+      )}
+
+      {/* Review dot only when needed */}
+      {needsReview && (
+        <span className="inline-flex items-center rounded bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+          审
+        </span>
+      )}
+
+      {/* Quiet dash when nothing at all */}
+      {!hasWarning && !verText && delivery.githubState !== "synced" && (
+        <span className="text-[11px] text-[var(--text-muted)]/40">—</span>
       )}
     </div>
   );

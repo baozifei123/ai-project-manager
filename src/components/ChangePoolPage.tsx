@@ -1,5 +1,6 @@
 import {
   ArrowUpRight,
+  ChevronDown,
   Copy,
   Plus,
   Search,
@@ -20,11 +21,7 @@ import {
   type Priority,
   type ProjectView,
 } from "../types";
-import {
-  ChangeStatusBadge,
-  KindBadge,
-  PriorityBadge,
-} from "./HealthBadges";
+import { ChangeStatusBadge } from "./HealthBadges";
 
 export function ChangePoolPage({
   projects,
@@ -40,6 +37,7 @@ export function ChangePoolPage({
   const [items, setItems] = useState<GlobalChangeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [includeClosed, setIncludeClosed] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "all">("all");
@@ -171,13 +169,13 @@ export function ChangePoolPage({
       {/* Header */}
       <div className="shrink-0 space-y-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-              全局待改池
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              待改池
             </h1>
-            <p className="text-xs text-[var(--text-muted)]">
-              跨所有项目汇总待处理与进行中的需求，当前显示 {filtered.length} 条
-            </p>
+            <span className="font-mono text-xs text-[var(--text-muted)]">
+              {filtered.length}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -185,6 +183,7 @@ export function ChangePoolPage({
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 type="text"
+                data-search-input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索待改项或项目..."
@@ -252,10 +251,23 @@ export function ChangePoolPage({
               />
               包含已关闭
             </label>
+            <button
+              onClick={() => setCaptureOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                captureOpen
+                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  : "bg-sky-600 text-white hover:bg-sky-700"
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              快速记录
+              <ChevronDown className={`h-3 w-3 transition-transform ${captureOpen ? "rotate-180" : ""}`} />
+            </button>
           </div>
         </div>
 
-        {/* Quick Global Capture */}
+        {/* Quick Global Capture (on demand) */}
+        {captureOpen && (
         <form
           onSubmit={handleQuickAdd}
           className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2"
@@ -309,6 +321,7 @@ export function ChangePoolPage({
             添加
           </button>
         </form>
+        )}
       </div>
 
       {/* Body */}
@@ -350,10 +363,7 @@ export function ChangePoolPage({
         ) : filtered.length === 0 ? (
           <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
             <p className="text-sm font-medium text-[var(--text-secondary)]">
-              待改池很干净，没有符合条件的待处理事项
-            </p>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              直接在上方输入即可随时记下新想法
+              没有符合条件的待改项
             </p>
           </div>
         ) : (
@@ -395,8 +405,10 @@ export function ChangePoolPage({
                       >
                         <ChangeStatusBadge status={item.status} />
                       </button>
-                      <PriorityBadge priority={item.priority} />
-                      <KindBadge kind={item.kind} />
+                      <span
+                        title={`${PRIORITY_META[item.priority].label}优先级 · ${KIND_META[item.kind].label}`}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[item.priority].dotClass}`}
+                      />
                       <span
                         className={`text-sm font-medium ${
                           item.status === "done" || item.status === "dropped"

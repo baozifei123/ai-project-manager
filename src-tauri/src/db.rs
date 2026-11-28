@@ -272,6 +272,17 @@ impl Database {
         Ok(())
     }
 
+    pub fn unignore_path(&self, raw_path: &str) -> Result<(), String> {
+        let key = path_key(raw_path);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM ignored_directories WHERE path_key = ?1",
+            params![key],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,

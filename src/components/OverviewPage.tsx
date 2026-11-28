@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpDown,
+  ChevronDown,
   Clock,
   Code2,
   Eye,
@@ -8,22 +9,19 @@ import {
   FolderOpen,
   FolderPlus,
   LayoutGrid,
-  ListChecks,
   Network,
   Pin,
   Plus,
-  Rocket,
   RotateCcw,
   Search,
-  ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Table as TableIcon,
   Terminal,
   Trash2,
-  Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
   STAGE_META,
@@ -41,26 +39,49 @@ import {
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
 import {
-  BgIsolationBadge,
-  CodeGraphBadge,
-  DeliveryBadges,
-  GitBadge,
-  InitBadge,
+  DeliveryCompactIndicator,
+  HealthIconStrip,
   StageBadge,
 } from "./HealthBadges";
 
-const HEALTH_CHIPS: { id: HealthFilter; label: string }[] = [
-  { id: "missing_init", label: "缺 Init" },
-  { id: "missing_bg_isolation", label: "未配 bg:none" },
-  { id: "missing_codegraph", label: "缺 CodeGraph" },
-  { id: "stale_codegraph", label: "索引滞后" },
-  { id: "missing_git", label: "缺 Git" },
-  { id: "dirty_git", label: "Git 有未提交" },
-  { id: "missing_github", label: "未推 GitHub" },
-  { id: "unpushed_commits", label: "有未推送提交" },
-  { id: "needs_review", label: "待 Review" },
-  { id: "missing_path", label: "路径失效" },
+const HEALTH_GROUPS: {
+  title: string;
+  items: { id: HealthFilter; label: string }[];
+}[] = [
+  {
+    title: "工程基建",
+    items: [
+      { id: "missing_init", label: "缺 AI Init" },
+      { id: "missing_bg_isolation", label: "未配 bg:none" },
+      { id: "missing_codegraph", label: "缺 CodeGraph" },
+      { id: "stale_codegraph", label: "索引滞后" },
+      { id: "missing_git", label: "缺 Git" },
+      { id: "dirty_git", label: "Git 有未提交" },
+    ],
+  },
+  {
+    title: "交付与状态",
+    items: [
+      { id: "missing_github", label: "未推 GitHub" },
+      { id: "unpushed_commits", label: "有未推送提交" },
+      { id: "needs_review", label: "待 Review" },
+      { id: "missing_path", label: "路径失效" },
+    ],
+  },
 ];
+
+const HEALTH_LABEL_MAP: Record<HealthFilter, string> = {
+  missing_init: "缺 AI Init",
+  missing_bg_isolation: "未配 bg:none",
+  missing_codegraph: "缺 CodeGraph",
+  stale_codegraph: "索引滞后",
+  missing_git: "缺 Git",
+  dirty_git: "Git 有未提交",
+  missing_github: "未推 GitHub",
+  unpushed_commits: "有未推送提交",
+  needs_review: "待 Review",
+  missing_path: "路径失效",
+};
 
 type ColKey =
   | "project"
@@ -72,18 +93,21 @@ type ColKey =
   | "changes"
   | "actions";
 
-const COL_LIMITS: Record<ColKey, { defaultWidth: number; min: number; max: number }> = {
-  project: { defaultWidth: 210, min: 130, max: 520 },
-  stage: { defaultWidth: 102, min: 86, max: 180 },
-  health: { defaultWidth: 270, min: 170, max: 480 },
-  delivery: { defaultWidth: 165, min: 100, max: 340 },
-  focus: { defaultWidth: 200, min: 110, max: 520 },
-  active: { defaultWidth: 94, min: 76, max: 180 },
-  changes: { defaultWidth: 74, min: 62, max: 130 },
-  actions: { defaultWidth: 132, min: 116, max: 200 },
+const COL_LIMITS: Record<
+  ColKey,
+  { defaultWidth: number; min: number; max: number }
+> = {
+  project: { defaultWidth: 240, min: 150, max: 520 },
+  stage: { defaultWidth: 92, min: 78, max: 160 },
+  health: { defaultWidth: 132, min: 120, max: 220 },
+  delivery: { defaultWidth: 120, min: 88, max: 240 },
+  focus: { defaultWidth: 250, min: 120, max: 520 },
+  active: { defaultWidth: 84, min: 70, max: 150 },
+  changes: { defaultWidth: 64, min: 54, max: 110 },
+  actions: { defaultWidth: 128, min: 112, max: 180 },
 };
 
-const COL_STORAGE_KEY = "ai-pm-overview-col-widths-v1";
+const COL_STORAGE_KEY = "ai-pm-overview-col-widths-v2";
 
 function defaultColWidths(): Record<ColKey, number> {
   return {
@@ -121,6 +145,27 @@ function loadSavedColWidths(): Record<ColKey, number> {
 
 type SortKey = "active" | "changes" | "updated" | "name";
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
+
+const OVERVIEW_UI_KEY = "ai-pm-overview-ui-v1";
+
+interface OverviewUiSnapshot {
+  search: string;
+  stageFilter: LifecycleStage | "all";
+  healthFilter: HealthFilter | null;
+  agentFilter: "in_agent_view" | "hidden" | null;
+  viewMode: "table" | "card";
+  selectedIds: string[];
+  scrollTop: number;
+}
+
+function loadOverviewUi(): Partial<OverviewUiSnapshot> {
+  try {
+    const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
+    return raw ? (JSON.parse(raw) as Partial<OverviewUiSnapshot>) : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadSavedSort(): SortKey {
   try {
@@ -167,7 +212,36 @@ export function OverviewPage({
   onBatchDone: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
+  const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
+  if (initialUiRef.current === null) {
+    initialUiRef.current = loadOverviewUi();
+  }
+  const initialUi = initialUiRef.current;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollTopRef = useRef<number>(initialUi.scrollTop ?? 0);
+  const scrollRestored = useRef(false);
+
   const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!filterOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFilterOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [filterOpen]);
 
   const handleToggleProjectStealth = async (p: ProjectView) => {
     const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -220,13 +294,24 @@ export function OverviewPage({
     }
     await runHide(false);
   };
-  const [viewMode, setViewMode] = useState<"table" | "card">("table");
-  const [search, setSearch] = useState("");
-  const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">("all");
-  const [showArchived, setShowArchived] = useState(false);
-  const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(null);
+
+  const [viewMode, setViewMode] = useState<"table" | "card">(
+    initialUi.viewMode ?? "table"
+  );
+  const [search, setSearch] = useState(initialUi.search ?? "");
+  const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">(
+    initialUi.stageFilter ?? "all"
+  );
+  const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
+    initialUi.healthFilter ?? null
+  );
+  const [agentFilter, setAgentFilter] = useState<
+    "in_agent_view" | "hidden" | null
+  >(initialUi.agentFilter ?? null);
   const [sortKey, setSortKey] = useState<SortKey>(loadSavedSort);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set(initialUi.selectedIds ?? [])
+  );
   const [batchStage, setBatchStage] = useState<LifecycleStage>("active");
   const [colWidths, setColWidths] = useState<Record<ColKey, number>>(
     loadSavedColWidths
@@ -243,6 +328,43 @@ export function OverviewPage({
     }
   }, [colWidths]);
 
+  // Persist filter/search/selection so navigating into a project and back keeps context
+  useEffect(() => {
+    const snapshot: OverviewUiSnapshot = {
+      search,
+      stageFilter,
+      healthFilter,
+      agentFilter,
+      viewMode,
+      selectedIds: [...selectedIds],
+      scrollTop: scrollTopRef.current,
+    };
+    try {
+      window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [search, stageFilter, healthFilter, agentFilter, viewMode, selectedIds]);
+
+  // Wait until projects have loaded, otherwise the empty list clamps scrollTop to 0.
+  useLayoutEffect(() => {
+    if (scrollRestored.current || projects.length === 0 || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollTopRef.current;
+    scrollRestored.current = true;
+  }, [projects]);
+
+  const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    scrollTopRef.current = e.currentTarget.scrollTop;
+    try {
+      const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
+      const snapshot = raw ? JSON.parse(raw) : {};
+      snapshot.scrollTop = scrollTopRef.current;
+      window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
   const startResize = (key: ColKey, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -254,8 +376,13 @@ export function OverviewPage({
     document.body.style.cursor = "col-resize";
 
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(max, Math.max(min, Math.round(startW + (ev.clientX - startX))));
-      setColWidths((prev) => (prev[key] === next ? prev : { ...prev, [key]: next }));
+      const next = Math.min(
+        max,
+        Math.max(min, Math.round(startW + (ev.clientX - startX)))
+      );
+      setColWidths((prev) =>
+        prev[key] === next ? prev : { ...prev, [key]: next }
+      );
     };
 
     const onUp = () => {
@@ -289,6 +416,38 @@ export function OverviewPage({
     return counts;
   }, [projects]);
 
+  const includeArchived = stageFilter === "archived";
+
+  const agentCounts = useMemo(() => {
+    let inView = 0;
+    let hidden = 0;
+    for (const p of projects) {
+      if (!includeArchived && p.stage === "archived") continue;
+      const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (stats.visible.length > 0) inView += 1;
+      if (stats.hidden.length > 0) hidden += 1;
+    }
+    return { inView, hidden };
+  }, [projects, stealthOverview, includeArchived]);
+
+  const summaryStats = useMemo(() => {
+    const nonArchived = projects.filter((p) => p.stage !== "archived");
+    const pendingChanges = nonArchived.reduce(
+      (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
+      0
+    );
+    const highChanges = nonArchived.reduce(
+      (sum, p) => sum + p.highPriorityCount,
+      0
+    );
+    return {
+      total: nonArchived.length,
+      active: stageCounts.active ?? 0,
+      pendingChanges,
+      highChanges,
+    };
+  }, [projects, stageCounts]);
+
   useEffect(() => {
     try {
       window.localStorage.setItem(SORT_STORAGE_KEY, sortKey);
@@ -299,12 +458,21 @@ export function OverviewPage({
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
       if (stageFilter === "all") {
-        if (!showArchived && p.stage === "archived") return false;
+        if (p.stage === "archived") return false;
       } else if (p.stage !== stageFilter) {
         return false;
       }
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
+      }
+      if (agentFilter) {
+        const stats = getProjectStealthStats(stealthOverview, p.path);
+        if (agentFilter === "in_agent_view" && stats.visible.length === 0) {
+          return false;
+        }
+        if (agentFilter === "hidden" && stats.hidden.length === 0) {
+          return false;
+        }
       }
       if (q) {
         const hay = [
@@ -322,7 +490,6 @@ export function OverviewPage({
     });
 
     list.sort((a, b) => {
-      // Pinned projects always float to the top
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       switch (sortKey) {
         case "active": {
@@ -348,7 +515,15 @@ export function OverviewPage({
       }
     });
     return list;
-  }, [projects, search, stageFilter, showArchived, healthFilter, sortKey]);
+  }, [
+    projects,
+    search,
+    stageFilter,
+    healthFilter,
+    agentFilter,
+    stealthOverview,
+    sortKey,
+  ]);
 
   const selectedList = useMemo(
     () => projects.filter((p) => selectedIds.has(p.id)),
@@ -466,63 +641,73 @@ export function OverviewPage({
     });
   };
 
-  const kpiStats = useMemo(() => {
-    const nonArchived = projects.filter((p) => p.stage !== "archived");
-    const activeCount = nonArchived.filter((p) => p.stage === "active").length;
-    const missingInfra = nonArchived.filter(
-      (p) =>
-        !p.isMissing &&
-        (!p.health.git.initialized ||
-          !p.health.aiInit.initialized ||
-          !p.health.codegraph.exists)
-    ).length;
-    const deliveryAttention = nonArchived.filter(
-      (p) =>
-        matchesHealthFilter(p, "unpushed_commits") ||
-        matchesHealthFilter(p, "missing_github") ||
-        matchesHealthFilter(p, "needs_review")
-    ).length;
-    const pendingChanges = nonArchived.reduce(
-      (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
-      0
-    );
-    const highChanges = nonArchived.reduce(
-      (sum, p) => sum + p.highPriorityCount,
-      0
-    );
-    return {
-      activeCount,
-      missingInfra,
-      deliveryAttention,
-      pendingChanges,
-      highChanges,
-    };
-  }, [projects]);
-
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Top Toolbar */}
-      <div className="shrink-0 space-y-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
+      {/* Calm 2-Layer Header */}
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3.5">
+        {/* Layer 1: Title + Inline Summary + Search/Filter/Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
               项目总览
             </h1>
-            <p className="text-xs text-[var(--text-muted)]">
-              共显示 {filtered.length} 个项目（总追踪 {projects.length} 个）
-            </p>
+            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span>
+                <strong className="font-mono text-[var(--text-primary)]">
+                  {filtered.length}
+                </strong>
+                {filtered.length !== (includeArchived ? stageCounts.archived : summaryStats.total) && (
+                  <span className="font-mono opacity-65">
+                    /{includeArchived ? stageCounts.archived : summaryStats.total}
+                  </span>
+                )}
+              </span>
+              <span>·</span>
+              <button
+                onClick={() =>
+                  setStageFilter((cur) => (cur === "active" ? "all" : "active"))
+                }
+                className="transition hover:text-emerald-600 dark:hover:text-emerald-400"
+              >
+                <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                  {summaryStats.active}
+                </strong>{" "}
+                开发中
+              </button>
+              {summaryStats.pendingChanges > 0 && (
+                <>
+                  <span>·</span>
+                  <button
+                    onClick={onOpenChangePool}
+                    className="transition hover:text-sky-600 dark:hover:text-sky-400"
+                  >
+                    <strong
+                      className={`font-mono ${
+                        summaryStats.highChanges > 0
+                          ? "text-rose-500"
+                          : "text-sky-600 dark:text-sky-400"
+                      }`}
+                    >
+                      {summaryStats.pendingChanges}
+                    </strong>{" "}
+                    待改
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {/* Search */}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 type="text"
+                data-search-input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索项目名、路径、标签、焦点..."
-                className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                placeholder="搜索项目..."
+                className="w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-56 focus:border-sky-500 focus:outline-none"
               />
               {search && (
                 <button
@@ -534,7 +719,80 @@ export function OverviewPage({
               )}
             </div>
 
-            {/* Sort dropdown */}
+            {/* Health & Delivery Filter Popover */}
+            <div className="relative" ref={filterRef}>
+              <button
+                onClick={() => setFilterOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  healthFilter
+                    ? "border-amber-500/45 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{healthFilter ? HEALTH_LABEL_MAP[healthFilter] : "筛选"}</span>
+                <ChevronDown className="h-3 w-3 opacity-65" />
+              </button>
+
+              {filterOpen && (
+                <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 shadow-xl">
+                  {HEALTH_GROUPS.map((group, gi) => (
+                    <div
+                      key={group.title}
+                      className={gi > 0 ? "mt-2 border-t border-[var(--border-hairline)] pt-2" : ""}
+                    >
+                      <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                        {group.title}
+                      </div>
+                      <div className="space-y-0.5">
+                        {group.items.map((item) => {
+                          const active = healthFilter === item.id;
+                          const count = projects.filter(
+                            (p) =>
+                              (includeArchived || p.stage !== "archived") &&
+                              matchesHealthFilter(p, item.id)
+                          ).length;
+                          return (
+                            <button
+                              key={item.id}
+                              onClick={() => {
+                                setHealthFilter(active ? null : item.id);
+                                setFilterOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition ${
+                                active
+                                  ? "bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <span>{item.label}</span>
+                              <span className="font-mono text-[11px] opacity-65">
+                                {count}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  {healthFilter && (
+                    <div className="mt-2 border-t border-[var(--border-hairline)] pt-1.5">
+                      <button
+                        onClick={() => {
+                          setHealthFilter(null);
+                          setFilterOpen(false);
+                        }}
+                        className="w-full rounded-lg py-1 text-center text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                      >
+                        清除筛选
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Sort */}
             <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
               <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               <select
@@ -543,14 +801,14 @@ export function OverviewPage({
                 title="排序方式（置顶项目始终排在最前）"
                 className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
               >
-                <option value="active">最近活跃优先</option>
-                <option value="changes">待改数优先</option>
-                <option value="updated">最近更新时间</option>
+                <option value="active">最近活跃</option>
+                <option value="changes">待改数</option>
+                <option value="updated">最近更新</option>
                 <option value="name">名称 A-Z</option>
               </select>
             </div>
 
-            {/* Table / Card Switch */}
+            {/* View Switch */}
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
               <button
                 onClick={() => setViewMode("table")}
@@ -579,237 +837,160 @@ export function OverviewPage({
             {viewMode === "table" && (
               <button
                 onClick={resetColWidths}
-                title="重置各列默认宽度（可拖动表头右边缘自由调整列宽）"
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                title="重置列宽（可拖动表头边缘调整）"
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                重置列宽
               </button>
             )}
 
-            {/* Import Existing Dir */}
+            {/* Batch Import */}
             <button
               onClick={onAddManualProject}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
               <FolderPlus className="h-3.5 w-3.5 text-sky-500" />
-              导入目录
+              导入
             </button>
 
-            {/* New AI Project Scaffold */}
+            {/* New Project */}
             <button
               onClick={onNewProject}
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-emerald-700"
             >
               <Plus className="h-3.5 w-3.5" />
-              新建项目
+              新建
             </button>
           </div>
         </div>
 
-        {/* 4-Card Interactive KPI Filter Strip */}
-        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-          <button
-            onClick={() => {
-              setHealthFilter(null);
-              setStageFilter((cur) => (cur === "active" ? "all" : "active"));
-            }}
-            className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
-              stageFilter === "active" && !healthFilter
-                ? "border-emerald-500/50 bg-emerald-500/12 shadow-xs"
-                : "border-[var(--border-hairline)] bg-[var(--surface-base)]/80 hover:border-emerald-500/35 hover:bg-emerald-500/5"
-            }`}
-          >
-            <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                开发中项目
-              </div>
-              <div className="mt-0.5 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
-                {kpiStats.activeCount}
-              </div>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-              <Rocket className="h-4 w-4" />
-            </div>
-          </button>
-
-          <button
-            onClick={() => {
-              setStageFilter("all");
-              setHealthFilter((cur) =>
-                cur === "missing_init" ? null : "missing_init"
-              );
-            }}
-            className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
-              healthFilter === "missing_init"
-                ? "border-violet-500/50 bg-violet-500/12 shadow-xs"
-                : "border-[var(--border-hairline)] bg-[var(--surface-base)]/80 hover:border-violet-500/35 hover:bg-violet-500/5"
-            }`}
-          >
-            <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                基建待补项目
-              </div>
-              <div className="mt-0.5 font-mono text-lg font-bold text-violet-600 dark:text-violet-400">
-                {kpiStats.missingInfra}
-              </div>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-500/15 text-violet-600 dark:text-violet-400">
-              <Wrench className="h-4 w-4" />
-            </div>
-          </button>
-
-          <button
-            onClick={() => {
-              setStageFilter("all");
-              setHealthFilter((cur) =>
-                cur === "needs_review" ? "unpushed_commits" : cur === "unpushed_commits" ? null : "needs_review"
-              );
-            }}
-            className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition ${
-              healthFilter === "needs_review" ||
-              healthFilter === "unpushed_commits"
-                ? "border-amber-500/50 bg-amber-500/12 shadow-xs"
-                : "border-[var(--border-hairline)] bg-[var(--surface-base)]/80 hover:border-amber-500/35 hover:bg-amber-500/5"
-            }`}
-          >
-            <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                待推送 / 待 Review
-              </div>
-              <div className="mt-0.5 font-mono text-lg font-bold text-amber-600 dark:text-amber-400">
-                {kpiStats.deliveryAttention}
-              </div>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
-              <ShieldAlert className="h-4 w-4" />
-            </div>
-          </button>
-
-          <button
-            onClick={onOpenChangePool}
-            className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)]/80 px-3.5 py-2.5 text-left transition hover:border-sky-500/40 hover:bg-sky-500/5"
-          >
-            <div>
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                未完成待改项
-                {kpiStats.highChanges > 0 && (
-                  <span className="ml-1 text-rose-500">
-                    ({kpiStats.highChanges} 高优)
-                  </span>
-                )}
-              </div>
-              <div className="mt-0.5 font-mono text-lg font-bold text-sky-600 dark:text-sky-400">
-                {kpiStats.pendingChanges}
-              </div>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
-              <ListChecks className="h-4 w-4" />
-            </div>
-          </button>
-        </div>
-
-        {/* Stage Pills + Archived Toggle */}
+        {/* Layer 2: Stage Tabs + Right-side Agent View Toggles */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-0.5">
             <button
               onClick={() => setStageFilter("all")}
-              className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
                 stageFilter === "all"
-                  ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                  : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               }`}
             >
-              全部 <span className="ml-0.5 font-mono opacity-75">{stageCounts.all}</span>
+              全部
+              <span className="ml-1 font-mono text-[10px] opacity-65">
+                {stageCounts.all}
+              </span>
             </button>
-            {STAGE_ORDER.filter((s) => s !== "archived").map((stage) => {
+            {STAGE_ORDER.map((stage) => {
               const meta = STAGE_META[stage];
               const active = stageFilter === stage;
+              const cnt = stageCounts[stage] ?? 0;
+              if (stage === "archived" && cnt === 0 && !active) return null;
               return (
                 <button
                   key={stage}
                   onClick={() => setStageFilter(stage)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                     active
-                      ? meta.selectClass
-                      : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                      ? "bg-[var(--surface-subtle)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${meta.dotClass} ${
+                      active ? "opacity-100" : "opacity-65"
+                    }`}
+                  />
                   {meta.label}
-                  <span className="font-mono opacity-70">{stageCounts[stage]}</span>
+                  {cnt > 0 && (
+                    <span className="font-mono text-[10px] opacity-60">
+                      {cnt}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </div>
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)] select-none">
-            <input
-              type="checkbox"
-              checked={showArchived || stageFilter === "archived"}
-              onChange={(e) => {
-                setShowArchived(e.target.checked);
-                if (!e.target.checked && stageFilter === "archived") {
-                  setStageFilter("all");
-                }
-              }}
-              className="rounded border-[var(--border-hairline)] accent-sky-600"
-            />
-            显示已归档 ({stageCounts.archived})
-          </label>
-        </div>
-
-        {/* Health Filter Chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-[11px] font-medium text-[var(--text-muted)]">
-            基建筛选：
-          </span>
-          {HEALTH_CHIPS.map((chip) => {
-            const active = healthFilter === chip.id;
-            const count = projects.filter(
-              (p) =>
-                (showArchived || p.stage !== "archived") &&
-                matchesHealthFilter(p, chip.id)
-            ).length;
-            return (
-              <button
-                key={chip.id}
-                onClick={() => setHealthFilter(active ? null : chip.id)}
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                  active
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                }`}
-              >
-                {chip.label}
-                <span className="ml-1 font-mono opacity-70">{count}</span>
-              </button>
-            );
-          })}
-          {healthFilter && (
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setHealthFilter(null)}
-              className="ml-1 text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+              onClick={() =>
+                setAgentFilter((cur) =>
+                  cur === "in_agent_view" ? null : "in_agent_view"
+                )
+              }
+              title="筛选在 Claude Agent View 中有会话记录的项目"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                agentFilter === "in_agent_view"
+                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+              }`}
             >
-              清除筛选
+              Agent View
+              <span className="font-mono text-[10px] opacity-65">
+                {agentCounts.inView}
+              </span>
             </button>
-          )}
+
+            <button
+              onClick={() =>
+                setAgentFilter((cur) => (cur === "hidden" ? null : "hidden"))
+              }
+              title="筛选当前已隐身的项目"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                agentFilter === "hidden"
+                  ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+              }`}
+            >
+              已隐身
+              <span className="font-mono text-[10px] opacity-65">
+                {agentCounts.hidden}
+              </span>
+            </button>
+
+            {(healthFilter || agentFilter) && (
+              <button
+                onClick={() => {
+                  setHealthFilter(null);
+                  setAgentFilter(null);
+                }}
+                title="清除所有筛选条件"
+                className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div
+        ref={scrollRef}
+        onScroll={handleContentScroll}
+        className="flex-1 overflow-y-auto px-6 py-4"
+      >
         {filtered.length === 0 ? (
-          <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
+          <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
             <p className="text-sm font-medium text-[var(--text-secondary)]">
               当前筛选条件下没有匹配的项目
             </p>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              可清除筛选条件，或在「扫描与设置」中新增扫描根目录
-            </p>
+            {(healthFilter || agentFilter || search || stageFilter !== "all") && (
+              <button
+                onClick={() => {
+                  setSearch("");
+                  setStageFilter("all");
+                  setHealthFilter(null);
+                  setAgentFilter(null);
+                }}
+                className="mt-2 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+              >
+                重置筛选
+              </button>
+            )}
           </div>
         ) : viewMode === "table" ? (
-          <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xs">
+          <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
             <table
               style={{ width: `${totalTableWidth}px`, minWidth: "100%" }}
               className="table-fixed border-collapse text-left text-sm"
@@ -826,13 +1007,13 @@ export function OverviewPage({
                 <col style={{ width: `${colWidths.actions}px` }} />
               </colgroup>
               <thead>
-                <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/50 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/35 text-[11px] font-medium text-[var(--text-muted)]">
                   <th className="py-2.5 pr-1 pl-3.5 text-center">
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
                       onChange={toggleAllFiltered}
-                      title="全选当前筛选结果"
+                      title="全选当前列表"
                       className="rounded border-[var(--border-hairline)] accent-sky-600"
                     />
                   </th>
@@ -840,12 +1021,12 @@ export function OverviewPage({
                     [
                       ["project", "项目", "text-left"],
                       ["stage", "阶段", "text-left"],
-                      ["health", "工程基建 (Git / Init / Graph / bg)", "text-left"],
-                      ["delivery", "交付状态", "text-left"],
+                      ["health", "基建", "text-left"],
+                      ["delivery", "交付", "text-left"],
                       ["focus", "当前焦点", "text-left"],
-                      ["active", "最近活跃", "text-left"],
-                      ["changes", "待改项", "text-center"],
-                      ["actions", "快捷操作", "text-right"],
+                      ["active", "活跃", "text-left"],
+                      ["changes", "待改", "text-center"],
+                      ["actions", "", "text-right"],
                     ] as const
                   ).map(([key, label, align]) => (
                     <th
@@ -856,14 +1037,14 @@ export function OverviewPage({
                       <div
                         onMouseDown={(e) => startResize(key, e)}
                         onDoubleClick={resetColWidths}
-                        title="拖动调整列宽（双击重置全部列宽）"
+                        title="拖动调整列宽（双击重置）"
                         className="absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
                       >
                         <div
-                          className={`h-4 w-0.5 rounded-full transition ${
+                          className={`h-3.5 w-0.5 rounded-full transition ${
                             resizingCol === key
                               ? "h-full bg-sky-500"
-                              : "bg-[var(--border-hairline)] group-hover/col:bg-sky-400"
+                              : "bg-transparent group-hover/col:bg-sky-400/70"
                           }`}
                         />
                       </div>
@@ -871,7 +1052,7 @@ export function OverviewPage({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]">
+              <tbody className="divide-y divide-[var(--border-hairline)]/70">
                 {filtered.map((p) => {
                   const title = projectTitle(p);
                   const pending = p.openChangeCount + p.inProgressChangeCount;
@@ -890,12 +1071,12 @@ export function OverviewPage({
                     <tr
                       key={p.id}
                       onClick={() => onOpenProject(p.id)}
-                      className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
+                      className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/50 ${
                         checked ? "bg-sky-500/6" : ""
                       }`}
                     >
                       <td
-                        className="py-2.5 pr-1 pl-3.5 text-center"
+                        className="py-3 pr-1 pl-3.5 text-center"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <input
@@ -905,7 +1086,9 @@ export function OverviewPage({
                           className="rounded border-[var(--border-hairline)] accent-sky-600"
                         />
                       </td>
-                      <td className="overflow-hidden px-2.5 py-2.5">
+
+                      {/* Single-line clean project cell (full path in tooltip) */}
+                      <td className="overflow-hidden px-2.5 py-3">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <button
                             onClick={(e) => {
@@ -920,24 +1103,26 @@ export function OverviewPage({
                             }`}
                           >
                             <Pin
-                              className={`h-3.5 w-3.5 ${
+                              className={`h-3 w-3 ${
                                 p.isPinned ? "fill-amber-500" : ""
                               }`}
                             />
                           </button>
                           <span
-                            className="truncate font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
-                            title={title}
+                            className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                            title={p.path}
                           >
                             {title}
                           </span>
                           {p.isMissing && (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300">
-                              <AlertTriangle className="h-3 w-3" />
-                              失效
+                            <span
+                              title="目录不可访问，点击进入重定位"
+                              className="shrink-0 text-rose-500"
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
                             </span>
                           )}
-                          {stealthStats.hidden.length > 0 && (
+                          {stealthStats.hidden.length > 0 ? (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -946,7 +1131,9 @@ export function OverviewPage({
                                   .then((rep) => {
                                     onToast(
                                       `【${title}】${rep.message}`,
-                                      rep.failed.length > 0 ? "error" : "success"
+                                      rep.failed.length > 0
+                                        ? "error"
+                                        : "success"
                                     );
                                     onStealthChanged();
                                   })
@@ -954,37 +1141,41 @@ export function OverviewPage({
                                     onToast(`恢复失败: ${String(err)}`, "error")
                                   );
                               }}
-                              title={`该项目有 ${stealthStats.hidden.length} 条 Agent View 会话处于隐身中，点击一键恢复`}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                              title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
                             >
                               <EyeOff className="h-2.5 w-2.5" />
-                              隐身 {stealthStats.hidden.length}
+                              {stealthStats.hidden.length}
                             </button>
-                          )}
-                          {p.tags.slice(0, 1).map((tag) => (
+                          ) : stealthStats.liveCount > 0 ? (
                             <span
-                              key={tag}
-                              className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
+                              title={`Claude Agent View 中有 ${stealthStats.liveCount} 个活进程`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300"
                             >
-                              {tag}
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  stealthStats.workingLiveCount > 0
+                                    ? "animate-pulse bg-emerald-500"
+                                    : "bg-sky-500"
+                                }`}
+                              />
+                              {stealthStats.liveCount}
                             </span>
-                          ))}
-                        </div>
-                        <div
-                          className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]"
-                          title={p.path}
-                        >
-                          {p.path}
+                          ) : stealthStats.activeInViewCount > 0 ? (
+                            <span
+                              title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
+                              className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
+                            />
+                          ) : null}
                         </div>
                       </td>
 
+                      {/* Quiet borderless stage selector */}
                       <td
-                        className="overflow-hidden px-2 py-2.5"
+                        className="overflow-hidden px-2 py-3"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div
-                          className={`inline-flex w-full items-center gap-1.5 rounded-full border px-2 py-0.5 transition ${STAGE_META[p.stage].selectClass}`}
-                        >
+                        <div className="inline-flex w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 transition hover:bg-[var(--surface-subtle)]">
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
                           />
@@ -996,7 +1187,7 @@ export function OverviewPage({
                                 e.target.value as LifecycleStage
                               )
                             }
-                            className="w-full cursor-pointer bg-transparent text-[11px] font-medium focus:outline-none"
+                            className="w-full cursor-pointer bg-transparent text-xs text-[var(--text-secondary)] focus:outline-none"
                           >
                             {STAGE_ORDER.map((s) => (
                               <option
@@ -1011,41 +1202,40 @@ export function OverviewPage({
                         </div>
                       </td>
 
-                      <td className="overflow-hidden px-2 py-2.5">
+                      {/* 4-Icon Aligned Health Strip */}
+                      <td className="overflow-hidden px-2 py-3">
                         {p.isMissing ? (
-                          <span className="text-xs text-[var(--text-muted)]">
-                            目录不可访问
+                          <span className="text-xs text-[var(--text-muted)]/50">
+                            —
                           </span>
                         ) : (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <GitBadge git={p.health.git} />
-                            <InitBadge aiInit={p.health.aiInit} />
-                            <CodeGraphBadge codegraph={p.health.codegraph} />
-                            <BgIsolationBadge aiInit={p.health.aiInit} />
-                          </div>
+                          <HealthIconStrip health={p.health} />
                         )}
                       </td>
 
-                      <td className="overflow-hidden px-2 py-2.5">
-                        <DeliveryBadges project={p} />
+                      {/* Quiet Delivery Indicator */}
+                      <td className="overflow-hidden px-2 py-3">
+                        <DeliveryCompactIndicator project={p} />
                       </td>
 
-                      <td className="overflow-hidden px-2 py-2.5">
+                      {/* Single-line Focus */}
+                      <td className="overflow-hidden px-2.5 py-3">
                         {p.currentFocus ? (
                           <span
-                            className="line-clamp-2 break-words text-xs text-[var(--text-secondary)]"
+                            className="block truncate text-xs text-[var(--text-secondary)]"
                             title={p.currentFocus}
                           >
                             {p.currentFocus}
                           </span>
                         ) : (
-                          <span className="text-xs text-[var(--text-muted)]/60">
+                          <span className="text-xs text-[var(--text-muted)]/40">
                             —
                           </span>
                         )}
                       </td>
 
-                      <td className="overflow-hidden px-2 py-2.5">
+                      {/* Last Active */}
+                      <td className="overflow-hidden px-2 py-3">
                         {p.claudeActivity.lastActiveTs ? (
                           <span
                             title={
@@ -1060,66 +1250,69 @@ export function OverviewPage({
                                 .filter(Boolean)
                                 .join("\n") || undefined
                             }
-                            className="inline-flex max-w-full items-center gap-1 truncate font-mono text-[11px] text-[var(--text-secondary)]"
+                            className="block truncate font-mono text-[11px] text-[var(--text-muted)]"
                           >
-                            <Clock className="h-3 w-3 shrink-0 opacity-60" />
-                            <span className="truncate">
-                              {formatRelativeTime(p.claudeActivity.lastActiveTs)}
-                            </span>
+                            {formatRelativeTime(p.claudeActivity.lastActiveTs)}
                           </span>
                         ) : (
-                          <span className="text-xs text-[var(--text-muted)]/50">
+                          <span className="text-xs text-[var(--text-muted)]/40">
                             —
                           </span>
                         )}
                       </td>
 
-                      <td className="px-2 py-2.5 text-center">
+                      {/* Pending Changes */}
+                      <td className="px-2 py-3 text-center">
                         {pending > 0 ? (
-                          <div className="inline-flex items-center gap-1 font-mono text-xs">
-                            <span
-                              className={`rounded-full px-2 py-0.5 font-semibold ${
-                                p.highPriorityCount > 0
-                                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                  : "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                              }`}
-                              title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
-                            >
-                              {pending}
-                            </span>
-                          </div>
+                          <span
+                            className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                              p.highPriorityCount > 0
+                                ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                                : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                            }`}
+                            title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
+                          >
+                            {pending}
+                          </span>
                         ) : (
-                          <span className="font-mono text-xs text-[var(--text-muted)]/50">
-                            0
+                          <span className="font-mono text-[11px] text-[var(--text-muted)]/35">
+                            —
                           </span>
                         )}
                       </td>
 
+                      {/* Hover-Reveal Quick Actions */}
                       <td
-                        className="py-2.5 pr-3 pl-1 text-right"
+                        className="py-3 pr-3 pl-1 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="inline-flex items-center gap-0.5 opacity-80 transition group-hover:opacity-100">
+                        <div
+                          className={`inline-flex items-center gap-0.5 transition ${
+                            isStealthHiddenOnly
+                              ? "opacity-90"
+                              : "opacity-0 group-hover:opacity-100"
+                          }`}
+                        >
                           {!p.isMissing && (
                             <>
                               <button
                                 onClick={() => onOpenExplorer(p.path)}
-                                title="在资源管理器中打开"
-                                className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                title="打开目录"
+                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                               >
                                 <FolderOpen className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 onClick={() => onOpenEditor(p.path)}
-                                title="用编辑器打开"
-                                className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                                title="打开编辑器"
+                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
                               >
                                 <Code2 className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 onClick={() => onOpenTerminal(p.path)}
                                 title="打开终端"
-                                className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                               >
                                 <Terminal className="h-3.5 w-3.5" />
                               </button>
@@ -1131,13 +1324,13 @@ export function OverviewPage({
                               disabled={stealthBusyPath === p.path}
                               title={
                                 isStealthHiddenOnly
-                                  ? `恢复该项目在 Agent View 中隐身的 ${stealthStats.hidden.length} 条会话`
-                                  : `隐身该项目在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                                  ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
+                                  : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
                               }
                               className={`rounded-md p-1.5 transition disabled:opacity-50 ${
                                 isStealthHiddenOnly
                                   ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                  : "text-[var(--text-secondary)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
+                                  : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
                               }`}
                             >
                               {isStealthHiddenOnly ? (
@@ -1149,7 +1342,7 @@ export function OverviewPage({
                           )}
                           <button
                             onClick={() => onRemoveProject(p)}
-                            title="从管理器删除该项目（不删磁盘文件）"
+                            title="从管理器移除（不删磁盘文件）"
                             className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1163,7 +1356,7 @@ export function OverviewPage({
             </table>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {filtered.map((p) => {
               const title = projectTitle(p);
               const pending = p.openChangeCount + p.inProgressChangeCount;
@@ -1182,122 +1375,92 @@ export function OverviewPage({
                 <div
                   key={p.id}
                   onClick={() => onOpenProject(p.id)}
-                  className={`group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-panel)] p-4 pt-4.5 shadow-xs transition hover:border-sky-500/40 hover:shadow-md ${
+                  className={`group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border bg-[var(--surface-panel)] p-4 transition hover:border-sky-500/40 hover:shadow-sm ${
                     checked
                       ? "border-sky-500/60 bg-sky-500/5"
                       : "border-[var(--border-hairline)]"
                   }`}
                 >
-                  <div
-                    className={`absolute top-0 right-0 left-0 h-[3px] ${STAGE_META[p.stage].topBarClass}`}
-                  />
                   <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <input
                           type="checkbox"
                           checked={checked}
                           onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleOne(p.id)}
-                          className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                          className="rounded border-[var(--border-hairline)] accent-sky-600"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onTogglePin(p);
-                              }}
-                              title={p.isPinned ? "取消置顶" : "置顶项目"}
-                              className={`shrink-0 rounded p-0.5 transition ${
-                                p.isPinned
-                                  ? "text-amber-500"
-                                  : "text-[var(--text-muted)]/40 hover:text-amber-500"
-                              }`}
-                            >
-                              <Pin
-                                className={`h-3.5 w-3.5 ${
-                                  p.isPinned ? "fill-amber-500" : ""
-                                }`}
-                              />
-                            </button>
-                            <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400">
-                              {title}
-                            </h3>
-                            {stealthStats.hidden.length > 0 && (
-                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-violet-500/35 bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                                <EyeOff className="h-2.5 w-2.5" />
-                                隐身 {stealthStats.hidden.length}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
-                            {p.path}
-                          </div>
-                        </div>
+                        <h3
+                          className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                          title={p.path}
+                        >
+                          {title}
+                        </h3>
+                        {stealthStats.hidden.length > 0 ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                            <EyeOff className="h-2.5 w-2.5" />
+                            {stealthStats.hidden.length}
+                          </span>
+                        ) : stealthStats.liveCount > 0 ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            {stealthStats.liveCount}
+                          </span>
+                        ) : null}
                       </div>
                       <StageBadge stage={p.stage} />
                     </div>
 
                     {p.isMissing ? (
-                      <div className="mt-3 flex items-center gap-1.5 rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-600 dark:text-rose-300">
+                      <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
                         <AlertTriangle className="h-3.5 w-3.5" />
-                        路径已失效，点击进入重定位
+                        路径不可访问
                       </div>
                     ) : (
-                      <div className="mt-3 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <GitBadge git={p.health.git} />
-                          <InitBadge aiInit={p.health.aiInit} />
-                          <CodeGraphBadge codegraph={p.health.codegraph} />
-                          <BgIsolationBadge aiInit={p.health.aiInit} />
-                        </div>
-                        <DeliveryBadges project={p} />
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <HealthIconStrip health={p.health} />
+                        <DeliveryCompactIndicator project={p} />
                       </div>
                     )}
 
-                    <p className="mt-3 line-clamp-2 min-h-[2rem] text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {p.currentFocus || "暂未填写当前焦点"}
+                    <p className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {p.currentFocus || "—"}
                     </p>
                   </div>
 
-                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 text-xs">
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs">
                     <div className="flex items-center gap-2 text-[var(--text-muted)]">
-                      <span>
-                        待改{" "}
-                        <strong
-                          className={`font-mono ${
-                            p.highPriorityCount > 0
-                              ? "text-rose-500"
-                              : "text-[var(--text-primary)]"
-                          }`}
-                        >
-                          {pending}
-                        </strong>
-                      </span>
-                      <span>·</span>
-                      <span>
-                        日志 <strong className="font-mono">{p.progressCount}</strong>
-                      </span>
+                      {pending > 0 && (
+                        <span>
+                          待改{" "}
+                          <strong
+                            className={`font-mono ${
+                              p.highPriorityCount > 0
+                                ? "text-rose-500"
+                                : "text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {pending}
+                          </strong>
+                        </span>
+                      )}
                       {p.claudeActivity.lastActiveTs && (
-                        <>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-0.5 font-mono">
-                            <Clock className="h-3 w-3 opacity-60" />
-                            {formatRelativeTime(p.claudeActivity.lastActiveTs)}
-                          </span>
-                        </>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                          <Clock className="h-3 w-3 opacity-55" />
+                          {formatRelativeTime(p.claudeActivity.lastActiveTs)}
+                        </span>
                       )}
                     </div>
                     <div
-                      className="flex items-center gap-1"
+                      className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {!p.isMissing && (
                         <>
                           <button
                             onClick={() => onOpenEditor(p.path)}
-                            title="用编辑器打开"
+                            title="打开编辑器"
                             className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
                           >
                             <Code2 className="h-3.5 w-3.5" />
@@ -1317,8 +1480,8 @@ export function OverviewPage({
                           disabled={stealthBusyPath === p.path}
                           title={
                             isStealthHiddenOnly
-                              ? `恢复该项目隐身的 ${stealthStats.hidden.length} 条会话`
-                              : `隐身该项目在 Agent View 中的 ${stealthStats.visible.length} 条会话`
+                              ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
+                              : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
                           }
                           className={`rounded p-1 transition disabled:opacity-50 ${
                             isStealthHiddenOnly
@@ -1335,7 +1498,7 @@ export function OverviewPage({
                       )}
                       <button
                         onClick={() => onRemoveProject(p)}
-                        title="从管理器删除该项目（不删磁盘文件）"
+                        title="从管理器移除（不删磁盘文件）"
                         className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1351,23 +1514,22 @@ export function OverviewPage({
 
       {/* Floating Batch Action Bar */}
       {selectedList.length > 0 && (
-        <div className="shrink-0 border-t border-sky-500/35 bg-[var(--surface-panel)] px-6 py-3 shadow-lg">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="shrink-0 border-t border-sky-500/35 bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono font-semibold text-sky-700 dark:text-sky-300">
-                已选 {selectedList.length} 个项目
+                已选 {selectedList.length}
               </span>
               <button
                 onClick={() => setSelectedIds(new Set())}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
-                取消选择
+                取消
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Batch stage */}
-              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
                 <select
                   value={batchStage}
                   onChange={(e) =>
@@ -1383,28 +1545,96 @@ export function OverviewPage({
                 </select>
                 <button
                   onClick={handleBatchStage}
-                  className="rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                  className="rounded-md bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-700"
                 >
-                  批量改阶段
+                  改阶段
                 </button>
               </div>
 
-              {/* Batch bgIsolation */}
               <button
-                onClick={handleBatchBgIsolation}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                onClick={async () => {
+                  try {
+                    const rep = await api.batchHideProjectAgentSessions(
+                      selectedList.map((p) => p.path),
+                      false
+                    );
+                    onToast(
+                      rep.message,
+                      rep.failed.length > 0 ? "error" : "success"
+                    );
+                    onStealthChanged();
+                    setSelectedIds(new Set());
+                  } catch (err) {
+                    onToast(`批量隐身失败: ${String(err)}`, "error");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                批量写入 bg:none
+                <EyeOff className="h-3.5 w-3.5" />
+                隐身
               </button>
 
-              {/* Batch codegraph init */}
+              <button
+                onClick={async () => {
+                  try {
+                    const rep = await api.batchRestoreProjectAgentSessions(
+                      selectedList.map((p) => p.path),
+                      null
+                    );
+                    onToast(
+                      rep.message,
+                      rep.failed.length > 0 ? "error" : "success"
+                    );
+                    onStealthChanged();
+                    setSelectedIds(new Set());
+                  } catch (err) {
+                    onToast(`批量恢复失败: ${String(err)}`, "error");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                恢复
+              </button>
+
+              <button
+                onClick={async () => {
+                  try {
+                    const [added] = await api.batchAddProtectedProjects(
+                      selectedList.map((p) => p.path)
+                    );
+                    onToast(
+                      added > 0
+                        ? `已将 ${added} 个项目加入一键隐身保护名单`
+                        : "所选项目均已在保护名单中",
+                      "success"
+                    );
+                    onStealthChanged();
+                    setSelectedIds(new Set());
+                  } catch (err) {
+                    onToast(`加入保护名单失败: ${String(err)}`, "error");
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                加保护
+              </button>
+
+              <button
+                onClick={handleBatchBgIsolation}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                写 bg:none
+              </button>
+
               <button
                 onClick={handleBatchCodegraph}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
               >
                 <Network className="h-3.5 w-3.5" />
-                批量 codegraph init
+                CodeGraph
               </button>
             </div>
           </div>
