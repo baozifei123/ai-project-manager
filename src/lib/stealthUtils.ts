@@ -29,12 +29,21 @@ export function cwdMatchesProject(
   return cwdKey.startsWith(prefix);
 }
 
+export type AgentPresenceKind =
+  | "hidden"
+  | "active_live"
+  | "active_panel"
+  | "history_only"
+  | "none";
+
 export interface ProjectStealthStats {
   visible: AgentSessionEntry[];
   hidden: HiddenAgentEntry[];
   liveCount: number;
+  activeInViewCount: number;
   workingLiveCount: number;
   isProtected: boolean;
+  presenceKind: AgentPresenceKind;
 }
 
 export function getProjectStealthStats(
@@ -46,8 +55,10 @@ export function getProjectStealthStats(
       visible: [],
       hidden: [],
       liveCount: 0,
+      activeInViewCount: 0,
       workingLiveCount: 0,
       isProtected: false,
+      presenceKind: "none",
     };
   }
   const projKey = normalizeWinPathKey(projectPath);
@@ -58,11 +69,34 @@ export function getProjectStealthStats(
     cwdMatchesProject(h.cwd, projectPath)
   );
   const liveCount = visible.filter((a) => a.isLive).length;
+  const activeInViewCount = visible.filter(
+    (a) => a.isLive || a.isPinned || a.state !== "done"
+  ).length;
   const workingLiveCount = visible.filter(
     (a) => a.isLive && a.state === "working"
   ).length;
   const isProtected = overview.protectedProjectPaths.some(
     (p) => normalizeWinPathKey(p) === projKey
   );
-  return { visible, hidden, liveCount, workingLiveCount, isProtected };
+
+  let presenceKind: AgentPresenceKind = "none";
+  if (hidden.length > 0) {
+    presenceKind = "hidden";
+  } else if (liveCount > 0) {
+    presenceKind = "active_live";
+  } else if (activeInViewCount > 0) {
+    presenceKind = "active_panel";
+  } else if (visible.length > 0) {
+    presenceKind = "history_only";
+  }
+
+  return {
+    visible,
+    hidden,
+    liveCount,
+    activeInViewCount,
+    workingLiveCount,
+    isProtected,
+    presenceKind,
+  };
 }

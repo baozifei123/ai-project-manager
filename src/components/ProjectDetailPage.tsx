@@ -55,6 +55,7 @@ import {
 import type { ConfirmState } from "./ConfirmModal";
 import {
   ChangeStatusBadge,
+  HealthIconStrip,
   KindBadge,
   PriorityBadge,
 } from "./HealthBadges";
@@ -64,6 +65,26 @@ import { ProjectDocsMemoryTab } from "./ProjectDocsMemoryTab";
 import { ProjectGitTab } from "./ProjectGitTab";
 
 type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
+
+const DETAIL_TAB_KEY_PREFIX = "ai-pm-detail-tab:";
+
+function loadDetailTab(projectId: string): DetailTab {
+  try {
+    const value = window.sessionStorage.getItem(
+      DETAIL_TAB_KEY_PREFIX + projectId
+    );
+    if (
+      value === "git_workflow" ||
+      value === "ai_profile" ||
+      value === "docs_memory"
+    ) {
+      return value;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "overview";
+}
 
 export function ProjectDetailPage({
   projectId,
@@ -88,8 +109,12 @@ export function ProjectDetailPage({
 }) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<DetailTab>("overview");
+  const [activeTab, setActiveTab] = useState<DetailTab>(() =>
+    loadDetailTab(projectId)
+  );
+  const tabOwnerRef = useRef<string | null>(null);
   const [stealthBusy, setStealthBusy] = useState(false);
+  const [healthExpanded, setHealthExpanded] = useState(false);
 
   // Resume session split-button dropdown
   const [resumeMenuOpen, setResumeMenuOpen] = useState(false);
@@ -187,9 +212,35 @@ export function ProjectDetailPage({
   useEffect(() => {
     setSelectedIds(new Set());
     setEditingItemId(null);
-    setActiveTab("overview");
+    setActiveTab(loadDetailTab(projectId));
     loadDetail();
   }, [projectId]);
+
+  // Remember the last sub-tab per project, so returning to a project restores context
+  useEffect(() => {
+    if (tabOwnerRef.current !== projectId) {
+      tabOwnerRef.current = projectId;
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(
+        DETAIL_TAB_KEY_PREFIX + projectId,
+        activeTab
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab, projectId]);
+
+  useEffect(() => {
+    if (!detail || detail.view.id !== projectId) return;
+    if (
+      (detail.view.isMissing && activeTab !== "overview") ||
+      (activeTab === "git_workflow" && !detail.view.health.git.initialized)
+    ) {
+      setActiveTab("overview");
+    }
+  }, [detail, projectId, activeTab]);
 
   useEffect(() => {
     if (refreshNonce > 0) {
@@ -734,10 +785,10 @@ export function ProjectDetailPage({
                 onClick={handleProjectStealthRestore}
                 disabled={stealthBusy}
                 title="恢复该项目在 Claude Agent View 中被隐身的会话"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
               >
                 <Eye className="h-3.5 w-3.5" />
-                恢复隐身 ({stealthStats.hidden.length})
+                恢复 ({stealthStats.hidden.length})
               </button>
             )}
             {stealthStats.visible.length > 0 && (
@@ -748,46 +799,46 @@ export function ProjectDetailPage({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-60 dark:text-violet-300"
               >
                 <EyeOff className="h-3.5 w-3.5" />
-                {stealthStats.liveCount > 0
-                  ? `隐身 Agent (${stealthStats.liveCount} 活)`
-                  : `隐身 Agent (${stealthStats.visible.length})`}
+                隐身
               </button>
             )}
             {!view.isMissing && (
               <>
-                <button
-                  onClick={() =>
-                    api
-                      .openInExplorer(view.path)
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  目录
-                </button>
-                <button
-                  onClick={() =>
-                    api
-                      .openInEditor(view.path)
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
-                >
-                  <Code2 className="h-3.5 w-3.5" />
-                  编辑器
-                </button>
-                <button
-                  onClick={() =>
-                    api
-                      .openInTerminal(view.path)
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  终端
-                </button>
+                <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
+                  <button
+                    onClick={() =>
+                      api
+                        .openInExplorer(view.path)
+                        .catch((e) => onToast(String(e), "error"))
+                    }
+                    title="打开目录"
+                    className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() =>
+                      api
+                        .openInEditor(view.path)
+                        .catch((e) => onToast(String(e), "error"))
+                    }
+                    title="在编辑器中打开"
+                    className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                  >
+                    <Code2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() =>
+                      api
+                        .openInTerminal(view.path)
+                        .catch((e) => onToast(String(e), "error"))
+                    }
+                    title="打开终端"
+                    className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <div ref={resumeMenuRef} className="relative inline-flex">
                   <button
                     onClick={() =>
@@ -1050,6 +1101,7 @@ export function ProjectDetailPage({
         !view.isMissing &&
         view.health.git.initialized ? (
           <ProjectGitTab
+            key={view.id}
             projectId={view.id}
             projectPath={view.path}
             onViewUpdated={(updated) => {
@@ -1061,6 +1113,7 @@ export function ProjectDetailPage({
           />
         ) : activeTab === "ai_profile" && !view.isMissing ? (
           <ProjectAiConfigTab
+            key={view.id}
             projectId={view.id}
             projectPath={view.path}
             onConfirm={onConfirm}
@@ -1075,9 +1128,32 @@ export function ProjectDetailPage({
           />
         ) : (
           <>
-        {/* Engineering Health 3-Card Strip */}
+        {/* Engineering Health: compact summary, details on demand */}
         {!view.isMissing && (
-          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+          <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+            <button
+              type="button"
+              onClick={() => setHealthExpanded((v) => !v)}
+              className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-[var(--surface-subtle)]/50"
+            >
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  工程基建
+                </span>
+                <HealthIconStrip health={view.health} />
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                {healthExpanded ? "收起" : "查看详情"}
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    healthExpanded ? "rotate-180" : ""
+                  }`}
+                />
+              </span>
+            </button>
+
+            {healthExpanded && (
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3 md:grid-cols-3">
             {/* Git Card */}
             <div
               className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
@@ -1369,6 +1445,8 @@ export function ProjectDetailPage({
                   : "初始化索引 (codegraph init)"}
               </button>
             </div>
+              </div>
+            )}
           </div>
         )}
 

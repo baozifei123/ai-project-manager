@@ -1,6 +1,6 @@
 use crate::actions;
 use crate::agent_stealth::{
-    self, AgentStealthOverview, StealthActionReport, UpdateStealthConfigInput,
+    self, AgentStealthOverview, DiscoveredAgentDir, StealthActionReport, UpdateStealthConfigInput,
 };
 use crate::claude_config;
 use crate::db::Database;
@@ -80,8 +80,94 @@ pub fn add_manual_project(db: State<'_, Database>, path: String) -> Result<Proje
     if !Path::new(&path).is_dir() {
         return Err("所选目录不存在".to_string());
     }
+    let _ = db.unignore_path(&path);
     let rec = db.upsert_discovered_project(&path, true)?;
     scanner::build_single_project_view(&db, &rec.id)
+}
+
+#[tauri::command]
+pub fn batch_add_manual_projects(
+    db: State<'_, Database>,
+    paths: Vec<String>,
+) -> Result<BatchActionReport, String> {
+    use crate::models::path_key;
+    use std::collections::HashSet;
+
+    let existing: HashSet<String> = db
+        .list_projects()?
+        .into_iter()
+        .map(|p| path_key(&p.path))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut report = BatchActionReport {
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+
+    for raw in paths {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = path_key(&trimmed);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if !Path::new(&trimmed).is_dir() {
+            report.failed += 1;
+            report.errors.push(format!("{trimmed}: 目录不存在"));
+            continue;
+        }
+        if existing.contains(&key) {
+            report.skipped += 1;
+            continue;
+        }
+        let _ = db.unignore_path(&trimmed);
+        match db.upsert_discovered_project(&trimmed, true) {
+            Ok(_) => report.succeeded += 1,
+            Err(e) => {
+                report.failed += 1;
+                report.errors.push(format!("{trimmed}: {e}"));
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn list_child_directories(parent_path: String) -> Result<Vec<String>, String> {
+    let parent = Path::new(&parent_path);
+    if !parent.is_dir() {
+        return Err("父目录不存在".to_string());
+    }
+    let mut dirs = Vec::new();
+    let entries = fs::read_dir(parent).map_err(|e| format!("读取目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(|s| s.to_string()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.eq_ignore_ascii_case("node_modules") {
+            continue;
+        }
+        dirs.push(p.to_string_lossy().to_string());
+    }
+    dirs.sort_by_key(|a| a.to_lowercase());
+    Ok(dirs)
+}
+
+#[tauri::command]
+pub fn list_unmanaged_agent_view_dirs(
+    db: State<'_, Database>,
+) -> Result<Vec<DiscoveredAgentDir>, String> {
+    let managed: Vec<String> = db.list_projects()?.into_iter().map(|p| p.path).collect();
+    agent_stealth::list_unmanaged_agent_view_dirs(&managed)
 }
 
 #[tauri::command]
@@ -985,6 +1071,38 @@ pub fn restore_project_agent_sessions(
     let rep = agent_stealth::restore_project_agent_sessions(&project_path, pin_after)?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
+}
+
+#[tauri::command]
+pub fn batch_hide_project_agent_sessions(
+    app: AppHandle,
+    project_paths: Vec<String>,
+    force_working: bool,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::batch_hide_project_agent_sessions(&project_paths, force_working)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn batch_restore_project_agent_sessions(
+    app: AppHandle,
+    project_paths: Vec<String>,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let rep = agent_stealth::batch_restore_project_agent_sessions(&project_paths, pin_after)?;
+    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn batch_add_protected_projects(
+    app: AppHandle,
+    project_paths: Vec<String>,
+) -> Result<(usize, AgentStealthOverview), String> {
+    let (added, ov) = agent_stealth::batch_add_protected_projects(&project_paths)?;
+    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok((added, ov))
 }
 
 #[tauri::command]

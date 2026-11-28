@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import type {
   McpServerView,
@@ -18,6 +18,17 @@ import type {
   SkillItemInfo,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+
+// Form inputs may contain credentials; keep drafts in memory only, never storage.
+type McpDraft = {
+  show: boolean;
+  name: string;
+  transport: "stdio" | "http" | "sse";
+  command: string;
+  args: string;
+  url: string;
+};
+const mcpDrafts = new Map<string, McpDraft>();
 
 const MCP_GROUP_LABELS: Record<string, { label: string; hint: string }> = {
   qcc: {
@@ -55,14 +66,26 @@ export function ProjectAiConfigTab({
   const [skillSearch, setSkillSearch] = useState("");
 
   // Add project .mcp.json form
-  const [showAddMcp, setShowAddMcp] = useState(false);
-  const [mcpName, setMcpName] = useState("");
+  const [showAddMcp, setShowAddMcp] = useState(() => mcpDrafts.get(projectId)?.show ?? false);
+  const [mcpName, setMcpName] = useState(() => mcpDrafts.get(projectId)?.name ?? "");
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "http" | "sse">(
-    "stdio"
+    () => mcpDrafts.get(projectId)?.transport ?? "stdio"
   );
-  const [mcpCommand, setMcpCommand] = useState("");
-  const [mcpArgs, setMcpArgs] = useState("");
-  const [mcpUrl, setMcpUrl] = useState("");
+  const [mcpCommand, setMcpCommand] = useState(() => mcpDrafts.get(projectId)?.command ?? "");
+  const [mcpArgs, setMcpArgs] = useState(() => mcpDrafts.get(projectId)?.args ?? "");
+  const [mcpUrl, setMcpUrl] = useState(() => mcpDrafts.get(projectId)?.url ?? "");
+  const draftRef = useRef<McpDraft>({
+    show: showAddMcp, name: mcpName, transport: mcpTransport,
+    command: mcpCommand, args: mcpArgs, url: mcpUrl,
+  });
+  draftRef.current = {
+    show: showAddMcp, name: mcpName, transport: mcpTransport,
+    command: mcpCommand, args: mcpArgs, url: mcpUrl,
+  };
+
+  useEffect(() => () => {
+    mcpDrafts.set(projectId, draftRef.current);
+  }, [projectId]);
 
   const loadConfig = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -227,6 +250,7 @@ export function ProjectAiConfigTab({
       setMcpArgs("");
       setMcpUrl("");
       setShowAddMcp(false);
+      mcpDrafts.delete(projectId);
       await loadConfig(true);
       onToast(msg, "success");
     } catch (err) {
@@ -427,7 +451,14 @@ export function ProjectAiConfigTab({
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowAddMcp(false)}
+                  onClick={() => {
+                    setShowAddMcp(false);
+                    setMcpName("");
+                    setMcpCommand("");
+                    setMcpArgs("");
+                    setMcpUrl("");
+                    mcpDrafts.delete(projectId);
+                  }}
                   className="rounded px-2 py-1 text-[var(--text-muted)]"
                 >
                   取消

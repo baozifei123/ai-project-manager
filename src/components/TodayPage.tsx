@@ -18,9 +18,8 @@ import {
 } from "../types";
 import {
   ChangeStatusBadge,
-  DeliveryBadges,
-  GitBadge,
-  KindBadge,
+  DeliveryCompactIndicator,
+  HealthIconStrip,
   StageBadge,
 } from "./HealthBadges";
 
@@ -78,18 +77,25 @@ export function TodayPage({
     [projects]
   );
 
-  const recentActiveProjects = useMemo(
-    () =>
-      projects
-        .filter((p) => p.stage !== "archived" && p.claudeActivity.lastActiveTs)
-        .sort(
-          (a, b) =>
-            (b.claudeActivity.lastActiveTs ?? 0) -
-            (a.claudeActivity.lastActiveTs ?? 0)
-        )
-        .slice(0, 6),
-    [projects]
-  );
+  const recentActiveProjects = useMemo(() => {
+    const alreadyShown = new Set([
+      ...pinnedProjects.map((p) => p.id),
+      ...deliveryAlerts.map((p) => p.id),
+    ]);
+    return projects
+      .filter(
+        (p) =>
+          p.stage !== "archived" &&
+          p.claudeActivity.lastActiveTs &&
+          !alreadyShown.has(p.id)
+      )
+      .sort(
+        (a, b) =>
+          (b.claudeActivity.lastActiveTs ?? 0) -
+          (a.claudeActivity.lastActiveTs ?? 0)
+      )
+      .slice(0, 6);
+  }, [projects, pinnedProjects, deliveryAlerts]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -97,20 +103,17 @@ export function TodayPage({
       <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-              <Sparkles className="h-5 w-5 text-sky-500" />
+            <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              <Sparkles className="h-4 w-4 text-sky-500" />
               今日聚焦
             </h1>
-            <p className="text-xs text-[var(--text-muted)]">
-              聚合置顶项目、高优待改项与待交付/待审查提醒，打开即知先做什么
-            </p>
           </div>
           <button
             onClick={onOpenReport}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
           >
             <FileBarChart2 className="h-3.5 w-3.5 text-violet-500" />
-            生成周期复盘报告
+            复盘报告
           </button>
         </div>
       </div>
@@ -125,7 +128,7 @@ export function TodayPage({
           </div>
           {pinnedProjects.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-panel)]/50 p-5 text-center text-xs text-[var(--text-muted)]">
-              还没有置顶项目，在「项目总览」里点击任意项目左侧的小图钉即可置顶到这里
+              暂无置顶项目
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -153,8 +156,8 @@ export function TodayPage({
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <GitBadge git={p.health.git} compact />
-                        <DeliveryBadges project={p} />
+                        <HealthIconStrip health={p.health} />
+                        <DeliveryCompactIndicator project={p} />
                       </div>
                       <span className="font-mono text-[11px] text-[var(--text-muted)]">
                         待改 {pending}
@@ -209,7 +212,6 @@ export function TodayPage({
                         >
                           <ChangeStatusBadge status={item.status} />
                         </button>
-                        <KindBadge kind={item.kind} />
                         <span className="text-sm font-medium text-[var(--text-primary)]">
                           {item.title}
                         </span>
@@ -254,7 +256,7 @@ export function TodayPage({
                       <span className="truncate font-medium text-[var(--text-primary)]">
                         {projectTitle(p)}
                       </span>
-                      <DeliveryBadges project={p} />
+                      <DeliveryCompactIndicator project={p} />
                     </div>
                   ))}
                 </div>
@@ -264,11 +266,11 @@ export function TodayPage({
             <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
               <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <Clock className="h-4 w-4 text-sky-500" />
-                近期活跃项目
+                其他近期活跃项目
               </h2>
               {recentActiveProjects.length === 0 ? (
                 <p className="py-4 text-center text-xs text-[var(--text-muted)]">
-                  暂无 Claude 近期活跃记录
+                  其他项目暂无近期活跃记录
                 </p>
               ) : (
                 <div className="space-y-1.5">

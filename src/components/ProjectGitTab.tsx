@@ -14,11 +14,14 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import type { GitWorkflowSnapshot, ProjectView } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+
+// In-memory only: changing tabs should not reselect files or lose a commit draft.
+const gitDrafts = new Map<string, { selectedFiles: string[]; commitMsg: string }>();
 
 const COMMIT_PREFIXES = [
   "feat: ",
@@ -47,8 +50,19 @@ export function ProjectGitTab({
   const [busy, setBusy] = useState<string | null>(null);
 
   // Commit state
-  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
-  const [commitMsg, setCommitMsg] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(
+    () => new Set(gitDrafts.get(projectId)?.selectedFiles ?? [])
+  );
+  const [commitMsg, setCommitMsg] = useState(
+    () => gitDrafts.get(projectId)?.commitMsg ?? ""
+  );
+  const hasSelection = useRef(gitDrafts.has(projectId));
+  const draftRef = useRef({ selectedFiles: [...selectedFiles], commitMsg });
+  draftRef.current = { selectedFiles: [...selectedFiles], commitMsg };
+
+  useEffect(() => () => {
+    if (hasSelection.current) gitDrafts.set(projectId, draftRef.current);
+  }, [projectId]);
 
   // Branch create / merge / stash state
   const [newBranchName, setNewBranchName] = useState("");
@@ -62,7 +76,14 @@ export function ProjectGitTab({
     try {
       const data = await api.getGitWorkflow(projectId);
       setSnap(data);
-      setSelectedFiles(new Set(data.changedFiles.map((f) => f.path)));
+      const available = new Set(data.changedFiles.map((f) => f.path));
+      const initialSelection = !hasSelection.current;
+      hasSelection.current = true;
+      setSelectedFiles((previous) =>
+        initialSelection
+          ? available
+          : new Set([...previous].filter((path) => available.has(path)))
+      );
       const otherBranches = data.branches.filter(
         (b) => b !== data.currentBranch
       );

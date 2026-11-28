@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
 import { AgentStealthPage } from "./components/AgentStealthPage";
+import { BatchImportModal } from "./components/BatchImportModal";
 import { ChangePoolPage } from "./components/ChangePoolPage";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
@@ -58,8 +59,27 @@ export function App() {
   const [stealthLoading, setStealthLoading] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const lastScanTimeRef = useRef<number>(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-sidebar-collapsed",
+        sidebarCollapsed ? "1" : "0"
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [sidebarCollapsed]);
 
   const pushToast = useCallback(
     (text: string, tone: "info" | "success" | "error" = "info") => {
@@ -153,17 +173,68 @@ export function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [scanAll, loadStealthOverview]);
 
-  // Global in-app Ctrl+K shortcut for Command Palette
+  const handleSelectTab = useCallback(
+    (tab: NavTab) => {
+      setActiveTab(tab);
+      setSelectedProjectId(null);
+      if (tab === "stealth") {
+        loadStealthOverview(true);
+      }
+    },
+    [loadStealthOverview]
+  );
+
+  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..6 tabs, / search
   useEffect(() => {
+    const NAV_ORDER: NavTab[] = [
+      "today",
+      "overview",
+      "pool",
+      "stealth",
+      "report",
+      "settings",
+    ];
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (e.defaultPrevented || e.isComposing) return;
+      // Never move focus or navigate behind an open modal.
+      if (document.querySelector('.fixed.inset-0, [role="dialog"][aria-modal="true"]')) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const editing = Boolean(
+        target?.isContentEditable || tag === "input" || tag === "textarea" || tag === "select"
+      );
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        e.preventDefault();
+        handleSelectTab(NAV_ORDER[idx]);
+        return;
+      }
+      if (e.key === "/" && !mod && !e.altKey) {
+        if (editing) return;
+        const input = document.querySelector<HTMLInputElement>(
+          "[data-search-input]"
+        );
+        if (input) {
+          e.preventDefault();
+          input.focus();
+          input.select();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleSelectTab]);
 
   // Listen to tray menu "refresh" event
   useEffect(() => {
@@ -273,18 +344,8 @@ export function App() {
     }
   };
 
-  const handleAddManualProject = async () => {
-    const picked = await api.pickDirectory("选择要添加到管理器的项目目录");
-    if (!picked) return;
-    try {
-      const added = await api.addManualProject(picked);
-      await scanAll(true);
-      setSelectedProjectId(added.id);
-      setActiveTab("overview");
-      pushToast(`已添加项目：${projectTitle(added)}`, "success");
-    } catch (err) {
-      pushToast(`添加项目失败: ${String(err)}`, "error");
-    }
+  const handleOpenBatchImport = () => {
+    setBatchImportOpen(true);
   };
 
   const handleRemoveProject = (p: ProjectView) => {
@@ -314,13 +375,7 @@ export function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--surface-base)] text-[var(--text-primary)]">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={(tab) => {
-          setActiveTab(tab);
-          setSelectedProjectId(null);
-          if (tab === "stealth") {
-            loadStealthOverview(true);
-          }
-        }}
+        onSelectTab={handleSelectTab}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         projects={projects}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
@@ -330,6 +385,8 @@ export function App() {
           scanAll(false);
           loadStealthOverview(true);
         }}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
       />
 
       <main className="min-w-0 flex-1 overflow-hidden">
@@ -368,7 +425,7 @@ export function App() {
             onQuickChangeStage={handleQuickChangeStage}
             onTogglePin={handleTogglePin}
             onNewProject={() => setNewProjectOpen(true)}
-            onAddManualProject={handleAddManualProject}
+            onAddManualProject={handleOpenBatchImport}
             onOpenChangePool={() => setActiveTab("pool")}
             onRemoveProject={handleRemoveProject}
             onOpenExplorer={(path) =>
@@ -448,11 +505,22 @@ export function App() {
           setSelectedProjectId(id);
         }}
         onSelectTab={(tab) => {
-          setActiveTab(tab);
-          setSelectedProjectId(null);
+          handleSelectTab(tab);
         }}
         onRefreshAll={() => scanAll(false)}
-        onAddManualProject={handleAddManualProject}
+        onAddManualProject={handleOpenBatchImport}
+      />
+
+      <BatchImportModal
+        open={batchImportOpen}
+        onClose={() => setBatchImportOpen(false)}
+        projects={projects}
+        stealthOverview={stealthOverview}
+        onImported={async () => {
+          await scanAll(true);
+          await loadStealthOverview(true);
+        }}
+        onToast={pushToast}
       />
 
       <ActionJobDrawer

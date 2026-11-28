@@ -413,6 +413,17 @@ export interface StealthActionReport {
   message: string;
 }
 
+export interface DiscoveredAgentDir {
+  path: string;
+  folderName: string;
+  visibleCount: number;
+  liveCount: number;
+  activeInViewCount: number;
+  hiddenCount: number;
+  isUserHome: boolean;
+  managedParent: string | null;
+}
+
 export interface ActionJobEvent {
   jobId: string;
   projectId: string;

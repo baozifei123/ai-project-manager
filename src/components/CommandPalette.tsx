@@ -157,8 +157,8 @@ export function CommandPalette({
       {
         id: "act:add",
         kind: "action",
-        title: "手动添加项目目录",
-        subtitle: "选择本地文件夹纳入追踪",
+        title: "批量导入项目目录",
+        subtitle: "从 Agent View 发现或本地多选文件夹批量纳入追踪",
         onSelect: () => {
           onClose();
           onAddManualProject();

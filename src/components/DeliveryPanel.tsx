@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Circle,
   Cloud,
   ExternalLink,
@@ -68,6 +69,7 @@ export function DeliveryPanel({
 
   // Release history / recycle-bin cleanup modal
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
 
   const openReleaseModal = () => {
     // Prefer newest non-zip build artifact if available, else newest artifact
@@ -430,54 +432,59 @@ export function DeliveryPanel({
 
   return (
     <section className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-      {/* Header + 5-step Pre-release Pipeline Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            交付就绪度流水线
+      {/* Compact readiness summary; keep all actions in the expandable panel */}
+      <button
+        type="button"
+        onClick={() => setDetailsExpanded((v) => !v)}
+        className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-xs font-semibold text-[var(--text-secondary)]">
+            交付就绪
           </h2>
           <span
-            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+            className={`font-mono text-xs font-medium ${
               readyCount === pipelineSteps.length
-                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                : "bg-[var(--surface-subtle)] text-[var(--text-secondary)]"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-amber-600 dark:text-amber-400"
             }`}
           >
-            {readyCount}/{pipelineSteps.length} 就绪
+            {readyCount}/{pipelineSteps.length}
           </span>
-          {!delivery.alertsActive && (
-            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-              当前阶段总览静默（仅开发中/维护中主动提醒）
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Visual 5-step bar */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        {pipelineSteps.map((step, i) => (
-          <div
-            key={step.label}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
-              step.done
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]"
-            }`}
-          >
-            {step.done ? (
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <Circle className="h-3.5 w-3.5 shrink-0 opacity-60" />
-            )}
-            <span className="truncate font-medium">
-              {i + 1}. {step.label}
-            </span>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {pipelineSteps.map((step) => (
+              <span
+                key={step.label}
+                title={`${step.label}：${step.done ? "就绪" : "未就绪"}`}
+                className={`inline-flex items-center gap-1 text-[11px] ${
+                  step.done
+                    ? "text-[var(--text-muted)]"
+                    : "font-medium text-amber-600 dark:text-amber-400"
+                }`}
+              >
+                {step.done ? (
+                  <CheckCircle2 className="h-3 w-3 text-emerald-500/80" />
+                ) : (
+                  <Circle className="h-3 w-3" />
+                )}
+                {step.label}
+              </span>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
+        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+          {detailsExpanded ? "收起" : "查看详情"}
+          <ChevronDown
+            className={`h-3.5 w-3.5 transition-transform ${
+              detailsExpanded ? "rotate-180" : ""
+            }`}
+          />
+        </span>
+      </button>
 
       {/* 3 Delivery Cards */}
-      <div className="grid grid-cols-1 gap-3 pt-1 md:grid-cols-3">
+      {detailsExpanded && (
+      <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] pt-3 md:grid-cols-3">
         {/* Card 1: GitHub Remote & Push */}
         <div className="flex flex-col justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs">
           <div>
@@ -878,6 +885,7 @@ export function DeliveryPanel({
           </div>
         </div>
       </div>
+      )}
 
       {/* Release History & Recycle Bin Cleanup Modal */}
       {historyModalOpen && (
