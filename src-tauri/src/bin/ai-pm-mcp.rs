@@ -350,6 +350,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                 kind,
                 priority,
                 tags,
+                pin_to_top: None,
             })?;
             Ok(json!({ "created": created }))
         }

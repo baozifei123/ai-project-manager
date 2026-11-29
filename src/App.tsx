@@ -56,6 +56,7 @@ import {
   type ActionJobEvent,
   type AgentStealthOverview,
   type AppSettings,
+  type AutoHideRunInfo,
   type ChangeKind,
   type LifecycleStage,
   type Priority,
@@ -105,6 +106,21 @@ export function App() {
   const [stealthOverview, setStealthOverview] =
     useState<AgentStealthOverview | null>(null);
   const [stealthLoading, setStealthLoading] = useState(false);
+  const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
+    () => {
+      try {
+        const raw = window.localStorage.getItem("ai-pm-last-auto-hide-v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<AutoHideRunInfo>;
+        if (typeof parsed.at === "string" && typeof parsed.hiddenCount === "number") {
+          return { at: parsed.at, hiddenCount: parsed.hiddenCount };
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCaptureProjectId, setQuickCaptureProjectId] = useState<
@@ -258,7 +274,12 @@ export function App() {
       if (now - lastFocusRefreshRef.current < 15_000) return;
       lastFocusRefreshRef.current = now;
       loadStealthOverview(true);
-      syncFastSnapshot();
+      if (now - lastScanTimeRef.current > 15_000) {
+        scanAll(true);
+        setRefreshNonce((n) => n + 1);
+      } else {
+        syncFastSnapshot();
+      }
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") triggerRefresh();
@@ -269,7 +290,7 @@ export function App() {
       window.removeEventListener("focus", triggerRefresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadStealthOverview, syncFastSnapshot]);
+  }, [loadStealthOverview, scanAll, syncFastSnapshot]);
 
   // Apply theme & visual preset
   useEffect(() => {
@@ -293,23 +314,25 @@ export function App() {
     return () => mq.removeEventListener("change", handler);
   }, [settings.theme, settings.visualPreset]);
 
-  // Lightweight refresh when window regains focus (throttled to 15s)
-  useEffect(() => {
-    const onFocus = () => {
-      if (Date.now() - lastScanTimeRef.current > 15000) {
-        scanAll(true);
-        loadStealthOverview(true);
-        setRefreshNonce((n) => n + 1);
-      }
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [scanAll, loadStealthOverview]);
-
-  // Background auto-hide scheduler (every 10 minutes when enabled)
+  // Background auto-hide scheduler (initial check 5s after enabling/start, then every 10 minutes)
   const autoHideEnabled = stealthOverview?.autoHideEnabled ?? false;
   const autoHideHours = stealthOverview?.autoHideHours ?? 72;
   const autoHideSkipPinned = stealthOverview?.autoHideSkipPinned ?? true;
+  const autoHideSkipLive = stealthOverview?.autoHideSkipLive ?? true;
+  const autoHideKeepPerProject = stealthOverview?.autoHideKeepPerProject ?? 1;
+
+  const recordAutoHideRun = useCallback((hiddenCount: number) => {
+    const info: AutoHideRunInfo = {
+      at: new Date().toISOString(),
+      hiddenCount,
+    };
+    setLastAutoHideRun(info);
+    try {
+      window.localStorage.setItem("ai-pm-last-auto-hide-v1", JSON.stringify(info));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!autoHideEnabled) return;
@@ -318,9 +341,12 @@ export function App() {
       try {
         const rep = await api.smartHideStaleAgentSessions(
           autoHideHours,
-          autoHideSkipPinned
+          autoHideSkipPinned,
+          autoHideSkipLive,
+          autoHideKeepPerProject
         );
         if (cancelled) return;
+        recordAutoHideRun(rep.succeeded.length);
         if (rep.succeeded.length > 0) {
           await loadStealthOverview(true);
           const hiddenIds = [...rep.succeeded];
@@ -345,17 +371,22 @@ export function App() {
         // silent background check
       }
     };
+    const initialTimer = window.setTimeout(runAutoHide, 5_000);
     const timer = window.setInterval(runAutoHide, 10 * 60 * 1000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
   }, [
     autoHideEnabled,
     autoHideHours,
     autoHideSkipPinned,
+    autoHideSkipLive,
+    autoHideKeepPerProject,
     loadStealthOverview,
     pushToast,
+    recordAutoHideRun,
   ]);
 
   const handleSelectTab = useCallback(
@@ -826,7 +857,9 @@ export function App() {
     try {
       const rep = await api.smartHideStaleAgentSessions(
         autoHideHours,
-        autoHideSkipPinned
+        autoHideSkipPinned,
+        autoHideSkipLive,
+        autoHideKeepPerProject
       );
       await loadStealthOverview(true);
       pushToast(rep.message, rep.succeeded.length > 0 ? "success" : "info");
@@ -995,6 +1028,7 @@ export function App() {
                 projects={projects}
                 overview={stealthOverview}
                 loading={stealthLoading}
+                lastAutoHideRun={lastAutoHideRun}
                 onReloadOverview={loadStealthOverview}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
@@ -1112,7 +1146,7 @@ export function App() {
 
       {/* Refined Frosted Toast Stack */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed top-3.5 right-4 z-50 flex flex-col gap-2">
+        <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
           {toasts.map((t) => (
             <div
               key={t.id}

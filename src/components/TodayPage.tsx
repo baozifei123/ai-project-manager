@@ -1,4 +1,6 @@
 import {
+  Activity,
+  ArrowDown,
   ArrowUpRight,
   Check,
   Clock,
@@ -10,7 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
@@ -32,7 +34,12 @@ import {
   HealthIconStrip,
   StageBadge,
 } from "./HealthBadges";
-import { TokenHeatmapCard } from "./TokenHeatmapCard";
+import {
+  TokenHeatmapCard,
+  formatTokenCount,
+  type TokenSummaryInfo,
+} from "./TokenHeatmapCard";
+import { NextChangeSwitcher } from "./NextChangePopover";
 
 export function TodayPage({
   projects,
@@ -53,9 +60,24 @@ export function TodayPage({
   onQuickCaptureForProject?: (projectId: string) => void;
   onContinueClaude?: (path: string) => void;
   onDataChanged: () => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const [highItems, setHighItems] = useState<GlobalChangeItem[]>([]);
+  const [tokenSummary, setTokenSummary] = useState<TokenSummaryInfo | null>(
+    null
+  );
+  const tokenSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToTokenAnalytics = () => {
+    tokenSectionRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
 
   const loadHigh = () => {
     api
@@ -170,21 +192,42 @@ export function TodayPage({
               </span>
             </div>
           </div>
-          <button
-            onClick={onOpenReport}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-2xs transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]"
-          >
-            <FileBarChart2 className="h-3.5 w-3.5 text-violet-500" />
-            复盘报告
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="today-token-pill"
+              onClick={scrollToTokenAnalytics}
+              title="跳转到页面底部的 Token 消耗分析"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] shadow-2xs transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Activity className="h-3.5 w-3.5 text-[var(--heat-3)]" />
+              <span>
+                {tokenSummary
+                  ? `Token · ${tokenSummary.presetLabel}`
+                  : "Token 分析"}
+              </span>
+              {tokenSummary && (
+                <strong className="font-mono font-semibold text-[var(--text-primary)]">
+                  {tokenSummary.hasRecords
+                    ? formatTokenCount(tokenSummary.totalTokens)
+                    : "0"}
+                </strong>
+              )}
+              <ArrowDown className="h-3 w-3 opacity-60" />
+            </button>
+            <button
+              onClick={onOpenReport}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] shadow-2xs transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]"
+            >
+              <FileBarChart2 className="h-3.5 w-3.5 text-violet-500" />
+              复盘报告
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Scrollable Body */}
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
-        {/* 0. Daily Token Usage Heatmap */}
-        <TokenHeatmapCard onOpenProject={onOpenProject} />
-
         {/* 1. Pinned & High Priority Projects */}
         <section>
           <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -265,11 +308,18 @@ export function TodayPage({
                                 />
                               )}
                               <span
-                                className="line-clamp-2"
+                                className="line-clamp-2 flex-1"
                                 title={`${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`}
                               >
                                 {p.nextChange.title}
                               </span>
+                              <NextChangeSwitcher
+                                project={p}
+                                pendingCount={pending}
+                                onOpenProject={onOpenProject}
+                                onDataChanged={onDataChanged}
+                                onToast={onToast}
+                              />
                             </>
                           ) : (
                             <span className="text-[var(--text-muted)]/60">
@@ -465,6 +515,14 @@ export function TodayPage({
               )}
             </section>
           </div>
+        </div>
+
+        {/* 3. Token Usage Analytics (placed at bottom so daily priorities own the first fold) */}
+        <div ref={tokenSectionRef} data-testid="today-token-section">
+          <TokenHeatmapCard
+            onOpenProject={onOpenProject}
+            onSummaryChange={setTokenSummary}
+          />
         </div>
       </div>
     </div>

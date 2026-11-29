@@ -61,6 +61,7 @@ import {
   type ToggleableColKey,
 } from "../lib/overviewUtils";
 import { OverviewKanbanView } from "./OverviewKanbanView";
+import { NextChangeSwitcher } from "./NextChangePopover";
 import {
   formatRelativeTime,
   matchesHealthFilter,
@@ -298,7 +299,11 @@ export function OverviewPage({
   onContinueClaude?: (path: string) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onBatchDone: (fastOnly?: boolean) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
   if (initialUiRef.current === null) {
@@ -2184,6 +2189,13 @@ export function OverviewPage({
                                       <span className="block min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
                                         {p.nextChange.title}
                                       </span>
+                                      <NextChangeSwitcher
+                                        project={p}
+                                        pendingCount={pending}
+                                        onOpenProject={onOpenProject}
+                                        onDataChanged={() => onBatchDone(true)}
+                                        onToast={onToast}
+                                      />
                                       {onQuickAddChange && (
                                         <button
                                           type="button"
@@ -2706,9 +2718,16 @@ export function OverviewPage({
                                         className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
                                       />
                                     )}
-                                    <span className="line-clamp-2">
+                                    <span className="line-clamp-2 flex-1">
                                       {p.nextChange.title}
                                     </span>
+                                    <NextChangeSwitcher
+                                      project={p}
+                                      pendingCount={pending}
+                                      onOpenProject={onOpenProject}
+                                      onDataChanged={() => onBatchDone(true)}
+                                      onToast={onToast}
+                                    />
                                   </span>
                                 ) : (
                                   <span className="text-[var(--text-muted)]/60">

@@ -1,6 +1,9 @@
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpToLine,
   BookOpen,
   Check,
   ChevronDown,
@@ -12,12 +15,14 @@ import {
   FolderOpen,
   FolderSync,
   GitBranch,
+  GripVertical,
   LayoutDashboard,
   Network,
   Play,
   Plug,
   Plus,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Tag,
@@ -111,7 +116,11 @@ export function ProjectDetailPage({
   onProjectUpdated: () => void;
   onProjectRemoved: () => void;
   onConfirm: (cfg: ConfirmState) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -219,10 +228,14 @@ export function ProjectDetailPage({
   const [newKind, setNewKind] = useState<ChangeKind>("polish");
   const [newPriority, setNewPriority] = useState<Priority>("medium");
   const [newDesc, setNewDesc] = useState("");
+  const [newPinToTop, setNewPinToTop] = useState(false);
   const [showNewDesc, setShowNewDesc] = useState(false);
   const [changeFilter, setChangeFilter] = useState<"active" | "all" | "done">(
     "active"
   );
+  const [changeQuery, setChangeQuery] = useState("");
+  const [draggingChangeId, setDraggingChangeId] = useState<string | null>(null);
+  const [dragOverChangeId, setDragOverChangeId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editItemDraft, setEditItemDraft] = useState<{
@@ -303,16 +316,30 @@ export function ProjectDetailPage({
 
   const visibleChanges = useMemo(() => {
     if (!detail) return [];
+    const q = changeQuery.trim().toLowerCase();
     return detail.changeItems.filter((item) => {
       if (changeFilter === "active") {
-        return item.status === "open" || item.status === "in_progress";
+        if (item.status !== "open" && item.status !== "in_progress") return false;
+      } else if (changeFilter === "done") {
+        if (item.status !== "done" && item.status !== "dropped") return false;
       }
-      if (changeFilter === "done") {
-        return item.status === "done" || item.status === "dropped";
+      if (q) {
+        const hay = `${item.title} ${item.description} ${item.tags.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [detail, changeFilter]);
+  }, [detail, changeFilter, changeQuery]);
+
+  const openChanges = useMemo(() => {
+    if (!detail) return [];
+    return detail.changeItems.filter(
+      (item) => item.status === "open" || item.status === "in_progress"
+    );
+  }, [detail]);
+
+  const firstOpenChangeId = openChanges[0]?.id ?? null;
+  const canDragReorder = changeFilter !== "done" && changeQuery.trim() === "";
 
   if (loading && !detail) {
     return (
@@ -598,14 +625,105 @@ export function ProjectDetailPage({
         description: newDesc.trim(),
         kind: newKind,
         priority: newPriority,
+        pinToTop: newPinToTop,
       });
       setNewTitle("");
       setNewDesc("");
+      setNewPinToTop(false);
       setShowNewDesc(false);
       await loadDetail(true);
       onProjectUpdated();
     } catch (err) {
       onToast(`创建待改项失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleReorderOpenChanges = async (nextOpenIds: string[]) => {
+    const openMap = new Map(openChanges.map((item) => [item.id, item]));
+    const closedItems = changeItems.filter(
+      (item) => item.status !== "open" && item.status !== "in_progress"
+    );
+    const optimisticOpen: ChangeItem[] = [];
+    nextOpenIds.forEach((id, idx) => {
+      const found = openMap.get(id);
+      if (found) optimisticOpen.push({ ...found, sortOrder: idx });
+    });
+    setDetail((d) =>
+      d ? { ...d, changeItems: [...optimisticOpen, ...closedItems] } : d
+    );
+    try {
+      const updated = await api.reorderChangeItems(view.id, nextOpenIds);
+      setDetail((d) => (d ? { ...d, changeItems: updated } : d));
+      await loadDetail(true);
+      onProjectUpdated();
+    } catch (err) {
+      await loadDetail(true);
+      onToast(`保存需求排序失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleMoveChange = async (itemId: string, delta: -1 | 1) => {
+    const ids = openChanges.map((c) => c.id);
+    const idx = ids.indexOf(itemId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= ids.length) return;
+    const next = [...ids];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    await handleReorderOpenChanges(next);
+  };
+
+  const handlePromoteToNext = async (item: ChangeItem) => {
+    try {
+      await api.promoteChangeItemToNext(item.id);
+      await loadDetail(true);
+      onProjectUpdated();
+      onToast(`已将「${item.title}」设为项目下一步`, "success");
+    } catch (err) {
+      onToast(`设为下一步失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleQuickLaunchSingleClaude = async (item: ChangeItem) => {
+    try {
+      const text = buildPromptBundle(view, [item]);
+      await api.openClaudeWithPromptTerminal(view.path, text);
+      if (item.status === "open") {
+        await api.batchMarkInProgress([item.id]);
+      }
+      await loadDetail(true);
+      onProjectUpdated();
+      onToast(`已带上「${item.title}」直启 Claude`, "success");
+    } catch (err) {
+      onToast(`启动 Claude 失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleDeleteChangeItem = async (item: ChangeItem) => {
+    const snapshot = { ...item };
+    try {
+      await api.deleteChangeItem(item.id);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      await loadDetail(true);
+      onProjectUpdated();
+      onToast(`已删除「${item.title}」`, "info", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await api.restoreChangeItem(snapshot);
+            await loadDetail(true);
+            onProjectUpdated();
+            onToast(`已恢复「${snapshot.title}」`, "success");
+          } catch (err) {
+            onToast(`恢复失败: ${String(err)}`, "error");
+          }
+        },
+      });
+    } catch (err) {
+      onToast(`删除失败: ${String(err)}`, "error");
     }
   };
 
@@ -1739,28 +1857,55 @@ export function ProjectDetailPage({
                   <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                     {view.openChangeCount + view.inProgressChangeCount} 未完成
                   </span>
+                  {canDragReorder && openChanges.length > 1 && (
+                    <span className="hidden text-[10.5px] text-[var(--text-muted)] sm:inline">
+                      · 拖拽或点击置顶可决定总览「下一步」
+                    </span>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
-                  {(
-                    [
-                      ["active", "未完成"],
-                      ["all", "全部"],
-                      ["done", "已关闭"],
-                    ] as const
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      onClick={() => setChangeFilter(id)}
-                      className={`rounded-md px-2.5 py-1 font-medium transition ${
-                        changeFilter === id
-                          ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="text"
+                      data-testid="detail-change-search"
+                      value={changeQuery}
+                      onChange={(e) => setChangeQuery(e.target.value)}
+                      placeholder="筛选需求..."
+                      className="w-32 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-6 pl-6 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                    />
+                    {changeQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setChangeQuery("")}
+                        className="absolute top-1/2 right-1.5 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
+                    {(
+                      [
+                        ["active", "未完成"],
+                        ["all", "全部"],
+                        ["done", "已关闭"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        onClick={() => setChangeFilter(id)}
+                        className={`rounded-md px-2.5 py-1 font-medium transition ${
+                          changeFilter === id
+                            ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -1769,15 +1914,33 @@ export function ProjectDetailPage({
                 onSubmit={handleAddChangeItem}
                 className="mb-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5"
               >
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Plus className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                   <input
                     type="text"
+                    data-testid="detail-add-change-input"
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
                     placeholder="快速记录需要修改的地方，回车直接添加..."
-                    className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    className="min-w-[160px] flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                   />
+                  <label
+                    title="勾选后，新增的需求将直接排到第 1 位，作为总览页显示的「下一步」"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 text-[11px] transition select-none ${
+                      newPinToTop
+                        ? "border-sky-500/40 bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="detail-add-pin-next"
+                      checked={newPinToTop}
+                      onChange={(e) => setNewPinToTop(e.target.checked)}
+                      className="rounded accent-sky-600"
+                    />
+                    置顶
+                  </label>
                   <select
                     value={newKind}
                     onChange={(e) => setNewKind(e.target.value as ChangeKind)}
@@ -1809,6 +1972,7 @@ export function ProjectDetailPage({
                   </button>
                   <button
                     type="submit"
+                    data-testid="detail-add-change-submit"
                     disabled={!newTitle.trim()}
                     className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
                   >
@@ -1877,8 +2041,72 @@ export function ProjectDetailPage({
                   {visibleChanges.map((item) => {
                     const isEditing = editingItemId === item.id && editItemDraft;
                     const checked = selectedIds.has(item.id);
+                    const isUnfinished =
+                      item.status === "open" || item.status === "in_progress";
+                    const openIdx = isUnfinished
+                      ? openChanges.findIndex((c) => c.id === item.id)
+                      : -1;
+                    const isNextItem = item.id === firstOpenChangeId;
+                    const rowDraggable =
+                      !isEditing && isUnfinished && canDragReorder && openChanges.length > 1;
+                    const isDropTarget =
+                      dragOverChangeId === item.id &&
+                      draggingChangeId !== null &&
+                      draggingChangeId !== item.id;
                     return (
-                      <div key={item.id} className="py-2.5 first:pt-0 last:pb-0">
+                      <div
+                        key={item.id}
+                        data-testid={`detail-change-row-${item.id}`}
+                        draggable={rowDraggable}
+                        onDragStart={(e) => {
+                          if (!rowDraggable) return;
+                          setDraggingChangeId(item.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", item.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!rowDraggable || !draggingChangeId || draggingChangeId === item.id) {
+                            return;
+                          }
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dragOverChangeId !== item.id) {
+                            setDragOverChangeId(item.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverChangeId === item.id) {
+                            setDragOverChangeId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const fromId =
+                            draggingChangeId || e.dataTransfer.getData("text/plain");
+                          setDraggingChangeId(null);
+                          setDragOverChangeId(null);
+                          if (!rowDraggable || !fromId || fromId === item.id) return;
+                          const ids = openChanges.map((c) => c.id);
+                          const fromIdx = ids.indexOf(fromId);
+                          const toIdx = ids.indexOf(item.id);
+                          if (fromIdx < 0 || toIdx < 0) return;
+                          const next = [...ids];
+                          const [moved] = next.splice(fromIdx, 1);
+                          next.splice(toIdx, 0, moved);
+                          handleReorderOpenChanges(next);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingChangeId(null);
+                          setDragOverChangeId(null);
+                        }}
+                        className={`py-2.5 transition first:pt-0 last:pb-0 ${
+                          draggingChangeId === item.id ? "opacity-45" : ""
+                        } ${
+                          isDropTarget
+                            ? "border-t-2 border-t-sky-500 bg-sky-500/5"
+                            : ""
+                        }`}
+                      >
                         {isEditing ? (
                           <div className="space-y-2 rounded-lg border border-sky-500/40 bg-[var(--surface-base)] p-3">
                             <input
@@ -1991,7 +2219,24 @@ export function ProjectDetailPage({
                             </div>
                           </div>
                         ) : (
-                          <div className="group flex items-start gap-2.5">
+                          <div className="group flex items-start gap-2">
+                            {isUnfinished && openChanges.length > 1 ? (
+                              <span
+                                data-testid={`change-drag-${item.id}`}
+                                title={
+                                  canDragReorder
+                                    ? "拖拽调整顺序（第 1 条即为总览页显示的「下一步」）"
+                                    : "清空筛选关键词后可拖拽排序"
+                                }
+                                className={`mt-1 shrink-0 ${
+                                  canDragReorder
+                                    ? "cursor-grab text-[var(--text-muted)]/60 hover:text-[var(--text-primary)] active:cursor-grabbing"
+                                    : "cursor-not-allowed text-[var(--text-muted)]/25"
+                                }`}
+                              >
+                                <GripVertical className="h-3.5 w-3.5" />
+                              </span>
+                            ) : null}
                             <input
                               type="checkbox"
                               checked={checked}
@@ -2001,6 +2246,15 @@ export function ProjectDetailPage({
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
+                                {isNextItem && (
+                                  <span
+                                    data-testid={`detail-next-badge-${item.id}`}
+                                    title="此项正显示在「项目总览」与「今日聚焦」的下一步列中"
+                                    className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300"
+                                  >
+                                    下一步
+                                  </span>
+                                )}
                                 <button
                                   onClick={() => cycleStatus(item)}
                                   title="点击切换状态（待处理 → 进行中 → 已完成）"
@@ -2042,8 +2296,56 @@ export function ProjectDetailPage({
                               </div>
                             </div>
 
-                            <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                              {!isNextItem && (
+                                <button
+                                  type="button"
+                                  data-testid={`promote-next-${item.id}`}
+                                  onClick={() => handlePromoteToNext(item)}
+                                  title="置顶为总览页显示的「下一步」"
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-sky-500/12 hover:text-sky-600 dark:hover:text-sky-300"
+                                >
+                                  <ArrowUpToLine className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {isUnfinished && canDragReorder && openIdx > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`move-up-${item.id}`}
+                                  onClick={() => handleMoveChange(item.id, -1)}
+                                  title="上移一位"
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {isUnfinished &&
+                                canDragReorder &&
+                                openIdx >= 0 &&
+                                openIdx < openChanges.length - 1 && (
+                                  <button
+                                    type="button"
+                                    data-testid={`move-down-${item.id}`}
+                                    onClick={() => handleMoveChange(item.id, 1)}
+                                    title="下移一位"
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                  >
+                                    <ArrowDown className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              {isUnfinished && !view.isMissing && (
+                                <button
+                                  type="button"
+                                  data-testid={`quick-claude-${item.id}`}
+                                  onClick={() => handleQuickLaunchSingleClaude(item)}
+                                  title="直接带上此条需求启动 Claude 执行"
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                >
+                                  <Play className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                               <button
+                                type="button"
                                 onClick={() => startEditItem(item)}
                                 title="编辑"
                                 className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2051,12 +2353,10 @@ export function ProjectDetailPage({
                                 <Edit3 className="h-3.5 w-3.5" />
                               </button>
                               <button
-                                onClick={async () => {
-                                  await api.deleteChangeItem(item.id);
-                                  await loadDetail(true);
-                                  onProjectUpdated();
-                                }}
-                                title="删除"
+                                type="button"
+                                data-testid={`delete-change-${item.id}`}
+                                onClick={() => handleDeleteChangeItem(item)}
+                                title="删除（5 秒内可撤销）"
                                 className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -2137,11 +2437,21 @@ export function ProjectDetailPage({
                               <Edit3 className="h-3 w-3" />
                             </button>
                             <button
-                              onClick={async () => {
-                                await api.deleteProgressEntry(entry.id);
-                                await loadDetail(true);
-                                onProjectUpdated();
-                              }}
+                              onClick={() =>
+                                onConfirm({
+                                  title: "删除进度日志",
+                                  description: `确定要删除这条进度日志吗？\n\n${entry.content.slice(0, 100)}`,
+                                  confirmLabel: "删除",
+                                  danger: true,
+                                  onConfirm: async () => {
+                                    await api.deleteProgressEntry(entry.id);
+                                    await loadDetail(true);
+                                    onProjectUpdated();
+                                    onToast("已删除进度日志", "info");
+                                  },
+                                })
+                              }
+                              title="删除进度日志"
                               className="rounded p-0.5 hover:text-rose-500"
                             >
                               <Trash2 className="h-3 w-3" />

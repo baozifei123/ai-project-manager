@@ -180,6 +180,75 @@ export interface SkillItemInfo {
   description: string;
   kind: "skill" | "command" | "agent";
   entryPath: string;
+  scope?: "project" | "global";
+  model?: string | null;
+  tools?: string | null;
+}
+
+export interface PluginItemView {
+  id: string;
+  name: string;
+  marketplace: string | null;
+  version: string | null;
+  description: string | null;
+  installed: boolean;
+  globalEnabled: boolean | null;
+  sharedEnabled: boolean | null;
+  localEnabled: boolean | null;
+  effectiveEnabled: boolean;
+  effectiveSource: "local" | "shared" | "global" | "default";
+}
+
+export interface WorkflowItemView {
+  fileName: string;
+  name: string;
+  description: string;
+  phases: string[];
+  scope: "project" | "global";
+  entryPath: string;
+}
+
+export interface HookRuleView {
+  event: string;
+  matcher: string | null;
+  hookType: string;
+  summary: string;
+  scope: "global" | "shared" | "local";
+  timeout: number | null;
+  isAsync: boolean;
+}
+
+export interface InstructionFileView {
+  label: string;
+  relativePath: string;
+  fullPath: string;
+  scope: "global" | "project" | "local" | "rule";
+  exists: boolean;
+  sizeBytes: number;
+  lineCount: number;
+  pathsFilter: string | null;
+}
+
+export interface BehaviorLayerSnapshot {
+  exists: boolean;
+  fullPath: string;
+  defaultMode: string | null;
+  model: string | null;
+  outputStyle: string | null;
+  allowRules: string[];
+  denyRules: string[];
+}
+
+export interface ProjectBehaviorProfile {
+  global: BehaviorLayerSnapshot;
+  shared: BehaviorLayerSnapshot;
+  local: BehaviorLayerSnapshot;
+  effectiveDefaultMode: string | null;
+  effectiveDefaultModeSource: "local" | "shared" | "global" | "default";
+  effectiveModel: string | null;
+  effectiveModelSource: "local" | "shared" | "global" | "default";
+  effectiveOutputStyle: string | null;
+  effectiveOutputStyleSource: "local" | "shared" | "global" | "default";
 }
 
 export interface McpServerView {
@@ -206,6 +275,17 @@ export interface ProjectAiProfile {
   projectSkills: SkillItemInfo[];
   projectCommands: SkillItemInfo[];
   projectAgents: SkillItemInfo[];
+  globalSkills: SkillItemInfo[];
+  globalCommands: SkillItemInfo[];
+  globalAgents: SkillItemInfo[];
+  plugins: PluginItemView[];
+  projectWorkflows: WorkflowItemView[];
+  globalWorkflows: WorkflowItemView[];
+  hooks: HookRuleView[];
+  instructionFiles: InstructionFileView[];
+  projectRules: InstructionFileView[];
+  globalRules: InstructionFileView[];
+  behavior: ProjectBehaviorProfile;
   globalMcps: McpServerView[];
   projectMcps: McpServerView[];
   sharedSettings: SettingsFileSummary;
@@ -471,6 +551,7 @@ export interface ChangeItem {
   priority: Priority;
   status: ChangeStatus;
   tags: string[];
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -544,6 +625,8 @@ export interface AgentStealthOverview {
   autoHideEnabled?: boolean;
   autoHideHours?: number;
   autoHideSkipPinned?: boolean;
+  autoHideSkipLive?: boolean;
+  autoHideKeepPerProject?: number;
   vaultDir: string;
   manifestPath: string;
   protectedSessionIds: string[];
@@ -552,6 +635,11 @@ export interface AgentStealthOverview {
   hiddenAgents: HiddenAgentEntry[];
   liveCount: number;
   workingLiveCount: number;
+  hiddenCount: number;
+}
+
+export interface AutoHideRunInfo {
+  at: string;
   hiddenCount: number;
 }
 

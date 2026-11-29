@@ -11,7 +11,7 @@ use crate::models::{
     GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage, PeriodReport,
     Priority, ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory,
     ProjectMcpServerInput, ProjectView, ScanRoot, SelfMcpStatus, SkillItemInfo,
-    UpdateChangeItemInput, UpdateProjectInput,
+    UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::scanner;
 use crate::AppPaths;
@@ -357,6 +357,39 @@ pub fn batch_mark_in_progress(db: State<'_, Database>, ids: Vec<String>) -> Resu
 #[tauri::command]
 pub fn delete_change_item(db: State<'_, Database>, id: String) -> Result<(), String> {
     db.delete_change_item(&id)
+}
+
+#[tauri::command]
+pub fn restore_change_item(
+    db: State<'_, Database>,
+    item: ChangeItem,
+) -> Result<ChangeItem, String> {
+    db.restore_change_item(item)
+}
+
+#[tauri::command]
+pub fn reorder_change_items(
+    db: State<'_, Database>,
+    project_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<ChangeItem>, String> {
+    db.reorder_change_items(&project_id, &ordered_ids)
+}
+
+#[tauri::command]
+pub fn promote_change_item_to_next(
+    db: State<'_, Database>,
+    id: String,
+) -> Result<ChangeItem, String> {
+    db.promote_change_item_to_next(&id)
+}
+
+#[tauri::command]
+pub fn list_project_open_changes(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<Vec<ChangeItem>, String> {
+    db.list_project_open_changes(&project_id)
 }
 
 // --- Planning artifacts ---
@@ -864,6 +897,122 @@ pub fn toggle_project_mcpjson_server(
     claude_config::toggle_project_mcpjson_server(&proj.path, &server_name, enabled, &scope)
 }
 
+fn project_path_for(db: &Database, project_id: &str) -> Result<String, String> {
+    Ok(db
+        .get_project(project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?
+        .path)
+}
+
+#[tauri::command]
+pub fn set_project_plugin_enabled(
+    db: State<'_, Database>,
+    project_id: String,
+    plugin_id: String,
+    enabled: bool,
+    scope: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::set_project_plugin_enabled(&path, &plugin_id, enabled, &scope)
+}
+
+#[tauri::command]
+pub fn clear_project_plugin_override(
+    db: State<'_, Database>,
+    project_id: String,
+    plugin_id: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::clear_project_plugin_override(&path, &plugin_id)
+}
+
+#[tauri::command]
+pub fn update_project_behavior_settings(
+    db: State<'_, Database>,
+    project_id: String,
+    input: UpdateBehaviorSettingsInput,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::update_project_behavior_settings(&path, &input)
+}
+
+#[tauri::command]
+pub fn import_global_item(
+    db: State<'_, Database>,
+    project_id: String,
+    kind: String,
+    item_name: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::import_global_item_to_project(&path, &kind, &item_name)
+}
+
+#[tauri::command]
+pub fn remove_project_item(
+    db: State<'_, Database>,
+    project_id: String,
+    kind: String,
+    item_name: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::remove_project_item(&path, &kind, &item_name)
+}
+
+#[tauri::command]
+pub fn create_project_agent(
+    db: State<'_, Database>,
+    project_id: String,
+    name: String,
+    template: String,
+    description: Option<String>,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::create_project_agent(&path, &name, &template, description)
+}
+
+#[tauri::command]
+pub fn create_project_workflow(
+    db: State<'_, Database>,
+    project_id: String,
+    name: String,
+    template: String,
+    description: Option<String>,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::create_project_workflow(&path, &name, &template, description)
+}
+
+#[tauri::command]
+pub fn create_project_rule(
+    db: State<'_, Database>,
+    project_id: String,
+    name: String,
+    paths_filter: Option<String>,
+    description: Option<String>,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::create_project_rule(&path, &name, paths_filter, description)
+}
+
+#[tauri::command]
+pub fn create_project_local_md(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::create_project_local_md(&path)
+}
+
+#[tauri::command]
+pub fn remove_project_rule(
+    db: State<'_, Database>,
+    project_id: String,
+    relative_path: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::remove_project_rule(&path, &relative_path)
+}
+
 #[tauri::command]
 pub async fn get_project_docs_and_memory(
     db: State<'_, Database>,
@@ -1309,6 +1458,19 @@ pub async fn batch_add_protected_projects(
 }
 
 #[tauri::command]
+pub async fn set_agent_session_pins(ids: Vec<String>, pinned: bool) -> Result<usize, String> {
+    run_blocking(move || agent_stealth::set_agent_session_pins(&ids, pinned)).await
+}
+
+#[tauri::command]
+pub async fn set_agent_session_protection(
+    ids: Vec<String>,
+    protect: bool,
+) -> Result<AgentStealthOverview, String> {
+    run_blocking(move || agent_stealth::set_agent_session_protection(&ids, protect)).await
+}
+
+#[tauri::command]
 pub async fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthActionReport, String> {
     let rep = run_blocking(agent_stealth::toggle_global_stealth).await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
@@ -1316,13 +1478,42 @@ pub async fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthAction
 }
 
 #[tauri::command]
+pub async fn preview_smart_hide_stale_sessions(
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: Option<bool>,
+    keep_per_project: Option<u32>,
+) -> Result<Vec<agent_stealth::AgentSessionEntry>, String> {
+    let skip_live = skip_live.unwrap_or(true);
+    let keep_per_project = keep_per_project.unwrap_or(1);
+    run_blocking(move || {
+        agent_stealth::preview_smart_hide_stale_sessions(
+            older_than_hours,
+            skip_pinned,
+            skip_live,
+            keep_per_project,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn smart_hide_stale_agent_sessions(
     app: AppHandle,
     older_than_hours: u32,
     skip_pinned: bool,
+    skip_live: Option<bool>,
+    keep_per_project: Option<u32>,
 ) -> Result<StealthActionReport, String> {
+    let skip_live = skip_live.unwrap_or(true);
+    let keep_per_project = keep_per_project.unwrap_or(1);
     let rep = run_blocking(move || {
-        agent_stealth::smart_hide_stale_sessions(older_than_hours, skip_pinned)
+        agent_stealth::smart_hide_stale_sessions(
+            older_than_hours,
+            skip_pinned,
+            skip_live,
+            keep_per_project,
+        )
     })
     .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);

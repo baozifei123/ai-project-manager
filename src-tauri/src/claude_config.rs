@@ -1,10 +1,12 @@
 use crate::models::{
-    ClaudeActivitySummary, ClaudeSessionInfo, McpServerView, MemoryFileInfo, ProjectAiProfile,
-    ProjectDocsAndMemory, ProjectMcpServerInput, SelfMcpStatus, SettingsFileSummary, SkillItemInfo,
+    BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, HookRuleView,
+    InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView, ProjectAiProfile,
+    ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput, SelfMcpStatus,
+    SettingsFileSummary, SkillItemInfo, UpdateBehaviorSettingsInput, WorkflowItemView,
     normalize_display_path, path_key,
 };
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -41,58 +43,146 @@ fn to_forward_slash_path(raw: &str) -> String {
     normalize_display_path(raw).replace('\\', "/")
 }
 
-/// Parse simple YAML frontmatter (`name:` and `description:`) from a SKILL.md or command .md file.
-pub fn parse_markdown_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+#[derive(Debug, Default)]
+struct MarkdownFrontmatter {
+    name: Option<String>,
+    description: Option<String>,
+    model: Option<String>,
+    tools: Option<String>,
+    paths: Option<String>,
+}
+
+fn parse_markdown_frontmatter_rich(content: &str) -> MarkdownFrontmatter {
+    let mut fm = MarkdownFrontmatter::default();
     let mut lines = content.lines();
     let Some(first) = lines.next() else {
-        return (None, None);
+        return fm;
     };
     if first.trim() != "---" {
-        return (None, None);
+        return fm;
     }
-    let mut name: Option<String> = None;
-    let mut description: Option<String> = None;
-    let mut collecting_desc = false;
+
+    let mut active_block: Option<&'static str> = None;
+    let mut paths_list: Vec<String> = Vec::new();
+    let mut tools_list: Vec<String> = Vec::new();
 
     for line in lines {
         let trimmed = line.trim();
         if trimmed == "---" {
             break;
         }
-        if collecting_desc {
+        if let Some(block) = active_block {
             if line.starts_with(' ') || line.starts_with('\t') {
-                let extra = trimmed;
-                if !extra.is_empty() {
-                    let cur = description.get_or_insert_with(String::new);
-                    if !cur.is_empty() {
-                        cur.push(' ');
+                if !trimmed.is_empty() {
+                    match block {
+                        "description" => {
+                            let cur = fm.description.get_or_insert_with(String::new);
+                            if !cur.is_empty() {
+                                cur.push(' ');
+                            }
+                            cur.push_str(trimmed);
+                        }
+                        "paths" => {
+                            let item = trimmed
+                                .trim_start_matches('-')
+                                .trim()
+                                .trim_matches('"')
+                                .trim_matches('\'');
+                            if !item.is_empty() {
+                                paths_list.push(item.to_string());
+                            }
+                        }
+                        "tools" => {
+                            let item = trimmed
+                                .trim_start_matches('-')
+                                .trim()
+                                .trim_matches('"')
+                                .trim_matches('\'');
+                            if !item.is_empty() {
+                                tools_list.push(item.to_string());
+                            }
+                        }
+                        _ => {}
                     }
-                    cur.push_str(extra);
                 }
                 continue;
             } else {
-                collecting_desc = false;
+                active_block = None;
             }
         }
+
         if let Some(rest) = trimmed.strip_prefix("name:") {
             let val = rest.trim().trim_matches('"').trim_matches('\'').to_string();
             if !val.is_empty() {
-                name = Some(val);
+                fm.name = Some(val);
             }
         } else if let Some(rest) = trimmed.strip_prefix("description:") {
             let val = rest.trim().trim_matches('"').trim_matches('\'');
             if val == "|" || val == ">" || val == "|-" || val == ">-" || val.is_empty() {
-                collecting_desc = true;
+                active_block = Some("description");
             } else {
-                description = Some(val.to_string());
-                collecting_desc = true;
+                fm.description = Some(val.to_string());
+                active_block = Some("description");
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("model:") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'').to_string();
+            if !val.is_empty() {
+                fm.model = Some(val);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("tools:") {
+            let val = rest.trim();
+            if val.is_empty() {
+                active_block = Some("tools");
+            } else {
+                let cleaned = val
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !cleaned.is_empty() {
+                    fm.tools = Some(cleaned);
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("paths:") {
+            let val = rest.trim();
+            if val.is_empty() {
+                active_block = Some("paths");
+            } else {
+                let cleaned = val
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .split(',')
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !cleaned.is_empty() {
+                    fm.paths = Some(cleaned);
+                }
             }
         }
     }
-    (name, description)
+
+    if fm.paths.is_none() && !paths_list.is_empty() {
+        fm.paths = Some(paths_list.join(", "));
+    }
+    if fm.tools.is_none() && !tools_list.is_empty() {
+        fm.tools = Some(tools_list.join(", "));
+    }
+
+    fm
 }
 
-fn read_skills_in_dir(skills_root: &Path) -> Vec<SkillItemInfo> {
+/// Parse simple YAML frontmatter (`name:` and `description:`) from a SKILL.md or command .md file.
+pub fn parse_markdown_frontmatter(content: &str) -> (Option<String>, Option<String>) {
+    let fm = parse_markdown_frontmatter_rich(content);
+    (fm.name, fm.description)
+}
+
+fn read_skills_in_dir(skills_root: &Path, scope: &str) -> Vec<SkillItemInfo> {
     let Ok(entries) = fs::read_dir(skills_root) else {
         return Vec::new();
     };
@@ -113,15 +203,18 @@ fn read_skills_in_dir(skills_root: &Path) -> Vec<SkillItemInfo> {
             continue;
         }
         let raw = fs::read_to_string(&skill_md).unwrap_or_default();
-        let (fm_name, fm_desc) = parse_markdown_frontmatter(&raw);
-        let desc = fm_desc.unwrap_or_default();
+        let fm = parse_markdown_frontmatter_rich(&raw);
+        let desc = fm.description.unwrap_or_default();
         let short_desc: String = desc.chars().take(180).collect();
         out.push(SkillItemInfo {
-            name: fm_name.unwrap_or_else(|| dir_name.to_string()),
+            name: fm.name.unwrap_or_else(|| dir_name.to_string()),
             dir_name: dir_name.to_string(),
             description: short_desc,
             kind: "skill".to_string(),
             entry_path: skill_md.to_string_lossy().to_string(),
+            scope: scope.to_string(),
+            model: fm.model,
+            tools: fm.tools,
         });
     }
     out.sort_by_key(|a| a.dir_name.to_lowercase());
@@ -131,6 +224,7 @@ fn read_skills_in_dir(skills_root: &Path) -> Vec<SkillItemInfo> {
 fn collect_md_items_in_dir(
     dir: &Path,
     kind: &str,
+    scope: &str,
     prefix: &str,
     depth: usize,
     out: &mut Vec<SkillItemInfo>,
@@ -156,7 +250,7 @@ fn collect_md_items_in_dir(
             } else {
                 format!("{prefix}:{fname}")
             };
-            collect_md_items_in_dir(&p, kind, &next_prefix, depth + 1, out);
+            collect_md_items_in_dir(&p, kind, scope, &next_prefix, depth + 1, out);
         } else if p
             .extension()
             .and_then(|e| e.to_str())
@@ -174,14 +268,17 @@ fn collect_md_items_in_dir(
                 format!("{prefix}:{stem}")
             };
             let raw = fs::read_to_string(&p).unwrap_or_default();
-            let (fm_name, fm_desc) = parse_markdown_frontmatter(&raw);
-            let desc: String = fm_desc.unwrap_or_default().chars().take(160).collect();
+            let fm = parse_markdown_frontmatter_rich(&raw);
+            let desc: String = fm.description.unwrap_or_default().chars().take(160).collect();
             out.push(SkillItemInfo {
-                name: fm_name.unwrap_or_else(|| full_name.clone()),
+                name: fm.name.unwrap_or_else(|| full_name.clone()),
                 dir_name: full_name,
                 description: desc,
                 kind: kind.to_string(),
                 entry_path: p.to_string_lossy().to_string(),
+                scope: scope.to_string(),
+                model: fm.model,
+                tools: fm.tools,
             });
         }
     }
@@ -191,7 +288,7 @@ pub fn list_global_skills() -> Result<Vec<SkillItemInfo>, String> {
     let Some(dir) = global_skills_dir() else {
         return Ok(Vec::new());
     };
-    Ok(read_skills_in_dir(&dir))
+    Ok(read_skills_in_dir(&dir, "global"))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
@@ -391,13 +488,572 @@ fn read_settings_summary(project_dir: &Path, rel: &str) -> SettingsFileSummary {
     summary
 }
 
-pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile, String> {
+fn extract_js_string_after(slice: &str, key: &str) -> Option<String> {
+    let mut idx = 0usize;
+    let bytes = slice.as_bytes();
+    while let Some(pos) = slice[idx..].find(key) {
+        let abs = idx + pos;
+        let before_ok = abs == 0
+            || !matches!(
+                bytes[abs - 1],
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$'
+            );
+        let after = abs + key.len();
+        if before_ok {
+            let rest = slice[after..].trim_start();
+            if let Some(after_colon) = rest.strip_prefix(':') {
+                let val_start = after_colon.trim_start();
+                let mut chars = val_start.chars();
+                if let Some(quote) = chars.next() {
+                    if quote == '\'' || quote == '"' || quote == '`' {
+                        let mut out = String::new();
+                        let mut escaped = false;
+                        for ch in chars {
+                            if escaped {
+                                out.push(ch);
+                                escaped = false;
+                                continue;
+                            }
+                            if ch == '\\' {
+                                escaped = true;
+                                continue;
+                            }
+                            if ch == quote {
+                                return Some(out.trim().to_string());
+                            }
+                            out.push(ch);
+                        }
+                    }
+                }
+            }
+        }
+        idx = after;
+    }
+    None
+}
+
+fn extract_brace_block(src: &str, open_pos: usize) -> Option<&str> {
+    let bytes = src.as_bytes();
+    if bytes.get(open_pos) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in bytes[open_pos..].iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if b == b'\\' {
+                escaped = true;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'\'' | b'"' | b'`' => quote = Some(b),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&src[open_pos..=open_pos + i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn parse_workflow_meta(content: &str) -> (Option<String>, Option<String>, Vec<String>) {
+    let Some(export_pos) = content.find("export const meta") else {
+        return (None, None, Vec::new());
+    };
+    let tail = &content[export_pos..];
+    let Some(brace_rel) = tail.find('{') else {
+        return (None, None, Vec::new());
+    };
+    let Some(meta_block) = extract_brace_block(tail, brace_rel) else {
+        return (None, None, Vec::new());
+    };
+
+    let name = extract_js_string_after(meta_block, "name");
+    let description = extract_js_string_after(meta_block, "description");
+    let mut phases = Vec::new();
+    if let Some(p_pos) = meta_block.find("phases") {
+        let p_tail = &meta_block[p_pos..];
+        if let Some(arr_open) = p_tail.find('[') {
+            if let Some(arr_close) = p_tail[arr_open..].find(']') {
+                let arr_slice = &p_tail[arr_open..=arr_open + arr_close];
+                let mut cursor = 0usize;
+                while let Some(t_rel) = arr_slice[cursor..].find("title") {
+                    let abs = cursor + t_rel;
+                    if let Some(t) = extract_js_string_after(&arr_slice[abs..], "title") {
+                        if !t.is_empty() {
+                            phases.push(t);
+                        }
+                    }
+                    cursor = abs + 5;
+                }
+            }
+        }
+    }
+    (name, description, phases)
+}
+
+fn read_workflows_in_dir(dir: &Path, scope: &str) -> Vec<WorkflowItemView> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(ext) = p.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("js") && !ext.eq_ignore_ascii_case("mjs") {
+            continue;
+        }
+        let Some(file_name) = p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&file_name)
+            .to_string();
+        let raw = fs::read_to_string(&p).unwrap_or_default();
+        let (meta_name, meta_desc, phases) = parse_workflow_meta(&raw);
+        let desc: String = meta_desc.unwrap_or_default().chars().take(180).collect();
+        out.push(WorkflowItemView {
+            file_name,
+            name: meta_name.unwrap_or(stem),
+            description: desc,
+            phases,
+            scope: scope.to_string(),
+            entry_path: p.to_string_lossy().to_string(),
+        });
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+pub fn sanitize_hook_summary(hook_type: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "—".to_string();
+    }
+    if hook_type.eq_ignore_ascii_case("http") {
+        let stripped = trimmed
+            .split('?')
+            .next()
+            .unwrap_or(trimmed)
+            .split('#')
+            .next()
+            .unwrap_or(trimmed);
+        // Strip basic-auth credentials in URL if any (scheme://user:pass@host -> scheme://host)
+        if let Some(scheme_pos) = stripped.find("://") {
+            let after_scheme = &stripped[scheme_pos + 3..];
+            if let Some(at_pos) = after_scheme.find('@') {
+                let slash_pos = after_scheme.find('/').unwrap_or(after_scheme.len());
+                if at_pos < slash_pos {
+                    let clean = format!("{}{}", &stripped[..scheme_pos + 3], &after_scheme[at_pos + 1..]);
+                    return clean.chars().take(140).collect();
+                }
+            }
+        }
+        return stripped.chars().take(140).collect();
+    }
+
+    let mut tokens: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for tok in trimmed.split_whitespace() {
+        if redact_next {
+            tokens.push("[REDACTED]".to_string());
+            redact_next = false;
+            continue;
+        }
+        let lower = tok.to_lowercase();
+        if lower == "-h" || lower == "--header" || lower == "bearer" {
+            tokens.push(tok.to_string());
+            redact_next = true;
+            continue;
+        }
+        let looks_secret = lower.starts_with("sk-")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.contains("token=")
+            || lower.contains("apikey=")
+            || lower.contains("api_key=")
+            || lower.contains("secret=")
+            || lower.contains("password=")
+            || lower.contains("authorization=")
+            || lower.contains("key=");
+        if looks_secret {
+            if let Some(eq_pos) = tok.find('=') {
+                tokens.push(format!("{}=[REDACTED]", &tok[..eq_pos]));
+            } else {
+                tokens.push("[REDACTED]".to_string());
+            }
+        } else {
+            tokens.push(tok.to_string());
+        }
+    }
+    let joined = tokens.join(" ");
+    let clipped: String = joined.chars().take(140).collect();
+    if joined.chars().count() > 140 {
+        format!("{clipped}…")
+    } else {
+        clipped
+    }
+}
+
+fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
+    let raw = fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<Value>(&raw).ok()?;
+    val.as_object().cloned()
+}
+
+fn collect_hooks_from_settings(obj: &Map<String, Value>, scope: &str, out: &mut Vec<HookRuleView>) {
+    let Some(hooks_obj) = obj.get("hooks").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let mut events: Vec<&String> = hooks_obj.keys().collect();
+    events.sort();
+    for event in events {
+        let Some(groups) = hooks_obj.get(event).and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for group in groups {
+            let matcher = group
+                .get("matcher")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let Some(handlers) = group.get("hooks").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for h in handlers {
+                let hook_type = h
+                    .get("type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("command")
+                    .to_string();
+                let raw_target = h
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| h.get("url").and_then(|v| v.as_str()))
+                    .or_else(|| h.get("prompt").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                let summary = sanitize_hook_summary(&hook_type, raw_target);
+                let timeout = h.get("timeout").and_then(|v| v.as_u64());
+                let is_async = h.get("async").and_then(|v| v.as_bool()).unwrap_or(false);
+                out.push(HookRuleView {
+                    event: event.clone(),
+                    matcher: matcher.clone(),
+                    hook_type,
+                    summary,
+                    scope: scope.to_string(),
+                    timeout,
+                    is_async,
+                });
+            }
+        }
+    }
+}
+
+fn read_enabled_plugins_map(obj: &Map<String, Value>) -> HashMap<String, bool> {
+    let mut map = HashMap::new();
+    if let Some(ep) = obj.get("enabledPlugins").and_then(|v| v.as_object()) {
+        for (k, v) in ep {
+            if let Some(b) = v.as_bool() {
+                map.insert(k.clone(), b);
+            }
+        }
+    }
+    map
+}
+
+fn read_behavior_layer(path: &Path) -> BehaviorLayerSnapshot {
+    let exists = path.is_file();
+    let mut snap = BehaviorLayerSnapshot {
+        exists,
+        full_path: path.to_string_lossy().to_string(),
+        default_mode: None,
+        model: None,
+        output_style: None,
+        allow_rules: Vec::new(),
+        deny_rules: Vec::new(),
+    };
+    let Some(obj) = read_json_object(path) else {
+        return snap;
+    };
+    snap.model = obj
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    snap.output_style = obj
+        .get("outputStyle")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(perms) = obj.get("permissions").and_then(|v| v.as_object()) {
+        snap.default_mode = perms
+            .get("defaultMode")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(arr) = perms.get("allow").and_then(|v| v.as_array()) {
+            snap.allow_rules = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+        if let Some(arr) = perms.get("deny").and_then(|v| v.as_array()) {
+            snap.deny_rules = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    snap
+}
+
+fn resolve_effective_str(
+    local: &Option<String>,
+    shared: &Option<String>,
+    global: &Option<String>,
+) -> (Option<String>, String) {
+    if let Some(v) = local {
+        (Some(v.clone()), "local".to_string())
+    } else if let Some(v) = shared {
+        (Some(v.clone()), "shared".to_string())
+    } else if let Some(v) = global {
+        (Some(v.clone()), "global".to_string())
+    } else {
+        (None, "default".to_string())
+    }
+}
+
+fn build_plugin_views(
+    home_claude: Option<&Path>,
+    global_settings_obj: Option<&Map<String, Value>>,
+    shared_settings_obj: Option<&Map<String, Value>>,
+    local_settings_obj: Option<&Map<String, Value>>,
+) -> Vec<PluginItemView> {
+    struct InstalledMeta {
+        version: Option<String>,
+        description: Option<String>,
+    }
+
+    let mut installed_map: BTreeMap<String, InstalledMeta> = BTreeMap::new();
+    if let Some(hc) = home_claude {
+        let ip_path = hc.join("plugins").join("installed_plugins.json");
+        if let Some(root) = read_json_object(&ip_path) {
+            let plugins_obj = root
+                .get("plugins")
+                .and_then(|v| v.as_object())
+                .unwrap_or(&root);
+            for (plugin_id, entries_val) in plugins_obj {
+                let first_entry = entries_val
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.as_object())
+                    .or_else(|| entries_val.as_object());
+                let version = first_entry
+                    .and_then(|o| o.get("version"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let description = first_entry
+                    .and_then(|o| o.get("installPath"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|ip| {
+                        let pj = Path::new(ip).join(".claude-plugin").join("plugin.json");
+                        read_json_object(&pj)
+                            .and_then(|m| {
+                                m.get("description")
+                                    .and_then(|d| d.as_str())
+                                    .map(|s| s.trim().chars().take(160).collect::<String>())
+                            })
+                            .filter(|s| !s.is_empty())
+                    });
+                installed_map.insert(plugin_id.clone(), InstalledMeta { version, description });
+            }
+        }
+    }
+
+    let global_map = global_settings_obj
+        .map(read_enabled_plugins_map)
+        .unwrap_or_default();
+    let shared_map = shared_settings_obj
+        .map(read_enabled_plugins_map)
+        .unwrap_or_default();
+    let local_map = local_settings_obj
+        .map(read_enabled_plugins_map)
+        .unwrap_or_default();
+
+    let mut all_ids: BTreeMap<String, ()> = BTreeMap::new();
+    for k in installed_map.keys() {
+        all_ids.insert(k.clone(), ());
+    }
+    for k in global_map.keys() {
+        all_ids.insert(k.clone(), ());
+    }
+    for k in shared_map.keys() {
+        all_ids.insert(k.clone(), ());
+    }
+    for k in local_map.keys() {
+        all_ids.insert(k.clone(), ());
+    }
+
+    let mut views = Vec::new();
+    for id in all_ids.into_keys() {
+        let (name, marketplace) = match id.split_once('@') {
+            Some((n, m)) => (n.to_string(), Some(m.to_string())),
+            None => (id.clone(), None),
+        };
+        let meta = installed_map.get(&id);
+        let global_enabled = global_map.get(&id).copied();
+        let shared_enabled = shared_map.get(&id).copied();
+        let local_enabled = local_map.get(&id).copied();
+        let (effective_enabled, effective_source) = if let Some(b) = local_enabled {
+            (b, "local".to_string())
+        } else if let Some(b) = shared_enabled {
+            (b, "shared".to_string())
+        } else if let Some(b) = global_enabled {
+            (b, "global".to_string())
+        } else {
+            (false, "default".to_string())
+        };
+        views.push(PluginItemView {
+            id,
+            name,
+            marketplace,
+            version: meta.and_then(|m| m.version.clone()),
+            description: meta.and_then(|m| m.description.clone()),
+            installed: meta.is_some(),
+            global_enabled,
+            shared_enabled,
+            local_enabled,
+            effective_enabled,
+            effective_source,
+        });
+    }
+    // Enabled first, then project-overridden, then alphabetical
+    views.sort_by(|a, b| {
+        b.effective_enabled
+            .cmp(&a.effective_enabled)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    views
+}
+
+fn inspect_instruction_file(
+    label: &str,
+    relative_path: &str,
+    full_path: &Path,
+    scope: &str,
+    parse_paths: bool,
+) -> InstructionFileView {
+    if !full_path.is_file() {
+        return InstructionFileView {
+            label: label.to_string(),
+            relative_path: relative_path.to_string(),
+            full_path: full_path.to_string_lossy().to_string(),
+            scope: scope.to_string(),
+            exists: false,
+            size_bytes: 0,
+            line_count: 0,
+            paths_filter: None,
+        };
+    }
+    let size_bytes = fs::metadata(full_path).map(|m| m.len()).unwrap_or(0);
+    let content = fs::read_to_string(full_path).unwrap_or_default();
+    let line_count = content.lines().count();
+    let paths_filter = if parse_paths {
+        parse_markdown_frontmatter_rich(&content).paths
+    } else {
+        None
+    };
+    InstructionFileView {
+        label: label.to_string(),
+        relative_path: relative_path.to_string(),
+        full_path: full_path.to_string_lossy().to_string(),
+        scope: scope.to_string(),
+        exists: true,
+        size_bytes,
+        line_count,
+        paths_filter,
+    }
+}
+
+fn collect_rule_files(
+    dir: &Path,
+    base_rel: &str,
+    scope: &str,
+    depth: usize,
+    out: &mut Vec<InstructionFileView>,
+) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if fname.starts_with('.') {
+            continue;
+        }
+        let rel = if base_rel.is_empty() {
+            fname.to_string()
+        } else {
+            format!("{base_rel}/{fname}")
+        };
+        if p.is_dir() {
+            collect_rule_files(&p, &rel, scope, depth + 1, out);
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("md"))
+            .unwrap_or(false)
+        {
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(fname);
+            out.push(inspect_instruction_file(stem, &rel, &p, scope, true));
+        }
+    }
+}
+
+pub fn inspect_project_ai_profile_with_home(
+    project_path: &str,
+    home_override: Option<&Path>,
+) -> Result<ProjectAiProfile, String> {
     let proj_dir = Path::new(project_path);
-    let project_skills = read_skills_in_dir(&proj_dir.join(".claude").join("skills"));
+    let home_buf = home_override.map(PathBuf::from).or_else(home_dir);
+    let home_claude = home_buf.as_ref().map(|h| h.join(".claude"));
+
+    let project_skills = read_skills_in_dir(&proj_dir.join(".claude").join("skills"), "project");
     let mut project_commands = Vec::new();
     collect_md_items_in_dir(
         &proj_dir.join(".claude").join("commands"),
         "command",
+        "project",
         "",
         0,
         &mut project_commands,
@@ -406,13 +1062,146 @@ pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile
     collect_md_items_in_dir(
         &proj_dir.join(".claude").join("agents"),
         "agent",
+        "project",
         "",
         0,
         &mut project_agents,
     );
 
+    let (global_skills, global_commands, global_agents, global_workflows) =
+        if let Some(ref hc) = home_claude {
+            let gs = read_skills_in_dir(&hc.join("skills"), "global");
+            let mut gc = Vec::new();
+            collect_md_items_in_dir(&hc.join("commands"), "command", "global", "", 0, &mut gc);
+            let mut ga = Vec::new();
+            collect_md_items_in_dir(&hc.join("agents"), "agent", "global", "", 0, &mut ga);
+            let gw = read_workflows_in_dir(&hc.join("workflows"), "global");
+            (gs, gc, ga, gw)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+
+    let project_workflows = read_workflows_in_dir(&proj_dir.join(".claude").join("workflows"), "project");
+
+    let shared_path = proj_dir.join(".claude").join("settings.json");
+    let local_path = proj_dir.join(".claude").join("settings.local.json");
+    let global_settings_path = home_claude.as_ref().map(|hc| hc.join("settings.json"));
+
     let shared_settings = read_settings_summary(proj_dir, ".claude/settings.json");
     let local_settings = read_settings_summary(proj_dir, ".claude/settings.local.json");
+
+    let global_obj = global_settings_path.as_deref().and_then(read_json_object);
+    let shared_obj = read_json_object(&shared_path);
+    let local_obj = read_json_object(&local_path);
+
+    let plugins = build_plugin_views(
+        home_claude.as_deref(),
+        global_obj.as_ref(),
+        shared_obj.as_ref(),
+        local_obj.as_ref(),
+    );
+
+    let mut hooks = Vec::new();
+    if let Some(ref obj) = global_obj {
+        collect_hooks_from_settings(obj, "global", &mut hooks);
+    }
+    if let Some(ref obj) = shared_obj {
+        collect_hooks_from_settings(obj, "shared", &mut hooks);
+    }
+    if let Some(ref obj) = local_obj {
+        collect_hooks_from_settings(obj, "local", &mut hooks);
+    }
+
+    let mut instruction_files = Vec::new();
+    if let Some(ref hc) = home_claude {
+        instruction_files.push(inspect_instruction_file(
+            "全局 CLAUDE.md",
+            "~/.claude/CLAUDE.md",
+            &hc.join("CLAUDE.md"),
+            "global",
+            false,
+        ));
+    }
+    instruction_files.push(inspect_instruction_file(
+        "项目 CLAUDE.md",
+        "CLAUDE.md",
+        &proj_dir.join("CLAUDE.md"),
+        "project",
+        false,
+    ));
+    instruction_files.push(inspect_instruction_file(
+        "本机私有 CLAUDE.local.md",
+        "CLAUDE.local.md",
+        &proj_dir.join("CLAUDE.local.md"),
+        "local",
+        false,
+    ));
+    instruction_files.push(inspect_instruction_file(
+        "项目 AGENTS.md",
+        "AGENTS.md",
+        &proj_dir.join("AGENTS.md"),
+        "project",
+        false,
+    ));
+    instruction_files.push(inspect_instruction_file(
+        ".claude/CLAUDE.md",
+        ".claude/CLAUDE.md",
+        &proj_dir.join(".claude").join("CLAUDE.md"),
+        "project",
+        false,
+    ));
+
+    let mut project_rules = Vec::new();
+    collect_rule_files(
+        &proj_dir.join(".claude").join("rules"),
+        ".claude/rules",
+        "project",
+        0,
+        &mut project_rules,
+    );
+    let mut global_rules = Vec::new();
+    if let Some(ref hc) = home_claude {
+        collect_rule_files(
+            &hc.join("rules"),
+            "~/.claude/rules",
+            "global",
+            0,
+            &mut global_rules,
+        );
+    }
+
+    let global_behavior = global_settings_path
+        .as_deref()
+        .map(read_behavior_layer)
+        .unwrap_or_default();
+    let shared_behavior = read_behavior_layer(&shared_path);
+    let local_behavior = read_behavior_layer(&local_path);
+    let (eff_mode, eff_mode_src) = resolve_effective_str(
+        &local_behavior.default_mode,
+        &shared_behavior.default_mode,
+        &global_behavior.default_mode,
+    );
+    let (eff_model, eff_model_src) = resolve_effective_str(
+        &local_behavior.model,
+        &shared_behavior.model,
+        &global_behavior.model,
+    );
+    let (eff_style, eff_style_src) = resolve_effective_str(
+        &local_behavior.output_style,
+        &shared_behavior.output_style,
+        &global_behavior.output_style,
+    );
+    let behavior = ProjectBehaviorProfile {
+        global: global_behavior,
+        shared: shared_behavior,
+        local: local_behavior,
+        effective_default_mode: eff_mode,
+        effective_default_mode_source: eff_mode_src,
+        effective_model: eff_model,
+        effective_model_source: eff_model_src,
+        effective_output_style: eff_style,
+        effective_output_style_source: eff_style_src,
+    };
 
     let target_key = path_key(project_path);
     let mut claude_json_exists = false;
@@ -420,7 +1209,8 @@ pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile
     let mut disabled_global: HashSet<String> = HashSet::new();
     let mut disabled_mcpjson_from_cj: HashSet<String> = HashSet::new();
 
-    if let Some(cj_path) = claude_json_path() {
+    let cj_path_opt = home_buf.as_ref().map(|h| h.join(".claude.json"));
+    if let Some(cj_path) = cj_path_opt {
         if cj_path.is_file() {
             claude_json_exists = true;
             if let Ok(raw) = fs::read_to_string(&cj_path) {
@@ -496,12 +1286,27 @@ pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile
         project_skills,
         project_commands,
         project_agents,
+        global_skills,
+        global_commands,
+        global_agents,
+        plugins,
+        project_workflows,
+        global_workflows,
+        hooks,
+        instruction_files,
+        project_rules,
+        global_rules,
+        behavior,
         global_mcps,
         project_mcps,
         shared_settings,
         local_settings,
         claude_json_exists,
     })
+}
+
+pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile, String> {
+    inspect_project_ai_profile_with_home(project_path, None)
 }
 
 #[cfg(windows)]
@@ -955,6 +1760,539 @@ pub fn register_self_mcp_server(db_path: &Path) -> Result<SelfMcpStatus, String>
     write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
 
     Ok(get_self_mcp_status(db_path))
+}
+
+// --- Project-enriched AI workspace: safe authors for plugins, behavior, items ---
+
+fn settings_path_for_scope(proj_dir: &Path, scope: &str) -> Result<PathBuf, String> {
+    match scope {
+        "local" => Ok(proj_dir.join(".claude").join("settings.local.json")),
+        "shared" => Ok(proj_dir.join(".claude").join("settings.json")),
+        _ => Err(format!("无效的配置写入范围: \"{scope}\"（仅支持 local / shared）")),
+    }
+}
+
+/// Strict settings reader: a malformed JSON file is a hard error so authors never clobber user config.
+fn read_settings_object_strict(path: &Path) -> Result<Map<String, Value>, String> {
+    if !path.exists() {
+        return Ok(Map::new());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    serde_json::from_str::<Value>(&raw)
+        .map_err(|e| format!("{} JSON 无效，已中止写入以保护原配置: {e}", path.display()))?
+        .as_object()
+        .cloned()
+        .ok_or_else(|| format!("{} 根节点不是 JSON 对象", path.display()))
+}
+
+fn prune_empty_map_key(obj: &mut Map<String, Value>, key: &str) {
+    let empty = obj
+        .get(key)
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| m.is_empty());
+    if empty {
+        obj.remove(key);
+    }
+}
+
+fn sanitize_plugin_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err("无效的插件标识".to_string());
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("插件标识包含非法字符: \"{trimmed}\""));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Write `enabledPlugins[id] = enabled` into the chosen project settings layer.
+pub fn set_project_plugin_enabled(
+    project_path: &str,
+    plugin_id: &str,
+    enabled: bool,
+    scope: &str,
+) -> Result<String, String> {
+    let id = sanitize_plugin_id(plugin_id)?;
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let path = settings_path_for_scope(proj_dir, scope)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
+    }
+    let mut root = read_settings_object_strict(&path)?;
+    let plugins_val = root
+        .entry("enabledPlugins".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let plugins_obj = plugins_val
+        .as_object_mut()
+        .ok_or_else(|| format!("{} 中的 enabledPlugins 不是对象", path.display()))?;
+    plugins_obj.insert(id.clone(), Value::Bool(enabled));
+    write_json_atomically_with_backup(&path, &Value::Object(root), ".ai-pm.bak")?;
+    let scope_label = if scope == "local" { "本机 settings.local.json" } else { "共享 settings.json" };
+    Ok(format!(
+        "已在{scope_label}中{}插件：{id}",
+        if enabled { "启用" } else { "禁用" }
+    ))
+}
+
+/// Remove any project-level plugin overrides so the plugin falls back to the global `enabledPlugins` state.
+pub fn clear_project_plugin_override(project_path: &str, plugin_id: &str) -> Result<String, String> {
+    let id = sanitize_plugin_id(plugin_id)?;
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut cleared_layers = Vec::new();
+    for scope in ["local", "shared"] {
+        let path = settings_path_for_scope(proj_dir, scope)?;
+        if !path.is_file() {
+            continue;
+        }
+        let mut root = read_settings_object_strict(&path)?;
+        let removed = root
+            .get_mut("enabledPlugins")
+            .and_then(|v| v.as_object_mut())
+            .map(|m| m.remove(&id).is_some())
+            .unwrap_or(false);
+        if removed {
+            prune_empty_map_key(&mut root, "enabledPlugins");
+            write_json_atomically_with_backup(&path, &Value::Object(root), ".ai-pm.bak")?;
+            cleared_layers.push(if scope == "local" { "本机覆盖" } else { "共享配置" });
+        }
+    }
+    if cleared_layers.is_empty() {
+        return Ok(format!("插件 {id} 当前没有项目级覆盖，已处于全局继承状态"));
+    }
+    Ok(format!(
+        "已移除插件 {id} 的{}，恢复全局继承",
+        cleared_layers.join("与")
+    ))
+}
+
+fn sanitize_permission_rule(rule: &str) -> Result<String, String> {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() || trimmed.len() > 300 {
+        return Err("权限规则为空或过长".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("权限规则包含控制字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn update_project_behavior_settings(
+    project_path: &str,
+    input: &UpdateBehaviorSettingsInput,
+) -> Result<String, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let path = settings_path_for_scope(proj_dir, &input.scope)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
+    }
+    let mut root = read_settings_object_strict(&path)?;
+    let mut changed = Vec::new();
+
+    let set_or_clear = |obj: &mut Map<String, Value>, key: &str, value: Option<&str>| {
+        match value.map(str::trim) {
+            Some("") => {
+                obj.remove(key);
+            }
+            Some(v) => {
+                obj.insert(key.to_string(), Value::String(v.to_string()));
+            }
+            None => {}
+        }
+    };
+
+    if let Some(v) = input.default_mode.as_deref() {
+        let perms_val = root
+            .entry("permissions".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let perms = perms_val
+            .as_object_mut()
+            .ok_or_else(|| format!("{} 中的 permissions 不是对象", path.display()))?;
+        set_or_clear(perms, "defaultMode", Some(v));
+        changed.push("默认权限模式");
+    }
+    if let Some(v) = input.model.as_deref() {
+        set_or_clear(&mut root, "model", Some(v));
+        changed.push("项目模型");
+    }
+    if let Some(v) = input.output_style.as_deref() {
+        set_or_clear(&mut root, "outputStyle", Some(v));
+        changed.push("输出风格");
+    }
+    let clean_rules = |rules: &[String]| -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for r in rules {
+            let clean = sanitize_permission_rule(r)?;
+            if seen.insert(clean.clone()) {
+                out.push(Value::String(clean));
+            }
+        }
+        Ok(out)
+    };
+    if let Some(rules) = input.allow_rules.as_deref() {
+        let arr = clean_rules(rules)?;
+        changed.push("允许规则");
+        let perms_val = root
+            .entry("permissions".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let perms = perms_val
+            .as_object_mut()
+            .ok_or_else(|| format!("{} 中的 permissions 不是对象", path.display()))?;
+        if arr.is_empty() {
+            perms.remove("allow");
+        } else {
+            perms.insert("allow".to_string(), Value::Array(arr));
+        }
+    }
+    if let Some(rules) = input.deny_rules.as_deref() {
+        let arr = clean_rules(rules)?;
+        changed.push("拒绝规则");
+        let perms_val = root
+            .entry("permissions".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let perms = perms_val
+            .as_object_mut()
+            .ok_or_else(|| format!("{} 中的 permissions 不是对象", path.display()))?;
+        if arr.is_empty() {
+            perms.remove("deny");
+        } else {
+            perms.insert("deny".to_string(), Value::Array(arr));
+        }
+    }
+    prune_empty_map_key(&mut root, "permissions");
+
+    write_json_atomically_with_backup(&path, &Value::Object(root), ".ai-pm.bak")?;
+    let scope_label = if input.scope == "local" { "本机" } else { "共享" };
+    Ok(format!(
+        "已更新{scope_label}项目配置：{}",
+        if changed.is_empty() { "无字段改动".to_string() } else { changed.join("、") }
+    ))
+}
+
+fn safe_file_name_stem(name: &str, label: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 {
+        return Err(format!("{label}名称不能为空且不超过 80 个字符"));
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.starts_with('.')
+        || trimmed.chars().any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(format!("{label}名称包含非法字符: \"{trimmed}\""));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn project_scope_dir(project_path: &str, sub: &str) -> Result<PathBuf, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let dir = proj_dir.join(".claude").join(sub);
+    Ok(dir)
+}
+
+fn ensure_within(child: &Path, parent: &Path) -> Result<(), String> {
+    let canon_parent = fs::canonicalize(parent).map_err(|e| format!("目录不可访问: {e}"))?;
+    let canon_child = fs::canonicalize(child).map_err(|e| format!("路径不可访问: {e}"))?;
+    if !canon_child.starts_with(&canon_parent) || canon_child == canon_parent {
+        return Err("拒绝操作项目 .claude 目录之外的路径".to_string());
+    }
+    Ok(())
+}
+
+fn find_global_item_path(kind: &str, item_name: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let home_buf = home.map(PathBuf::from).or_else(home_dir);
+    let claude_dir = home_buf
+        .ok_or_else(|| "无法定位用户主目录".to_string())?
+        .join(".claude");
+    let cleaned = item_name.trim();
+    if cleaned.is_empty()
+        || cleaned.contains("..")
+        || cleaned.chars().any(char::is_control)
+    {
+        return Err("无效的全局条目名称".to_string());
+    }
+    match kind {
+        "skill" => {
+            if cleaned.contains('/') || cleaned.contains('\\') {
+                return Err("无效的技能目录名".to_string());
+            }
+            let p = claude_dir.join("skills").join(cleaned);
+            if !p.is_dir() || !p.join("SKILL.md").is_file() {
+                return Err("全局技能不存在或缺少 SKILL.md".to_string());
+            }
+            Ok(p)
+        }
+        "command" | "agent" => {
+            let mut candidate = claude_dir.join(if kind == "command" { "commands" } else { "agents" }).join(format!("{cleaned}.md"));
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            candidate = claude_dir
+                .join(if kind == "command" { "commands" } else { "agents" })
+                .join(cleaned);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            Err(format!("全局 {kind} 条目不存在: {cleaned}"))
+        }
+        "workflow" => {
+            let root = claude_dir.join("workflows");
+            for ext in ["js", "mjs"] {
+                let p = root.join(format!("{cleaned}.{ext}"));
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+            Err(format!("全局工作流不存在: {cleaned}"))
+        }
+        _ => Err(format!("不支持的导入类型: {kind}")),
+    }
+}
+
+/// Copy a global skill/command/agent/workflow into the current project without touching the global source.
+pub fn import_global_item_to_project(
+    project_path: &str,
+    kind: &str,
+    item_name: &str,
+) -> Result<String, String> {
+    let src = find_global_item_path(kind, item_name, None)?;
+    match kind {
+        "skill" => {
+            let dir_name = src
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| "技能目录名无效".to_string())?;
+            let root = project_scope_dir(project_path, "skills")?;
+            let dst = root.join(dir_name);
+            if dst.exists() {
+                return Err(format!("项目内已存在技能 {dir_name}"));
+            }
+            copy_dir_recursive(&src, &dst)?;
+            Ok(format!("已将全局技能 {dir_name} 复制到项目 .claude/skills/"))
+        }
+        "command" | "agent" => {
+            let root = project_scope_dir(project_path, if kind == "command" { "commands" } else { "agents" })?;
+            fs::create_dir_all(&root).map_err(|e| format!("创建目录失败: {e}"))?;
+            let file_name = src
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| "文件名为空".to_string())?;
+            let dst = root.join(file_name);
+            if dst.exists() {
+                return Err(format!("项目内已存在同名 {}: {file_name}", if kind == "command" { "命令" } else { "Agent" }));
+            }
+            fs::copy(&src, &dst).map_err(|e| format!("复制文件失败: {e}"))?;
+            Ok(format!(
+                "已将全局{} {file_name} 复制到项目 .claude/{}",
+                if kind == "command" { "命令" } else { "Agent" },
+                if kind == "command" { "commands" } else { "agents" }
+            ))
+        }
+        "workflow" => {
+            let root = project_scope_dir(project_path, "workflows")?;
+            fs::create_dir_all(&root).map_err(|e| format!("创建目录失败: {e}"))?;
+            let file_name = src
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| "文件名为空".to_string())?;
+            let dst = root.join(file_name);
+            if dst.exists() {
+                return Err(format!("项目内已存在同名工作流: {file_name}"));
+            }
+            fs::copy(&src, &dst).map_err(|e| format!("复制文件失败: {e}"))?;
+            Ok(format!("已将全局工作流 {file_name} 复制到项目 .claude/workflows/"))
+        }
+        _ => Err(format!("不支持的项目条目类型: {kind}")),
+    }
+}
+
+/// Delete a project-local skill copy / command / agent / workflow. NEVER touches global files.
+pub fn remove_project_item(project_path: &str, kind: &str, item_name: &str) -> Result<String, String> {
+    let cleaned = item_name.trim();
+    if cleaned.is_empty() || cleaned.contains("..") || cleaned.chars().any(char::is_control) {
+        return Err("无效的项目条目名称".to_string());
+    }
+    match kind {
+        "skill" => remove_project_skill(project_path, cleaned),
+        "command" | "agent" => {
+            let dir = project_scope_dir(project_path, if kind == "command" { "commands" } else { "agents" })?;
+            let target = dir.join(format!("{cleaned}.md"));
+            let target = if target.is_file() { target } else { dir.join(cleaned) };
+            if !target.is_file() {
+                return Err("项目内未找到该条目".to_string());
+            }
+            ensure_within(&target, &dir)?;
+            fs::remove_file(&target).map_err(|e| format!("删除失败: {e}"))?;
+            Ok(format!("已从项目移除{} {cleaned}（全局条目未受影响）", if kind == "command" { "命令" } else { "Agent" }))
+        }
+        "workflow" => {
+            let dir = project_scope_dir(project_path, "workflows")?;
+            let mut target = dir.join(format!("{cleaned}.js"));
+            if !target.is_file() {
+                target = dir.join(format!("{cleaned}.mjs"));
+            }
+            if !target.is_file() {
+                target = dir.join(cleaned);
+            }
+            if !target.is_file() {
+                return Err("项目内未找到该工作流".to_string());
+            }
+            ensure_within(&target, &dir)?;
+            fs::remove_file(&target).map_err(|e| format!("删除失败: {e}"))?;
+            Ok(format!("已从项目移除工作流 {cleaned}（全局工作流未受影响）"))
+        }
+        _ => Err(format!("不支持的项目条目类型: {kind}")),
+    }
+}
+
+pub fn create_project_agent(
+    project_path: &str,
+    name: &str,
+    template: &str,
+    description: Option<String>,
+) -> Result<String, String> {
+    let stem = safe_file_name_stem(name, "Agent")?;
+    let dir = project_scope_dir(project_path, "agents")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 agents 目录失败: {e}"))?;
+    let target = dir.join(format!("{stem}.md"));
+    if target.exists() {
+        return Err(format!("项目内已存在 Agent: {stem}"));
+    }
+    let desc = description
+        .map(|d| d.trim().chars().take(120).collect::<String>())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| format!("{stem} 项目专属子代理"));
+    let body = match template {
+        "reviewer" => format!(
+            "---\nname: {stem}\ndescription: \"{desc}（只读审查，不修改文件）\"\nmodel: inherit\ntools: Read, Grep, Glob, Bash\n---\n\n你是一名严格的只读审查 Agent。\n\n职责：\n1. 阅读指定范围代码，定位正确性、安全、性能与可维护性问题；\n2. 每条结论必须给出文件路径与行号依据，禁止臆测；\n3. 输出按严重程度排序的问题清单，并给出最小修复建议；\n4. 不直接修改任何文件。\n\n输出格式：\n- 结论摘要（1~3 句）\n- 问题清单（严重度 / 位置 / 证据 / 建议）\n- 遗留风险与待确认项\n"
+        ),
+        _ => format!(
+            "---\nname: {stem}\ndescription: \"{desc}\"\nmodel: inherit\ntools: Read, Edit, Write, Grep, Glob, Bash\n---\n\n你是一名项目专属实现 Agent。\n\n职责：\n1. 严格按照分配的任务范围做最小侵入改动；\n2. 改动前先阅读相关代码与约定，遵循项目既有风格；\n3. 完成后自检并简要汇报：改了哪些文件、为什么、如何验证；\n4. 不擅自扩大改动范围。\n"
+        ),
+    };
+    fs::write(&target, body).map_err(|e| format!("写入 Agent 文件失败: {e}"))?;
+    Ok(format!("已创建项目 Agent：.claude/agents/{stem}.md"))
+}
+
+pub fn create_project_workflow(
+    project_path: &str,
+    name: &str,
+    template: &str,
+    description: Option<String>,
+) -> Result<String, String> {
+    let stem = safe_file_name_stem(name, "工作流")?;
+    let dir = project_scope_dir(project_path, "workflows")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 workflows 目录失败: {e}"))?;
+    let target = dir.join(format!("{stem}.js"));
+    if target.exists() {
+        return Err(format!("项目内已存在工作流: {stem}"));
+    }
+    let desc = description
+        .map(|d| d.trim().chars().take(160).collect::<String>())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| format!("{stem} 多阶段编排工作流"));
+    let body = match template {
+        "pipeline" => format!(
+            "export const meta = {{\n  name: '{stem}',\n  description: '{desc}',\n  phases: [\n    {{ title: 'Review' }},\n    {{ title: 'Verify' }},\n  ],\n}}\n\nconst DIMENSIONS = [\n  {{ key: 'correctness', prompt: '审查正确性与边界条件' }},\n  {{ key: 'security', prompt: '审查安全风险与权限问题' }},\n]\n\nconst results = await pipeline(\n  DIMENSIONS,\n  (d) => agent(d.prompt, {{ label: `review:${{d.key}}`, phase: 'Review' }}),\n  async (review) => ({{ key: 'verify', verdict: await agent(`核验以下结论是否成立：\\n${{review}}`, {{ label: 'verify', phase: 'Verify' }}) }})\n)\n\nreturn results\n"
+        ),
+        _ => format!(
+            "export const meta = {{\n  name: '{stem}',\n  description: '{desc}',\n  phases: [\n    {{ title: 'Analyze' }},\n    {{ title: 'Implement' }},\n  ],\n}}\n\nconst analysis = await agent('分析任务范围与约束，给出最小改动方案', {{ phase: 'Analyze' }})\nconst impl = await agent(`按以下方案实施：\\n${{analysis}}`, {{ phase: 'Implement' }})\n\nreturn {{ analysis, impl }}\n"
+        ),
+    };
+    fs::write(&target, body).map_err(|e| format!("写入工作流文件失败: {e}"))?;
+    Ok(format!("已创建项目工作流：.claude/workflows/{stem}.js"))
+}
+
+pub fn create_project_rule(
+    project_path: &str,
+    name: &str,
+    paths_filter: Option<String>,
+    description: Option<String>,
+) -> Result<String, String> {
+    let stem = safe_file_name_stem(name, "规则")?;
+    let dir = project_scope_dir(project_path, "rules")?;
+    fs::create_dir_all(&dir).map_err(|e| format!("创建 rules 目录失败: {e}"))?;
+    let target = dir.join(format!("{stem}.md"));
+    if target.exists() {
+        return Err(format!("项目内已存在规则: {stem}"));
+    }
+    let paths = paths_filter
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let desc = description
+        .map(|d| d.trim().chars().take(160).collect::<String>())
+        .filter(|d| !d.is_empty());
+    let mut body = String::from("---\n");
+    if let Some(d) = desc {
+        body.push_str(&format!("description: \"{d}\"\n"));
+    }
+    if let Some(p) = &paths {
+        body.push_str(&format!("paths: {p}\n"));
+    }
+    body.push_str("---\n\n# 规则说明\n\n- 适用的文件范围：\n- 必须遵循的约定：\n- 禁止事项：\n");
+    fs::write(&target, body).map_err(|e| format!("写入规则文件失败: {e}"))?;
+    Ok(format!("已创建项目规则：.claude/rules/{stem}.md"))
+}
+
+pub fn create_project_local_md(project_path: &str) -> Result<String, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let target = proj_dir.join("CLAUDE.local.md");
+    if target.exists() {
+        return Err("项目内已存在 CLAUDE.local.md".to_string());
+    }
+    let body = "# 本机私有指令（CLAUDE.local.md）\n\n> 仅本机生效，建议加入 .gitignore，不会提交到仓库。\n\n- 本机常用命令与路径：\n- 个人偏好与禁忌：\n";
+    fs::write(&target, body).map_err(|e| format!("写入 CLAUDE.local.md 失败: {e}"))?;
+    Ok("已创建本机私有指令文件 CLAUDE.local.md".to_string())
+}
+
+/// Delete a project-local rule file; only paths inside `.claude/rules` are accepted.
+pub fn remove_project_rule(project_path: &str, relative_path: &str) -> Result<String, String> {
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let cleaned = relative_path.trim().replace('\\', "/");
+    if cleaned.is_empty()
+        || cleaned.contains("..")
+        || !cleaned.starts_with(".claude/rules/")
+        || !cleaned.to_lowercase().ends_with(".md")
+        || cleaned.chars().any(char::is_control)
+    {
+        return Err("仅允许删除项目 .claude/rules/*.md 规则文件".to_string());
+    }
+    let rules_root = proj_dir.join(".claude").join("rules");
+    let target = proj_dir.join(&cleaned);
+    if !target.is_file() {
+        return Err("项目内未找到该规则文件".to_string());
+    }
+    ensure_within(&target, &rules_root)?;
+    fs::remove_file(&target).map_err(|e| format!("删除规则失败: {e}"))?;
+    Ok(format!("已删除项目规则：{cleaned}"))
 }
 
 // --- Claude Session Activity & Project Memory (cwd-aware to avoid Chinese slug collisions!) ---
@@ -1568,6 +2906,236 @@ mod tests {
             updated["projects"]["E:/code/demo"]["allowedTools"][0],
             "Read"
         );
+    }
+
+    #[test]
+    fn test_parse_markdown_frontmatter_rich_extracts_model_tools_paths() {
+        let md = "---\nname: reviewer\ndescription: 只读审查\ntools: Read, Grep, Glob\npaths:\n  - src/**/*.rs\n  - tests/**\n---\nbody";
+        let fm = parse_markdown_frontmatter_rich(md);
+        assert_eq!(fm.name.as_deref(), Some("reviewer"));
+        assert_eq!(fm.description.as_deref(), Some("只读审查"));
+        assert_eq!(fm.tools.as_deref(), Some("Read, Grep, Glob"));
+        assert_eq!(fm.paths.as_deref(), Some("src/**/*.rs, tests/**"));
+    }
+
+    #[test]
+    fn test_parse_workflow_meta_extracts_name_phases() {
+        let src = "export const meta = {\n  name: 'review-changes',\n  description: 'Review and verify',\n  phases: [\n    { title: 'Review' },\n    { title: 'Verify' },\n  ],\n}\n";
+        let (name, desc, phases) = parse_workflow_meta(src);
+        assert_eq!(name.as_deref(), Some("review-changes"));
+        assert_eq!(desc.as_deref(), Some("Review and verify"));
+        assert_eq!(phases, vec!["Review", "Verify"]);
+        // Braces inside strings must not break the block scanner
+        let tricky = "export const meta = { name: 'a{b}', description: 'x y', phases: [] }";
+        assert_eq!(parse_workflow_meta(tricky).0.as_deref(), Some("a{b}"));
+    }
+
+    #[test]
+    fn test_sanitize_hook_summary_redacts_secrets() {
+        let s = sanitize_hook_summary(
+            "command",
+            "curl -H Authorization:Bearer_TOP_SECRET https://x.test?api_key=SECRET123 token=abcdef",
+        );
+        assert!(!s.contains("SECRET123"));
+        assert!(!s.contains("TOP_SECRET"));
+        assert!(!s.contains("abcdef"));
+        let url = sanitize_hook_summary("http", "https://user:pass@hooks.example.com/notify?token=zzz");
+        assert!(!url.contains("pass"));
+        assert!(!url.contains("zzz"));
+        assert!(url.contains("hooks.example.com"));
+    }
+
+    #[test]
+    fn test_plugin_views_respect_scope_precedence() {
+        let home = tempdir().unwrap();
+        let hc = home.path().join(".claude");
+        fs::create_dir_all(hc.join("plugins")).unwrap();
+        fs::write(
+            hc.join("plugins/installed_plugins.json"),
+            r#"{"version":2,"plugins":{"demo@mkt":[{"scope":"user","installPath":"C:/x","version":"1.2.3"}]}}"#,
+        )
+        .unwrap();
+        fs::write(
+            hc.join("settings.json"),
+            r#"{"enabledPlugins":{"demo@mkt":true,"other@mkt":false}}"#,
+        )
+        .unwrap();
+        let proj = tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".claude")).unwrap();
+        fs::write(
+            proj.path().join(".claude/settings.local.json"),
+            r#"{"enabledPlugins":{"demo@mkt":false}}"#,
+        )
+        .unwrap();
+
+        let ov = inspect_project_ai_profile_with_home(
+            &proj.path().to_string_lossy(),
+            Some(home.path()),
+        )
+        .unwrap();
+        let demo = ov.plugins.iter().find(|p| p.id == "demo@mkt").unwrap();
+        assert_eq!(demo.global_enabled, Some(true));
+        assert_eq!(demo.local_enabled, Some(false));
+        assert!(!demo.effective_enabled);
+        assert_eq!(demo.effective_source, "local");
+        assert_eq!(demo.version.as_deref(), Some("1.2.3"));
+        let other = ov.plugins.iter().find(|p| p.id == "other@mkt").unwrap();
+        assert_eq!(other.effective_source, "global");
+        assert!(!other.effective_enabled);
+        assert!(!other.installed);
+
+        // Hooks + behavior layers read from the same home override
+        fs::write(
+            hc.join("settings.json"),
+            r#"{"enabledPlugins":{"demo@mkt":true,"other@mkt":false},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"powershell -File notify.ps1","async":true}]}]},"permissions":{"defaultMode":"plan","allow":["Bash(git status)"]},"outputStyle":"Explanatory"}"#,
+        )
+        .unwrap();
+        let ov2 = inspect_project_ai_profile_with_home(
+            &proj.path().to_string_lossy(),
+            Some(home.path()),
+        )
+        .unwrap();
+        assert_eq!(ov2.hooks.len(), 1);
+        assert_eq!(ov2.hooks[0].event, "Stop");
+        assert!(!ov2.hooks[0].summary.contains("SECRET"));
+        assert_eq!(ov2.behavior.effective_default_mode.as_deref(), Some("plan"));
+        assert_eq!(ov2.behavior.effective_default_mode_source, "global");
+        assert_eq!(ov2.behavior.effective_output_style.as_deref(), Some("Explanatory"));
+        assert_eq!(ov2.behavior.global.allow_rules, vec!["Bash(git status)"]);
+    }
+
+    #[test]
+    fn test_plugin_override_set_and_clear_roundtrip() {
+        let proj = tempdir().unwrap();
+        let p = proj.path().to_string_lossy().to_string();
+        set_project_plugin_enabled(&p, "demo@mkt", true, "local").unwrap();
+        let local_raw =
+            fs::read_to_string(proj.path().join(".claude/settings.local.json")).unwrap();
+        assert!(local_raw.contains("\"demo@mkt\": true"));
+        assert!(!proj.path().join(".claude/settings.local.json.ai-pm.bak").is_file());
+
+        set_project_plugin_enabled(&p, "demo@mkt", false, "shared").unwrap();
+        let shared_raw = fs::read_to_string(proj.path().join(".claude/settings.json")).unwrap();
+        assert!(shared_raw.contains("\"demo@mkt\": false"));
+
+        let msg = clear_project_plugin_override(&p, "demo@mkt").unwrap();
+        assert!(msg.contains("恢复全局继承"));
+        let local_after =
+            fs::read_to_string(proj.path().join(".claude/settings.local.json")).unwrap();
+        let shared_after = fs::read_to_string(proj.path().join(".claude/settings.json")).unwrap();
+        assert!(!local_after.contains("demo@mkt"));
+        assert!(!shared_after.contains("demo@mkt"));
+        // Empty enabledPlugins object must be pruned, not left behind
+        let local_val: Value = serde_json::from_str(&local_after).unwrap();
+        assert!(local_val.get("enabledPlugins").is_none());
+        assert!(local_val.as_object().unwrap().is_empty());
+
+        assert!(set_project_plugin_enabled(&p, "../evil", true, "local").is_err());
+        assert!(set_project_plugin_enabled(&p, "demo", true, "bogus").is_err());
+    }
+
+    #[test]
+    fn test_refuses_to_write_over_corrupt_settings_json() {
+        let proj = tempdir().unwrap();
+        fs::create_dir_all(proj.path().join(".claude")).unwrap();
+        let local = proj.path().join(".claude/settings.local.json");
+        fs::write(&local, "{ this is not json").unwrap();
+        let p = proj.path().to_string_lossy().to_string();
+
+        assert!(set_project_plugin_enabled(&p, "demo@mkt", true, "local").is_err());
+        assert!(update_project_behavior_settings(
+            &p,
+            &UpdateBehaviorSettingsInput {
+                scope: "local".into(),
+                default_mode: Some("plan".into()),
+                model: None,
+                output_style: None,
+                allow_rules: None,
+                deny_rules: None,
+            },
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&local).unwrap(), "{ this is not json");
+    }
+
+    #[test]
+    fn test_behavior_settings_mutation_clears_and_prunes() {
+        let proj = tempdir().unwrap();
+        let p = proj.path().to_string_lossy().to_string();
+        update_project_behavior_settings(
+            &p,
+            &UpdateBehaviorSettingsInput {
+                scope: "local".into(),
+                default_mode: Some("acceptEdits".into()),
+                model: Some("claude-opus-5".into()),
+                output_style: Some("Explanatory".into()),
+                allow_rules: Some(vec![" Bash(git status) ".into(), "Bash(git status)".into()]),
+                deny_rules: Some(vec!["Bash(rm -rf *)".into()]),
+            },
+        )
+        .unwrap();
+        let raw = fs::read_to_string(proj.path().join(".claude/settings.local.json")).unwrap();
+        let v: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
+        assert_eq!(v["model"], "claude-opus-5");
+        assert_eq!(v["outputStyle"], "Explanatory");
+        assert_eq!(v["permissions"]["allow"].as_array().unwrap().len(), 1);
+        assert_eq!(v["permissions"]["deny"][0], "Bash(rm -rf *)");
+
+        // Clearing all four explicitly-scoped fields prunes the permissions object
+        update_project_behavior_settings(
+            &p,
+            &UpdateBehaviorSettingsInput {
+                scope: "local".into(),
+                default_mode: Some("".into()),
+                model: Some("".into()),
+                output_style: Some("".into()),
+                allow_rules: Some(vec![]),
+                deny_rules: Some(vec![]),
+            },
+        )
+        .unwrap();
+        let raw2 = fs::read_to_string(proj.path().join(".claude/settings.local.json")).unwrap();
+        let v2: Value = serde_json::from_str(&raw2).unwrap();
+        assert!(v2.get("permissions").is_none());
+        assert!(v2.get("model").is_none());
+        assert!(v2.get("outputStyle").is_none());
+        assert!(proj.path().join(".claude/settings.local.json.ai-pm.bak").is_file());
+    }
+
+    #[test]
+    fn test_project_item_templates_create_valid_files() {
+        let proj = tempdir().unwrap();
+        let p = proj.path().to_string_lossy().to_string();
+
+        create_project_agent(&p, "read-only-auditor", "reviewer", Some("安全检查".into())).unwrap();
+        create_project_workflow(&p, "review-pipeline", "pipeline", None).unwrap();
+        create_project_rule(&p, "rust-style", Some("src/**/*.rs".into()), None).unwrap();
+        create_project_local_md(&p).unwrap();
+
+        let agent = fs::read_to_string(proj.path().join(".claude/agents/read-only-auditor.md")).unwrap();
+        assert!(agent.starts_with("---\nname: read-only-auditor"));
+        assert!(agent.contains("tools: Read, Grep, Glob, Bash"));
+
+        let wf = fs::read_to_string(proj.path().join(".claude/workflows/review-pipeline.js")).unwrap();
+        let (name, _desc, phases) = parse_workflow_meta(&wf);
+        assert_eq!(name.as_deref(), Some("review-pipeline"));
+        assert_eq!(phases, vec!["Review", "Verify"]);
+
+        let rule = fs::read_to_string(proj.path().join(".claude/rules/rust-style.md")).unwrap();
+        let fm = parse_markdown_frontmatter_rich(&rule);
+        assert_eq!(fm.paths.as_deref(), Some("src/**/*.rs"));
+
+        assert!(proj.path().join("CLAUDE.local.md").is_file());
+        // Duplicate creation must be refused; traversal names must be refused
+        assert!(create_project_agent(&p, "read-only-auditor", "reviewer", None).is_err());
+        assert!(create_project_workflow(&p, "../escape", "blank", None).is_err());
+        assert!(create_project_rule(&p, "a/b", None, None).is_err());
+
+        // Removing project copies only touches project .claude
+        remove_project_item(&p, "agent", "read-only-auditor").unwrap();
+        assert!(!proj.path().join(".claude/agents/read-only-auditor.md").exists());
+        assert!(remove_project_item(&p, "agent", "read-only-auditor").is_err());
     }
 
     #[test]

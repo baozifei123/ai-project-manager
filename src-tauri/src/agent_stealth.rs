@@ -84,6 +84,10 @@ pub struct StealthManifest {
     pub auto_hide_hours: u32,
     #[serde(default = "default_true")]
     pub auto_hide_skip_pinned: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_skip_live: bool,
+    #[serde(default = "default_auto_hide_keep_per_project")]
+    pub auto_hide_keep_per_project: u32,
     #[serde(default)]
     pub protected_session_ids: Vec<String>,
     #[serde(default)]
@@ -106,6 +110,10 @@ fn default_auto_hide_hours() -> u32 {
     72
 }
 
+fn default_auto_hide_keep_per_project() -> u32 {
+    1
+}
+
 impl Default for StealthManifest {
     fn default() -> Self {
         Self {
@@ -115,6 +123,8 @@ impl Default for StealthManifest {
             auto_hide_enabled: false,
             auto_hide_hours: default_auto_hide_hours(),
             auto_hide_skip_pinned: true,
+            auto_hide_skip_live: true,
+            auto_hide_keep_per_project: default_auto_hide_keep_per_project(),
             protected_session_ids: Vec::new(),
             protected_project_paths: Vec::new(),
             session_notes: BTreeMap::new(),
@@ -164,6 +174,8 @@ pub struct AgentStealthOverview {
     pub auto_hide_enabled: bool,
     pub auto_hide_hours: u32,
     pub auto_hide_skip_pinned: bool,
+    pub auto_hide_skip_live: bool,
+    pub auto_hide_keep_per_project: u32,
     pub vault_dir: String,
     pub manifest_path: String,
     pub protected_session_ids: Vec<String>,
@@ -205,6 +217,10 @@ pub struct UpdateStealthConfigInput {
     pub auto_hide_hours: Option<u32>,
     #[serde(default)]
     pub auto_hide_skip_pinned: Option<bool>,
+    #[serde(default)]
+    pub auto_hide_skip_live: Option<bool>,
+    #[serde(default)]
+    pub auto_hide_keep_per_project: Option<u32>,
     pub protected_session_ids: Option<Vec<String>>,
     pub protected_project_paths: Option<Vec<String>>,
 }
@@ -321,6 +337,57 @@ fn save_pins(paths: &StealthPaths, pins: &[String]) -> Result<(), String> {
     fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
     let val = Value::Array(pins.iter().map(|s| json!(s)).collect());
     write_json_atomically_with_backup(&paths.pins_file, &val, ".ai-pm.bak")
+}
+
+// Unlike the read-only overview, mutations must never replace an unreadable or
+// malformed pins file with an empty list.
+fn load_pins_for_update(paths: &StealthPaths) -> Result<Vec<String>, String> {
+    match fs::read_to_string(&paths.pins_file) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|e| format!("置顶文件格式无效，已取消修改: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("读取置顶文件失败，已取消修改: {e}")),
+    }
+}
+
+pub fn set_agent_session_pins_at(
+    paths: &StealthPaths,
+    ids: &[String],
+    pinned: bool,
+) -> Result<usize, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut unique = HashSet::new();
+    for id in ids {
+        validate_job_id(id)?;
+        if !paths.jobs_dir.join(id).join("state.json").is_file() {
+            return Err(format!("{id}: 可见会话不存在，已取消置顶操作"));
+        }
+        unique.insert(id.as_str());
+    }
+    let mut pins = load_pins_for_update(paths)?;
+    let mut changed = 0;
+    if pinned {
+        for id in ids {
+            if unique.remove(id.as_str()) && !pins.iter().any(|p| p == id) {
+                pins.push(id.clone());
+                changed += 1;
+            }
+        }
+    } else {
+        let before = pins.len();
+        pins.retain(|id| !unique.contains(id.as_str()));
+        changed = before - pins.len();
+    }
+    if changed > 0 {
+        save_pins(paths, &pins)?;
+    }
+    Ok(changed)
+}
+
+pub fn set_agent_session_pins(ids: &[String], pinned: bool) -> Result<usize, String> {
+    set_agent_session_pins_at(&StealthPaths::default_user()?, ids, pinned)
 }
 
 /// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
@@ -690,6 +757,8 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         auto_hide_enabled: manifest.auto_hide_enabled,
         auto_hide_hours: manifest.auto_hide_hours.clamp(1, 2160),
         auto_hide_skip_pinned: manifest.auto_hide_skip_pinned,
+        auto_hide_skip_live: manifest.auto_hide_skip_live,
+        auto_hide_keep_per_project: manifest.auto_hide_keep_per_project.min(10),
         vault_dir: paths.vault_dir.to_string_lossy().to_string(),
         manifest_path: paths.manifest_file.to_string_lossy().to_string(),
         protected_session_ids: manifest.protected_session_ids,
@@ -728,6 +797,12 @@ pub fn update_stealth_config_at(
     if let Some(skip_pinned) = input.auto_hide_skip_pinned {
         manifest.auto_hide_skip_pinned = skip_pinned;
     }
+    if let Some(skip_live) = input.auto_hide_skip_live {
+        manifest.auto_hide_skip_live = skip_live;
+    }
+    if let Some(keep_per_project) = input.auto_hide_keep_per_project {
+        manifest.auto_hide_keep_per_project = keep_per_project.min(10);
+    }
     if let Some(ids) = input.protected_session_ids {
         let mut clean = Vec::new();
         let mut seen = HashSet::new();
@@ -762,11 +837,61 @@ pub fn update_stealth_config(input: UpdateStealthConfigInput) -> Result<AgentSte
     update_stealth_config_at(&paths, input)
 }
 
+pub fn set_agent_session_protection_at(
+    paths: &StealthPaths,
+    ids: &[String],
+    protect: bool,
+) -> Result<AgentStealthOverview, String> {
+    let guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut manifest = load_manifest(paths);
+    for id in ids {
+        validate_job_id(id)?;
+        if !paths.jobs_dir.join(id).is_dir() && !paths.vault_dir.join(id).is_dir() {
+            return Err(format!("{id}: 会话不存在，已取消保护设置"));
+        }
+    }
+    let mut changed = false;
+    for id in ids {
+        let present = manifest.protected_session_ids.contains(id);
+        if protect && !present {
+            manifest.protected_session_ids.push(id.clone());
+            changed = true;
+        } else if !protect && present {
+            manifest.protected_session_ids.retain(|existing| existing != id);
+            changed = true;
+        }
+    }
+    if changed {
+        save_manifest(paths, &manifest)?;
+    }
+    drop(guard);
+    inspect_agent_stealth_state_at(paths)
+}
+
+pub fn set_agent_session_protection(
+    ids: &[String],
+    protect: bool,
+) -> Result<AgentStealthOverview, String> {
+    set_agent_session_protection_at(&StealthPaths::default_user()?, ids, protect)
+}
+
 pub fn hide_agent_sessions_at(
     paths: &StealthPaths,
     ids: &[String],
     force_working: bool,
     by_global_toggle: bool,
+) -> Result<StealthActionReport, String> {
+    hide_agent_sessions_with_policy(paths, ids, force_working, by_global_toggle, false)
+}
+
+fn hide_agent_sessions_with_policy(
+    paths: &StealthPaths,
+    ids: &[String],
+    force_working: bool,
+    by_global_toggle: bool,
+    skip_all_live: bool,
 ) -> Result<StealthActionReport, String> {
     let _guard = STEALTH_OP_LOCK
         .lock()
@@ -774,8 +899,13 @@ pub fn hide_agent_sessions_at(
 
     let mut manifest = load_manifest(paths);
     reconcile_manifest_with_vault(paths, &mut manifest);
-    let mut pins = load_pins(paths);
+    let mut pins = load_pins_for_update(paths)?;
     let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
+    let protected_paths: HashSet<String> = manifest
+        .protected_project_paths
+        .iter()
+        .map(|path| path_key(path))
+        .collect();
 
     fs::create_dir_all(&paths.vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
 
@@ -814,6 +944,12 @@ pub fn hide_agent_sessions_at(
             failed.push(format!("{id}: 无法读取 state.json"));
             continue;
         };
+        if manifest.protected_session_ids.iter().any(|protected| protected == id)
+            || is_cwd_protected(raw.cwd.as_deref(), &protected_paths)
+        {
+            failed.push(format!("{id}: 会话或所属项目受保护，已跳过隐身"));
+            continue;
+        }
 
         let mut pids = by_job_id.get(id).cloned().unwrap_or_default();
         if let Some(ref sid) = raw.session_id {
@@ -828,7 +964,7 @@ pub fn hide_agent_sessions_at(
         let is_live = !pids.is_empty();
 
         // Q5 Scheme A: protect actively working live sessions unless explicitly forced
-        if is_live && raw.state == "working" && !force_working {
+        if is_live && (skip_all_live || (raw.state == "working" && !force_working)) {
             skipped_working.push(SkippedWorkingAgent {
                 id: id.to_string(),
                 name: raw.name.clone(),
@@ -913,7 +1049,7 @@ pub fn restore_agent_sessions_at(
 
     let mut manifest = load_manifest(paths);
     reconcile_manifest_with_vault(paths, &mut manifest);
-    let mut pins = load_pins(paths);
+    let mut pins = load_pins_for_update(paths)?;
     let should_pin_default = pin_after.unwrap_or(manifest.pin_on_restore);
 
     fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
@@ -1210,33 +1346,127 @@ fn entry_activity_unix_secs(paths: &StealthPaths, entry: &AgentSessionEntry) -> 
         .map(|d| d.as_secs() as i64)
 }
 
-/// Hide stale non-protected, non-working visible sessions older than `older_than_hours`.
-pub fn smart_hide_stale_sessions_at(
+/// Shared candidate selector used by both Smart Hide preview and execution.
+fn select_smart_hide_candidates(
     paths: &StealthPaths,
+    visible_agents: &[AgentSessionEntry],
     older_than_hours: u32,
     skip_pinned: bool,
-) -> Result<StealthActionReport, String> {
+    skip_live: bool,
+    keep_per_project: u32,
+) -> Vec<AgentSessionEntry> {
     let hours = older_than_hours.clamp(1, 2160) as i64;
     let cutoff_ts = Utc::now().timestamp() - hours * 3600;
-    let overview = inspect_agent_stealth_state_at(paths)?;
+    let keep_n = keep_per_project.min(10) as usize;
 
-    let mut ids = Vec::new();
-    for a in &overview.visible_agents {
+    let activity_ts: HashMap<&str, Option<i64>> = visible_agents
+        .iter()
+        .map(|a| (a.id.as_str(), entry_activity_unix_secs(paths, a)))
+        .collect();
+
+    let mut kept_by_project_quota: HashSet<String> = HashSet::new();
+    if keep_n > 0 {
+        let mut by_project: HashMap<String, Vec<(&AgentSessionEntry, i64)>> = HashMap::new();
+        for a in visible_agents {
+            let Some(cwd) = a.cwd.as_deref() else {
+                continue;
+            };
+            let key = path_key(cwd);
+            if key.is_empty() {
+                continue;
+            }
+            let ts = activity_ts.get(a.id.as_str()).copied().flatten().unwrap_or(i64::MIN);
+            by_project.entry(key).or_default().push((a, ts));
+        }
+        for mut group in by_project.into_values() {
+            group.sort_by(|(a, ta), (b, tb)| tb.cmp(ta).then_with(|| a.id.cmp(&b.id)));
+            for (entry, _) in group.into_iter().take(keep_n) {
+                kept_by_project_quota.insert(entry.id.clone());
+            }
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for a in visible_agents {
         if a.is_protected {
             continue;
         }
-        if a.is_live && a.state == "working" {
+        if skip_live && a.is_live {
+            continue;
+        }
+        if !skip_live && a.is_live && a.state == "working" {
             continue;
         }
         if skip_pinned && a.is_pinned {
             continue;
         }
-        if let Some(ts) = entry_activity_unix_secs(paths, a) {
+        if kept_by_project_quota.contains(&a.id) {
+            continue;
+        }
+        if let Some(ts) = activity_ts.get(a.id.as_str()).copied().flatten() {
             if ts <= cutoff_ts {
-                ids.push(a.id.clone());
+                candidates.push(a.clone());
             }
         }
     }
+
+    candidates
+}
+
+/// Preview stale visible sessions that would be hidden by Smart Hide under the given rules.
+pub fn preview_smart_hide_stale_sessions_at(
+    paths: &StealthPaths,
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
+) -> Result<Vec<AgentSessionEntry>, String> {
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    Ok(select_smart_hide_candidates(
+        paths,
+        &overview.visible_agents,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+    ))
+}
+
+pub fn preview_smart_hide_stale_sessions(
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
+) -> Result<Vec<AgentSessionEntry>, String> {
+    let paths = StealthPaths::default_user()?;
+    preview_smart_hide_stale_sessions_at(
+        &paths,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+    )
+}
+
+/// Hide stale non-protected visible sessions matching Smart Hide rules.
+/// Re-checks live/protected state at execution time inside `hide_agent_sessions_with_policy`.
+pub fn smart_hide_stale_sessions_at(
+    paths: &StealthPaths,
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
+) -> Result<StealthActionReport, String> {
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let candidates = select_smart_hide_candidates(
+        paths,
+        &overview.visible_agents,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+    );
+    let ids: Vec<String> = candidates.into_iter().map(|a| a.id).collect();
 
     if ids.is_empty() {
         return Ok(StealthActionReport {
@@ -1250,15 +1480,23 @@ pub fn smart_hide_stale_sessions_at(
         });
     }
 
-    hide_agent_sessions_at(paths, &ids, false, false)
+    hide_agent_sessions_with_policy(paths, &ids, false, false, skip_live)
 }
 
 pub fn smart_hide_stale_sessions(
     older_than_hours: u32,
     skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
 ) -> Result<StealthActionReport, String> {
     let paths = StealthPaths::default_user()?;
-    smart_hide_stale_sessions_at(&paths, older_than_hours, skip_pinned)
+    smart_hide_stale_sessions_at(
+        &paths,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+    )
 }
 
 pub fn set_session_note_at(
@@ -1553,30 +1791,20 @@ pub fn list_unmanaged_agent_view_dirs_at(
 }
 
 /// Global boss-key toggle (Alt+Shift+H / Tray / UI button).
-/// - If stealth mode is active (or any protected sessions are hidden while none are newly pending), restores them.
-/// - Otherwise hides all visible sessions matching the protection list (skipping live `working` sessions safely).
+/// Restore sessions previously hidden by this toggle, including legacy protected
+/// sessions. Otherwise hide only unprotected, offline sessions; never stop live processes.
 pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionReport, String> {
     let overview = inspect_agent_stealth_state_at(paths)?;
 
-    let protected_hidden_ids: Vec<String> = overview
+    let global_hidden_ids: Vec<String> = overview
         .hidden_agents
         .iter()
-        .filter(|h| h.is_protected || h.record.hidden_by_global_toggle)
+        .filter(|h| h.record.hidden_by_global_toggle)
         .map(|h| h.record.id.clone())
         .collect();
 
-    let protected_visible_ids: Vec<String> = overview
-        .visible_agents
-        .iter()
-        .filter(|v| v.is_protected)
-        .map(|v| v.id.clone())
-        .collect();
-
-    // If currently in stealth mode (or protected items are hidden and nothing unprotected-to-hide remains) -> restore
-    if (overview.stealth_active && !protected_hidden_ids.is_empty())
-        || (protected_visible_ids.is_empty() && !protected_hidden_ids.is_empty())
-    {
-        let mut report = restore_agent_sessions_at(paths, &protected_hidden_ids, None)?;
+    if !global_hidden_ids.is_empty() {
+        let mut report = restore_agent_sessions_at(paths, &global_hidden_ids, None)?;
         // Ensure stealth_active is cleared after explicit global restore
         let _guard = STEALTH_OP_LOCK
             .lock()
@@ -1590,11 +1818,13 @@ pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionRep
         return Ok(report);
     }
 
-    if overview.protected_session_ids.is_empty() && overview.protected_project_paths.is_empty() {
-        return Err("尚未配置隐身保护名单：请先在「Agent 隐身」页面勾选要保护的会话或项目".to_string());
-    }
-
-    if protected_visible_ids.is_empty() {
+    let eligible_ids: Vec<String> = overview
+        .visible_agents
+        .iter()
+        .filter(|entry| !entry.is_protected && !entry.is_live)
+        .map(|entry| entry.id.clone())
+        .collect();
+    if eligible_ids.is_empty() {
         return Ok(StealthActionReport {
             action: "noop".to_string(),
             succeeded: Vec::new(),
@@ -1602,11 +1832,11 @@ pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionRep
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
-            message: "保护名单中的会话当前均不在 Agent View 中".to_string(),
+            message: "没有可隐身的离线会话；受保护和在线会话均已跳过".to_string(),
         });
     }
 
-    hide_agent_sessions_at(paths, &protected_visible_ids, false, true)
+    hide_agent_sessions_with_policy(paths, &eligible_ids, false, true, true)
 }
 
 pub fn toggle_global_stealth() -> Result<StealthActionReport, String> {
@@ -1752,6 +1982,41 @@ mod tests {
     }
 
     #[test]
+    fn session_pins_use_job_ids_preserve_existing_and_reject_corruption() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "abcd0001", "会话一", r"E:\code\A", "done");
+        write_job(&paths, "abcd0002", "会话二", r"E:\code\A", "done");
+        save_pins(&paths, &["existing".to_string()]).unwrap();
+        assert_eq!(set_agent_session_pins_at(&paths, &["abcd0001".into(), "abcd0002".into()], true).unwrap(), 2);
+        assert_eq!(load_pins(&paths), vec!["existing", "abcd0001", "abcd0002"]);
+        assert!(paths.jobs_dir.join("pins.json.ai-pm.bak").is_file());
+        assert_eq!(set_agent_session_pins_at(&paths, &["abcd0001".into()], false).unwrap(), 1);
+        assert_eq!(load_pins(&paths), vec!["existing", "abcd0002"]);
+        fs::write(&paths.pins_file, "{broken").unwrap();
+        assert!(set_agent_session_pins_at(&paths, &["abcd0001".into()], true).is_err());
+        assert_eq!(fs::read_to_string(&paths.pins_file).unwrap(), "{broken");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn protection_uses_job_id_for_visible_and_hidden_sessions() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "abcd0011", "可见", r"E:\code\A", "done");
+        write_job(&paths, "abcd0012", "隐藏", r"E:\code\A", "done");
+        hide_agent_sessions_at(&paths, &["abcd0012".into()], false, false).unwrap();
+        let ov = set_agent_session_protection_at(&paths, &["abcd0011".into(), "abcd0012".into()], true).unwrap();
+        assert!(ov.visible_agents.iter().any(|entry| entry.id == "abcd0011" && entry.is_protected_session));
+        assert!(ov.hidden_agents.iter().any(|entry| entry.record.id == "abcd0012" && entry.is_protected));
+        let report = hide_agent_sessions_at(&paths, &["abcd0011".into()], true, false).unwrap();
+        assert!(report.succeeded.is_empty());
+        assert_eq!(report.failed.len(), 1);
+        assert!(paths.jobs_dir.join("abcd0011").is_dir());
+        set_agent_session_protection_at(&paths, &["abcd0011".into()], false).unwrap();
+        assert_eq!(hide_agent_sessions_at(&paths, &["abcd0011".into()], false, false).unwrap().succeeded, vec!["abcd0011"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rejects_path_traversal_ids() {
         assert!(validate_job_id("../evil").is_err());
         assert!(validate_job_id("a\\b").is_err());
@@ -1774,31 +2039,28 @@ mod tests {
                 auto_hide_enabled: None,
                 auto_hide_hours: None,
                 auto_hide_skip_pinned: None,
+                auto_hide_skip_live: None,
+                auto_hide_keep_per_project: None,
                 protected_session_ids: Some(vec!["2222bbbb".to_string()]),
                 protected_project_paths: Some(vec![r"e:/code/privaterepo/".to_string()]),
             },
         )
         .unwrap();
 
-        // First global toggle -> hides 1111aaaa + 2222bbbb, leaves 3333cccc visible
+        // The global toggle hides unprotected offline sessions, never protected ones.
         let r1 = toggle_global_stealth_at(&paths).unwrap();
         assert_eq!(r1.action, "hide");
-        assert_eq!(r1.succeeded.len(), 2);
+        assert_eq!(r1.succeeded, vec!["3333cccc"]);
         assert!(r1.stealth_active);
-        assert!(paths.jobs_dir.join("3333cccc").is_dir());
-        assert!(!paths.jobs_dir.join("1111aaaa").exists());
-        assert!(!paths.jobs_dir.join("2222bbbb").exists());
+        assert!(!paths.jobs_dir.join("3333cccc").exists());
+        assert!(paths.jobs_dir.join("1111aaaa").exists());
+        assert!(paths.jobs_dir.join("2222bbbb").exists());
 
-        // Second global toggle -> restores both & smart-pins (2222bbbb is stopped -> pinned; 1111aaaa is historical done -> restored cleanly without pin spam)
         let r2 = toggle_global_stealth_at(&paths).unwrap();
         assert_eq!(r2.action, "restore");
-        assert_eq!(r2.succeeded.len(), 2);
+        assert_eq!(r2.succeeded, vec!["3333cccc"]);
         assert!(!r2.stealth_active);
-        assert!(paths.jobs_dir.join("1111aaaa").is_dir());
-        assert!(paths.jobs_dir.join("2222bbbb").is_dir());
-        let pins = load_pins(&paths);
-        assert!(!pins.contains(&"1111aaaa".to_string()));
-        assert!(pins.contains(&"2222bbbb".to_string()));
+        assert!(paths.jobs_dir.join("3333cccc").is_dir());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1853,7 +2115,10 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(hide_rep.succeeded.len(), 2);
+        assert!(hide_rep.succeeded.is_empty());
+        assert_eq!(hide_rep.failed.len(), 2);
+        assert!(paths.jobs_dir.join("a1000001").is_dir());
+        assert!(paths.jobs_dir.join("b2000002").is_dir());
         assert!(paths.jobs_dir.join("c3000003").is_dir());
 
         let res_rep = batch_restore_project_agent_sessions_at(
@@ -1862,9 +2127,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(res_rep.succeeded.len(), 2);
-        assert!(paths.jobs_dir.join("a1000001").is_dir());
-        assert!(paths.jobs_dir.join("b2000002").is_dir());
+        assert!(res_rep.succeeded.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1955,6 +2218,8 @@ mod tests {
                 auto_hide_enabled: Some(true),
                 auto_hide_hours: Some(72),
                 auto_hide_skip_pinned: Some(true),
+                auto_hide_skip_live: Some(true),
+                auto_hide_keep_per_project: Some(1),
                 protected_session_ids: Some(vec!["old33333".to_string()]),
                 protected_project_paths: None,
             },
@@ -1971,7 +2236,10 @@ mod tests {
             Some("核心排查备注")
         );
 
-        let rep = smart_hide_stale_sessions_at(&paths, 72, true).unwrap();
+        let preview = preview_smart_hide_stale_sessions_at(&paths, 72, true, true, 1).unwrap();
+        assert_eq!(preview.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["old11111"]);
+
+        let rep = smart_hide_stale_sessions_at(&paths, 72, true, true, 1).unwrap();
         assert_eq!(rep.succeeded, vec!["old11111"]);
         assert!(paths.vault_dir.join("old11111").is_dir());
         assert!(paths.jobs_dir.join("old22222").is_dir()); // pinned skipped
@@ -1989,6 +2257,78 @@ mod tests {
         assert_eq!(pruned, 1);
         assert_eq!(ov_after.hidden_count, 0);
         assert!(!paths.vault_dir.join("old11111").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn smart_hide_respects_skip_live_keep_per_project_and_preview_parity() {
+        let (root, paths) = make_temp_claude_env();
+        let ts_10d = (Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+        let ts_5d = (Utc::now() - chrono::Duration::days(5)).to_rfc3339();
+        let ts_4d = (Utc::now() - chrono::Duration::days(4)).to_rfc3339();
+
+        let write_ts_job = |id: &str, name: &str, cwd: &str, state: &str, ts: &str| {
+            let dir = paths.jobs_dir.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let payload = json!({
+                "id": id,
+                "name": name,
+                "cwd": cwd,
+                "state": state,
+                "updatedAt": ts,
+                "createdAt": ts,
+            });
+            fs::write(dir.join("state.json"), payload.to_string()).unwrap();
+        };
+
+        // Project Alpha: 3 stale offline sessions -> keep_per_project=1 keeps newest (a_new), hides a_mid + a_old
+        write_ts_job("a1000001", "Alpha 最旧", r"E:\code\Alpha", "done", &ts_10d);
+        write_ts_job("a1000002", "Alpha 次旧", r"E:\code\Alpha", "done", &ts_5d);
+        write_ts_job("a1000003", "Alpha 较新", r"E:\code\Alpha", "done", &ts_4d);
+
+        // Project Beta: 1 stale live-idle (state="done" but live PID in roster) + 1 stale offline
+        write_ts_job("b2000001", "Beta 在线空闲", r"E:\code\Beta", "done", &ts_10d);
+        write_ts_job("b2000002", "Beta 离线旧", r"E:\code\Beta", "done", &ts_5d);
+
+        let roster = json!({
+            "workers": {
+                "b2000001": {
+                    "pid": std::process::id(),
+                    "sessionId": "b2000001-0000-0000-0000-000000000000"
+                }
+            }
+        });
+        fs::write(&paths.roster_file, serde_json::to_string(&roster).unwrap()).unwrap();
+
+        // With keep_per_project = 1 and skip_live = true:
+        // Alpha keeps a1000003; candidates are a1000002, a1000001.
+        // Beta keeps b2000002 (newest in Beta), and skips b2000001 because skip_live = true!
+        let p_keep1 = preview_smart_hide_stale_sessions_at(&paths, 72, true, true, 1).unwrap();
+        let mut ids_keep1: Vec<String> = p_keep1.iter().map(|a| a.id.clone()).collect();
+        ids_keep1.sort();
+        assert_eq!(ids_keep1, vec!["a1000001", "a1000002"]);
+
+        // With keep_per_project = 2 and skip_live = true:
+        // Alpha keeps a1000003 + a1000002; only a1000001 is candidate.
+        let p_keep2 = preview_smart_hide_stale_sessions_at(&paths, 72, true, true, 2).unwrap();
+        assert_eq!(p_keep2.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["a1000001"]);
+
+        // With keep_per_project = 0 and skip_live = true:
+        // All 3 Alpha + Beta offline b2000002 are candidates; live b2000001 is still skipped!
+        let p_keep0 = preview_smart_hide_stale_sessions_at(&paths, 72, true, true, 0).unwrap();
+        let mut ids_keep0: Vec<String> = p_keep0.iter().map(|a| a.id.clone()).collect();
+        ids_keep0.sort();
+        assert_eq!(ids_keep0, vec!["a1000001", "a1000002", "a1000003", "b2000002"]);
+
+        // Execute with keep_per_project = 1, skip_live = true -> exact parity with preview
+        let rep = smart_hide_stale_sessions_at(&paths, 72, true, true, 1).unwrap();
+        let mut hidden_ids = rep.succeeded.clone();
+        hidden_ids.sort();
+        assert_eq!(hidden_ids, ids_keep1);
+        assert!(paths.jobs_dir.join("a1000003").is_dir());
+        assert!(paths.jobs_dir.join("b2000001").is_dir());
+        assert!(paths.jobs_dir.join("b2000002").is_dir());
 
         let _ = fs::remove_dir_all(&root);
     }
