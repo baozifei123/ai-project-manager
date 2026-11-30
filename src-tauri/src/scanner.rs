@@ -139,6 +139,20 @@ pub struct ParsedPorcelainV2 {
     pub ahead_count: u32,
     pub behind_count: u32,
     pub dirty_count: u32,
+    pub init_doc_dirty: bool,
+}
+
+fn line_touches_init_doc(line: &str) -> bool {
+    let candidate = if let Some(rest) = line.strip_prefix("? ") {
+        rest.trim()
+    } else if line.starts_with("1 ") || line.starts_with("2 ") || line.starts_with("u ") {
+        let before_tab = line.split('\t').next().unwrap_or(line);
+        before_tab.rsplit(' ').next().unwrap_or("")
+    } else {
+        ""
+    };
+    let clean = candidate.trim().trim_matches('"');
+    clean.eq_ignore_ascii_case("CLAUDE.md") || clean.eq_ignore_ascii_case("AGENTS.md")
 }
 
 pub fn parse_porcelain_v2_status(stdout: &str) -> ParsedPorcelainV2 {
@@ -168,6 +182,9 @@ pub fn parse_porcelain_v2_status(stdout: &str) -> ParsedPorcelainV2 {
             }
         } else if !line.starts_with('#') && !line.trim().is_empty() {
             res.dirty_count += 1;
+            if line_touches_init_doc(line) {
+                res.init_doc_dirty = true;
+            }
         }
     }
     res
@@ -184,6 +201,69 @@ struct CachedGitGraph {
     branch_count: u32,
     merged_branches: Vec<String>,
     commits_since_review: Option<u32>,
+    init_base_commit: Option<String>,
+    commits_since_init: Option<u32>,
+    changed_files_since_init: Option<u32>,
+    manifest_changed_since_init: bool,
+}
+
+fn is_core_manifest_path(path: &str) -> bool {
+    let base = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "package.json"
+            | "cargo.toml"
+            | "pyproject.toml"
+            | "requirements.txt"
+            | "go.mod"
+            | "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+            | "tauri.conf.json"
+            | "tsconfig.json"
+            | "dockerfile"
+            | "docker-compose.yml"
+            | "docker-compose.yaml"
+            | "makefile"
+            | "cmakelists.txt"
+    )
+}
+
+pub fn evaluate_ai_init_staleness(
+    initialized: bool,
+    is_active_dev: bool,
+    init_doc_dirty: bool,
+    commits_since_init: Option<u32>,
+    changed_files_since_init: Option<u32>,
+    manifest_changed_since_init: bool,
+) -> (bool, Option<String>) {
+    if !initialized || !is_active_dev || init_doc_dirty {
+        return (false, None);
+    }
+    let commits = commits_since_init.unwrap_or(0);
+    let files = changed_files_since_init.unwrap_or(0);
+    let is_stale = commits >= 15 || files >= 20 || (manifest_changed_since_init && commits >= 5);
+    if !is_stale {
+        return (false, None);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if commits > 0 {
+        parts.push(format!("新增 {commits} 次提交"));
+    }
+    if files > 0 {
+        parts.push(format!("变动 {files} 个文件"));
+    }
+    if manifest_changed_since_init {
+        parts.push("涉及核心清单变更".to_string());
+    }
+    (
+        true,
+        Some(format!("距上次同步已{}", parts.join(" · "))),
+    )
 }
 
 fn git_graph_cache() -> &'static Mutex<HashMap<String, CachedGitGraph>> {
@@ -208,6 +288,7 @@ fn git_graph_fingerprint(
     common_dir: &Path,
     head_commit: Option<&str>,
     last_reviewed_commit: Option<&str>,
+    last_init_checked_commit: Option<&str>,
 ) -> String {
     let head_raw = fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
     let head_trimmed = head_raw.trim();
@@ -222,14 +303,15 @@ fn git_graph_fingerprint(
     let heads_dir = file_mtime_secs(&common_dir.join("refs").join("heads"));
     let tags_dir = file_mtime_secs(&common_dir.join("refs").join("tags"));
     format!(
-        "{}|{}|{}|{:?}|{:?}|{:?}|{}",
+        "{}|{}|{}|{:?}|{:?}|{:?}|{}|{}",
         head_trimmed,
         head_commit.unwrap_or(""),
         ref_sig,
         packed,
         heads_dir,
         tags_dir,
-        last_reviewed_commit.unwrap_or("")
+        last_reviewed_commit.unwrap_or(""),
+        last_init_checked_commit.unwrap_or("")
     )
 }
 
@@ -239,9 +321,16 @@ fn probe_git_graph_cached(
     common_dir: &Path,
     head_commit: Option<&str>,
     last_reviewed_commit: Option<&str>,
+    last_init_checked_commit: Option<&str>,
 ) -> CachedGitGraph {
     let key = path_key(&project_dir.to_string_lossy());
-    let fp = git_graph_fingerprint(git_dir, common_dir, head_commit, last_reviewed_commit);
+    let fp = git_graph_fingerprint(
+        git_dir,
+        common_dir,
+        head_commit,
+        last_reviewed_commit,
+        last_init_checked_commit,
+    );
 
     if let Ok(cache) = git_graph_cache().lock() {
         if let Some(hit) = cache.get(&key) {
@@ -333,6 +422,75 @@ fn probe_git_graph_cached(
         _ => None,
     };
 
+    // AI Init freshness baseline: pick the newer of (latest commit touching CLAUDE.md/AGENTS.md)
+    // and (user's manual `last_init_checked_commit` anchor).
+    let (init_base_commit, commits_since_init, changed_files_since_init, manifest_changed_since_init) =
+        if total_commits > 0 {
+            let parse_sha_ts = |s: String| -> Option<(String, i64)> {
+                let mut parts = s.trim().splitn(2, '\x1f');
+                let sha = parts.next()?.trim();
+                let ts = parts.next()?.trim().parse::<i64>().ok()?;
+                if sha.is_empty() {
+                    return None;
+                }
+                Some((sha.chars().take(12).collect(), ts))
+            };
+            let doc_anchor = run_git_stdout(
+                project_dir,
+                &["log", "-n", "1", "--format=%H\x1f%ct", "--", "CLAUDE.md", "AGENTS.md"],
+            )
+            .and_then(parse_sha_ts);
+            let checked_anchor = last_init_checked_commit.and_then(|sha| {
+                run_git_stdout(project_dir, &["log", "-n", "1", "--format=%H\x1f%ct", sha])
+                    .and_then(parse_sha_ts)
+            });
+            let chosen = match (doc_anchor, checked_anchor) {
+                (Some((d_sha, d_ts)), Some((c_sha, c_ts))) => {
+                    if c_ts >= d_ts {
+                        Some(c_sha)
+                    } else {
+                        Some(d_sha)
+                    }
+                }
+                (Some((d_sha, _)), None) => Some(d_sha),
+                (None, Some((c_sha, _))) => Some(c_sha),
+                (None, None) => None,
+            };
+            if let Some(base_sha) = chosen {
+                let c_since = run_git_stdout(
+                    project_dir,
+                    &["rev-list", &format!("{base_sha}..HEAD"), "--count"],
+                )
+                .and_then(|s| s.parse::<u32>().ok());
+                let (f_count, m_changed) = if c_since.unwrap_or(0) > 0 {
+                    run_git_stdout(project_dir, &["diff", "--name-only", &format!("{base_sha}..HEAD")])
+                        .map(|out| {
+                            let mut count = 0u32;
+                            let mut manifest = false;
+                            for line in out.lines() {
+                                let trimmed = line.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                count += 1;
+                                if !manifest && is_core_manifest_path(trimmed) {
+                                    manifest = true;
+                                }
+                            }
+                            (Some(count), manifest)
+                        })
+                        .unwrap_or((None, false))
+                } else {
+                    (Some(0), false)
+                };
+                (Some(base_sha), c_since, f_count, m_changed)
+            } else {
+                (None, None, None, false)
+            }
+        } else {
+            (None, None, None, false)
+        };
+
     let entry = CachedGitGraph {
         fingerprint: fp,
         last_commit_ts,
@@ -343,6 +501,10 @@ fn probe_git_graph_cached(
         branch_count,
         merged_branches,
         commits_since_review,
+        init_base_commit,
+        commits_since_init,
+        changed_files_since_init,
+        manifest_changed_since_init,
     };
 
     if let Ok(mut cache) = git_graph_cache().lock() {
@@ -390,6 +552,13 @@ pub fn probe_ai_init_with_global(
             (None, None)
         };
     let bg_isolation_none = bg_isolation.as_deref() == Some("none");
+    let init_doc_updated_ts = [
+        file_mtime_secs(&project_dir.join("CLAUDE.md")),
+        file_mtime_secs(&project_dir.join("AGENTS.md")),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
 
     AiInitStatus {
         initialized: has_claude_md || has_agents_md,
@@ -399,6 +568,13 @@ pub fn probe_ai_init_with_global(
         bg_isolation,
         bg_isolation_source,
         bg_isolation_none,
+        stale: false,
+        stale_reason: None,
+        commits_since_init: None,
+        changed_files_since_init: None,
+        manifest_changed_since_init: false,
+        init_doc_updated_ts,
+        init_base_commit: None,
     }
 }
 
@@ -429,6 +605,7 @@ struct GitBundle {
     has_upstream: bool,
     ahead_count: u32,
     behind_count: u32,
+    init_doc_dirty: bool,
     graph: CachedGitGraph,
 }
 
@@ -448,6 +625,7 @@ fn empty_git_bundle() -> GitBundle {
         has_upstream: false,
         ahead_count: 0,
         behind_count: 0,
+        init_doc_dirty: false,
         graph: CachedGitGraph {
             fingerprint: String::new(),
             last_commit_ts: None,
@@ -458,11 +636,19 @@ fn empty_git_bundle() -> GitBundle {
             branch_count: 0,
             merged_branches: Vec::new(),
             commits_since_review: None,
+            init_base_commit: None,
+            commits_since_init: None,
+            changed_files_since_init: None,
+            manifest_changed_since_init: false,
         },
     }
 }
 
-fn probe_git_bundle(project_dir: &Path, last_reviewed_commit: Option<&str>) -> GitBundle {
+fn probe_git_bundle(
+    project_dir: &Path,
+    last_reviewed_commit: Option<&str>,
+    last_init_checked_commit: Option<&str>,
+) -> GitBundle {
     let Some((git_dir, common_dir)) = resolve_git_dirs(project_dir) else {
         return empty_git_bundle();
     };
@@ -486,6 +672,7 @@ fn probe_git_bundle(project_dir: &Path, last_reviewed_commit: Option<&str>) -> G
         &common_dir,
         parsed.head_commit.as_deref(),
         last_reviewed_commit,
+        last_init_checked_commit,
     );
 
     let status = GitStatus {
@@ -509,12 +696,13 @@ fn probe_git_bundle(project_dir: &Path, last_reviewed_commit: Option<&str>) -> G
         has_upstream: parsed.has_upstream,
         ahead_count: parsed.ahead_count,
         behind_count: parsed.behind_count,
+        init_doc_dirty: parsed.init_doc_dirty,
         graph,
     }
 }
 
 pub fn probe_git(project_dir: &Path) -> GitStatus {
-    probe_git_bundle(project_dir, None).status
+    probe_git_bundle(project_dir, None, None).status
 }
 
 pub fn evaluate_codegraph_status(
@@ -687,6 +875,13 @@ pub fn empty_engineering_health() -> EngineeringHealth {
             bg_isolation: None,
             bg_isolation_source: None,
             bg_isolation_none: false,
+            stale: false,
+            stale_reason: None,
+            commits_since_init: None,
+            changed_files_since_init: None,
+            manifest_changed_since_init: false,
+            init_doc_updated_ts: None,
+            init_base_commit: None,
         },
         codegraph: CodeGraphStatus {
             exists: false,
@@ -1185,7 +1380,11 @@ pub fn probe_delivery_status(
     let bundle = if proj.is_missing || !git.initialized {
         empty_git_bundle()
     } else {
-        probe_git_bundle(project_dir, proj.last_reviewed_commit.as_deref())
+        probe_git_bundle(
+            project_dir,
+            proj.last_reviewed_commit.as_deref(),
+            proj.last_init_checked_commit.as_deref(),
+        )
     };
     probe_delivery_status_with_bundle(project_dir, git, &bundle, proj, keep_versions)
 }
@@ -1381,8 +1580,37 @@ fn probe_project_health_and_delivery(
     }
 
     let checked_at = Utc::now().to_rfc3339();
-    let bundle = probe_git_bundle(project_dir, proj.last_reviewed_commit.as_deref());
-    let ai_init = probe_ai_init(project_dir);
+    let bundle = probe_git_bundle(
+        project_dir,
+        proj.last_reviewed_commit.as_deref(),
+        proj.last_init_checked_commit.as_deref(),
+    );
+    let mut ai_init = probe_ai_init(project_dir);
+    let is_active_dev = proj.project_kind != Some(ProjectKind::General)
+        && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+    let (init_stale, init_stale_reason) = evaluate_ai_init_staleness(
+        ai_init.initialized,
+        is_active_dev,
+        bundle.init_doc_dirty,
+        bundle.graph.commits_since_init,
+        bundle.graph.changed_files_since_init,
+        bundle.graph.manifest_changed_since_init,
+    );
+    ai_init.stale = init_stale;
+    ai_init.stale_reason = init_stale_reason;
+    ai_init.commits_since_init = if bundle.init_doc_dirty {
+        Some(0)
+    } else {
+        bundle.graph.commits_since_init
+    };
+    ai_init.changed_files_since_init = if bundle.init_doc_dirty {
+        Some(0)
+    } else {
+        bundle.graph.changed_files_since_init
+    };
+    ai_init.manifest_changed_since_init =
+        !bundle.init_doc_dirty && bundle.graph.manifest_changed_since_init;
+    ai_init.init_base_commit = bundle.graph.init_base_commit.clone();
     let codegraph = probe_codegraph(
         project_dir,
         bundle.status.last_commit_ts,
@@ -1705,6 +1933,54 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_ai_init_staleness_rules_and_dirty_doc_guard() {
+        // Below thresholds -> fresh
+        let (stale, reason) = evaluate_ai_init_staleness(true, true, false, Some(14), Some(19), false);
+        assert!(!stale);
+        assert!(reason.is_none());
+
+        // Commits >= 15 -> stale
+        let (stale, reason) = evaluate_ai_init_staleness(true, true, false, Some(15), Some(3), false);
+        assert!(stale);
+        assert!(reason.unwrap().contains("15"));
+
+        // Changed files >= 20 -> stale even with few commits
+        let (stale, reason) = evaluate_ai_init_staleness(true, true, false, Some(2), Some(20), false);
+        assert!(stale);
+        assert!(reason.unwrap().contains("20"));
+
+        // Core manifest changed + commits >= 5 -> stale
+        let (stale, reason) = evaluate_ai_init_staleness(true, true, false, Some(5), Some(4), true);
+        assert!(stale);
+        assert!(reason.unwrap().contains("核心清单"));
+
+        // Core manifest changed but commits < 5 -> not yet noisy
+        let (stale, _) = evaluate_ai_init_staleness(true, true, false, Some(4), Some(4), true);
+        assert!(!stale);
+
+        // Local dirty CLAUDE.md immediately clears staleness
+        let (stale, _) = evaluate_ai_init_staleness(true, true, true, Some(50), Some(80), true);
+        assert!(!stale);
+
+        // Non-active / archived / general projects never trigger
+        let (stale, _) = evaluate_ai_init_staleness(true, false, false, Some(50), Some(80), true);
+        assert!(!stale);
+
+        // Porcelain v2 detects dirty CLAUDE.md / AGENTS.md
+        let p = parse_porcelain_v2_status(
+            "# branch.oid 1234567890abcdef\n# branch.head main\n1 .M N... 100644 100644 100644 aaa bbb CLAUDE.md\n",
+        );
+        assert!(p.init_doc_dirty);
+        let p2 = parse_porcelain_v2_status(
+            "# branch.oid 1234567890abcdef\n# branch.head main\n1 .M N... 100644 100644 100644 aaa bbb src/main.rs\n",
+        );
+        assert!(!p2.init_doc_dirty);
+        assert!(is_core_manifest_path("src-tauri/Cargo.toml"));
+        assert!(is_core_manifest_path("package.json"));
+        assert!(!is_core_manifest_path("src/App.tsx"));
+    }
 
     #[test]
     fn test_infer_project_kind_from_git_and_manifests() {

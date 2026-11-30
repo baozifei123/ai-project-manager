@@ -173,6 +173,9 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'",
             "ALTER TABLE projects ADD COLUMN group_name TEXT",
             "ALTER TABLE projects ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN sort_order INTEGER",
+            "ALTER TABLE projects ADD COLUMN last_init_checked_commit TEXT",
+            "ALTER TABLE projects ADD COLUMN last_init_checked_at TEXT",
             "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
@@ -382,7 +385,8 @@ impl Database {
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
-                commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden
+                commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden,
+                last_init_checked_commit, last_init_checked_at, sort_order
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -432,8 +436,11 @@ impl Database {
             is_missing: row.get::<_, i64>(8)? != 0,
             is_pinned: row.get::<_, i64>(9)? != 0,
             is_hidden,
+            sort_order: row.get(24)?,
             last_reviewed_commit: row.get(10)?,
             last_reviewed_at: row.get(11)?,
+            last_init_checked_commit: row.get(22)?,
+            last_init_checked_at: row.get(23)?,
             skip_github_check: row.get::<_, i64>(12)? != 0,
             skip_version_check: row.get::<_, i64>(13)? != 0,
             skip_review_check: row.get::<_, i64>(14)? != 0,
@@ -511,8 +518,11 @@ impl Database {
             is_missing: false,
             is_pinned: false,
             is_hidden: false,
+            sort_order: None,
             last_reviewed_commit: None,
             last_reviewed_at: None,
+            last_init_checked_commit: None,
+            last_init_checked_at: None,
             skip_github_check: false,
             skip_version_check: false,
             skip_review_check: false,
@@ -795,6 +805,62 @@ impl Database {
         drop(conn);
         self.get_project(id)?
             .ok_or_else(|| "项目不存在".to_string())
+    }
+
+    pub fn mark_project_init_checked(
+        &self,
+        id: &str,
+        commit_sha: &str,
+    ) -> Result<ProjectRecord, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET last_init_checked_commit = ?1, last_init_checked_at = ?2, updated_at = ?2 WHERE id = ?3",
+            params![commit_sha, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_project(id)?
+            .ok_or_else(|| "项目不存在".to_string())
+    }
+
+    /// Persist a manual ordering of projects (`sort_order = 0, 1, 2, ...`).
+    /// Any existing project omitted from `ordered_ids` is preserved cleanly after them.
+    pub fn reorder_projects(&self, ordered_ids: &[String]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing_ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM projects ORDER BY COALESCE(sort_order, 2147483647) ASC, updated_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let valid_set: std::collections::HashSet<&str> =
+            existing_ids.iter().map(|s| s.as_str()).collect();
+        let mut final_order: Vec<String> = Vec::with_capacity(existing_ids.len());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for id in ordered_ids {
+            if valid_set.contains(id.as_str()) && seen.insert(id.clone()) {
+                final_order.push(id.clone());
+            }
+        }
+        for id in existing_ids {
+            if seen.insert(id.clone()) {
+                final_order.push(id);
+            }
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (idx, id) in final_order.iter().enumerate() {
+            tx.execute(
+                "UPDATE projects SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn delete_project(&self, id: &str) -> Result<(), String> {
@@ -1296,6 +1362,27 @@ impl Database {
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn batch_mark_done(&self, ids: &[String]) -> Result<u32, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut count = 0u32;
+        for id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE change_items SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2 AND status IN ('open', 'in_progress')",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            count += n as u32;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(count)
     }
 
     pub fn delete_change_item(&self, id: &str) -> Result<(), String> {
@@ -1821,10 +1908,11 @@ impl Database {
                 "INSERT OR REPLACE INTO projects (
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
+                    last_init_checked_commit, last_init_checked_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, is_hidden, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, sort_order, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 params![
                     p.id,
                     norm,
@@ -1839,6 +1927,8 @@ impl Database {
                     if p.is_pinned { 1 } else { 0 },
                     p.last_reviewed_commit,
                     p.last_reviewed_at,
+                    p.last_init_checked_commit,
+                    p.last_init_checked_at,
                     if p.skip_github_check { 1 } else { 0 },
                     if p.skip_version_check { 1 } else { 0 },
                     if p.skip_review_check { 1 } else { 0 },
@@ -1847,6 +1937,7 @@ impl Database {
                     p.priority.as_str(),
                     p.group_name,
                     if p.is_hidden { 1 } else { 0 },
+                    p.sort_order,
                     p.created_at,
                     p.updated_at
                 ],
@@ -2151,5 +2242,28 @@ mod tests {
             db2.next_change_for_project(&proj.id).unwrap().unwrap().id,
             b.id
         );
+
+        // Batch mark done marks multiple open items done with completed_at
+        let done_count = db2
+            .batch_mark_done(&[a.id.clone(), b.id.clone()])
+            .unwrap();
+        assert_eq!(done_count, 2);
+        assert_eq!(
+            db2.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            c.id
+        );
+
+        // Project manual reorder persists sort_order and survives backup roundtrip
+        let p2 = db2.upsert_discovered_project("E:/code/order-demo-2", true).unwrap();
+        let p3 = db2.upsert_discovered_project("E:/code/order-demo-3", true).unwrap();
+        db2.reorder_projects(&[p3.id.clone(), proj.id.clone(), p2.id.clone()]).unwrap();
+        assert_eq!(db2.get_project(&p3.id).unwrap().unwrap().sort_order, Some(0));
+        assert_eq!(db2.get_project(&proj.id).unwrap().unwrap().sort_order, Some(1));
+        assert_eq!(db2.get_project(&p2.id).unwrap().unwrap().sort_order, Some(2));
+        let bak = db2.export_backup().unwrap();
+        let db3 = Database::open_in_memory().unwrap();
+        db3.import_backup(bak).unwrap();
+        assert_eq!(db3.get_project(&p3.id).unwrap().unwrap().sort_order, Some(0));
+        assert_eq!(db3.get_project(&p2.id).unwrap().unwrap().sort_order, Some(2));
     }
 }

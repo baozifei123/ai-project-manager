@@ -11,8 +11,8 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
 } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import type { ProjectView } from "../types";
 import { formatRelativeTime } from "../lib/promptBundle";
 
@@ -126,16 +126,14 @@ export function Sidebar({
             title="展开侧边栏 (Ctrl+B)"
             aria-label="展开侧边栏"
             aria-expanded={false}
-            className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15 transition hover:brightness-110"
+            className="flex h-8 w-8 items-center justify-center rounded-xl transition hover:brightness-110"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <BrandLogo className="h-8 w-8 drop-shadow-xs" />
           </button>
         </div>
       ) : (
         <div className="flex items-center gap-2.5 px-3.5 py-3.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
+          <BrandLogo className="h-7 w-7 shrink-0 drop-shadow-xs" />
           <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
             AI 项目管理器
           </span>

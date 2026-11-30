@@ -355,6 +355,16 @@ pub fn batch_mark_in_progress(db: State<'_, Database>, ids: Vec<String>) -> Resu
 }
 
 #[tauri::command]
+pub fn batch_mark_done(db: State<'_, Database>, ids: Vec<String>) -> Result<u32, String> {
+    db.batch_mark_done(&ids)
+}
+
+#[tauri::command]
+pub fn reorder_projects(db: State<'_, Database>, ordered_ids: Vec<String>) -> Result<(), String> {
+    db.reorder_projects(&ordered_ids)
+}
+
+#[tauri::command]
 pub fn delete_change_item(db: State<'_, Database>, id: String) -> Result<(), String> {
     db.delete_change_item(&id)
 }
@@ -636,6 +646,20 @@ pub fn mark_project_reviewed(
         .head_commit
         .ok_or_else(|| "当前项目尚无 Git commit，无法记录 Review 基准".to_string())?;
     let _ = db.mark_project_reviewed(&project_id, &sha)?;
+    scanner::build_single_project_view(&db, &project_id)
+}
+
+#[tauri::command]
+pub fn mark_project_init_checked(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<ProjectView, String> {
+    let view_before = scanner::build_single_project_view(&db, &project_id)?;
+    let sha = view_before
+        .delivery
+        .head_commit
+        .ok_or_else(|| "当前项目尚无 Git commit，无法记录 Init 同步基准".to_string())?;
+    let _ = db.mark_project_init_checked(&project_id, &sha)?;
     scanner::build_single_project_view(&db, &project_id)
 }
 

@@ -264,6 +264,19 @@ export function AgentStealthPage({
       }
     });
   const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setBatchMode(false);
+        setSelectedSessionIds(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [batchMode]);
 
   useEffect(() => {
     try {
@@ -1102,13 +1115,15 @@ export function AgentStealthPage({
         key={entry.id}
         className="group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
       >
-        <input
-          type="checkbox"
-          checked={selectedSessionIds.has(entry.id)}
-          onChange={() => toggleSelectedSession(entry.id)}
-          title="选择此会话以批量操作"
-          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
-        />
+        {batchMode && (
+          <input
+            type="checkbox"
+            checked={selectedSessionIds.has(entry.id)}
+            onChange={() => toggleSelectedSession(entry.id)}
+            title="选择此会话以批量操作"
+            className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+          />
+        )}
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
             title={st.label}
@@ -1271,13 +1286,15 @@ export function AgentStealthPage({
       key={h.id}
       className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs"
     >
-      <input
-        type="checkbox"
-        checked={selectedSessionIds.has(h.id)}
-        onChange={() => toggleSelectedSession(h.id)}
-        title="选择此会话以批量操作"
-        className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
-      />
+      {batchMode && (
+        <input
+          type="checkbox"
+          checked={selectedSessionIds.has(h.id)}
+          onChange={() => toggleSelectedSession(h.id)}
+          title="选择此会话以批量操作"
+          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+        />
+      )}
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         <EyeOff className="h-3.5 w-3.5 shrink-0 text-violet-500" />
         <span
@@ -1525,12 +1542,32 @@ export function AgentStealthPage({
             />
           </div>
           <button
-            onClick={selectAllInCurrentView}
-            title="选择当前筛选下已展开、可见的会话"
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            type="button"
+            data-testid="stealth-batch-toggle"
+            onClick={() => {
+              setBatchMode((prev) => {
+                if (prev) setSelectedSessionIds(new Set());
+                return !prev;
+              });
+            }}
+            title="开启或退出批量选择模式"
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              batchMode
+                ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            }`}
           >
-            全选
+            {batchMode ? "退出批量" : "批量"}
           </button>
+          {batchMode && (
+            <button
+              onClick={selectAllInCurrentView}
+              title="选择当前筛选下已展开、可见的会话"
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              全选
+            </button>
+          )}
         </div>
 
         {/* Layer 3: Smart Auto-Hide & Age Filter Strip */}
@@ -1977,7 +2014,8 @@ export function AgentStealthPage({
                   >
                     <div className="flex items-center justify-between gap-3 px-4 py-3">
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        {group.visible.length + group.hidden.length > 0 && (
+                        {batchMode &&
+                          group.visible.length + group.hidden.length > 0 && (
                           <input
                             type="checkbox"
                             data-testid={`stealth-project-select-${group.title}`}

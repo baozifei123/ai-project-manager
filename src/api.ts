@@ -129,6 +129,10 @@ export const api = {
   }) => invoke<ChangeItem>("update_change_item", { input }),
   batchMarkInProgress: (ids: string[]) =>
     invoke<void>("batch_mark_in_progress", { ids }),
+  batchMarkDone: (ids: string[]) =>
+    invoke<number>("batch_mark_done", { ids }),
+  reorderProjects: (orderedIds: string[]) =>
+    invoke<void>("reorder_projects", { orderedIds }),
   deleteChangeItem: (id: string) => invoke<void>("delete_change_item", { id }),
   restoreChangeItem: (item: ChangeItem) =>
     invoke<ChangeItem>("restore_change_item", { item }),
@@ -230,6 +234,8 @@ export const api = {
     }),
   markProjectReviewed: (projectId: string) =>
     invoke<ProjectView>("mark_project_reviewed", { projectId }),
+  markProjectInitChecked: (projectId: string) =>
+    invoke<ProjectView>("mark_project_init_checked", { projectId }),
   setWorktreeBgIsolationNone: (
     projectId: string,
     scope?: "shared" | "local"

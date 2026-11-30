@@ -64,8 +64,46 @@ export function buildPromptBundle(
   return lines.join("\n");
 }
 
+export function buildInitRefreshPrompt(project: ProjectView): string {
+  const name = projectTitle(project);
+  const ai = project.health.aiInit;
+  const docName = ai.hasClaudeMd
+    ? "CLAUDE.md"
+    : ai.hasAgentsMd
+    ? "AGENTS.md"
+    : "CLAUDE.md";
+  const lines: string[] = [];
+
+  lines.push(`请对本项目（${name}）的 \`${docName}\` 进行一次**增量刷新**（不要从零覆盖重写）：`);
+  lines.push("");
+  if (ai.initBaseCommit) {
+    lines.push(
+      `1. 先执行 \`git log ${ai.initBaseCommit}..HEAD --oneline\` 和 \`git diff ${ai.initBaseCommit}..HEAD --stat\`，了解自上次同步（\`${ai.initBaseCommit}\`）以来的主要变更；`
+    );
+  } else {
+    lines.push(
+      "1. 先检查项目最新目录结构、核心配置清单与最近 Git 提交历史；"
+    );
+  }
+  if (ai.staleReason) {
+    lines.push(`   - 当前滞后摘要：${ai.staleReason}`);
+  }
+  lines.push(
+    `2. 对照现有 \`${docName}\`，只增量更新已经过时的目录结构、构建/测试命令、关键模块入口与架构约定；`
+  );
+  lines.push(
+    `3. **严禁删除或改写我手写的规则、偏好、发布规范与安全红线**，保留原有章节结构；`
+  );
+  lines.push(
+    "4. 改完后简明列出具体更新了哪些条目（不要自动 git commit，由我确认）。"
+  );
+
+  return lines.join("\n");
+}
+
 export type HealthFilter =
   | "missing_init"
+  | "init_stale"
   | "missing_bg_isolation"
   | "missing_codegraph"
   | "stale_codegraph"
@@ -94,6 +132,8 @@ export function matchesHealthFilter(
   switch (filter) {
     case "missing_init":
       return !p.isMissing && !p.health.aiInit.initialized;
+    case "init_stale":
+      return !p.isMissing && Boolean(p.health.aiInit.stale);
     case "missing_bg_isolation":
       return !p.isMissing && !p.health.aiInit.bgIsolationNone;
     case "missing_codegraph":

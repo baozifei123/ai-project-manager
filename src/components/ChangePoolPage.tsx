@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   ArrowUpToLine,
+  Check,
   ChevronDown,
   Copy,
   Edit3,
@@ -16,7 +17,6 @@ import { api, copyTextToClipboard } from "../api";
 import { buildPromptBundle, formatRelativeTime } from "../lib/promptBundle";
 import {
   KIND_META,
-  NEXT_CHANGE_STATUS,
   NEXT_PRIORITY,
   PRIORITY_META,
   STATUS_META,
@@ -47,6 +47,7 @@ export function ChangePoolPage({
 }) {
   const [items, setItems] = useState<GlobalChangeItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [batchMode, setBatchMode] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{
     title: string;
@@ -94,6 +95,18 @@ export function ChangePoolPage({
     } catch {}
     return "all";
   });
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setBatchMode(false);
+        setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [batchMode]);
 
   useEffect(() => {
     try {
@@ -317,6 +330,23 @@ export function ChangePoolPage({
               包含已关闭
             </label>
             <button
+              type="button"
+              data-testid="pool-batch-toggle"
+              onClick={() => {
+                setBatchMode((prev) => {
+                  if (prev) setSelectedIds(new Set());
+                  return !prev;
+                });
+              }}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                batchMode
+                  ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {batchMode ? "退出批量" : "批量"}
+            </button>
+            <button
               onClick={() => setCaptureOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                 captureOpen
@@ -391,31 +421,84 @@ export function ChangePoolPage({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-6">
-        {selectedItems.length > 0 && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs">
-            <span className="font-medium text-sky-700 dark:text-sky-300">
-              已勾选 {selectedItems.length} 条（覆盖 {selectedProjectIds.length} 个项目）
-            </span>
+        {(batchMode || selectedItems.length > 0) && (
+          <div
+            data-testid="pool-batch-bar"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs"
+          >
             <div className="flex items-center gap-2">
+              <span className="font-medium text-sky-700 dark:text-sky-300">
+                已勾选 {selectedItems.length} 条（覆盖 {selectedProjectIds.length} 个项目）
+              </span>
               <button
-                onClick={() => handleCopyBundle(false)}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 dark:text-sky-300"
+                type="button"
+                onClick={() => {
+                  const ids = filtered.map((x) => x.id);
+                  const allChecked =
+                    ids.length > 0 && ids.every((id) => selectedIds.has(id));
+                  setSelectedIds(allChecked ? new Set() : new Set(ids));
+                }}
+                className="text-[11px] text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
               >
-                <Copy className="h-3.5 w-3.5" />
-                复制 Prompt
+                {filtered.length > 0 &&
+                filtered.every((x) => selectedIds.has(x.id))
+                  ? "取消全选"
+                  : "全选当前"}
               </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedItems.length > 0 && (
+                <>
+                  <button
+                    onClick={() => handleCopyBundle(false)}
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 dark:text-sky-300"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    复制 Prompt
+                  </button>
+                  <button
+                    onClick={() => handleCopyBundle(true)}
+                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    复制并标为进行中
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pool-batch-done"
+                    onClick={async () => {
+                      const openIds = selectedItems
+                        .filter(
+                          (i) => i.status === "open" || i.status === "in_progress"
+                        )
+                        .map((i) => i.id);
+                      if (openIds.length === 0) return;
+                      try {
+                        const n = await api.batchMarkDone(openIds);
+                        await loadPool(true);
+                        onDataChanged();
+                        setSelectedIds(new Set());
+                        setBatchMode(false);
+                        onToast(`已批量完成 ${n} 条待改项`, "success");
+                      } catch (err) {
+                        onToast(`批量完成失败: ${String(err)}`, "error");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    批量完成
+                  </button>
+                </>
+              )}
               <button
-                onClick={() => handleCopyBundle(true)}
-                className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
-              >
-                <Send className="h-3.5 w-3.5" />
-                复制并标为进行中
-              </button>
-              <button
-                onClick={() => setSelectedIds(new Set())}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setBatchMode(false);
+                }}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
-                取消
+                退出批量
               </button>
             </div>
           </div>
@@ -583,19 +666,79 @@ export function ChangePoolPage({
                   data-testid={`pool-row-${item.id}`}
                   className="group flex items-start gap-3 px-4 py-3 transition hover:bg-[var(--surface-subtle)]/45"
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setSelectedIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(item.id)) next.delete(item.id);
-                        else next.add(item.id);
-                        return next;
-                      })
-                    }
-                    className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
-                  />
+                  {batchMode ? (
+                    <input
+                      type="checkbox"
+                      data-testid={`pool-batch-checkbox-${item.id}`}
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.id)) next.delete(item.id);
+                          else next.add(item.id);
+                          return next;
+                        })
+                      }
+                      className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`pool-complete-${item.id}`}
+                      onClick={async () => {
+                        const isClosed =
+                          item.status === "done" || item.status === "dropped";
+                        const prevStatus = item.status;
+                        const nextStatus: ChangeStatus = isClosed
+                          ? "open"
+                          : "done";
+                        try {
+                          await api.updateChangeItem({
+                            id: item.id,
+                            status: nextStatus,
+                          });
+                          await loadPool(true);
+                          onDataChanged();
+                          if (!isClosed) {
+                            onToast(`已完成「${item.title}」`, "success", {
+                              label: "撤销",
+                              onClick: async () => {
+                                try {
+                                  await api.updateChangeItem({
+                                    id: item.id,
+                                    status: prevStatus,
+                                  });
+                                  await loadPool(true);
+                                  onDataChanged();
+                                  onToast(`已撤销完成「${item.title}」`, "info");
+                                } catch (err) {
+                                  onToast(`撤销失败: ${String(err)}`, "error");
+                                }
+                              },
+                            });
+                          } else {
+                            onToast(`已重新打开「${item.title}」`, "info");
+                          }
+                        } catch (err) {
+                          onToast(`更新状态失败: ${String(err)}`, "error");
+                        }
+                      }}
+                      title={
+                        item.status === "done" || item.status === "dropped"
+                          ? "点击重新打开为待处理"
+                          : "勾选标为已完成（5 秒内可撤销）"
+                      }
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                        item.status === "done"
+                          ? "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600"
+                          : item.status === "dropped"
+                          ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-sky-500"
+                          : "border-[var(--border-strong)]/80 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                      }`}
+                    >
+                      <Check className="h-2.5 w-2.5" />
+                    </button>
+                  )}
 
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -609,14 +752,26 @@ export function ChangePoolPage({
                       )}
                       <button
                         onClick={async () => {
+                          const nextSt: ChangeStatus =
+                            item.status === "open"
+                              ? "in_progress"
+                              : item.status === "in_progress"
+                              ? "open"
+                              : "open";
                           await api.updateChangeItem({
                             id: item.id,
-                            status: NEXT_CHANGE_STATUS[item.status],
+                            status: nextSt,
                           });
                           await loadPool(true);
                           onDataChanged();
                         }}
-                        title="点击切换状态"
+                        title={
+                          item.status === "open"
+                            ? "点击切换为「进行中」"
+                            : item.status === "in_progress"
+                            ? "点击切回「待处理」"
+                            : "点击重新打开"
+                        }
                         className="cursor-pointer"
                       >
                         <ChangeStatusBadge status={item.status} />

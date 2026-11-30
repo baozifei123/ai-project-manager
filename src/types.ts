@@ -47,6 +47,13 @@ export interface AiInitStatus {
   bgIsolation: string | null;
   bgIsolationSource: string | null;
   bgIsolationNone: boolean;
+  stale?: boolean;
+  staleReason?: string | null;
+  commitsSinceInit?: number | null;
+  changedFilesSinceInit?: number | null;
+  manifestChangedSinceInit?: boolean;
+  initDocUpdatedTs?: number | null;
+  initBaseCommit?: string | null;
 }
 
 export interface CodeGraphStatus {
@@ -156,8 +163,11 @@ export interface ProjectView {
   isMissing: boolean;
   isPinned: boolean;
   isHidden?: boolean;
+  sortOrder?: number | null;
   lastReviewedCommit: string | null;
   lastReviewedAt: string | null;
+  lastInitCheckedCommit?: string | null;
+  lastInitCheckedAt?: string | null;
   skipGithubCheck: boolean;
   skipVersionCheck: boolean;
   skipReviewCheck: boolean;

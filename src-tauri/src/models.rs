@@ -219,9 +219,15 @@ pub struct ProjectRecord {
     #[serde(default)]
     pub is_hidden: bool,
     #[serde(default)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
     pub last_reviewed_commit: Option<String>,
     #[serde(default)]
     pub last_reviewed_at: Option<String>,
+    #[serde(default)]
+    pub last_init_checked_commit: Option<String>,
+    #[serde(default)]
+    pub last_init_checked_at: Option<String>,
     #[serde(default)]
     pub skip_github_check: bool,
     #[serde(default)]
@@ -264,6 +270,20 @@ pub struct AiInitStatus {
     pub bg_isolation: Option<String>,
     pub bg_isolation_source: Option<String>,
     pub bg_isolation_none: bool,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub stale_reason: Option<String>,
+    #[serde(default)]
+    pub commits_since_init: Option<u32>,
+    #[serde(default)]
+    pub changed_files_since_init: Option<u32>,
+    #[serde(default)]
+    pub manifest_changed_since_init: bool,
+    #[serde(default)]
+    pub init_doc_updated_ts: Option<i64>,
+    #[serde(default)]
+    pub init_base_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

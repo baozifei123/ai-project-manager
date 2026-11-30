@@ -76,6 +76,18 @@ export function InitBadge({ aiInit }: { aiInit: AiInitStatus }) {
     ]
       .filter(Boolean)
       .join(" + ");
+    if (aiInit.stale) {
+      return (
+        <span
+          data-testid="init-badge-stale"
+          title={`AI 上下文建议增量更新：${aiInit.staleReason ?? "距上次更新已有较多代码改动"}（${tip}）`}
+          className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[11px] text-amber-700 dark:text-amber-300"
+        >
+          <AlertTriangle className="h-3 w-3 shrink-0" />
+          <span>{label}·需更新</span>
+        </span>
+      );
+    }
     return (
       <span
         title={`已初始化 AI 上下文: ${tip}`}
@@ -373,12 +385,14 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
     : `Git：分支 ${git.branch ?? "-"} · 工作区干净`;
 
   const initTitle = aiInit.initialized
-    ? `AI Init：已就绪（${[
-        aiInit.hasClaudeMd ? "CLAUDE.md" : null,
-        aiInit.hasAgentsMd ? "AGENTS.md" : null,
-      ]
-        .filter(Boolean)
-        .join(" + ")}）`
+    ? aiInit.stale
+      ? `AI Init 建议增量更新：${aiInit.staleReason ?? "近期变动较大"}`
+      : `AI Init：已就绪（${[
+          aiInit.hasClaudeMd ? "CLAUDE.md" : null,
+          aiInit.hasAgentsMd ? "AGENTS.md" : null,
+        ]
+          .filter(Boolean)
+          .join(" + ")}）`
     : aiInit.hasClaudeDir
     ? "AI Init：仅有 .claude/ 目录，尚未生成 CLAUDE.md"
     : "AI Init：未初始化（缺少 CLAUDE.md）";
@@ -421,9 +435,12 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
 
       {/* 2. AI Init */}
       <span
+        data-testid={aiInit.initialized && aiInit.stale ? "health-init-stale" : undefined}
         title={initTitle}
-        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
-          aiInit.initialized
+        className={`relative inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+          aiInit.initialized && aiInit.stale
+            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            : aiInit.initialized
             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
             : aiInit.hasClaudeDir
             ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
@@ -431,6 +448,9 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
         }`}
       >
         <Sparkles className="h-3.5 w-3.5" />
+        {aiInit.initialized && aiInit.stale && (
+          <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500 ring-1 ring-[var(--surface-panel)]" />
+        )}
       </span>
 
       {/* 3. CodeGraph */}

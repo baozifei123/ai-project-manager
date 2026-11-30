@@ -33,6 +33,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
+  buildInitRefreshPrompt,
   buildPromptBundle,
   formatDateTime,
   formatLag,
@@ -42,7 +43,6 @@ import { getProjectStealthStats } from "../lib/stealthUtils";
 import { ProjectTokenStrip } from "./ProjectTokenStrip";
 import {
   KIND_META,
-  NEXT_CHANGE_STATUS,
   PRIORITY_META,
   PRIORITY_ORDER,
   PROJECT_KIND_META,
@@ -153,7 +153,10 @@ export function ProjectDetailPage({
   const [resumeSessionsLoading, setResumeSessionsLoading] = useState(false);
   const resumeMenuRef = useRef<HTMLDivElement>(null);
 
-  // Press Escape (when no modal/dropdown/input is focused) to go back to project list
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  // Press Escape (when no modal/dropdown/input is focused) to exit batch mode or go back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
@@ -167,20 +170,32 @@ export function ProjectDetailPage({
       }
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
+      const inputType =
+        tag === "input" ? (target as HTMLInputElement).type.toLowerCase() : "";
+      const isTextInput =
+        tag === "input" &&
+        inputType !== "checkbox" &&
+        inputType !== "radio" &&
+        inputType !== "button";
       if (
         target?.isContentEditable ||
-        tag === "input" ||
+        isTextInput ||
         tag === "textarea" ||
         tag === "select"
       ) {
         return;
       }
       e.preventDefault();
+      if (batchMode) {
+        setBatchMode(false);
+        setSelectedIds(new Set());
+        return;
+      }
       onBack();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, resumeMenuOpen]);
+  }, [onBack, resumeMenuOpen, batchMode]);
 
   useEffect(() => {
     if (!resumeMenuOpen) return;
@@ -236,7 +251,6 @@ export function ProjectDetailPage({
   const [changeQuery, setChangeQuery] = useState("");
   const [draggingChangeId, setDraggingChangeId] = useState<string | null>(null);
   const [dragOverChangeId, setDragOverChangeId] = useState<string | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editItemDraft, setEditItemDraft] = useState<{
     title: string;
@@ -274,6 +288,7 @@ export function ProjectDetailPage({
   };
 
   useEffect(() => {
+    setBatchMode(false);
     setSelectedIds(new Set());
     setEditingItemId(null);
     setActiveTab(loadDetailTab(projectId));
@@ -498,6 +513,30 @@ export function ProjectDetailPage({
       onToast("已打开 Claude 终端，并将 /init 复制到剪贴板，粘贴回车即可", "success");
     } catch (err) {
       onToast(`启动终端失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRefreshClaudeInit = async () => {
+    try {
+      const prompt = buildInitRefreshPrompt(view);
+      await api.openClaudeWithPromptTerminal(view.path, prompt);
+      onToast(
+        "已带上增量刷新指令启动 Claude（只更新过时部分，保留手写规则）",
+        "success"
+      );
+    } catch (err) {
+      onToast(`启动增量刷新失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleMarkInitChecked = async () => {
+    try {
+      const updated = await api.markProjectInitChecked(view.id);
+      setDetail((d) => (d ? { ...d, view: updated } : d));
+      onProjectUpdated();
+      onToast("已确认 CLAUDE.md 仍有效，已重置同步基准", "success");
+    } catch (err) {
+      onToast(`标记同步失败: ${String(err)}`, "error");
     }
   };
 
@@ -813,11 +852,64 @@ export function ProjectDetailPage({
     }
   };
 
+  const handleBatchMarkDone = async () => {
+    const openSelected = selectedItems.filter(
+      (i) => i.status === "open" || i.status === "in_progress"
+    );
+    if (openSelected.length === 0) return;
+    try {
+      const n = await api.batchMarkDone(openSelected.map((i) => i.id));
+      await loadDetail(true);
+      onProjectUpdated();
+      setSelectedIds(new Set());
+      setBatchMode(false);
+      onToast(`已批量完成 ${n} 条待改项`, "success");
+    } catch (err) {
+      onToast(`批量完成失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleToggleCompleteChange = async (item: ChangeItem) => {
+    const isClosed = item.status === "done" || item.status === "dropped";
+    const prevStatus = item.status;
+    const nextStatus: ChangeStatus = isClosed ? "open" : "done";
+    try {
+      await api.updateChangeItem({ id: item.id, status: nextStatus });
+      await loadDetail(true);
+      onProjectUpdated();
+      if (!isClosed) {
+        onToast(`已完成「${item.title}」`, "success", {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              await api.updateChangeItem({ id: item.id, status: prevStatus });
+              await loadDetail(true);
+              onProjectUpdated();
+              onToast(`已撤销完成「${item.title}」`, "info");
+            } catch (err) {
+              onToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        });
+      } else {
+        onToast(`已重新打开「${item.title}」`, "info");
+      }
+    } catch (err) {
+      onToast(`更新状态失败: ${String(err)}`, "error");
+    }
+  };
+
   const cycleStatus = async (item: ChangeItem) => {
+    const nextStatus: ChangeStatus =
+      item.status === "open"
+        ? "in_progress"
+        : item.status === "in_progress"
+        ? "open"
+        : "open";
     try {
       await api.updateChangeItem({
         id: item.id,
-        status: NEXT_CHANGE_STATUS[item.status],
+        status: nextStatus,
       });
       await loadDetail(true);
       onProjectUpdated();
@@ -1568,8 +1660,10 @@ export function ProjectDetailPage({
 
             {/* AI Init Card */}
             <div
+              data-testid="detail-ai-init-card"
               className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
                 view.health.aiInit.initialized &&
+                !view.health.aiInit.stale &&
                 view.health.aiInit.bgIsolationNone
                   ? "border-l-emerald-500"
                   : view.health.aiInit.initialized ||
@@ -1585,21 +1679,34 @@ export function ProjectDetailPage({
                     AI Init 上下文
                   </span>
                   <span
+                    data-testid="detail-ai-init-status"
                     className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
-                      view.health.aiInit.initialized
+                      view.health.aiInit.initialized && view.health.aiInit.stale
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                        : view.health.aiInit.initialized
                         ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
                         : view.health.aiInit.hasClaudeDir
                         ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
                         : "bg-zinc-500/15 text-zinc-500"
                     }`}
                   >
-                    {view.health.aiInit.initialized
+                    {view.health.aiInit.initialized && view.health.aiInit.stale
+                      ? "建议更新"
+                      : view.health.aiInit.initialized
                       ? "已就绪"
                       : view.health.aiInit.hasClaudeDir
                       ? "仅 .claude/"
                       : "未初始化"}
                   </span>
                 </div>
+                {view.health.aiInit.initialized && view.health.aiInit.stale && (
+                  <div
+                    data-testid="detail-ai-init-stale-banner"
+                    className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+                  >
+                    {view.health.aiInit.staleReason ?? "近期变动较大，建议增量刷新上下文文档"}
+                  </div>
+                )}
                 <div className="mt-2.5 space-y-1 text-xs">
                   <div className="flex justify-between">
                     <span className="font-mono text-[var(--text-muted)]">CLAUDE.md</span>
@@ -1610,7 +1717,11 @@ export function ProjectDetailPage({
                           : "text-[var(--text-muted)]"
                       }
                     >
-                      {view.health.aiInit.hasClaudeMd ? "存在" : "缺失"}
+                      {view.health.aiInit.hasClaudeMd
+                        ? view.health.aiInit.initDocUpdatedTs
+                          ? `存在 · ${formatRelativeTime(view.health.aiInit.initDocUpdatedTs)}`
+                          : "存在"
+                        : "缺失"}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -1667,12 +1778,52 @@ export function ProjectDetailPage({
                 </div>
               </div>
               <div className="mt-3 flex flex-col gap-1.5">
-                {!view.health.aiInit.initialized && (
+                {!view.health.aiInit.initialized ? (
                   <button
                     onClick={handleClaudeInit}
                     className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
                   >
                     打开 Claude 去执行 /init
+                  </button>
+                ) : view.health.aiInit.stale ? (
+                  <>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="detail-refresh-init-btn"
+                        onClick={handleRefreshClaudeInit}
+                        title="启动 Claude 并注入增量刷新指令，仅更新过时结构与命令，保留手写规则"
+                        className="flex-1 rounded-lg bg-amber-600 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-amber-700"
+                      >
+                        增量更新 CLAUDE.md
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="detail-mark-init-checked-btn"
+                        onClick={handleMarkInitChecked}
+                        title="确认当前 CLAUDE.md 依然准确，将当前 HEAD 记为新的同步基准"
+                        className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        确认仍有效
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClaudeInit}
+                      className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                    >
+                      或打开空白终端手动 /init
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="detail-refresh-init-btn"
+                    onClick={handleRefreshClaudeInit}
+                    title="带上增量刷新指令启动 Claude，按最新代码同步更新 CLAUDE.md"
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    增量刷新 CLAUDE.md
                   </button>
                 )}
                 <div className="flex gap-1.5">
@@ -1906,6 +2057,24 @@ export function ProjectDetailPage({
                       </button>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    data-testid="detail-batch-toggle"
+                    onClick={() => {
+                      setBatchMode((prev) => {
+                        if (prev) setSelectedIds(new Set());
+                        return !prev;
+                      });
+                    }}
+                    title="开启或退出批量选择（用于打包 Prompt、批量直启 Claude 或批量标为完成）"
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      batchMode
+                        ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {batchMode ? "退出批量" : "批量"}
+                  </button>
                 </div>
               </div>
 
@@ -1991,42 +2160,82 @@ export function ProjectDetailPage({
                 )}
               </form>
 
-              {/* Selection Action Bar for Prompt Bundle */}
-              {selectedItems.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs">
-                  <span className="font-medium text-sky-700 dark:text-sky-300">
-                    已勾选 {selectedItems.length} 条待改项
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
+              {/* Selection Action Bar (shown in batch mode) */}
+              {(batchMode || selectedItems.length > 0) && (
+                <div
+                  data-testid="detail-batch-bar"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-sky-700 dark:text-sky-300">
+                      已勾选 {selectedItems.length} 条待改项
+                    </span>
                     <button
-                      onClick={() => handleCopyPrompt(false)}
-                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                      type="button"
+                      onClick={() => {
+                        const allVisibleIds = visibleChanges.map((c) => c.id);
+                        const allSelected =
+                          allVisibleIds.length > 0 &&
+                          allVisibleIds.every((id) => selectedIds.has(id));
+                        setSelectedIds(
+                          allSelected ? new Set() : new Set(allVisibleIds)
+                        );
+                      }}
+                      className="text-[11px] text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
                     >
-                      <Copy className="h-3.5 w-3.5" />
-                      复制 Prompt
+                      {visibleChanges.length > 0 &&
+                      visibleChanges.every((c) => selectedIds.has(c.id))
+                        ? "取消全选"
+                        : "全选当前"}
                     </button>
                     <button
-                      onClick={() => handleCopyPrompt(true)}
-                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
+                      type="button"
+                      onClick={() => {
+                        setSelectedIds(new Set());
+                        setBatchMode(false);
+                      }}
+                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     >
-                      <Send className="h-3.5 w-3.5" />
-                      复制并标为进行中
+                      退出批量
                     </button>
-                    <button
-                      data-testid="launch-claude-with-bundle"
-                      onClick={handleLaunchClaudeWithPrompt}
-                      title="在项目目录打开终端，直接将勾选的待改项作为初始任务发给 Claude"
-                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      直启 Claude 执行
-                    </button>
-                    <button
-                      onClick={() => setSelectedIds(new Set())}
-                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      取消
-                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {selectedItems.length > 0 && (
+                      <>
+                        <button
+                          onClick={() => handleCopyPrompt(false)}
+                          className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          复制 Prompt
+                        </button>
+                        <button
+                          onClick={() => handleCopyPrompt(true)}
+                          className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          复制并标为进行中
+                        </button>
+                        <button
+                          data-testid="launch-claude-with-bundle"
+                          onClick={handleLaunchClaudeWithPrompt}
+                          title="在项目目录打开终端，直接将勾选的待改项作为初始任务发给 Claude"
+                          className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          直启 Claude 执行
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="detail-batch-done"
+                          onClick={handleBatchMarkDone}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          批量完成
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -2237,13 +2446,36 @@ export function ProjectDetailPage({
                                 <GripVertical className="h-3.5 w-3.5" />
                               </span>
                             ) : null}
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleSelect(item.id)}
-                              title="勾选以打包为给 AI 的 Prompt"
-                              className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
-                            />
+                            {batchMode ? (
+                              <input
+                                type="checkbox"
+                                data-testid={`detail-batch-checkbox-${item.id}`}
+                                checked={checked}
+                                onChange={() => toggleSelect(item.id)}
+                                title="勾选以批量操作"
+                                className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`detail-complete-change-${item.id}`}
+                                onClick={() => handleToggleCompleteChange(item)}
+                                title={
+                                  item.status === "done" || item.status === "dropped"
+                                    ? "点击重新打开为待处理"
+                                    : "勾选标为已完成（5 秒内可撤销）"
+                                }
+                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                                  item.status === "done"
+                                    ? "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600"
+                                    : item.status === "dropped"
+                                    ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-sky-500"
+                                    : "border-[var(--border-strong)]/80 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                }`}
+                              >
+                                <Check className="h-2.5 w-2.5" />
+                              </button>
+                            )}
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {isNextItem && (
@@ -2257,7 +2489,13 @@ export function ProjectDetailPage({
                                 )}
                                 <button
                                   onClick={() => cycleStatus(item)}
-                                  title="点击切换状态（待处理 → 进行中 → 已完成）"
+                                  title={
+                                    item.status === "open"
+                                      ? "点击切换为「进行中」"
+                                      : item.status === "in_progress"
+                                      ? "点击切回「待处理」"
+                                      : "点击重新打开为「待处理」"
+                                  }
                                   className="cursor-pointer"
                                 >
                                   <ChangeStatusBadge status={item.status} />
