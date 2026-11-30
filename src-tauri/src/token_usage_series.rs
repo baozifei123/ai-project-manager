@@ -1,0 +1,1224 @@
+use crate::db::Database;
+use crate::models::ProjectRecord;
+use crate::token_usage::{match_managed_project, norm_path_lower, DailyTokenBucket};
+use crate::token_usage_range::{
+    collect_files, get_token_usage_range_at, has_bytes, TokenRangeCoverage,
+};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Timelike};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant, UNIX_EPOCH};
+
+const UNASSIGNED_LABEL: &str = "未归属";
+const ROLLUP_LABEL: &str = "历史归档（未分项目）";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageSeriesQuery {
+    pub preset: String, // "today" | "24h" | "14d" | "30d" | "all" | "custom"
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub source: Option<String>,     // "auto" | "cc_switch" | "claude_jsonl"
+    pub app_filter: Option<String>, // "all" | "claude" | "codex" | "workbuddy" | "other"
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenSeriesRow {
+    pub bucket: String, // "YYYY-MM-DD" or "YYYY-MM-DD HH:00"
+    pub project_id: Option<String>,
+    pub project_name: String,
+    pub app_type: String,
+    pub is_rollup: bool,
+    #[serde(flatten)]
+    pub usage: DailyTokenBucket,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsageSeriesOverview {
+    pub preset: String,
+    pub granularity: String, // "hour" | "day"
+    pub active_source: String, // "cc_switch" | "claude_jsonl"
+    pub cc_switch_available: bool,
+    pub app_filter: String,
+    pub available_apps: Vec<String>,
+    pub buckets: Vec<String>,
+    pub start_label: String,
+    pub end_label: String,
+    pub previous_start_label: Option<String>,
+    pub previous_end_label: Option<String>,
+    pub rows: Vec<TokenSeriesRow>,
+    pub previous_rows: Vec<TokenSeriesRow>,
+    pub coverage: TokenRangeCoverage,
+}
+
+#[derive(Default)]
+struct SessionCwdCache {
+    entries: HashMap<String, (u64, Option<String>)>,
+}
+
+fn session_cwd_cache() -> &'static Mutex<SessionCwdCache> {
+    static CACHE: OnceLock<Mutex<SessionCwdCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SessionCwdCache::default()))
+}
+
+pub fn normalize_app_bucket(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "claude" || lower == "claude-desktop" || lower == "claude-code" {
+        "claude"
+    } else if lower == "codex" {
+        "codex"
+    } else if lower == "workbuddy" {
+        "workbuddy"
+    } else {
+        "other"
+    }
+}
+
+fn app_display_name(app_bucket: &str) -> &'static str {
+    match app_bucket {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "workbuddy" => "WorkBuddy",
+        _ => "其他工具",
+    }
+}
+
+fn matches_app_filter(app_bucket: &str, filter: &str) -> bool {
+    filter == "all" || filter == app_bucket
+}
+
+fn read_first_cwd_from_jsonl(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(16 * 1024, file);
+    let mut line = Vec::new();
+    for _ in 0..80 {
+        line.clear();
+        if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        if !has_bytes(&line, b"\"cwd\"") {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&line) {
+            if let Some(cwd) = val
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(cwd.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_session_cwd_map(claude_root: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let projects_dir = claude_root.join("projects");
+    if projects_dir.is_dir() {
+        let mut files = Vec::new();
+        let mut failures = 0u32;
+        collect_files(&projects_dir, &mut files, &mut failures);
+        let mut cache = session_cwd_cache().lock().ok();
+        for path in files {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let mtime = fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let key_path = path.to_string_lossy().to_string();
+            let cached_cwd = cache
+                .as_ref()
+                .and_then(|c| c.entries.get(&key_path))
+                .and_then(|(m, cwd)| if *m == mtime { Some(cwd.clone()) } else { None });
+            let cwd_opt = match cached_cwd {
+                Some(v) => v,
+                None => {
+                    let parsed = read_first_cwd_from_jsonl(&path);
+                    if let Some(ref mut c) = cache {
+                        c.entries.insert(key_path, (mtime, parsed.clone()));
+                    }
+                    parsed
+                }
+            };
+            if let Some(cwd) = cwd_opt {
+                map.entry(stem.to_string()).or_insert(cwd);
+            }
+        }
+    }
+    for sub in ["jobs", "jobs-stealth"] {
+        let dir = claude_root.join(sub);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let state_path = entry.path().join("state.json");
+            let Ok(raw) = fs::read_to_string(&state_path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let Some(cwd) = val
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            for field in ["sessionId", "resumeSessionId", "id"] {
+                if let Some(sid) = val
+                    .get(field)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    map.entry(sid.to_string()).or_insert_with(|| cwd.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn project_display(project: &ProjectRecord) -> String {
+    project
+        .display_name
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(&project.folder_name)
+        .to_string()
+}
+
+fn local_day_start_ts(date: NaiveDate) -> i64 {
+    let naive = date.and_hms_opt(0, 0, 0).unwrap_or_default();
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| Local.from_local_datetime(&naive).latest())
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0)
+}
+
+fn local_day_end_ts(date: NaiveDate) -> i64 {
+    let next = date + Duration::days(1);
+    local_day_start_ts(next) - 1
+}
+
+fn format_hour_bucket(dt: &DateTime<Local>) -> String {
+    dt.format("%Y-%m-%d %H:00").to_string()
+}
+
+fn enumerate_date_buckets(start: NaiveDate, end: NaiveDate) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = start;
+    while cur <= end {
+        out.push(cur.format("%Y-%m-%d").to_string());
+        cur += Duration::days(1);
+    }
+    out
+}
+
+fn open_cc_switch_readonly(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("只读打开 cc-switch.db 失败: {e}"))?;
+    let _ = conn.busy_timeout(StdDuration::from_millis(2000));
+    Ok(conn)
+}
+
+fn query_cc_switch_series(
+    db: &Database,
+    cc_switch_db: &Path,
+    claude_root: &Path,
+    query: &TokenUsageSeriesQuery,
+    now: DateTime<Local>,
+    started: Instant,
+) -> Result<TokenUsageSeriesOverview, String> {
+    let conn = open_cc_switch_readonly(cc_switch_db)?;
+    let app_filter = query
+        .app_filter
+        .as_deref()
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let app_filter = match app_filter.as_str() {
+        "claude" | "codex" | "workbuddy" | "other" => app_filter,
+        _ => "all".to_string(),
+    };
+
+    let projects = db.list_projects()?;
+    let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
+        .iter()
+        .map(|p| (norm_path_lower(&p.path), p))
+        .collect();
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let session_cwds = build_session_cwd_map(claude_root);
+
+    let today = now.date_naive();
+    let preset = query.preset.as_str();
+
+    // Determine earliest proxy date so rollups never double-count days present in proxy_request_logs.
+    let proxy_min_ts: Option<i64> = conn
+        .query_row("SELECT MIN(created_at) FROM proxy_request_logs", [], |r| {
+            r.get(0)
+        })
+        .unwrap_or(None);
+    let proxy_min_date = proxy_min_ts
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .map(|dt| dt.date_naive());
+    let rollup_min_date: Option<NaiveDate> = conn
+        .query_row("SELECT MIN(date) FROM usage_daily_rollups", [], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .unwrap_or(None)
+        .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+
+    let mut available_apps_set: BTreeSet<String> = BTreeSet::new();
+    let mut coverage = TokenRangeCoverage {
+        source_exists: true,
+        discovered_files: 1,
+        parsed_files: 1,
+        ..Default::default()
+    };
+
+    if preset == "today" || preset == "24h" {
+        let (start_ts, end_ts, prev_start_ts, prev_end_ts, buckets, start_label, end_label, prev_start_label, prev_end_label) =
+            if preset == "today" {
+                let s_ts = local_day_start_ts(today);
+                let e_ts = now.timestamp();
+                let prev_day = today - Duration::days(1);
+                let p_s = local_day_start_ts(prev_day);
+                // Compare same elapsed window of yesterday for fairness
+                let elapsed = (e_ts - s_ts).max(0);
+                let p_e = p_s + elapsed;
+                let mut bkts = Vec::with_capacity(24);
+                for h in 0..24 {
+                    bkts.push(format!("{} {:02}:00", today.format("%Y-%m-%d"), h));
+                }
+                (
+                    s_ts,
+                    e_ts,
+                    p_s,
+                    p_e,
+                    bkts,
+                    format!("{} 00:00", today.format("%Y-%m-%d")),
+                    now.format("%Y-%m-%d %H:%M").to_string(),
+                    Some(format!("{} 00:00", prev_day.format("%Y-%m-%d"))),
+                    Some(
+                        Local
+                            .timestamp_opt(p_e, 0)
+                            .single()
+                            .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                            .unwrap_or_else(|| format!("{} 23:59", prev_day.format("%Y-%m-%d"))),
+                    ),
+                )
+            } else {
+                // Rolling 24 hours aligned to the current hour bucket (24 buckets ending at current hour)
+                let end_hour = now
+                    .with_minute(0)
+                    .and_then(|d| d.with_second(0))
+                    .and_then(|d| d.with_nanosecond(0))
+                    .unwrap_or(now);
+                let start_hour = end_hour - Duration::hours(23);
+                let s_ts = now.timestamp() - 24 * 3600;
+                let e_ts = now.timestamp();
+                let p_e = s_ts - 1;
+                let p_s = p_e - 24 * 3600 + 1;
+                let mut bkts = Vec::with_capacity(24);
+                for i in 0..24 {
+                    let h = start_hour + Duration::hours(i);
+                    bkts.push(format_hour_bucket(&h));
+                }
+                let start_dt = Local.timestamp_opt(s_ts, 0).single().unwrap_or(start_hour);
+                let prev_start_dt = Local.timestamp_opt(p_s, 0).single().unwrap_or(start_hour);
+                let prev_end_dt = Local.timestamp_opt(p_e, 0).single().unwrap_or(start_hour);
+                (
+                    s_ts,
+                    e_ts,
+                    p_s,
+                    p_e,
+                    bkts,
+                    start_dt.format("%m-%d %H:%M").to_string(),
+                    now.format("%m-%d %H:%M").to_string(),
+                    Some(prev_start_dt.format("%m-%d %H:%M").to_string()),
+                    Some(prev_end_dt.format("%m-%d %H:%M").to_string()),
+                )
+            };
+
+        let mut cur_agg: BTreeMap<(String, String, String), TokenSeriesRow> = BTreeMap::new();
+        let mut prev_agg: BTreeMap<(String, String, String), TokenSeriesRow> = BTreeMap::new();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                        cache_creation_tokens, cache_read_tokens
+                 FROM proxy_request_logs
+                 WHERE created_at >= ?1 AND created_at <= ?2
+                   AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                        OR (status_code >= 200 AND status_code < 300))",
+            )
+            .map_err(|e| format!("查询 cc-switch 请求日志失败: {e}"))?;
+
+        let mut rows = stmt
+            .query(rusqlite::params![prev_start_ts, end_ts])
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let ts: i64 = row.get(0).unwrap_or(0);
+            let raw_app: String = row.get(1).unwrap_or_default();
+            let sid: Option<String> = row.get(2).unwrap_or(None);
+            let input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+            let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+            let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
+            let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+
+            let app_bucket = normalize_app_bucket(&raw_app);
+            available_apps_set.insert(app_bucket.to_string());
+            if !matches_app_filter(app_bucket, &app_filter) {
+                continue;
+            }
+            let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+                continue;
+            };
+            let bucket = format_hour_bucket(&dt);
+            let usage = DailyTokenBucket {
+                input_tokens: input,
+                output_tokens: output,
+                cache_creation_tokens: cc,
+                cache_read_tokens: cr,
+                messages: 1,
+            };
+
+            let cwd = sid.as_deref().and_then(|s| session_cwds.get(s)).map(|s| s.as_str());
+            let matched = if app_bucket == "claude" {
+                match_managed_project(cwd, &sorted_projects)
+            } else {
+                None
+            };
+            let (project_id, project_name) = match matched {
+                Some(p) => (Some(p.id.clone()), project_display(p)),
+                None if app_bucket == "claude" => (None, UNASSIGNED_LABEL.to_string()),
+                None => (None, format!("{}（未归属）", app_display_name(app_bucket))),
+            };
+
+            let target = if ts >= start_ts && ts <= end_ts {
+                &mut cur_agg
+            } else if ts >= prev_start_ts && ts <= prev_end_ts {
+                &mut prev_agg
+            } else {
+                continue;
+            };
+            let key = (
+                bucket.clone(),
+                project_id.clone().unwrap_or_default(),
+                app_bucket.to_string(),
+            );
+            let entry = target.entry(key).or_insert_with(|| TokenSeriesRow {
+                bucket,
+                project_id,
+                project_name,
+                app_type: app_bucket.to_string(),
+                is_rollup: false,
+                usage: DailyTokenBucket::default(),
+            });
+            entry.usage.merge_from(&usage);
+        }
+
+        coverage.elapsed_ms = started.elapsed().as_millis() as u64;
+        return Ok(TokenUsageSeriesOverview {
+            preset: preset.to_string(),
+            granularity: "hour".to_string(),
+            active_source: "cc_switch".to_string(),
+            cc_switch_available: true,
+            app_filter,
+            available_apps: available_apps_set.into_iter().collect(),
+            buckets,
+            start_label,
+            end_label,
+            previous_start_label: prev_start_label,
+            previous_end_label: prev_end_label,
+            rows: cur_agg.into_values().collect(),
+            previous_rows: prev_agg.into_values().collect(),
+            coverage,
+        });
+    }
+
+    // Daily granularity: 14d | 30d | all | custom
+    let (start_date, end_date, prev_range) = match preset {
+        "14d" => {
+            let s = today - Duration::days(13);
+            let p_e = s - Duration::days(1);
+            let p_s = p_e - Duration::days(13);
+            (s, today, Some((p_s, p_e)))
+        }
+        "all" => {
+            let earliest = match (rollup_min_date, proxy_min_date) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) => a,
+                (None, Some(b)) => b,
+                (None, None) => today - Duration::days(29),
+            };
+            (earliest.min(today), today, None)
+        }
+        "custom" => {
+            let s_str = query.start_date.as_deref().ok_or("缺少开始日期")?;
+            let e_str = query.end_date.as_deref().ok_or("缺少结束日期")?;
+            let s = NaiveDate::parse_from_str(s_str, "%Y-%m-%d")
+                .map_err(|_| "开始日期无效".to_string())?;
+            let e = NaiveDate::parse_from_str(e_str, "%Y-%m-%d")
+                .map_err(|_| "结束日期无效".to_string())?;
+            if s > e {
+                return Err("开始日期不能晚于结束日期".to_string());
+            }
+            if e > today {
+                return Err("结束日期不能晚于今天".to_string());
+            }
+            let span = (e - s).num_days() + 1;
+            let p_e = s - Duration::days(1);
+            let p_s = p_e - Duration::days(span - 1);
+            (s, e, Some((p_s, p_e)))
+        }
+        _ => {
+            // Default "30d"
+            let s = today - Duration::days(29);
+            let p_e = s - Duration::days(1);
+            let p_s = p_e - Duration::days(29);
+            (s, today, Some((p_s, p_e)))
+        }
+    };
+
+    let fetch_start = prev_range.map(|(ps, _)| ps).unwrap_or(start_date);
+    let fetch_start_str = fetch_start.format("%Y-%m-%d").to_string();
+    let end_str = end_date.format("%Y-%m-%d").to_string();
+    let start_str = start_date.format("%Y-%m-%d").to_string();
+    let prev_bounds = prev_range.map(|(ps, pe)| {
+        (
+            ps.format("%Y-%m-%d").to_string(),
+            pe.format("%Y-%m-%d").to_string(),
+        )
+    });
+
+    let mut cur_agg: BTreeMap<(String, String, String, bool), TokenSeriesRow> = BTreeMap::new();
+    let mut prev_agg: BTreeMap<(String, String, String, bool), TokenSeriesRow> = BTreeMap::new();
+
+    // 1. Read proxy_request_logs within [fetch_start, end_date]
+    let fetch_start_ts = local_day_start_ts(fetch_start);
+    let fetch_end_ts = local_day_end_ts(end_date);
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                        cache_creation_tokens, cache_read_tokens
+                 FROM proxy_request_logs
+                 WHERE created_at >= ?1 AND created_at <= ?2
+                   AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                        OR (status_code >= 200 AND status_code < 300))",
+            )
+            .map_err(|e| format!("查询 cc-switch 请求日志失败: {e}"))?;
+        let mut rows = stmt
+            .query(rusqlite::params![fetch_start_ts, fetch_end_ts])
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let ts: i64 = row.get(0).unwrap_or(0);
+            let raw_app: String = row.get(1).unwrap_or_default();
+            let sid: Option<String> = row.get(2).unwrap_or(None);
+            let input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+            let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+            let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
+            let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+
+            let app_bucket = normalize_app_bucket(&raw_app);
+            available_apps_set.insert(app_bucket.to_string());
+            if !matches_app_filter(app_bucket, &app_filter) {
+                continue;
+            }
+            let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+                continue;
+            };
+            let date_str = dt.format("%Y-%m-%d").to_string();
+            let target = if date_str >= start_str && date_str <= end_str {
+                &mut cur_agg
+            } else if prev_bounds
+                .as_ref()
+                .is_some_and(|(ps, pe)| date_str >= *ps && date_str <= *pe)
+            {
+                &mut prev_agg
+            } else {
+                continue;
+            };
+            let cwd = sid.as_deref().and_then(|s| session_cwds.get(s)).map(|s| s.as_str());
+            let matched = if app_bucket == "claude" {
+                match_managed_project(cwd, &sorted_projects)
+            } else {
+                None
+            };
+            let (project_id, project_name) = match matched {
+                Some(p) => (Some(p.id.clone()), project_display(p)),
+                None if app_bucket == "claude" => (None, UNASSIGNED_LABEL.to_string()),
+                None => (None, format!("{}（未归属）", app_display_name(app_bucket))),
+            };
+            let key = (
+                date_str.clone(),
+                project_id.clone().unwrap_or_default(),
+                app_bucket.to_string(),
+                false,
+            );
+            let entry = target.entry(key).or_insert_with(|| TokenSeriesRow {
+                bucket: date_str,
+                project_id,
+                project_name,
+                app_type: app_bucket.to_string(),
+                is_rollup: false,
+                usage: DailyTokenBucket::default(),
+            });
+            entry.usage.merge_from(&DailyTokenBucket {
+                input_tokens: input,
+                output_tokens: output,
+                cache_creation_tokens: cc,
+                cache_read_tokens: cr,
+                messages: 1,
+            });
+        }
+    }
+
+    // 2. Read usage_daily_rollups ONLY for dates strictly earlier than proxy_min_date
+    let rollup_cutoff = proxy_min_date
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| "9999-12-31".to_string());
+    if fetch_start_str < rollup_cutoff {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT date, app_type, request_count, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens
+             FROM usage_daily_rollups
+             WHERE date >= ?1 AND date <= ?2 AND date < ?3",
+        ) {
+            if let Ok(mut rows) =
+                stmt.query(rusqlite::params![fetch_start_str, end_str, rollup_cutoff])
+            {
+                while let Ok(Some(row)) = rows.next() {
+                    let date_str: String = row.get(0).unwrap_or_default();
+                    let raw_app: String = row.get(1).unwrap_or_default();
+                    let reqs = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                    let input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+                    let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+                    let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
+                    let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+
+                    let app_bucket = normalize_app_bucket(&raw_app);
+                    available_apps_set.insert(app_bucket.to_string());
+                    if !matches_app_filter(app_bucket, &app_filter) {
+                        continue;
+                    }
+                    let target = if date_str >= start_str && date_str <= end_str {
+                        &mut cur_agg
+                    } else if prev_bounds
+                        .as_ref()
+                        .is_some_and(|(ps, pe)| date_str >= *ps && date_str <= *pe)
+                    {
+                        &mut prev_agg
+                    } else {
+                        continue;
+                    };
+                    let key = (
+                        date_str.clone(),
+                        String::new(),
+                        app_bucket.to_string(),
+                        true,
+                    );
+                    let entry = target.entry(key).or_insert_with(|| TokenSeriesRow {
+                        bucket: date_str,
+                        project_id: None,
+                        project_name: ROLLUP_LABEL.to_string(),
+                        app_type: app_bucket.to_string(),
+                        is_rollup: true,
+                        usage: DailyTokenBucket::default(),
+                    });
+                    entry.usage.merge_from(&DailyTokenBucket {
+                        input_tokens: input,
+                        output_tokens: output,
+                        cache_creation_tokens: cc,
+                        cache_read_tokens: cr,
+                        messages: reqs,
+                    });
+                }
+            }
+        }
+    }
+
+    coverage.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(TokenUsageSeriesOverview {
+        preset: preset.to_string(),
+        granularity: "day".to_string(),
+        active_source: "cc_switch".to_string(),
+        cc_switch_available: true,
+        app_filter,
+        available_apps: available_apps_set.into_iter().collect(),
+        buckets: enumerate_date_buckets(start_date, end_date),
+        start_label: start_str,
+        end_label: end_str,
+        previous_start_label: prev_bounds.as_ref().map(|(ps, _)| ps.clone()),
+        previous_end_label: prev_bounds.as_ref().map(|(_, pe)| pe.clone()),
+        rows: cur_agg.into_values().collect(),
+        previous_rows: prev_agg.into_values().collect(),
+        coverage,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct HourlyRawLine {
+    timestamp: Option<String>,
+    cwd: Option<String>,
+    message: Option<HourlyRawMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HourlyRawMessage {
+    id: Option<String>,
+    usage: Option<HourlyRawUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HourlyRawUsage {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+}
+
+fn query_jsonl_hourly_series(
+    db: &Database,
+    projects_dir: &Path,
+    preset: &str,
+    cc_switch_available: bool,
+    now: DateTime<Local>,
+    started: Instant,
+) -> Result<TokenUsageSeriesOverview, String> {
+    let today = now.date_naive();
+    let (start_ts, end_ts, prev_start_ts, prev_end_ts, buckets, start_label, end_label, prev_start_label, prev_end_label) =
+        if preset == "today" {
+            let s_ts = local_day_start_ts(today);
+            let e_ts = now.timestamp();
+            let prev_day = today - Duration::days(1);
+            let p_s = local_day_start_ts(prev_day);
+            let elapsed = (e_ts - s_ts).max(0);
+            let p_e = p_s + elapsed;
+            let mut bkts = Vec::with_capacity(24);
+            for h in 0..24 {
+                bkts.push(format!("{} {:02}:00", today.format("%Y-%m-%d"), h));
+            }
+            (
+                s_ts,
+                e_ts,
+                p_s,
+                p_e,
+                bkts,
+                format!("{} 00:00", today.format("%Y-%m-%d")),
+                now.format("%Y-%m-%d %H:%M").to_string(),
+                Some(format!("{} 00:00", prev_day.format("%Y-%m-%d"))),
+                Some(
+                    Local
+                        .timestamp_opt(p_e, 0)
+                        .single()
+                        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|| format!("{} 23:59", prev_day.format("%Y-%m-%d"))),
+                ),
+            )
+        } else {
+            let end_hour = now
+                .with_minute(0)
+                .and_then(|d| d.with_second(0))
+                .and_then(|d| d.with_nanosecond(0))
+                .unwrap_or(now);
+            let start_hour = end_hour - Duration::hours(23);
+            let s_ts = now.timestamp() - 24 * 3600;
+            let e_ts = now.timestamp();
+            let p_e = s_ts - 1;
+            let p_s = p_e - 24 * 3600 + 1;
+            let mut bkts = Vec::with_capacity(24);
+            for i in 0..24 {
+                let h = start_hour + Duration::hours(i);
+                bkts.push(format_hour_bucket(&h));
+            }
+            let start_dt = Local.timestamp_opt(s_ts, 0).single().unwrap_or(start_hour);
+            let prev_start_dt = Local.timestamp_opt(p_s, 0).single().unwrap_or(start_hour);
+            let prev_end_dt = Local.timestamp_opt(p_e, 0).single().unwrap_or(start_hour);
+            (
+                s_ts,
+                e_ts,
+                p_s,
+                p_e,
+                bkts,
+                start_dt.format("%m-%d %H:%M").to_string(),
+                now.format("%m-%d %H:%M").to_string(),
+                Some(prev_start_dt.format("%m-%d %H:%M").to_string()),
+                Some(prev_end_dt.format("%m-%d %H:%M").to_string()),
+            )
+        };
+
+    let mut coverage = TokenRangeCoverage::default();
+    let mut files = Vec::new();
+    if projects_dir.is_dir() {
+        coverage.source_exists = true;
+        collect_files(projects_dir, &mut files, &mut coverage.failed_files);
+    }
+    coverage.discovered_files = files.len().min(u32::MAX as usize) as u32;
+
+    let projects = db.list_projects()?;
+    let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
+        .iter()
+        .map(|p| (norm_path_lower(&p.path), p))
+        .collect();
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+
+    let mut cur_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
+    let mut prev_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
+
+    for path in files {
+        let Ok(meta) = fs::metadata(&path) else {
+            coverage.failed_files = coverage.failed_files.saturating_add(1);
+            continue;
+        };
+        let mtime_secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if mtime_secs < prev_start_ts - 3600 {
+            coverage.cached_files = coverage.cached_files.saturating_add(1);
+            continue;
+        }
+        let Ok(file) = File::open(&path) else {
+            coverage.failed_files = coverage.failed_files.saturating_add(1);
+            continue;
+        };
+        coverage.parsed_files = coverage.parsed_files.saturating_add(1);
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = Vec::new();
+        let mut first_cwd: Option<String> = None;
+        let mut dedup: HashMap<String, (i64, Option<String>, DailyTokenBucket)> = HashMap::new();
+        let mut seq = 0u64;
+
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let has_u = has_bytes(&line, b"\"usage\"");
+            if !has_u && (first_cwd.is_some() || !has_bytes(&line, b"\"cwd\"")) {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_slice::<HourlyRawLine>(&line) else {
+                if has_u {
+                    coverage.malformed_usage_lines =
+                        coverage.malformed_usage_lines.saturating_add(1);
+                }
+                continue;
+            };
+            let cwd = parsed.cwd.filter(|c| !c.trim().is_empty());
+            if first_cwd.is_none() {
+                first_cwd = cwd.clone();
+            }
+            let Some(msg) = parsed.message else { continue };
+            let Some(usage) = msg.usage else { continue };
+            let Some(ts_str) = parsed.timestamp.as_deref() else {
+                continue;
+            };
+            let Ok(dt) = DateTime::parse_from_rfc3339(ts_str) else {
+                continue;
+            };
+            let ts = dt.timestamp();
+            if ts < prev_start_ts || ts > end_ts {
+                continue;
+            }
+            let key = match msg.id.filter(|id| !id.trim().is_empty()) {
+                Some(id) => id,
+                None => {
+                    seq += 1;
+                    format!("anon-{seq}")
+                }
+            };
+            let entry = dedup.entry(key).or_insert_with(|| {
+                (
+                    ts,
+                    cwd.clone(),
+                    DailyTokenBucket {
+                        messages: 1,
+                        ..Default::default()
+                    },
+                )
+            });
+            if entry.1.is_none() {
+                entry.1 = cwd;
+            }
+            entry.2.input_tokens = entry.2.input_tokens.max(usage.input_tokens.unwrap_or(0));
+            entry.2.output_tokens = entry.2.output_tokens.max(usage.output_tokens.unwrap_or(0));
+            entry.2.cache_creation_tokens = entry
+                .2
+                .cache_creation_tokens
+                .max(usage.cache_creation_input_tokens.unwrap_or(0));
+            entry.2.cache_read_tokens = entry
+                .2
+                .cache_read_tokens
+                .max(usage.cache_read_input_tokens.unwrap_or(0));
+        }
+
+        for (ts, cwd_opt, usage) in dedup.into_values() {
+            let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+                continue;
+            };
+            let bucket = format_hour_bucket(&dt);
+            let cwd = cwd_opt.or_else(|| first_cwd.clone());
+            let matched = match_managed_project(cwd.as_deref(), &sorted_projects);
+            let project_id = matched.map(|p| p.id.clone());
+            let project_name = matched
+                .map(project_display)
+                .unwrap_or_else(|| UNASSIGNED_LABEL.to_string());
+            let target = if ts >= start_ts && ts <= end_ts {
+                &mut cur_agg
+            } else if ts >= prev_start_ts && ts <= prev_end_ts {
+                &mut prev_agg
+            } else {
+                continue;
+            };
+            let key = (bucket.clone(), project_id.clone().unwrap_or_default());
+            let row = target.entry(key).or_insert_with(|| TokenSeriesRow {
+                bucket,
+                project_id,
+                project_name,
+                app_type: "claude".to_string(),
+                is_rollup: false,
+                usage: DailyTokenBucket::default(),
+            });
+            row.usage.merge_from(&usage);
+        }
+    }
+
+    coverage.elapsed_ms = started.elapsed().as_millis() as u64;
+    Ok(TokenUsageSeriesOverview {
+        preset: preset.to_string(),
+        granularity: "hour".to_string(),
+        active_source: "claude_jsonl".to_string(),
+        cc_switch_available,
+        app_filter: "claude".to_string(),
+        available_apps: vec!["claude".to_string()],
+        buckets,
+        start_label,
+        end_label,
+        previous_start_label: prev_start_label,
+        previous_end_label: prev_end_label,
+        rows: cur_agg.into_values().collect(),
+        previous_rows: prev_agg.into_values().collect(),
+        coverage,
+    })
+}
+
+fn query_jsonl_daily_series(
+    db: &Database,
+    projects_dir: &Path,
+    query: &TokenUsageSeriesQuery,
+    cc_switch_available: bool,
+    now: DateTime<Local>,
+) -> Result<TokenUsageSeriesOverview, String> {
+    let today = now.date_naive();
+    let preset = query.preset.as_str();
+    let (start_date, end_date, is_all) = match preset {
+        "14d" => (today - Duration::days(13), today, false),
+        "all" => {
+            // Query wide range using the existing incremental cache, then trim to actual earliest recorded date.
+            let wide_start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+            let wide = get_token_usage_range_at(
+                db,
+                projects_dir,
+                &wide_start.format("%Y-%m-%d").to_string(),
+                &today.format("%Y-%m-%d").to_string(),
+            )?;
+            let earliest = wide
+                .rows
+                .iter()
+                .filter_map(|r| NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").ok())
+                .min()
+                .unwrap_or_else(|| today - Duration::days(29));
+            let rows: Vec<TokenSeriesRow> = wide
+                .rows
+                .into_iter()
+                .filter(|r| r.date >= earliest.format("%Y-%m-%d").to_string() && r.date <= today.format("%Y-%m-%d").to_string())
+                .map(|r| TokenSeriesRow {
+                    bucket: r.date,
+                    project_id: r.project_id,
+                    project_name: r.project_name,
+                    app_type: "claude".to_string(),
+                    is_rollup: false,
+                    usage: r.usage,
+                })
+                .collect();
+            return Ok(TokenUsageSeriesOverview {
+                preset: "all".to_string(),
+                granularity: "day".to_string(),
+                active_source: "claude_jsonl".to_string(),
+                cc_switch_available,
+                app_filter: "claude".to_string(),
+                available_apps: vec!["claude".to_string()],
+                buckets: enumerate_date_buckets(earliest, today),
+                start_label: earliest.format("%Y-%m-%d").to_string(),
+                end_label: today.format("%Y-%m-%d").to_string(),
+                previous_start_label: None,
+                previous_end_label: None,
+                rows,
+                previous_rows: Vec::new(),
+                coverage: wide.coverage,
+            });
+        }
+        "custom" => {
+            let s_str = query.start_date.as_deref().ok_or("缺少开始日期")?;
+            let e_str = query.end_date.as_deref().ok_or("缺少结束日期")?;
+            let s = NaiveDate::parse_from_str(s_str, "%Y-%m-%d")
+                .map_err(|_| "开始日期无效".to_string())?;
+            let e = NaiveDate::parse_from_str(e_str, "%Y-%m-%d")
+                .map_err(|_| "结束日期无效".to_string())?;
+            (s, e, false)
+        }
+        _ => (today - Duration::days(29), today, false),
+    };
+    let _ = is_all;
+    let s_str = start_date.format("%Y-%m-%d").to_string();
+    let e_str = end_date.format("%Y-%m-%d").to_string();
+    let ov = get_token_usage_range_at(db, projects_dir, &s_str, &e_str)?;
+
+    let mut rows = Vec::new();
+    let mut previous_rows = Vec::new();
+    for r in ov.rows {
+        let converted = TokenSeriesRow {
+            bucket: r.date.clone(),
+            project_id: r.project_id,
+            project_name: r.project_name,
+            app_type: "claude".to_string(),
+            is_rollup: false,
+            usage: r.usage,
+        };
+        if r.date >= ov.start_date && r.date <= ov.end_date {
+            rows.push(converted);
+        } else if r.date >= ov.previous_start_date && r.date <= ov.previous_end_date {
+            previous_rows.push(converted);
+        }
+    }
+
+    Ok(TokenUsageSeriesOverview {
+        preset: preset.to_string(),
+        granularity: "day".to_string(),
+        active_source: "claude_jsonl".to_string(),
+        cc_switch_available,
+        app_filter: "claude".to_string(),
+        available_apps: vec!["claude".to_string()],
+        buckets: enumerate_date_buckets(start_date, end_date),
+        start_label: ov.start_date,
+        end_label: ov.end_date,
+        previous_start_label: Some(ov.previous_start_date),
+        previous_end_label: Some(ov.previous_end_date),
+        rows,
+        previous_rows,
+        coverage: ov.coverage,
+    })
+}
+
+pub fn get_token_usage_series_at(
+    db: &Database,
+    claude_root: &Path,
+    cc_switch_db: &Path,
+    query: TokenUsageSeriesQuery,
+    now: DateTime<Local>,
+) -> Result<TokenUsageSeriesOverview, String> {
+    let started = Instant::now();
+    let cc_switch_available = cc_switch_db.is_file();
+    let requested_source = query.source.as_deref().unwrap_or("auto");
+    let use_cc_switch = match requested_source {
+        "cc_switch" => cc_switch_available,
+        "claude_jsonl" => false,
+        _ => cc_switch_available,
+    };
+
+    if use_cc_switch {
+        return query_cc_switch_series(db, cc_switch_db, claude_root, &query, now, started);
+    }
+
+    let projects_dir = claude_root.join("projects");
+    if query.preset == "today" || query.preset == "24h" {
+        query_jsonl_hourly_series(db, &projects_dir, &query.preset, cc_switch_available, now, started)
+    } else {
+        query_jsonl_daily_series(db, &projects_dir, &query, cc_switch_available, now)
+    }
+}
+
+pub fn get_token_usage_series(
+    db: &Database,
+    query: TokenUsageSeriesQuery,
+) -> Result<TokenUsageSeriesOverview, String> {
+    let home = dirs::home_dir().ok_or("无法定位用户主目录")?;
+    let claude_root = home.join(".claude");
+    let cc_switch_db = home.join(".cc-switch").join("cc-switch.db");
+    get_token_usage_series_at(db, &claude_root, &cc_switch_db, query, Local::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn create_mock_cc_switch_db(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                status_code INTEGER NOT NULL DEFAULT 200,
+                session_id TEXT,
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE usage_daily_rollups (
+                date TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0
+             );",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn cc_switch_maps_sessions_dedups_rollups_and_supports_24h_and_all() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let proj_dir = temp.path().join("alpha-app");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let proj = db
+            .upsert_discovered_project(&proj_dir.to_string_lossy(), true)
+            .unwrap();
+
+        let claude_root = temp.path().join("claude");
+        let sess_dir = claude_root.join("projects").join("alpha");
+        fs::create_dir_all(&sess_dir).unwrap();
+        fs::write(
+            sess_dir.join("sess-123.jsonl"),
+            serde_json::json!({"cwd": proj.path, "timestamp": "2026-11-29T01:00:00+08:00"}).to_string() + "\n",
+        )
+        .unwrap();
+
+        let cc_db_path = temp.path().join("cc-switch.db");
+        let cc = create_mock_cc_switch_db(&cc_db_path);
+        let now = Local.with_ymd_and_hms(2026, 11, 29, 10, 30, 0).unwrap();
+        let today_ts = Local.with_ymd_and_hms(2026, 11, 29, 9, 15, 0).unwrap().timestamp();
+        let prev_24h_ts = (now - Duration::hours(30)).timestamp();
+
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r1','claude',1000,200,0,5000,200,'sess-123',?1)",
+            rusqlite::params![today_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r2','codex',400,50,0,1000,200,NULL,?1)",
+            rusqlite::params![today_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r3','claude',500,100,0,2000,200,'sess-123',?1)",
+            rusqlite::params![prev_24h_ts],
+        )
+        .unwrap();
+        // Rollup on earlier date (included) and same date as proxy min date (excluded to prevent double count)
+        cc.execute(
+            "INSERT INTO usage_daily_rollups VALUES ('2026-05-01','claude',10,8000,1000,0,50000)",
+            [],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO usage_daily_rollups VALUES ('2026-11-28','claude',99,999999,0,0,0)",
+            [],
+        )
+        .unwrap();
+        drop(cc);
+
+        // 1. 24h hourly query
+        let res_24h = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            TokenUsageSeriesQuery {
+                preset: "24h".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("auto".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(res_24h.active_source, "cc_switch");
+        assert_eq!(res_24h.granularity, "hour");
+        assert_eq!(res_24h.buckets.len(), 24);
+        assert!(res_24h.rows.iter().any(|r| r.project_id.as_deref() == Some(proj.id.as_str()) && r.usage.total_tokens() == 6200));
+        assert!(res_24h.rows.iter().any(|r| r.app_type == "codex" && r.usage.total_tokens() == 1450));
+        assert_eq!(res_24h.previous_rows.len(), 1);
+
+        // 2. All query includes 2026-05-01 rollup but skips 2026-11-28 rollup (already covered by proxy_request_logs)
+        let res_all = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            TokenUsageSeriesQuery {
+                preset: "all".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(res_all.start_label, "2026-05-01");
+        assert!(res_all.previous_start_label.is_none());
+        assert!(res_all.rows.iter().any(|r| r.bucket == "2026-05-01" && r.is_rollup));
+        assert!(!res_all.rows.iter().any(|r| r.bucket == "2026-11-28" && r.is_rollup));
+
+        // 3. Fallback to claude_jsonl when cc-switch.db is absent
+        let res_fallback = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &temp.path().join("nonexistent.db"),
+            TokenUsageSeriesQuery {
+                preset: "today".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("auto".to_string()),
+                app_filter: None,
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(res_fallback.active_source, "claude_jsonl");
+        assert!(!res_fallback.cc_switch_available);
+        assert_eq!(res_fallback.buckets.len(), 24);
+    }
+}

@@ -47,6 +47,13 @@ export interface AiInitStatus {
   bgIsolation: string | null;
   bgIsolationSource: string | null;
   bgIsolationNone: boolean;
+  stale?: boolean;
+  staleReason?: string | null;
+  commitsSinceInit?: number | null;
+  changedFilesSinceInit?: number | null;
+  manifestChangedSinceInit?: boolean;
+  initDocUpdatedTs?: number | null;
+  initBaseCommit?: string | null;
 }
 
 export interface CodeGraphStatus {
@@ -156,8 +163,11 @@ export interface ProjectView {
   isMissing: boolean;
   isPinned: boolean;
   isHidden?: boolean;
+  sortOrder?: number | null;
   lastReviewedCommit: string | null;
   lastReviewedAt: string | null;
+  lastInitCheckedCommit?: string | null;
+  lastInitCheckedAt?: string | null;
   skipGithubCheck: boolean;
   skipVersionCheck: boolean;
   skipReviewCheck: boolean;
@@ -180,6 +190,75 @@ export interface SkillItemInfo {
   description: string;
   kind: "skill" | "command" | "agent";
   entryPath: string;
+  scope?: "project" | "global";
+  model?: string | null;
+  tools?: string | null;
+}
+
+export interface PluginItemView {
+  id: string;
+  name: string;
+  marketplace: string | null;
+  version: string | null;
+  description: string | null;
+  installed: boolean;
+  globalEnabled: boolean | null;
+  sharedEnabled: boolean | null;
+  localEnabled: boolean | null;
+  effectiveEnabled: boolean;
+  effectiveSource: "local" | "shared" | "global" | "default";
+}
+
+export interface WorkflowItemView {
+  fileName: string;
+  name: string;
+  description: string;
+  phases: string[];
+  scope: "project" | "global";
+  entryPath: string;
+}
+
+export interface HookRuleView {
+  event: string;
+  matcher: string | null;
+  hookType: string;
+  summary: string;
+  scope: "global" | "shared" | "local";
+  timeout: number | null;
+  isAsync: boolean;
+}
+
+export interface InstructionFileView {
+  label: string;
+  relativePath: string;
+  fullPath: string;
+  scope: "global" | "project" | "local" | "rule";
+  exists: boolean;
+  sizeBytes: number;
+  lineCount: number;
+  pathsFilter: string | null;
+}
+
+export interface BehaviorLayerSnapshot {
+  exists: boolean;
+  fullPath: string;
+  defaultMode: string | null;
+  model: string | null;
+  outputStyle: string | null;
+  allowRules: string[];
+  denyRules: string[];
+}
+
+export interface ProjectBehaviorProfile {
+  global: BehaviorLayerSnapshot;
+  shared: BehaviorLayerSnapshot;
+  local: BehaviorLayerSnapshot;
+  effectiveDefaultMode: string | null;
+  effectiveDefaultModeSource: "local" | "shared" | "global" | "default";
+  effectiveModel: string | null;
+  effectiveModelSource: "local" | "shared" | "global" | "default";
+  effectiveOutputStyle: string | null;
+  effectiveOutputStyleSource: "local" | "shared" | "global" | "default";
 }
 
 export interface McpServerView {
@@ -206,6 +285,17 @@ export interface ProjectAiProfile {
   projectSkills: SkillItemInfo[];
   projectCommands: SkillItemInfo[];
   projectAgents: SkillItemInfo[];
+  globalSkills: SkillItemInfo[];
+  globalCommands: SkillItemInfo[];
+  globalAgents: SkillItemInfo[];
+  plugins: PluginItemView[];
+  projectWorkflows: WorkflowItemView[];
+  globalWorkflows: WorkflowItemView[];
+  hooks: HookRuleView[];
+  instructionFiles: InstructionFileView[];
+  projectRules: InstructionFileView[];
+  globalRules: InstructionFileView[];
+  behavior: ProjectBehaviorProfile;
   globalMcps: McpServerView[];
   projectMcps: McpServerView[];
   sharedSettings: SettingsFileSummary;
@@ -304,6 +394,9 @@ export interface PeriodReportProjectItem {
   progressEntries: string[];
   commitCount: number;
   commitSubjects: string[];
+  tokenTotal?: number;
+  tokenBilled?: number;
+  tokenMessages?: number;
 }
 
 export interface PeriodReport {
@@ -314,8 +407,19 @@ export interface PeriodReport {
   totalCompletedChanges: number;
   totalProgressEntries: number;
   totalCommits: number;
+  totalTokens?: number;
+  totalBilledTokens?: number;
+  totalTokenMessages?: number;
+  tokenCacheHitRate?: number | null;
   projects: PeriodReportProjectItem[];
   markdown: string;
+}
+
+export interface TokenCacheStats {
+  rangeEntryCount: number;
+  rangeBytes: number;
+  legacyEntryCount: number;
+  legacyBytes: number;
 }
 
 export interface DailyTokenUsage {
@@ -386,6 +490,60 @@ export interface TokenRangeOverview {
   coverage: TokenRangeCoverage;
 }
 
+export type TokenSeriesPreset =
+  | "today"
+  | "24h"
+  | "14d"
+  | "30d"
+  | "all"
+  | "custom";
+
+export type TokenSeriesSource = "auto" | "cc_switch" | "claude_jsonl";
+export type TokenSeriesAppFilter =
+  | "all"
+  | "claude"
+  | "codex"
+  | "workbuddy"
+  | "other";
+
+export interface TokenUsageSeriesQuery {
+  preset: TokenSeriesPreset;
+  startDate?: string | null;
+  endDate?: string | null;
+  source?: TokenSeriesSource;
+  appFilter?: TokenSeriesAppFilter;
+}
+
+export interface TokenSeriesRow {
+  bucket: string;
+  projectId: string | null;
+  projectName: string;
+  appType: string;
+  isRollup: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  messages: number;
+}
+
+export interface TokenUsageSeriesOverview {
+  preset: TokenSeriesPreset;
+  granularity: "hour" | "day";
+  activeSource: "cc_switch" | "claude_jsonl";
+  ccSwitchAvailable: boolean;
+  appFilter: TokenSeriesAppFilter;
+  availableApps: string[];
+  buckets: string[];
+  startLabel: string;
+  endLabel: string;
+  previousStartLabel: string | null;
+  previousEndLabel: string | null;
+  rows: TokenSeriesRow[];
+  previousRows: TokenSeriesRow[];
+  coverage: TokenRangeCoverage;
+}
+
 export interface ProgressEntry {
   id: string;
   projectId: string;
@@ -403,6 +561,7 @@ export interface ChangeItem {
   priority: Priority;
   status: ChangeStatus;
   tags: string[];
+  sortOrder?: number;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -476,6 +635,8 @@ export interface AgentStealthOverview {
   autoHideEnabled?: boolean;
   autoHideHours?: number;
   autoHideSkipPinned?: boolean;
+  autoHideSkipLive?: boolean;
+  autoHideKeepPerProject?: number;
   vaultDir: string;
   manifestPath: string;
   protectedSessionIds: string[];
@@ -484,6 +645,11 @@ export interface AgentStealthOverview {
   hiddenAgents: HiddenAgentEntry[];
   liveCount: number;
   workingLiveCount: number;
+  hiddenCount: number;
+}
+
+export interface AutoHideRunInfo {
+  at: string;
   hiddenCount: number;
 }
 

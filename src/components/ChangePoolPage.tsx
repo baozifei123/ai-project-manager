@@ -1,7 +1,10 @@
 import {
   ArrowUpRight,
+  ArrowUpToLine,
+  Check,
   ChevronDown,
   Copy,
+  Edit3,
   Play,
   Plus,
   Search,
@@ -14,10 +17,13 @@ import { api, copyTextToClipboard } from "../api";
 import { buildPromptBundle, formatRelativeTime } from "../lib/promptBundle";
 import {
   KIND_META,
-  NEXT_CHANGE_STATUS,
+  NEXT_PRIORITY,
   PRIORITY_META,
+  STATUS_META,
   projectTitle,
+  type ChangeItem,
   type ChangeKind,
+  type ChangeStatus,
   type GlobalChangeItem,
   type Priority,
   type ProjectView,
@@ -33,16 +39,87 @@ export function ChangePoolPage({
   projects: ProjectView[];
   onOpenProject: (projectId: string) => void;
   onDataChanged: () => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const [items, setItems] = useState<GlobalChangeItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [includeClosed, setIncludeClosed] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    title: string;
+    description: string;
+    kind: ChangeKind;
+    priority: Priority;
+    status: ChangeStatus;
+    tagsStr: string;
+  } | null>(null);
+  const [includeClosed, setIncludeClosed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-pool-include-closed-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [projectFilter, setProjectFilter] = useState<string>("all");
-  const [priorityFilter, setPriorityFilter] = useState<Priority | "all">("all");
-  const [kindFilter, setKindFilter] = useState<ChangeKind | "all">("all");
+  const [search, setSearch] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-pool-search-v1") ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const [projectFilter, setProjectFilter] = useState<string>(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-pool-project-v1") ?? "all";
+    } catch {
+      return "all";
+    }
+  });
+  const [priorityFilter, setPriorityFilter] = useState<Priority | "all">(() => {
+    try {
+      const v = window.sessionStorage.getItem("ai-pm-pool-priority-v1");
+      if (v === "high" || v === "medium" || v === "low") return v;
+    } catch {}
+    return "all";
+  });
+  const [kindFilter, setKindFilter] = useState<ChangeKind | "all">(() => {
+    try {
+      const v = window.sessionStorage.getItem("ai-pm-pool-kind-v1");
+      if (v === "feature" || v === "bug" || v === "polish" || v === "chore") {
+        return v;
+      }
+    } catch {}
+    return "all";
+  });
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setBatchMode(false);
+        setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [batchMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-pool-include-closed-v1",
+        includeClosed ? "1" : "0"
+      );
+      window.sessionStorage.setItem("ai-pm-pool-search-v1", search);
+      window.sessionStorage.setItem("ai-pm-pool-project-v1", projectFilter);
+      window.sessionStorage.setItem("ai-pm-pool-priority-v1", priorityFilter);
+      window.sessionStorage.setItem("ai-pm-pool-kind-v1", kindFilter);
+    } catch {}
+  }, [includeClosed, search, projectFilter, priorityFilter, kindFilter]);
 
   // Quick capture
   const [newProjectId, setNewProjectId] = useState<string>("");
@@ -253,6 +330,23 @@ export function ChangePoolPage({
               包含已关闭
             </label>
             <button
+              type="button"
+              data-testid="pool-batch-toggle"
+              onClick={() => {
+                setBatchMode((prev) => {
+                  if (prev) setSelectedIds(new Set());
+                  return !prev;
+                });
+              }}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                batchMode
+                  ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {batchMode ? "退出批量" : "批量"}
+            </button>
+            <button
               onClick={() => setCaptureOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                 captureOpen
@@ -327,31 +421,84 @@ export function ChangePoolPage({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-6">
-        {selectedItems.length > 0 && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs">
-            <span className="font-medium text-sky-700 dark:text-sky-300">
-              已勾选 {selectedItems.length} 条（覆盖 {selectedProjectIds.length} 个项目）
-            </span>
+        {(batchMode || selectedItems.length > 0) && (
+          <div
+            data-testid="pool-batch-bar"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs"
+          >
             <div className="flex items-center gap-2">
+              <span className="font-medium text-sky-700 dark:text-sky-300">
+                已勾选 {selectedItems.length} 条（覆盖 {selectedProjectIds.length} 个项目）
+              </span>
               <button
-                onClick={() => handleCopyBundle(false)}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 dark:text-sky-300"
+                type="button"
+                onClick={() => {
+                  const ids = filtered.map((x) => x.id);
+                  const allChecked =
+                    ids.length > 0 && ids.every((id) => selectedIds.has(id));
+                  setSelectedIds(allChecked ? new Set() : new Set(ids));
+                }}
+                className="text-[11px] text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
               >
-                <Copy className="h-3.5 w-3.5" />
-                复制 Prompt
+                {filtered.length > 0 &&
+                filtered.every((x) => selectedIds.has(x.id))
+                  ? "取消全选"
+                  : "全选当前"}
               </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedItems.length > 0 && (
+                <>
+                  <button
+                    onClick={() => handleCopyBundle(false)}
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 dark:text-sky-300"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    复制 Prompt
+                  </button>
+                  <button
+                    onClick={() => handleCopyBundle(true)}
+                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    复制并标为进行中
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="pool-batch-done"
+                    onClick={async () => {
+                      const openIds = selectedItems
+                        .filter(
+                          (i) => i.status === "open" || i.status === "in_progress"
+                        )
+                        .map((i) => i.id);
+                      if (openIds.length === 0) return;
+                      try {
+                        const n = await api.batchMarkDone(openIds);
+                        await loadPool(true);
+                        onDataChanged();
+                        setSelectedIds(new Set());
+                        setBatchMode(false);
+                        onToast(`已批量完成 ${n} 条待改项`, "success");
+                      } catch (err) {
+                        onToast(`批量完成失败: ${String(err)}`, "error");
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    批量完成
+                  </button>
+                </>
+              )}
               <button
-                onClick={() => handleCopyBundle(true)}
-                className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
-              >
-                <Send className="h-3.5 w-3.5" />
-                复制并标为进行中
-              </button>
-              <button
-                onClick={() => setSelectedIds(new Set())}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setBatchMode(false);
+                }}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
-                取消
+                退出批量
               </button>
             </div>
           </div>
@@ -371,45 +518,284 @@ export function ChangePoolPage({
           <div className="pm-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
             {filtered.map((item) => {
               const checked = selectedIds.has(item.id);
+              const isEditing = editingId === item.id && editDraft !== null;
+              const isProjectNext =
+                projects.find((p) => p.id === item.projectId)?.nextChange?.id ===
+                item.id;
+              const isUnfinished =
+                item.status === "open" || item.status === "in_progress";
+              if (isEditing && editDraft) {
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`pool-edit-form-${item.id}`}
+                    className="space-y-2 bg-[var(--surface-base)] px-4 py-3"
+                  >
+                    <input
+                      data-testid={`pool-edit-title-${item.id}`}
+                      value={editDraft.title}
+                      onChange={(e) =>
+                        setEditDraft({ ...editDraft, title: e.target.value })
+                      }
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    />
+                    <textarea
+                      rows={2}
+                      value={editDraft.description}
+                      onChange={(e) =>
+                        setEditDraft({
+                          ...editDraft,
+                          description: e.target.value,
+                        })
+                      }
+                      placeholder="详细描述..."
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={editDraft.kind}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              kind: e.target.value as ChangeKind,
+                            })
+                          }
+                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                        >
+                          {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
+                            <option key={k} value={k}>
+                              {KIND_META[k].label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={editDraft.priority}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              priority: e.target.value as Priority,
+                            })
+                          }
+                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                        >
+                          {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
+                            <option key={p} value={p}>
+                              优先级：{PRIORITY_META[p].label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={editDraft.status}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              status: e.target.value as ChangeStatus,
+                            })
+                          }
+                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                        >
+                          {(Object.keys(STATUS_META) as ChangeStatus[]).map((st) => (
+                            <option key={st} value={st}>
+                              {STATUS_META[st].label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={editDraft.tagsStr}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              tagsStr: e.target.value,
+                            })
+                          }
+                          placeholder="标签，逗号分隔"
+                          className="w-32 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(null);
+                            setEditDraft(null);
+                          }}
+                          className="rounded px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`pool-edit-save-${item.id}`}
+                          onClick={async () => {
+                            if (!editDraft.title.trim()) return;
+                            try {
+                              await api.updateChangeItem({
+                                id: item.id,
+                                title: editDraft.title.trim(),
+                                description: editDraft.description,
+                                kind: editDraft.kind,
+                                priority: editDraft.priority,
+                                status: editDraft.status,
+                                tags: editDraft.tagsStr
+                                  .split(/[,，]/)
+                                  .map((t) => t.trim())
+                                  .filter(Boolean),
+                              });
+                              setEditingId(null);
+                              setEditDraft(null);
+                              await loadPool(true);
+                              onDataChanged();
+                              onToast("已保存待改项", "success");
+                            } catch (err) {
+                              onToast(`保存失败: ${String(err)}`, "error");
+                            }
+                          }}
+                          className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                        >
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={item.id}
+                  data-testid={`pool-row-${item.id}`}
                   className="group flex items-start gap-3 px-4 py-3 transition hover:bg-[var(--surface-subtle)]/45"
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setSelectedIds((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(item.id)) next.delete(item.id);
-                        else next.add(item.id);
-                        return next;
-                      })
-                    }
-                    className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
-                  />
+                  {batchMode ? (
+                    <input
+                      type="checkbox"
+                      data-testid={`pool-batch-checkbox-${item.id}`}
+                      checked={checked}
+                      onChange={() =>
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.id)) next.delete(item.id);
+                          else next.add(item.id);
+                          return next;
+                        })
+                      }
+                      className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`pool-complete-${item.id}`}
+                      onClick={async () => {
+                        const isClosed =
+                          item.status === "done" || item.status === "dropped";
+                        const prevStatus = item.status;
+                        const nextStatus: ChangeStatus = isClosed
+                          ? "open"
+                          : "done";
+                        try {
+                          await api.updateChangeItem({
+                            id: item.id,
+                            status: nextStatus,
+                          });
+                          await loadPool(true);
+                          onDataChanged();
+                          if (!isClosed) {
+                            onToast(`已完成「${item.title}」`, "success", {
+                              label: "撤销",
+                              onClick: async () => {
+                                try {
+                                  await api.updateChangeItem({
+                                    id: item.id,
+                                    status: prevStatus,
+                                  });
+                                  await loadPool(true);
+                                  onDataChanged();
+                                  onToast(`已撤销完成「${item.title}」`, "info");
+                                } catch (err) {
+                                  onToast(`撤销失败: ${String(err)}`, "error");
+                                }
+                              },
+                            });
+                          } else {
+                            onToast(`已重新打开「${item.title}」`, "info");
+                          }
+                        } catch (err) {
+                          onToast(`更新状态失败: ${String(err)}`, "error");
+                        }
+                      }}
+                      title={
+                        item.status === "done" || item.status === "dropped"
+                          ? "点击重新打开为待处理"
+                          : "勾选标为已完成（5 秒内可撤销）"
+                      }
+                      className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                        item.status === "done"
+                          ? "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600"
+                          : item.status === "dropped"
+                          ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-sky-500"
+                          : "border-[var(--border-strong)]/80 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
+                      }`}
+                    >
+                      <Check className="h-2.5 w-2.5" />
+                    </button>
+                  )}
 
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {isProjectNext && (
+                        <span
+                          data-testid={`pool-next-badge-${item.id}`}
+                          className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300"
+                        >
+                          下一步
+                        </span>
+                      )}
                       <button
                         onClick={async () => {
+                          const nextSt: ChangeStatus =
+                            item.status === "open"
+                              ? "in_progress"
+                              : item.status === "in_progress"
+                              ? "open"
+                              : "open";
                           await api.updateChangeItem({
                             id: item.id,
-                            status: NEXT_CHANGE_STATUS[item.status],
+                            status: nextSt,
                           });
                           await loadPool(true);
                           onDataChanged();
                         }}
-                        title="点击切换状态"
+                        title={
+                          item.status === "open"
+                            ? "点击切换为「进行中」"
+                            : item.status === "in_progress"
+                            ? "点击切回「待处理」"
+                            : "点击重新打开"
+                        }
                         className="cursor-pointer"
                       >
                         <ChangeStatusBadge status={item.status} />
                       </button>
-                      <span
-                        title={`${PRIORITY_META[item.priority].label}优先级 · ${KIND_META[item.kind].label}`}
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[item.priority].dotClass}`}
-                      />
+                      <button
+                        type="button"
+                        data-testid={`pool-priority-${item.id}`}
+                        onClick={async () => {
+                          try {
+                            await api.updateChangeItem({
+                              id: item.id,
+                              priority: NEXT_PRIORITY[item.priority],
+                            });
+                            await loadPool(true);
+                            onDataChanged();
+                          } catch (err) {
+                            onToast(`切换优先级失败: ${String(err)}`, "error");
+                          }
+                        }}
+                        title={`当前${PRIORITY_META[item.priority].label}优先级，点击切换`}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition hover:opacity-80 ${PRIORITY_META[item.priority].badgeClass}`}
+                      >
+                        {PRIORITY_META[item.priority].label}优
+                      </button>
                       <span
                         className={`text-sm font-medium ${
                           item.status === "done" || item.status === "dropped"
@@ -441,7 +827,30 @@ export function ChangePoolPage({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    {item.status !== "done" && item.status !== "dropped" && (
+                    {isUnfinished && !isProjectNext && (
+                      <button
+                        type="button"
+                        data-testid={`pool-promote-next-${item.id}`}
+                        onClick={async () => {
+                          try {
+                            await api.promoteChangeItemToNext(item.id);
+                            await loadPool(true);
+                            onDataChanged();
+                            onToast(
+                              `已将「${item.title}」设为「${item.projectName}」的下一步`,
+                              "success"
+                            );
+                          } catch (err) {
+                            onToast(`设为下一步失败: ${String(err)}`, "error");
+                          }
+                        }}
+                        title="置顶为所属项目的「下一步」"
+                        className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-sky-500/12 hover:text-sky-600 dark:hover:text-sky-300"
+                      >
+                        <ArrowUpToLine className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {isUnfinished && (
                       <button
                         type="button"
                         data-testid={`pool-launch-claude-${item.id}`}
@@ -476,12 +885,64 @@ export function ChangePoolPage({
                       </button>
                     )}
                     <button
-                      onClick={async () => {
-                        await api.deleteChangeItem(item.id);
-                        await loadPool(true);
-                        onDataChanged();
+                      type="button"
+                      data-testid={`pool-edit-${item.id}`}
+                      onClick={() => {
+                        setEditingId(item.id);
+                        setEditDraft({
+                          title: item.title,
+                          description: item.description,
+                          kind: item.kind,
+                          priority: item.priority,
+                          status: item.status,
+                          tagsStr: item.tags.join(", "),
+                        });
                       }}
-                      title="删除"
+                      title="编辑"
+                      className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`pool-delete-${item.id}`}
+                      onClick={async () => {
+                        const snapshot: ChangeItem = {
+                          id: item.id,
+                          projectId: item.projectId,
+                          title: item.title,
+                          description: item.description,
+                          kind: item.kind,
+                          priority: item.priority,
+                          status: item.status,
+                          tags: [...item.tags],
+                          sortOrder: item.sortOrder,
+                          createdAt: item.createdAt,
+                          updatedAt: item.updatedAt,
+                          completedAt: item.completedAt,
+                        };
+                        try {
+                          await api.deleteChangeItem(item.id);
+                          await loadPool(true);
+                          onDataChanged();
+                          onToast(`已删除「${item.title}」`, "info", {
+                            label: "撤销",
+                            onClick: async () => {
+                              try {
+                                await api.restoreChangeItem(snapshot);
+                                await loadPool(true);
+                                onDataChanged();
+                                onToast(`已恢复「${snapshot.title}」`, "success");
+                              } catch (err) {
+                                onToast(`恢复失败: ${String(err)}`, "error");
+                              }
+                            },
+                          });
+                        } catch (err) {
+                          onToast(`删除失败: ${String(err)}`, "error");
+                        }
+                      }}
+                      title="删除（5 秒内可撤销）"
                       className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

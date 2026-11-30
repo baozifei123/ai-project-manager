@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  AgentSessionEntry,
   AgentStealthOverview,
   AppSettings,
   BatchActionReport,
@@ -27,7 +28,10 @@ import type {
   SelfMcpStatus,
   SkillItemInfo,
   StealthActionReport,
+  TokenCacheStats,
   TokenUsageOverview,
+  TokenUsageSeriesOverview,
+  TokenUsageSeriesQuery,
   TokenRangeOverview,
 } from "./types";
 
@@ -103,6 +107,8 @@ export const api = {
   // Change items
   listGlobalChangeItems: (includeClosed: boolean) =>
     invoke<GlobalChangeItem[]>("list_global_change_items", { includeClosed }),
+  listProjectOpenChanges: (projectId: string) =>
+    invoke<ChangeItem[]>("list_project_open_changes", { projectId }),
   createChangeItem: (input: {
     projectId: string;
     title: string;
@@ -110,6 +116,7 @@ export const api = {
     kind?: ChangeKind;
     priority?: Priority;
     tags?: string[];
+    pinToTop?: boolean;
   }) => invoke<ChangeItem>("create_change_item", { input }),
   updateChangeItem: (input: {
     id: string;
@@ -122,7 +129,17 @@ export const api = {
   }) => invoke<ChangeItem>("update_change_item", { input }),
   batchMarkInProgress: (ids: string[]) =>
     invoke<void>("batch_mark_in_progress", { ids }),
+  batchMarkDone: (ids: string[]) =>
+    invoke<number>("batch_mark_done", { ids }),
+  reorderProjects: (orderedIds: string[]) =>
+    invoke<void>("reorder_projects", { orderedIds }),
   deleteChangeItem: (id: string) => invoke<void>("delete_change_item", { id }),
+  restoreChangeItem: (item: ChangeItem) =>
+    invoke<ChangeItem>("restore_change_item", { item }),
+  reorderChangeItems: (projectId: string, orderedIds: string[]) =>
+    invoke<ChangeItem[]>("reorder_change_items", { projectId, orderedIds }),
+  promoteChangeItemToNext: (id: string) =>
+    invoke<ChangeItem>("promote_change_item_to_next", { id }),
 
   // Planning artifacts
   readPlanningArtifact: (projectId: string, relativePath: string) =>
@@ -217,6 +234,8 @@ export const api = {
     }),
   markProjectReviewed: (projectId: string) =>
     invoke<ProjectView>("mark_project_reviewed", { projectId }),
+  markProjectInitChecked: (projectId: string) =>
+    invoke<ProjectView>("mark_project_init_checked", { projectId }),
   setWorktreeBgIsolationNone: (
     projectId: string,
     scope?: "shared" | "local"
@@ -290,6 +309,82 @@ export const api = {
       enabled,
       scope,
     }),
+  setProjectPluginEnabled: (
+    projectId: string,
+    pluginId: string,
+    enabled: boolean,
+    scope: "shared" | "local"
+  ) =>
+    invoke<string>("set_project_plugin_enabled", {
+      projectId,
+      pluginId,
+      enabled,
+      scope,
+    }),
+  clearProjectPluginOverride: (projectId: string, pluginId: string) =>
+    invoke<string>("clear_project_plugin_override", { projectId, pluginId }),
+  updateProjectBehaviorSettings: (
+    projectId: string,
+    input: {
+      scope: "shared" | "local";
+      defaultMode?: string | null;
+      model?: string | null;
+      outputStyle?: string | null;
+      allowRules?: string[];
+      denyRules?: string[];
+    }
+  ) =>
+    invoke<string>("update_project_behavior_settings", { projectId, input }),
+  importGlobalItem: (
+    projectId: string,
+    kind: "skill" | "command" | "agent" | "workflow",
+    itemName: string
+  ) => invoke<string>("import_global_item", { projectId, kind, itemName }),
+  removeProjectItem: (
+    projectId: string,
+    kind: "skill" | "command" | "agent" | "workflow",
+    itemName: string
+  ) => invoke<string>("remove_project_item", { projectId, kind, itemName }),
+  createProjectAgent: (
+    projectId: string,
+    name: string,
+    template: "implement" | "reviewer",
+    description?: string | null
+  ) =>
+    invoke<string>("create_project_agent", {
+      projectId,
+      name,
+      template,
+      description: description ?? null,
+    }),
+  createProjectWorkflow: (
+    projectId: string,
+    name: string,
+    template: "pipeline" | "blank",
+    description?: string | null
+  ) =>
+    invoke<string>("create_project_workflow", {
+      projectId,
+      name,
+      template,
+      description: description ?? null,
+    }),
+  createProjectRule: (
+    projectId: string,
+    name: string,
+    pathsFilter?: string | null,
+    description?: string | null
+  ) =>
+    invoke<string>("create_project_rule", {
+      projectId,
+      name,
+      pathsFilter: pathsFilter ?? null,
+      description: description ?? null,
+    }),
+  createProjectLocalMd: (projectId: string) =>
+    invoke<string>("create_project_local_md", { projectId }),
+  removeProjectRule: (projectId: string, relativePath: string) =>
+    invoke<string>("remove_project_rule", { projectId, relativePath }),
   getProjectDocsAndMemory: (projectId: string) =>
     invoke<ProjectDocsAndMemory>("get_project_docs_and_memory", { projectId }),
   readMemoryFile: (fullPath: string) =>
@@ -362,6 +457,11 @@ export const api = {
     invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
   getTokenUsageRange: (startDate: string, endDate: string) =>
     invoke<TokenRangeOverview>("get_token_usage_range", { startDate, endDate }),
+  getTokenUsageSeries: (query: TokenUsageSeriesQuery) =>
+    invoke<TokenUsageSeriesOverview>("get_token_usage_series", { query }),
+  getTokenCacheStats: () => invoke<TokenCacheStats>("get_token_cache_stats"),
+  clearTokenUsageCache: () => invoke<number>("clear_token_usage_cache"),
+  openAppDataDir: () => invoke<void>("open_app_data_dir"),
   writeTextFile: (filePath: string, content: string) =>
     invoke<string>("write_text_file", { filePath, content }),
 
@@ -373,6 +473,8 @@ export const api = {
     autoHideEnabled?: boolean;
     autoHideHours?: number;
     autoHideSkipPinned?: boolean;
+    autoHideSkipLive?: boolean;
+    autoHideKeepPerProject?: number;
     protectedSessionIds?: string[];
     protectedProjectPaths?: string[];
   }) => invoke<AgentStealthOverview>("update_agent_stealth_config", { input }),
@@ -416,12 +518,35 @@ export const api = {
     invoke<[number, AgentStealthOverview]>("batch_add_protected_projects", {
       projectPaths,
     }),
+  setAgentSessionPins: (ids: string[], pinned: boolean) =>
+    invoke<number>("set_agent_session_pins", { ids, pinned }),
+  setAgentSessionProtection: (ids: string[], protect: boolean) =>
+    invoke<AgentStealthOverview>("set_agent_session_protection", { ids, protect }),
   toggleGlobalAgentStealth: () =>
     invoke<StealthActionReport>("toggle_global_agent_stealth"),
-  smartHideStaleAgentSessions: (olderThanHours: number, skipPinned: boolean) =>
+  previewSmartHideStaleAgentSessions: (
+    olderThanHours: number,
+    skipPinned: boolean,
+    skipLive = true,
+    keepPerProject = 1
+  ) =>
+    invoke<AgentSessionEntry[]>("preview_smart_hide_stale_sessions", {
+      olderThanHours,
+      skipPinned,
+      skipLive,
+      keepPerProject,
+    }),
+  smartHideStaleAgentSessions: (
+    olderThanHours: number,
+    skipPinned: boolean,
+    skipLive = true,
+    keepPerProject = 1
+  ) =>
     invoke<StealthActionReport>("smart_hide_stale_agent_sessions", {
       olderThanHours,
       skipPinned,
+      skipLive,
+      keepPerProject,
     }),
   setAgentSessionNote: (id: string, note: string) =>
     invoke<AgentStealthOverview>("set_agent_session_note", { id, note }),

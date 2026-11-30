@@ -6,12 +6,15 @@ import {
   STAGE_META,
   STAGE_ORDER,
   projectTitle,
+  type AgentStealthOverview,
   type LifecycleStage,
   type Priority,
   type ProjectView,
 } from "../types";
+import { getProjectStealthStats } from "./stealthUtils";
+import type { HealthFilter } from "./promptBundle";
 
-export type SortKey = "active" | "changes" | "updated" | "name";
+export type SortKey = "active" | "manual" | "priority" | "changes" | "updated" | "name";
 export type GroupByMode = "none" | "custom" | "kind" | "priority" | "stage";
 export type KanbanLaneMode = "stage" | "priority" | "custom" | "kind";
 
@@ -48,7 +51,7 @@ export type ToggleableColKey = Exclude<ColKey, "project" | "actions">;
 export const TOGGLEABLE_COLS: { key: ToggleableColKey; label: string }[] = [
   { key: "priority", label: "优先级" },
   { key: "stage", label: "阶段" },
-  { key: "health", label: "基建" },
+  { key: "health", label: "环境" },
   { key: "delivery", label: "交付" },
   { key: "focus", label: "下一步" },
   { key: "active", label: "活跃" },
@@ -67,7 +70,7 @@ export const COL_LIMITS: Record<
   focus: { defaultWidth: 214, min: 90, max: 520, flex: true },
   active: { defaultWidth: 66, min: 54, max: 130 },
   changes: { defaultWidth: 48, min: 40, max: 96 },
-  actions: { defaultWidth: 108, min: 100, max: 160 },
+  actions: { defaultWidth: 120, min: 116, max: 160 },
 };
 
 export const DEFAULT_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
@@ -97,16 +100,72 @@ export interface ProjectGroupBucket {
   items: ProjectView[];
 }
 
-export function sortProjects(list: ProjectView[], sortKey: SortKey): ProjectView[] {
+export function effectiveLastActiveTs(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null
+): number {
+  const base = project.claudeActivity.lastActiveTs ?? 0;
+  if (!stealthOverview) return base;
+  const stats = getProjectStealthStats(stealthOverview, project.path);
+  return Math.max(base, stats.latestActivityTs ?? 0);
+}
+
+export function sortProjects(
+  list: ProjectView[],
+  sortKey: SortKey,
+  stealthOverview?: AgentStealthOverview | null
+): ProjectView[] {
+  const liveCache = new Map<string, { tier: number; activeTs: number }>();
+  for (const p of list) {
+    const stats = stealthOverview
+      ? getProjectStealthStats(stealthOverview, p.path)
+      : null;
+    const tier = stats
+      ? stats.workingLiveCount > 0
+        ? 2
+        : stats.liveCount > 0
+        ? 1
+        : 0
+      : 0;
+    const activeTs = Math.max(
+      p.claudeActivity.lastActiveTs ?? 0,
+      stats?.latestActivityTs ?? 0
+    );
+    liveCache.set(p.id, { tier, activeTs });
+  }
+
   return [...list].sort((a, b) => {
     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+
+    if (sortKey === "manual") {
+      const aOrd = a.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      const bOrd = b.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      const aLive = liveCache.get(a.id)!;
+      const bLive = liveCache.get(b.id)!;
+      if (aLive.activeTs !== bLive.activeTs) return bLive.activeTs - aLive.activeTs;
+      return projectTitle(a).localeCompare(projectTitle(b), "zh-CN");
+    }
+
+    if (sortKey === "active") {
+      const aLive = liveCache.get(a.id)!;
+      const bLive = liveCache.get(b.id)!;
+      if (aLive.tier !== bLive.tier) return bLive.tier - aLive.tier;
+      if (aLive.activeTs !== bLive.activeTs) return bLive.activeTs - aLive.activeTs;
+      const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      if (pr !== 0) return pr;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    }
+
     const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
     if (pr !== 0) return pr;
+
     switch (sortKey) {
-      case "active": {
-        const aTs = a.claudeActivity.lastActiveTs ?? 0;
-        const bTs = b.claudeActivity.lastActiveTs ?? 0;
-        if (aTs !== bTs) return bTs - aTs;
+      case "priority": {
+        const aLive = liveCache.get(a.id)!;
+        const bLive = liveCache.get(b.id)!;
+        if (aLive.tier !== bLive.tier) return bLive.tier - aLive.tier;
+        if (aLive.activeTs !== bLive.activeTs) return bLive.activeTs - aLive.activeTs;
         return b.updatedAt.localeCompare(a.updatedAt);
       }
       case "changes": {
@@ -307,4 +366,177 @@ export function buildKanbanLanes(
     items: ungrouped,
   });
   return lanes;
+}
+
+export function hasAnyHealthAttention(p: ProjectView): boolean {
+  if (p.isMissing) return true;
+  if (!p.health.aiInit.initialized || Boolean(p.health.aiInit.stale)) {
+    return true;
+  }
+  if (p.projectKind === "general") return false;
+  if (p.health.git.state === "dirty") return true;
+  if (p.health.codegraph.state === "stale") return true;
+  if (p.delivery.alertsActive) {
+    if (!p.skipGithubCheck && p.delivery.githubState === "ahead") return true;
+    if (!p.skipReviewCheck && p.delivery.needsReview) return true;
+  }
+  return false;
+}
+
+export function isProjectDormant(
+  p: ProjectView,
+  stealthOverview?: AgentStealthOverview | null,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  thresholdDays = 14
+): boolean {
+  if (p.isHidden || p.isMissing) return false;
+  if (p.stage !== "active" && p.stage !== "maintained") return false;
+  const stats = stealthOverview
+    ? getProjectStealthStats(stealthOverview, p.path)
+    : null;
+  if (stats && stats.liveCount > 0) return false;
+  const lastActivity = Math.max(
+    effectiveLastActiveTs(p, stealthOverview),
+    p.health.git.lastCommitTs ?? 0
+  );
+  const cutoff = nowSec - thresholdDays * 86400;
+  if (lastActivity > 0) {
+    return lastActivity <= cutoff;
+  }
+  const createdSec = Math.floor(Date.parse(p.createdAt) / 1000);
+  return Number.isFinite(createdSec) && createdSec <= cutoff;
+}
+
+const TAG_CHIP_PALETTE = [
+  "bg-sky-500/12 text-sky-700 border-sky-500/25 dark:text-sky-300",
+  "bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:text-emerald-300",
+  "bg-violet-500/12 text-violet-700 border-violet-500/25 dark:text-violet-300",
+  "bg-amber-500/12 text-amber-700 border-amber-500/25 dark:text-amber-300",
+  "bg-rose-500/12 text-rose-700 border-rose-500/25 dark:text-rose-300",
+  "bg-indigo-500/12 text-indigo-700 border-indigo-500/25 dark:text-indigo-300",
+] as const;
+
+export function tagChipClass(tag: string): string {
+  let hash = 0;
+  for (let i = 0; i < tag.length; i++) {
+    hash = (hash * 31 + tag.charCodeAt(i)) >>> 0;
+  }
+  return TAG_CHIP_PALETTE[hash % TAG_CHIP_PALETTE.length];
+}
+
+export interface OverviewSavedView {
+  id: string;
+  name: string;
+  builtin?: boolean;
+  search?: string;
+  stageFilter?: LifecycleStage | "all";
+  healthFilter?: HealthFilter | null;
+  attentionOnly?: boolean;
+  dormantOnly?: boolean;
+  agentFilter?: "live" | "in_agent_view" | "hidden" | null;
+  tagFilter?: string | null;
+  groupBy?: GroupByMode;
+  sortKey?: SortKey;
+  viewMode?: "table" | "card" | "kanban";
+}
+
+export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
+  {
+    id: "builtin:all",
+    name: "全部",
+    builtin: true,
+    stageFilter: "all",
+    healthFilter: null,
+    attentionOnly: false,
+    dormantOnly: false,
+    agentFilter: null,
+    tagFilter: null,
+  },
+  {
+    id: "builtin:active_core",
+    name: "进行中",
+    builtin: true,
+    stageFilter: "active",
+    healthFilter: null,
+    attentionOnly: false,
+    dormantOnly: false,
+    agentFilter: null,
+    tagFilter: null,
+  },
+  {
+    id: "builtin:live_agents",
+    name: "对话中",
+    builtin: true,
+    stageFilter: "all",
+    healthFilter: null,
+    attentionOnly: false,
+    dormantOnly: false,
+    agentFilter: "live",
+    tagFilter: null,
+  },
+  {
+    id: "builtin:needs_attention",
+    name: "需维护",
+    builtin: true,
+    stageFilter: "all",
+    healthFilter: null,
+    attentionOnly: true,
+    dormantOnly: false,
+    agentFilter: null,
+    tagFilter: null,
+  },
+  {
+    id: "builtin:dormant",
+    name: "沉睡",
+    builtin: true,
+    stageFilter: "all",
+    healthFilter: null,
+    attentionOnly: false,
+    dormantOnly: true,
+    agentFilter: null,
+    tagFilter: null,
+  },
+];
+
+export interface OverviewFilterSnapshot {
+  search: string;
+  stageFilter: LifecycleStage | "all";
+  healthFilter: HealthFilter | null;
+  attentionOnly: boolean;
+  dormantOnly: boolean;
+  agentFilter: "live" | "in_agent_view" | "hidden" | null;
+  tagFilter: string | null;
+  groupBy: GroupByMode;
+  sortKey: SortKey;
+  viewMode: "table" | "card" | "kanban";
+}
+
+export function matchesSavedView(
+  cur: OverviewFilterSnapshot,
+  view: OverviewSavedView
+): boolean {
+  if ((view.search ?? "") !== cur.search.trim()) return false;
+  if (view.stageFilter !== undefined && view.stageFilter !== cur.stageFilter) {
+    return false;
+  }
+  if (
+    view.healthFilter !== undefined &&
+    view.healthFilter !== cur.healthFilter
+  ) {
+    return false;
+  }
+  if (Boolean(view.attentionOnly) !== cur.attentionOnly) return false;
+  if (Boolean(view.dormantOnly) !== cur.dormantOnly) return false;
+  if (view.agentFilter !== undefined && view.agentFilter !== cur.agentFilter) {
+    return false;
+  }
+  if (view.tagFilter !== undefined && view.tagFilter !== cur.tagFilter) {
+    return false;
+  }
+  if (view.groupBy !== undefined && view.groupBy !== cur.groupBy) return false;
+  if (view.sortKey !== undefined && view.sortKey !== cur.sortKey) return false;
+  if (view.viewMode !== undefined && view.viewMode !== cur.viewMode) {
+    return false;
+  }
+  return true;
 }

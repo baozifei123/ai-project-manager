@@ -378,7 +378,7 @@ pub fn get_token_usage_overview_at(
         .iter()
         .map(|p| (norm_path_lower(&p.path), p))
         .collect();
-    sorted_projects.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
 
     let today_str = today.format("%Y-%m-%d").to_string();
     let start_7d = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
@@ -512,7 +512,7 @@ pub fn get_token_usage_overview_at(
     };
 
     let mut top_projects_7d: Vec<ProjectTokenRank> = project_7d_agg.into_values().collect();
-    top_projects_7d.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    top_projects_7d.sort_by_key(|p| std::cmp::Reverse(p.total_tokens));
     top_projects_7d.truncate(5);
 
     Ok(TokenUsageOverview {

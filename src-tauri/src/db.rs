@@ -6,7 +6,8 @@ use crate::models::{
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -24,6 +25,8 @@ pub struct ProjectCounts {
     pub progress_entries: u32,
 }
 
+pub type LegacyTokenCacheRow = (i64, i64, Option<String>, String);
+
 #[derive(Debug, Clone)]
 pub struct TokenRangeCacheEntry {
     pub file_path: String,
@@ -31,6 +34,15 @@ pub struct TokenRangeCacheEntry {
     pub file_size: i64,
     pub timezone_key: String,
     pub summary_json: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenCacheStats {
+    pub range_entry_count: u64,
+    pub range_bytes: u64,
+    pub legacy_entry_count: u64,
+    pub legacy_bytes: u64,
 }
 
 impl Database {
@@ -57,7 +69,7 @@ impl Database {
     }
 
     fn init_schema(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute_batch(
             r#"
             PRAGMA foreign_keys = ON;
@@ -115,6 +127,7 @@ impl Database {
                 priority TEXT NOT NULL DEFAULT 'medium',
                 status TEXT NOT NULL DEFAULT 'open',
                 tags_json TEXT NOT NULL DEFAULT '[]',
+                sort_order INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 completed_at TEXT,
@@ -160,10 +173,66 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium'",
             "ALTER TABLE projects ADD COLUMN group_name TEXT",
             "ALTER TABLE projects ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE projects ADD COLUMN sort_order INTEGER",
+            "ALTER TABLE projects ADD COLUMN last_init_checked_commit TEXT",
+            "ALTER TABLE projects ADD COLUMN last_init_checked_at TEXT",
+            "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
         }
+        Self::backfill_change_item_sort_order(&mut conn)?;
+        Ok(())
+    }
+
+    /// One-time idempotent backfill: freeze legacy ordering (status -> priority -> updated_at DESC)
+    /// into `sort_order` for any existing rows whose `sort_order IS NULL`, so upgrading never
+    /// unexpectedly flips any project's current "next" item.
+    fn backfill_change_item_sort_order(conn: &mut Connection) -> Result<(), String> {
+        let missing_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM change_items WHERE sort_order IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if missing_count == 0 {
+            return Ok(());
+        }
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id, id
+                     FROM change_items
+                     ORDER BY
+                        project_id ASC,
+                        CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+                        CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                        updated_at DESC,
+                        id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut last_project = String::new();
+        let mut order: i64 = 0;
+        for (proj_id, id) in rows {
+            if proj_id != last_project {
+                last_project = proj_id;
+                order = 0;
+            }
+            tx.execute(
+                "UPDATE change_items SET sort_order = ?1 WHERE id = ?2 AND sort_order IS NULL",
+                params![order, id],
+            )
+            .map_err(|e| e.to_string())?;
+            order += 1;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -316,7 +385,8 @@ impl Database {
     const PROJECT_SELECT: &'static str =
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
-                commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden
+                commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden,
+                last_init_checked_commit, last_init_checked_at, sort_order
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -366,8 +436,11 @@ impl Database {
             is_missing: row.get::<_, i64>(8)? != 0,
             is_pinned: row.get::<_, i64>(9)? != 0,
             is_hidden,
+            sort_order: row.get(24)?,
             last_reviewed_commit: row.get(10)?,
             last_reviewed_at: row.get(11)?,
+            last_init_checked_commit: row.get(22)?,
+            last_init_checked_at: row.get(23)?,
             skip_github_check: row.get::<_, i64>(12)? != 0,
             skip_version_check: row.get::<_, i64>(13)? != 0,
             skip_review_check: row.get::<_, i64>(14)? != 0,
@@ -445,8 +518,11 @@ impl Database {
             is_missing: false,
             is_pinned: false,
             is_hidden: false,
+            sort_order: None,
             last_reviewed_commit: None,
             last_reviewed_at: None,
+            last_init_checked_commit: None,
+            last_init_checked_at: None,
             skip_github_check: false,
             skip_version_check: false,
             skip_review_check: false,
@@ -731,6 +807,62 @@ impl Database {
             .ok_or_else(|| "项目不存在".to_string())
     }
 
+    pub fn mark_project_init_checked(
+        &self,
+        id: &str,
+        commit_sha: &str,
+    ) -> Result<ProjectRecord, String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET last_init_checked_commit = ?1, last_init_checked_at = ?2, updated_at = ?2 WHERE id = ?3",
+            params![commit_sha, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_project(id)?
+            .ok_or_else(|| "项目不存在".to_string())
+    }
+
+    /// Persist a manual ordering of projects (`sort_order = 0, 1, 2, ...`).
+    /// Any existing project omitted from `ordered_ids` is preserved cleanly after them.
+    pub fn reorder_projects(&self, ordered_ids: &[String]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing_ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM projects ORDER BY COALESCE(sort_order, 2147483647) ASC, updated_at DESC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let valid_set: std::collections::HashSet<&str> =
+            existing_ids.iter().map(|s| s.as_str()).collect();
+        let mut final_order: Vec<String> = Vec::with_capacity(existing_ids.len());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for id in ordered_ids {
+            if valid_set.contains(id.as_str()) && seen.insert(id.clone()) {
+                final_order.push(id.clone());
+            }
+        }
+        for id in existing_ids {
+            if seen.insert(id.clone()) {
+                final_order.push(id);
+            }
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (idx, id) in final_order.iter().enumerate() {
+            tx.execute(
+                "UPDATE projects SET sort_order = ?1 WHERE id = ?2",
+                params![idx as i64, id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn delete_project(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
@@ -813,7 +945,8 @@ impl Database {
     }
 
     /// Pick the single best "next" change item per project.
-    /// Ordering is global, so the first row seen for a project is its best one.
+    /// Manual `sort_order` takes priority among unfinished items (`open` / `in_progress`),
+    /// so row #1 in the project's backlog is always its Overview/Today "下一步".
     pub fn next_changes_map(&self) -> Result<HashMap<String, NextChange>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -822,9 +955,9 @@ impl Database {
                  FROM change_items
                  WHERE status IN ('open', 'in_progress')
                  ORDER BY
-                    CASE status WHEN 'in_progress' THEN 0 ELSE 1 END,
-                    CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                    updated_at DESC",
+                    COALESCE(sort_order, 2147483647) ASC,
+                    updated_at DESC,
+                    id ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -855,9 +988,9 @@ impl Database {
              FROM change_items
              WHERE project_id = ?1 AND status IN ('open', 'in_progress')
              ORDER BY
-                CASE status WHEN 'in_progress' THEN 0 ELSE 1 END,
-                CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                updated_at DESC
+                COALESCE(sort_order, 2147483647) ASC,
+                updated_at DESC,
+                id ASC
              LIMIT 1",
             params![project_id],
             |r| {
@@ -976,9 +1109,10 @@ impl Database {
             priority: Priority::from_str(&prio_str),
             status: ChangeStatus::from_str(&status_str),
             tags,
-            created_at: row.get(8)?,
-            updated_at: row.get(9)?,
-            completed_at: row.get(10)?,
+            sort_order: row.get::<_, Option<i64>>(8)?.unwrap_or(0),
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+            completed_at: row.get(11)?,
         })
     }
 
@@ -986,12 +1120,32 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at
                  FROM change_items WHERE project_id = ?1
                  ORDER BY
-                    CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
-                    CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
-                    updated_at DESC",
+                    CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END,
+                    CASE WHEN status IN ('open', 'in_progress') THEN COALESCE(sort_order, 2147483647) ELSE 0 END ASC,
+                    COALESCE(completed_at, updated_at) DESC,
+                    id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id], Self::row_to_change_item)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn list_project_open_changes(&self, project_id: &str) -> Result<Vec<ChangeItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at
+                 FROM change_items
+                 WHERE project_id = ?1 AND status IN ('open', 'in_progress')
+                 ORDER BY
+                    COALESCE(sort_order, 2147483647) ASC,
+                    updated_at DESC,
+                    id ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -1008,23 +1162,24 @@ impl Database {
             "WHERE c.status IN ('open', 'in_progress')"
         };
         let sql = format!(
-            "SELECT c.id, c.project_id, c.title, c.description, c.kind, c.priority, c.status, c.tags_json, c.created_at, c.updated_at, c.completed_at,
+            "SELECT c.id, c.project_id, c.title, c.description, c.kind, c.priority, c.status, c.tags_json, c.sort_order, c.created_at, c.updated_at, c.completed_at,
                     COALESCE(p.display_name, p.folder_name), p.path, p.stage
              FROM change_items c
              JOIN projects p ON p.id = c.project_id
              {where_clause}
              ORDER BY
-                CASE c.status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+                CASE WHEN c.status IN ('open', 'in_progress') THEN 0 ELSE 1 END,
                 CASE c.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+                COALESCE(c.sort_order, 2147483647) ASC,
                 c.updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| {
                 let item = Self::row_to_change_item(row)?;
-                let project_name: String = row.get(11)?;
-                let project_path: String = row.get(12)?;
-                let stage_str: String = row.get(13)?;
+                let project_name: String = row.get(12)?;
+                let project_path: String = row.get(13)?;
+                let stage_str: String = row.get(14)?;
                 Ok(GlobalChangeItem {
                     item,
                     project_name,
@@ -1052,6 +1207,28 @@ impl Database {
             .filter(|t| !t.is_empty())
             .collect();
         let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+        let pin_to_top = input.pin_to_top.unwrap_or(false);
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let sort_order: i64 = if pin_to_top {
+            let min_order: Option<i64> = conn
+                .query_row(
+                    "SELECT MIN(sort_order) FROM change_items WHERE project_id = ?1 AND status IN ('open', 'in_progress')",
+                    params![input.project_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            min_order.map(|m| m - 1).unwrap_or(0)
+        } else {
+            let max_order: Option<i64> = conn
+                .query_row(
+                    "SELECT MAX(sort_order) FROM change_items WHERE project_id = ?1 AND status IN ('open', 'in_progress')",
+                    params![input.project_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            max_order.map(|m| m + 1).unwrap_or(0)
+        };
 
         let item = ChangeItem {
             id: Uuid::new_v4().to_string(),
@@ -1062,14 +1239,14 @@ impl Database {
             priority,
             status: ChangeStatus::Open,
             tags,
+            sort_order,
             created_at: now.clone(),
             updated_at: now.clone(),
             completed_at: None,
         };
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "INSERT INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, NULL)",
+            "INSERT INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10, NULL)",
             params![
                 item.id,
                 item.project_id,
@@ -1078,6 +1255,7 @@ impl Database {
                 item.kind.as_str(),
                 item.priority.as_str(),
                 tags_json,
+                item.sort_order,
                 item.created_at,
                 item.updated_at
             ],
@@ -1095,7 +1273,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut item: ChangeItem = conn
             .query_row(
-                "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at
                  FROM change_items WHERE id = ?1",
                 params![input.id],
                 Self::row_to_change_item,
@@ -1186,11 +1364,150 @@ impl Database {
         Ok(())
     }
 
+    pub fn batch_mark_done(&self, ids: &[String]) -> Result<u32, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut count = 0u32;
+        for id in ids {
+            let n = tx
+                .execute(
+                    "UPDATE change_items SET status = 'done', completed_at = ?1, updated_at = ?1 WHERE id = ?2 AND status IN ('open', 'in_progress')",
+                    params![now, id],
+                )
+                .map_err(|e| e.to_string())?;
+            count += n as u32;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+
     pub fn delete_change_item(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM change_items WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Re-insert a recently deleted change item with its exact id, sort_order, and metadata (for Toast Undo).
+    pub fn restore_change_item(&self, item: ChangeItem) -> Result<ChangeItem, String> {
+        let tags_json = serde_json::to_string(&item.tags).unwrap_or_else(|_| "[]".to_string());
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                item.id,
+                item.project_id,
+                item.title,
+                item.description,
+                item.kind.as_str(),
+                item.priority.as_str(),
+                item.status.as_str(),
+                tags_json,
+                item.sort_order,
+                item.created_at,
+                item.updated_at,
+                item.completed_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(item)
+    }
+
+    /// Persist a manual ordering of unfinished change items for a project.
+    /// Any unfinished item of this project omitted from `ordered_ids` is preserved at the tail.
+    pub fn reorder_change_items(
+        &self,
+        project_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<Vec<ChangeItem>, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let current_open_ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id FROM change_items
+                     WHERE project_id = ?1 AND status IN ('open', 'in_progress')
+                     ORDER BY COALESCE(sort_order, 2147483647) ASC, updated_at DESC, id ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![project_id], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let open_set: std::collections::HashSet<&str> =
+            current_open_ids.iter().map(|s| s.as_str()).collect();
+        let mut final_order: Vec<String> = Vec::with_capacity(current_open_ids.len());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for id in ordered_ids {
+            if open_set.contains(id.as_str()) && seen.insert(id.clone()) {
+                final_order.push(id.clone());
+            }
+        }
+        for id in current_open_ids {
+            if seen.insert(id.clone()) {
+                final_order.push(id);
+            }
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (idx, id) in final_order.iter().enumerate() {
+            tx.execute(
+                "UPDATE change_items SET sort_order = ?1 WHERE id = ?2 AND project_id = ?3",
+                params![idx as i64, id, project_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.list_change_items(project_id)
+    }
+
+    /// Move a change item to the #1 slot of its project so it becomes Overview/Today's "下一步".
+    /// If the item was closed (`done`/`dropped`), re-opens it as `open`.
+    pub fn promote_change_item_to_next(&self, id: &str) -> Result<ChangeItem, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut item: ChangeItem = conn
+            .query_row(
+                "SELECT id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at
+                 FROM change_items WHERE id = ?1",
+                params![id],
+                Self::row_to_change_item,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "待改项不存在".to_string())?;
+
+        let min_order: Option<i64> = conn
+            .query_row(
+                "SELECT MIN(sort_order) FROM change_items WHERE project_id = ?1 AND status IN ('open', 'in_progress') AND id != ?2",
+                params![item.project_id, item.id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let new_order = min_order.map(|m| m - 1).unwrap_or(0);
+        if item.status == ChangeStatus::Done || item.status == ChangeStatus::Dropped {
+            item.status = ChangeStatus::Open;
+            item.completed_at = None;
+        }
+        item.sort_order = new_order;
+        let now = Utc::now().to_rfc3339();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE change_items SET sort_order = ?1, status = ?2, completed_at = ?3 WHERE id = ?4",
+            params![item.sort_order, item.status.as_str(), item.completed_at, item.id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+            params![now, item.project_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(item)
     }
 
     // --- Settings ---
@@ -1282,7 +1599,7 @@ impl Database {
 
     pub fn load_jsonl_token_cache(
         &self,
-    ) -> Result<std::collections::HashMap<String, (i64, i64, Option<String>, String)>, String> {
+    ) -> Result<HashMap<String, LegacyTokenCacheRow>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare("SELECT file_path, mtime_secs, file_size, cwd, daily_json FROM jsonl_token_cache")
@@ -1382,6 +1699,79 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())
     }
 
+    pub fn prune_token_range_cache(&self, valid_paths: &HashSet<String>) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT file_path FROM jsonl_token_range_cache")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r.map_err(|e| e.to_string())?);
+            }
+            list
+        };
+        let stale: Vec<String> = existing
+            .into_iter()
+            .filter(|fp| !valid_paths.contains(fp))
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut removed = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("DELETE FROM jsonl_token_range_cache WHERE file_path = ?1")
+                .map_err(|e| e.to_string())?;
+            for fp in &stale {
+                removed += stmt.execute(params![fp]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
+
+    pub fn get_token_cache_stats(&self) -> Result<TokenCacheStats, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let (range_entry_count, range_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(summary_json)), 0) FROM jsonl_token_range_cache",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let (legacy_entry_count, legacy_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(daily_json)), 0) FROM jsonl_token_cache",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(TokenCacheStats {
+            range_entry_count: range_entry_count.max(0) as u64,
+            range_bytes: range_bytes.max(0) as u64,
+            legacy_entry_count: legacy_entry_count.max(0) as u64,
+            legacy_bytes: legacy_bytes.max(0) as u64,
+        })
+    }
+
+    pub fn clear_token_usage_cache(&self) -> Result<u64, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let a = tx
+            .execute("DELETE FROM jsonl_token_range_cache", [])
+            .map_err(|e| e.to_string())? as u64;
+        let b = tx
+            .execute("DELETE FROM jsonl_token_cache", [])
+            .map_err(|e| e.to_string())? as u64;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(a + b)
+    }
+
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {
         let conn = self.conn.lock().ok()?;
         let raw: Option<String> = conn
@@ -1437,8 +1827,8 @@ impl Database {
         let change_items = {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at
-                     FROM change_items ORDER BY created_at DESC",
+                    "SELECT id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at
+                     FROM change_items ORDER BY project_id ASC, COALESCE(sort_order, 2147483647) ASC, created_at DESC",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -1518,10 +1908,11 @@ impl Database {
                 "INSERT OR REPLACE INTO projects (
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
+                    last_init_checked_commit, last_init_checked_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, is_hidden, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, sort_order, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                 params![
                     p.id,
                     norm,
@@ -1536,6 +1927,8 @@ impl Database {
                     if p.is_pinned { 1 } else { 0 },
                     p.last_reviewed_commit,
                     p.last_reviewed_at,
+                    p.last_init_checked_commit,
+                    p.last_init_checked_at,
                     if p.skip_github_check { 1 } else { 0 },
                     if p.skip_version_check { 1 } else { 0 },
                     if p.skip_review_check { 1 } else { 0 },
@@ -1544,6 +1937,7 @@ impl Database {
                     p.priority.as_str(),
                     p.group_name,
                     if p.is_hidden { 1 } else { 0 },
+                    p.sort_order,
                     p.created_at,
                     p.updated_at
                 ],
@@ -1562,8 +1956,8 @@ impl Database {
         for c in payload.change_items {
             let tags_json = serde_json::to_string(&c.tags).unwrap_or_else(|_| "[]".to_string());
             tx.execute(
-                "INSERT OR REPLACE INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, created_at, updated_at, completed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT OR REPLACE INTO change_items (id, project_id, title, description, kind, priority, status, tags_json, sort_order, created_at, updated_at, completed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     c.id,
                     c.project_id,
@@ -1573,6 +1967,7 @@ impl Database {
                     c.priority.as_str(),
                     c.status.as_str(),
                     tags_json,
+                    c.sort_order,
                     c.created_at,
                     c.updated_at,
                     c.completed_at
@@ -1628,9 +2023,9 @@ mod tests {
         assert_eq!(updated.priority, Priority::High);
         assert_eq!(updated.group_name.as_deref(), Some("核心产品"));
         assert!(updated.is_hidden);
-        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], false).unwrap(), 1);
+        assert_eq!(db.batch_update_project_hidden(std::slice::from_ref(&proj.id), false).unwrap(), 1);
         assert!(!db.get_project(&proj.id).unwrap().unwrap().is_hidden);
-        assert_eq!(db.batch_update_project_hidden(&[proj.id.clone()], true).unwrap(), 1);
+        assert_eq!(db.batch_update_project_hidden(std::slice::from_ref(&proj.id), true).unwrap(), 1);
         assert!(db.get_project(&proj.id).unwrap().unwrap().is_hidden);
 
         assert_eq!(db.rename_project_group("核心产品", "主力产品").unwrap(), 1);
@@ -1639,12 +2034,12 @@ mod tests {
             Some("主力产品")
         );
         assert_eq!(
-            db.batch_update_project_priority(&[proj.id.clone()], Priority::Low).unwrap(),
+            db.batch_update_project_priority(std::slice::from_ref(&proj.id), Priority::Low).unwrap(),
             1
         );
         assert_eq!(db.get_project(&proj.id).unwrap().unwrap().priority, Priority::Low);
         assert_eq!(
-            db.batch_update_project_priority(&[proj.id.clone()], Priority::High).unwrap(),
+            db.batch_update_project_priority(std::slice::from_ref(&proj.id), Priority::High).unwrap(),
             1
         );
 
@@ -1657,11 +2052,12 @@ mod tests {
                 kind: Some(ChangeKind::Bug),
                 priority: Some(Priority::High),
                 tags: Some(vec!["UI".to_string()]),
+                pin_to_top: None,
             })
             .unwrap();
         assert_eq!(item.status, ChangeStatus::Open);
 
-        db.batch_mark_in_progress(&[item.id.clone()]).unwrap();
+        db.batch_mark_in_progress(std::slice::from_ref(&item.id)).unwrap();
         let items = db.list_change_items(&proj.id).unwrap();
         assert_eq!(items[0].status, ChangeStatus::InProgress);
 
@@ -1717,5 +2113,157 @@ mod tests {
         assert!(!ext_ignored);
         assert_eq!(db2.list_projects().unwrap().len(), 0);
         assert_eq!(db2.list_ignored_directories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_change_item_manual_order_promote_restore_and_backfill() {
+        let db = Database::open_in_memory().unwrap();
+        let proj = db.upsert_discovered_project("E:/code/order-demo", true).unwrap();
+
+        let a = db
+            .create_change_item(CreateChangeItemInput {
+                project_id: proj.id.clone(),
+                title: "需求 A（首条）".to_string(),
+                description: None,
+                kind: Some(ChangeKind::Feature),
+                priority: Some(Priority::Low),
+                tags: None,
+                pin_to_top: None,
+            })
+            .unwrap();
+        let b = db
+            .create_change_item(CreateChangeItemInput {
+                project_id: proj.id.clone(),
+                title: "需求 B（追加到末尾）".to_string(),
+                description: None,
+                kind: Some(ChangeKind::Bug),
+                priority: Some(Priority::High),
+                tags: None,
+                pin_to_top: None,
+            })
+            .unwrap();
+        // Default creation appends -> A stays #1 even though B is High priority!
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            a.id
+        );
+
+        // Creating with pin_to_top = true places C at #1 immediately
+        let c = db
+            .create_change_item(CreateChangeItemInput {
+                project_id: proj.id.clone(),
+                title: "需求 C（置顶新建）".to_string(),
+                description: None,
+                kind: Some(ChangeKind::Polish),
+                priority: Some(Priority::Medium),
+                tags: None,
+                pin_to_top: Some(true),
+            })
+            .unwrap();
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            c.id
+        );
+
+        // Manual reorder: [B, A, C] -> B becomes Overview's "下一步"
+        let reordered = db
+            .reorder_change_items(&proj.id, &[b.id.clone(), a.id.clone(), c.id.clone()])
+            .unwrap();
+        let ids: Vec<String> = reordered.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec![b.id.clone(), a.id.clone(), c.id.clone()]);
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            b.id
+        );
+        assert_eq!(
+            db.next_changes_map().unwrap().get(&proj.id).unwrap().id,
+            b.id
+        );
+
+        // Editing C's title must NOT hijack B from #1!
+        db.update_change_item(UpdateChangeItemInput {
+            id: c.id.clone(),
+            title: Some("需求 C（已修改）".to_string()),
+            description: None,
+            kind: None,
+            priority: None,
+            status: None,
+            tags: None,
+        })
+        .unwrap();
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            b.id
+        );
+
+        // Promote A to #1 -> A becomes next_change
+        db.promote_change_item_to_next(&a.id).unwrap();
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            a.id
+        );
+
+        // Delete A then restore via Toast Undo -> A returns to #1
+        let a_snapshot = db
+            .list_project_open_changes(&proj.id)
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == a.id)
+            .unwrap();
+        db.delete_change_item(&a.id).unwrap();
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            b.id
+        );
+        db.restore_change_item(a_snapshot).unwrap();
+        assert_eq!(
+            db.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            a.id
+        );
+
+        // Backup roundtrip preserves sort_order
+        let backup = db.export_backup().unwrap();
+        let db2 = Database::open_in_memory().unwrap();
+        db2.import_backup(backup).unwrap();
+        assert_eq!(
+            db2.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            a.id
+        );
+
+        // Simulate legacy rows with NULL sort_order -> backfill preserves legacy order (in_progress/high first)
+        {
+            let mut conn = db2.conn.lock().unwrap();
+            conn.execute("UPDATE change_items SET sort_order = NULL", [])
+                .unwrap();
+            Database::backfill_change_item_sort_order(&mut conn).unwrap();
+        }
+        // B is High priority, C is Medium, A is Low -> backfill puts B first!
+        assert_eq!(
+            db2.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            b.id
+        );
+
+        // Batch mark done marks multiple open items done with completed_at
+        let done_count = db2
+            .batch_mark_done(&[a.id.clone(), b.id.clone()])
+            .unwrap();
+        assert_eq!(done_count, 2);
+        assert_eq!(
+            db2.next_change_for_project(&proj.id).unwrap().unwrap().id,
+            c.id
+        );
+
+        // Project manual reorder persists sort_order and survives backup roundtrip
+        let p2 = db2.upsert_discovered_project("E:/code/order-demo-2", true).unwrap();
+        let p3 = db2.upsert_discovered_project("E:/code/order-demo-3", true).unwrap();
+        db2.reorder_projects(&[p3.id.clone(), proj.id.clone(), p2.id.clone()]).unwrap();
+        assert_eq!(db2.get_project(&p3.id).unwrap().unwrap().sort_order, Some(0));
+        assert_eq!(db2.get_project(&proj.id).unwrap().unwrap().sort_order, Some(1));
+        assert_eq!(db2.get_project(&p2.id).unwrap().unwrap().sort_order, Some(2));
+        let bak = db2.export_backup().unwrap();
+        let db3 = Database::open_in_memory().unwrap();
+        db3.import_backup(bak).unwrap();
+        assert_eq!(db3.get_project(&p3.id).unwrap().unwrap().sort_order, Some(0));
+        assert_eq!(db3.get_project(&p2.id).unwrap().unwrap().sort_order, Some(2));
     }
 }

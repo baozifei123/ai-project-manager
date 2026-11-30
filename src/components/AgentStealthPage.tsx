@@ -20,7 +20,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, normalizeWinPathKey } from "../lib/stealthUtils";
@@ -29,6 +29,7 @@ import {
   projectTitle,
   type AgentSessionEntry,
   type AgentStealthOverview,
+  type AutoHideRunInfo,
   type HiddenAgentEntry,
   type Priority,
   type ProjectView,
@@ -46,6 +47,60 @@ const AUTO_HIDE_PRESETS = [
   { hours: 168, label: "7 天前" },
   { hours: 336, label: "14 天前" },
 ] as const;
+
+const KEEP_PER_PROJECT_OPTIONS = [
+  { value: 0, label: "每项目留 0 条" },
+  { value: 1, label: "每项目留 1 条" },
+  { value: 2, label: "每项目留 2 条" },
+  { value: 3, label: "每项目留 3 条" },
+] as const;
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function computeLocalSmartHideCandidates(
+  visibleAgents: AgentSessionEntry[],
+  olderThanHours: number,
+  skipPinned: boolean,
+  skipLive: boolean,
+  keepPerProject: number
+): AgentSessionEntry[] {
+  const cutoffMs = Date.now() - olderThanHours * 3600_000;
+  const keepN = Math.max(0, Math.min(10, keepPerProject));
+  const keptByProject = new Set<string>();
+  if (keepN > 0) {
+    const groups = new Map<string, Array<{ entry: AgentSessionEntry; ms: number }>>();
+    for (const a of visibleAgents) {
+      if (!a.cwd) continue;
+      const key = normalizeWinPathKey(a.cwd);
+      if (!key) continue;
+      const ms = parseIsoMs(a.updatedAt ?? a.createdAt) ?? Number.NEGATIVE_INFINITY;
+      const list = groups.get(key) ?? [];
+      list.push({ entry: a, ms });
+      groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+      list.sort((x, y) => y.ms - x.ms || x.entry.id.localeCompare(y.entry.id));
+      for (const item of list.slice(0, keepN)) {
+        keptByProject.add(item.entry.id);
+      }
+    }
+  }
+  return visibleAgents.filter((a) => {
+    if (a.isProtected) return false;
+    if (skipLive && a.isLive) return false;
+    if (!skipLive && a.isLive && a.state === "working") return false;
+    if (skipPinned && a.isPinned) return false;
+    if (keptByProject.has(a.id)) return false;
+    const ms = parseIsoMs(a.updatedAt ?? a.createdAt);
+    return ms !== null && ms <= cutoffMs;
+  });
+}
 
 function parseIsoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
@@ -127,6 +182,7 @@ export function AgentStealthPage({
   projects,
   overview,
   loading,
+  lastAutoHideRun = null,
   onReloadOverview,
   onConfirm,
   onToast,
@@ -134,18 +190,53 @@ export function AgentStealthPage({
   projects: ProjectView[];
   overview: AgentStealthOverview | null;
   loading: boolean;
+  lastAutoHideRun?: AutoHideRunInfo | null;
   onReloadOverview: (silent?: boolean) => Promise<void>;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<StealthViewMode>("projects");
-  const [projectFilter, setProjectFilter] =
-    useState<ProjectFilter>("has_agents");
-  const [visibleFilter, setVisibleFilter] =
-    useState<VisibleFilter>("active_pinned");
-  const [ageFilter, setAgeFilter] = useState<AgeFilter>("all");
-  const [query, setQuery] = useState("");
+  const [viewMode, setViewMode] = useState<StealthViewMode>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-view-mode-v1");
+      if (v === "projects" || v === "sessions") return v;
+    } catch {}
+    return "projects";
+  });
+  const [projectFilter, setProjectFilter] = useState<ProjectFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-project-filter-v1");
+      if (v === "all" || v === "has_agents" || v === "hidden" || v === "protected") {
+        return v;
+      }
+    } catch {}
+    return "has_agents";
+  });
+  const [visibleFilter, setVisibleFilter] = useState<VisibleFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-visible-filter-v1");
+      if (v === "active_pinned" || v === "live" || v === "protected" || v === "all") {
+        return v;
+      }
+    } catch {}
+    return "active_pinned";
+  });
+  const [ageFilter, setAgeFilter] = useState<AgeFilter>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-age-filter-v1");
+      if (v === "all" || v === "24h" || v === "stale_3d" || v === "stale_7d") {
+        return v;
+      }
+    } catch {}
+    return "all";
+  });
+  const [query, setQuery] = useState(() => {
+    try {
+      return window.sessionStorage.getItem("ai-pm-stealth-query-v1") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
     new Set()
   );
@@ -155,10 +246,63 @@ export function AgentStealthPage({
   const [expandedHiddenInProject, setExpandedHiddenInProject] = useState<
     Set<string>
   >(new Set());
-  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState(false);
+  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-stealth-vault-expanded-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [hiddenOnlyProjectsExpanded, setHiddenOnlyProjectsExpanded] =
-    useState(false);
+    useState<boolean>(() => {
+      try {
+        return (
+          window.localStorage.getItem("ai-pm-stealth-hidden-only-v1") === "1"
+        );
+      } catch {
+        return false;
+      }
+    });
   const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setBatchMode(false);
+        setSelectedSessionIds(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [batchMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-pm-stealth-view-mode-v1", viewMode);
+      window.localStorage.setItem("ai-pm-stealth-project-filter-v1", projectFilter);
+      window.localStorage.setItem("ai-pm-stealth-visible-filter-v1", visibleFilter);
+      window.localStorage.setItem("ai-pm-stealth-age-filter-v1", ageFilter);
+      window.localStorage.setItem(
+        "ai-pm-stealth-vault-expanded-v1",
+        hiddenVaultExpanded ? "1" : "0"
+      );
+      window.localStorage.setItem(
+        "ai-pm-stealth-hidden-only-v1",
+        hiddenOnlyProjectsExpanded ? "1" : "0"
+      );
+      window.sessionStorage.setItem("ai-pm-stealth-query-v1", query);
+    } catch {}
+  }, [
+    viewMode,
+    projectFilter,
+    visibleFilter,
+    ageFilter,
+    hiddenVaultExpanded,
+    hiddenOnlyProjectsExpanded,
+    query,
+  ]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);
@@ -363,17 +507,38 @@ export function AgentStealthPage({
     }
   };
 
-  const handleToggleProtectSession = async (sessionId: string) => {
+  const handleToggleProtectSession = async (entry: AgentSessionEntry) => {
     if (!overview) return;
-    const exists = overview.protectedSessionIds.includes(sessionId);
-    const next = exists
-      ? overview.protectedSessionIds.filter((x) => x !== sessionId)
-      : [...overview.protectedSessionIds, sessionId];
+    const protect = !entry.isProtectedSession;
     try {
-      await api.updateAgentStealthConfig({ protectedSessionIds: next });
+      await api.setAgentSessionProtection([entry.id], protect);
       await onReloadOverview(true);
+      onToast(
+        !protect && entry.isProtectedByProject
+          ? "已取消会话级保护，但所属项目仍受保护；如需解除请先取消项目保护"
+          : protect ? "已加入会话保护" : "已取消会话保护",
+        "success"
+      );
     } catch (err) {
       onToast(`更新保护名单失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleSetSessionPins = async (ids: string[], pinned: boolean) => {
+    if (ids.length === 0) return;
+    setBusyId("__pin__");
+    try {
+      const changed = await api.setAgentSessionPins(ids, pinned);
+      await onReloadOverview(true);
+      onToast(
+        changed ? `已${pinned ? "置顶" : "取消置顶"} ${changed} 条会话` : "所选会话状态无需更改",
+        "success"
+      );
+      clearSelectedSessions();
+    } catch (err) {
+      onToast(`更新置顶失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -608,6 +773,7 @@ export function AgentStealthPage({
       const aWork = a.isLive && a.state === "working" ? 0 : a.isLive ? 1 : 2;
       const bWork = b.isLive && b.state === "working" ? 0 : b.isLive ? 1 : 2;
       if (aWork !== bWork) return aWork - bWork;
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       if (a.isProtected !== b.isProtected) return a.isProtected ? -1 : 1;
       const pr =
         PRIORITY_RANK[projectPriorityByCwd(a.cwd)] -
@@ -620,18 +786,70 @@ export function AgentStealthPage({
   const autoHideEnabled = overview?.autoHideEnabled ?? false;
   const autoHideHours = overview?.autoHideHours ?? 72;
   const autoHideSkipPinned = overview?.autoHideSkipPinned ?? true;
+  const autoHideSkipLive = overview?.autoHideSkipLive ?? true;
+  const autoHideKeepPerProject = overview?.autoHideKeepPerProject ?? 1;
 
-  const smartHideCandidateCount = useMemo(() => {
-    if (!overview) return 0;
-    const cutoffMs = Date.now() - autoHideHours * 3600_000;
-    return overview.visibleAgents.filter((a) => {
-      if (a.isProtected) return false;
-      if (a.isLive && a.state === "working") return false;
-      if (autoHideSkipPinned && a.isPinned) return false;
-      const ms = parseIsoMs(a.updatedAt ?? a.createdAt);
-      return ms !== null && ms <= cutoffMs;
-    }).length;
-  }, [overview, autoHideHours, autoHideSkipPinned]);
+  const [smartHidePreviewOpen, setSmartHidePreviewOpen] = useState(false);
+  const [backendSmartHideCandidates, setBackendSmartHideCandidates] = useState<
+    AgentSessionEntry[] | null
+  >(null);
+
+  const fallbackSmartHideCandidates = useMemo(() => {
+    if (!overview) return [];
+    return computeLocalSmartHideCandidates(
+      overview.visibleAgents,
+      autoHideHours,
+      autoHideSkipPinned,
+      autoHideSkipLive,
+      autoHideKeepPerProject
+    );
+  }, [
+    overview,
+    autoHideHours,
+    autoHideSkipPinned,
+    autoHideSkipLive,
+    autoHideKeepPerProject,
+  ]);
+
+  useEffect(() => {
+    if (!overview) {
+      setBackendSmartHideCandidates(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .previewSmartHideStaleAgentSessions(
+        autoHideHours,
+        autoHideSkipPinned,
+        autoHideSkipLive,
+        autoHideKeepPerProject
+      )
+      .then((list) => {
+        if (!cancelled) setBackendSmartHideCandidates(list);
+      })
+      .catch(() => {
+        if (!cancelled) setBackendSmartHideCandidates(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    overview,
+    autoHideHours,
+    autoHideSkipPinned,
+    autoHideSkipLive,
+    autoHideKeepPerProject,
+  ]);
+
+  const smartHideCandidates =
+    backendSmartHideCandidates ?? fallbackSmartHideCandidates;
+  const smartHideCandidateCount = smartHideCandidates.length;
+
+  useEffect(() => {
+    if (smartHideCandidateCount === 0 && smartHidePreviewOpen) {
+      setSmartHidePreviewOpen(false);
+    }
+  }, [smartHideCandidateCount, smartHidePreviewOpen]);
 
   const prunableVaultCount = useMemo(() => {
     if (!overview) return 0;
@@ -674,7 +892,9 @@ export function AgentStealthPage({
     try {
       const rep = await api.smartHideStaleAgentSessions(
         autoHideHours,
-        autoHideSkipPinned
+        autoHideSkipPinned,
+        autoHideSkipLive,
+        autoHideKeepPerProject
       );
       onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
       await onReloadOverview(true);
@@ -689,6 +909,8 @@ export function AgentStealthPage({
     autoHideEnabled?: boolean;
     autoHideHours?: number;
     autoHideSkipPinned?: boolean;
+    autoHideSkipLive?: boolean;
+    autoHideKeepPerProject?: number;
   }) => {
     try {
       await api.updateAgentStealthConfig(patch);
@@ -750,20 +972,33 @@ export function AgentStealthPage({
   const selectedWorkingSessions = selectedVisibleSessions.filter(
     (a) => a.isLive && a.state === "working"
   );
-  const selectedProtectableIds = selectedVisibleSessions
-    .map((a) => a.sessionId)
-    .filter((id): id is string => Boolean(id));
+  const selectedProtectableIds = [
+    ...selectedVisibleSessions.map((a) => a.id),
+    ...selectedHiddenSessions.map((h) => h.id),
+  ];
 
   const selectAllInCurrentView = () => {
     const next = new Set(selectedSessionIds);
     if (viewMode === "projects") {
+      const splitHiddenOnly = projectFilter !== "hidden" && query.trim().length === 0;
       for (const group of filteredProjectGroups) {
-        group.visible.forEach((a) => next.add(a.id));
-        group.hidden.forEach((h) => next.add(h.id));
+        const hiddenOnly = group.visible.length === 0 && group.hidden.length > 0;
+        if (splitHiddenOnly && hiddenOnly && !hiddenOnlyProjectsExpanded) continue;
+        if (!expandedProjects.has(group.key)) continue;
+        const active = group.visible.filter((a) => a.isLive || a.isPinned || a.state !== "done");
+        const shown = showAllHistoryInProject.has(group.key) || active.length === 0
+          ? group.visible : active;
+        shown.forEach((a) => next.add(a.id));
+        if (group.visible.length === 0 || expandedHiddenInProject.has(group.key)) {
+          group.hidden.forEach((h) => next.add(h.id));
+        }
       }
     } else {
       filteredVisibleFlat.forEach((a) => next.add(a.id));
-      (overview?.hiddenAgents ?? []).forEach((h) => next.add(h.id));
+      if (hiddenVaultExpanded) {
+        recentHiddenAgents.forEach((h) => next.add(h.id));
+        if (showOlderHiddenVault) olderHiddenAgents.forEach((h) => next.add(h.id));
+      }
     }
     setSelectedSessionIds(next);
   };
@@ -833,19 +1068,26 @@ export function AgentStealthPage({
 
   const handleBatchProtect = async (protect: boolean) => {
     if (!overview || selectedProtectableIds.length === 0) return;
-    const next = new Set(overview.protectedSessionIds);
-    for (const sessionId of selectedProtectableIds) {
-      if (protect) next.add(sessionId);
-      else next.delete(sessionId);
-    }
+    setBusyId("__protect__");
     try {
-      await api.updateAgentStealthConfig({
-        protectedSessionIds: [...next],
-      });
+      const result = await api.setAgentSessionProtection(selectedProtectableIds, protect);
+      const stillProtected = protect ? 0 : result.visibleAgents.filter(
+        (entry) => selectedProtectableIds.includes(entry.id) && entry.isProtectedByProject
+      ).length + result.hiddenAgents.filter(
+        (entry) => selectedProtectableIds.includes(entry.id) && entry.isProtected
+      ).length;
       await onReloadOverview(true);
-      onToast(protect ? "已加入保护名单" : "已移出保护名单", "success");
+      clearSelectedSessions();
+      onToast(
+        stillProtected > 0
+          ? `已移出会话级保护；${stillProtected} 条仍因项目保护而受保护`
+          : protect ? `已保护 ${selectedProtectableIds.length} 条会话` : "已移出会话级保护",
+        "success"
+      );
     } catch (err) {
       onToast(`更新保护名单失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -856,22 +1098,11 @@ export function AgentStealthPage({
     ).length;
   }, [overview]);
 
-  const protectedVisibleCount = useMemo(() => {
-    if (!overview) return 0;
-    return overview.visibleAgents.filter((a) => a.isProtected).length;
-  }, [overview]);
-
+  const protectedVisibleCount = overview?.visibleAgents.filter((entry) => entry.isProtected).length ?? 0;
   const hasHidden = (overview?.hiddenCount ?? 0) > 0;
-  const globalWillRestore =
-    overview &&
-    ((overview.stealthActive &&
-      overview.hiddenAgents.some(
-        (h) => h.isProtected || h.hiddenByGlobalToggle
-      )) ||
-      (protectedVisibleCount === 0 &&
-        overview.hiddenAgents.some(
-          (h) => h.isProtected || h.hiddenByGlobalToggle
-        )));
+  const globalWillRestore = Boolean(
+    overview?.hiddenAgents.some((h) => h.hiddenByGlobalToggle)
+  );
 
   const renderVisibleSessionRow = (
     entry: AgentSessionEntry,
@@ -884,13 +1115,15 @@ export function AgentStealthPage({
         key={entry.id}
         className="group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
       >
-        <input
-          type="checkbox"
-          checked={selectedSessionIds.has(entry.id)}
-          onChange={() => toggleSelectedSession(entry.id)}
-          title="选择此会话以批量操作"
-          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
-        />
+        {batchMode && (
+          <input
+            type="checkbox"
+            checked={selectedSessionIds.has(entry.id)}
+            onChange={() => toggleSelectedSession(entry.id)}
+            title="选择此会话以批量操作"
+            className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+          />
+        )}
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
             title={st.label}
@@ -976,12 +1209,32 @@ export function AgentStealthPage({
           </button>
 
           <button
-            onClick={() => handleToggleProtectSession(entry.id)}
+            type="button"
+            data-testid={`session-pin-btn-${entry.id}`}
+            aria-label={entry.isPinned ? "取消置顶会话" : "置顶会话"}
+            aria-pressed={entry.isPinned}
+            onClick={() => handleSetSessionPins([entry.id], !entry.isPinned)}
+            disabled={busyId !== null}
+            title={entry.isPinned ? "取消置顶" : "置顶会话"}
+            className={`rounded-md p-1.5 transition disabled:opacity-50 ${
+              entry.isPinned
+                ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
+            }`}
+          >
+            <Pin className={`h-3.5 w-3.5 ${entry.isPinned ? "fill-current" : ""}`} />
+          </button>
+
+          <button
+            data-testid={`session-protect-btn-${entry.id}`}
+            onClick={() => handleToggleProtectSession(entry)}
             disabled={busyId !== null}
             title={
               entry.isProtectedSession
-                ? "移出一键隐身保护名单"
-                : "加入一键隐身保护名单"
+                ? "取消会话级保护"
+                : entry.isProtectedByProject
+                ? "已由项目保护；点击可额外添加会话级保护"
+                : "加入会话保护，跳过隐藏"
             }
             className={`rounded-md p-1.5 transition ${
               entry.isProtectedSession
@@ -1033,13 +1286,15 @@ export function AgentStealthPage({
       key={h.id}
       className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs"
     >
-      <input
-        type="checkbox"
-        checked={selectedSessionIds.has(h.id)}
-        onChange={() => toggleSelectedSession(h.id)}
-        title="选择此会话以批量操作"
-        className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
-      />
+      {batchMode && (
+        <input
+          type="checkbox"
+          checked={selectedSessionIds.has(h.id)}
+          onChange={() => toggleSelectedSession(h.id)}
+          title="选择此会话以批量操作"
+          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+        />
+      )}
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
         <EyeOff className="h-3.5 w-3.5 shrink-0 text-violet-500" />
         <span
@@ -1287,12 +1542,32 @@ export function AgentStealthPage({
             />
           </div>
           <button
-            onClick={selectAllInCurrentView}
-            title="全选当前筛选下的全部会话"
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            type="button"
+            data-testid="stealth-batch-toggle"
+            onClick={() => {
+              setBatchMode((prev) => {
+                if (prev) setSelectedSessionIds(new Set());
+                return !prev;
+              });
+            }}
+            title="开启或退出批量选择模式"
+            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              batchMode
+                ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            }`}
           >
-            全选
+            {batchMode ? "退出批量" : "批量"}
           </button>
+          {batchMode && (
+            <button
+              onClick={selectAllInCurrentView}
+              title="选择当前筛选下已展开、可见的会话"
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              全选
+            </button>
+          )}
         </div>
 
         {/* Layer 3: Smart Auto-Hide & Age Filter Strip */}
@@ -1355,7 +1630,69 @@ export function AgentStealthPage({
             </label>
 
             <label
-              title="开启后，应用运行期间每 10 分钟自动隐身超过阈值的非受保护、非运行中会话"
+              title="跳过所有带存活进程的在线会话（含等待/完成态），避免中断打开中的会话"
+              className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <input
+                data-testid="smart-hide-skip-live"
+                type="checkbox"
+                checked={autoHideSkipLive}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHideSkipLive: e.target.checked,
+                  })
+                }
+                className="rounded accent-sky-600"
+              />
+              跳过在线进程
+            </label>
+
+            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
+              <Layers className="h-3 w-3 text-[var(--text-muted)]" />
+              <select
+                data-testid="smart-hide-keep-select"
+                value={autoHideKeepPerProject}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHideKeepPerProject: Number(e.target.value),
+                  })
+                }
+                title="每个项目至少保留最近活跃的 N 条会话不被智能隐身"
+                className="cursor-pointer bg-transparent text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
+              >
+                {KEEP_PER_PROJECT_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.value}
+                    value={opt.value}
+                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {smartHideCandidateCount > 0 && (
+              <button
+                data-testid="smart-hide-preview-toggle"
+                onClick={() => setSmartHidePreviewOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                  smartHidePreviewOpen
+                    ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {smartHidePreviewOpen ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+                <span>查看即将隐身的 {smartHideCandidateCount} 条会话</span>
+              </button>
+            )}
+
+            <label
+              title="开启后，启动 5 秒后立刻检查一次，随后每 10 分钟自动隐身符合规则的超时会话"
               className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition ${
                 autoHideEnabled
                   ? "bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
@@ -1375,6 +1712,19 @@ export function AgentStealthPage({
               />
               后台自动隐身
             </label>
+
+            {lastAutoHideRun && (
+              <span
+                data-testid="auto-hide-last-run"
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]"
+                title={`上次后台自动隐身检查时间：${lastAutoHideRun.at}`}
+              >
+                上次自动检查 {formatShortTime(lastAutoHideRun.at)} ·{" "}
+                {lastAutoHideRun.hiddenCount > 0
+                  ? `隐身 ${lastAutoHideRun.hiddenCount} 条`
+                  : "无新增"}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1417,6 +1767,93 @@ export function AgentStealthPage({
             )}
           </div>
         </div>
+
+        {/* Smart Hide Candidate Preview Panel */}
+        {smartHidePreviewOpen && smartHideCandidates.length > 0 && (
+          <div
+            data-testid="smart-hide-preview-panel"
+            className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-3 py-2.5 text-xs"
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-sky-700 dark:text-sky-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  即将隐身预览（{smartHideCandidates.length} 条）
+                </span>
+                <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                  可先点「置顶」或「保护」把想保留的会话移出本次隐身名单
+                </span>
+              </div>
+              <button
+                onClick={() => setSmartHidePreviewOpen(false)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                收起
+              </button>
+            </div>
+            <div className="max-h-52 divide-y divide-[var(--border-hairline)]/60 overflow-y-auto rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--surface-panel)]">
+              {smartHideCandidates.map((entry) => {
+                const st = stateDot(entry);
+                const folder = entry.cwd
+                  ? entry.cwd.split(/[\\/]/).filter(Boolean).pop() ?? entry.cwd
+                  : null;
+                return (
+                  <div
+                    key={entry.id}
+                    data-testid={`smart-hide-preview-row-${entry.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11.5px]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dotClass}`}
+                      />
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {entry.name || entry.id}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                        {entry.id}
+                      </span>
+                      {folder && (
+                        <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                          {folder}
+                        </span>
+                      )}
+                      <span className="shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                        {formatRelativeTime(entry.updatedAt ?? entry.createdAt)}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        data-testid={`smart-hide-rescue-pin-${entry.id}`}
+                        disabled={busyId !== null}
+                        onClick={() => handleSetSessionPins([entry.id], !entry.isPinned)}
+                        title={
+                          entry.isPinned
+                            ? "取消置顶"
+                            : "置顶到 Agent View（开启「跳过置顶」时将保留此会话）"
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                      >
+                        <Pin className="h-3 w-3" />
+                        {entry.isPinned ? "已置顶" : "置顶保留"}
+                      </button>
+                      <button
+                        data-testid={`smart-hide-rescue-protect-${entry.id}`}
+                        disabled={busyId !== null}
+                        onClick={() => handleToggleProtectSession(entry)}
+                        title="加入会话保护名单，使其永不被一键/智能隐身"
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                      >
+                        <ShieldCheck className="h-3 w-3" />
+                        保护会话
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Main Content */}
@@ -1461,9 +1898,32 @@ export function AgentStealthPage({
                   恢复
                 </button>
               )}
+              {selectedVisibleSessions.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="stealth-batch-pin"
+                    onClick={() => handleSetSessionPins(selectedVisibleSessions.map((a) => a.id), true)}
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  >
+                    <Pin className="h-3 w-3" /> 置顶
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="stealth-batch-unpin"
+                    onClick={() => handleSetSessionPins(selectedVisibleSessions.map((a) => a.id), false)}
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  >
+                    取消置顶
+                  </button>
+                </>
+              )}
               {selectedProtectableIds.length > 0 && (
                 <>
                   <button
+                    data-testid="stealth-batch-protect"
                     onClick={() => handleBatchProtect(true)}
                     disabled={busyId !== null}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
@@ -1472,6 +1932,7 @@ export function AgentStealthPage({
                     加入保护
                   </button>
                   <button
+                    data-testid="stealth-batch-unprotect"
                     onClick={() => handleBatchProtect(false)}
                     disabled={busyId !== null}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
@@ -1553,7 +2014,8 @@ export function AgentStealthPage({
                   >
                     <div className="flex items-center justify-between gap-3 px-4 py-3">
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        {group.visible.length + group.hidden.length > 0 && (
+                        {batchMode &&
+                          group.visible.length + group.hidden.length > 0 && (
                           <input
                             type="checkbox"
                             data-testid={`stealth-project-select-${group.title}`}
@@ -1622,8 +2084,8 @@ export function AgentStealthPage({
                             disabled={busyId !== null}
                             title={
                               group.isProtected
-                                ? "已加入 Alt+Shift+H 保护名单（点击取消）"
-                                : "加入 Alt+Shift+H 一键保护名单"
+                                ? "已受项目保护（点击取消）"
+                                : "保护该项目，跳过会话隐身"
                             }
                             className={`rounded-md p-1.5 transition ${
                               group.isProtected

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectView } from "../types";
-import { buildKanbanLanes, buildProjectGroups, sortProjects } from "./overviewUtils";
+import {
+  BUILTIN_OVERVIEW_VIEWS,
+  buildKanbanLanes,
+  buildProjectGroups,
+  hasAnyHealthAttention,
+  isProjectDormant,
+  matchesSavedView,
+  sortProjects,
+  tagChipClass,
+} from "./overviewUtils";
 
 function makeProj(id: string, overrides?: Partial<ProjectView>): ProjectView {
   return {
@@ -100,7 +109,16 @@ function makeProj(id: string, overrides?: Partial<ProjectView>): ProjectView {
 }
 
 describe("sortProjects", () => {
-  it("orders pinned first, then priority (high > medium > low), then sort key", () => {
+  it("respects manual sortOrder within pinned and unpinned tiers", () => {
+    const pinB = makeProj("pin-b", { isPinned: true, sortOrder: 1 });
+    const pinA = makeProj("pin-a", { isPinned: true, sortOrder: 0 });
+    const normB = makeProj("norm-b", { priority: "high", sortOrder: 1 });
+    const normA = makeProj("norm-a", { priority: "low", sortOrder: 0 });
+    const ordered = sortProjects([normB, pinB, normA, pinA], "manual");
+    expect(ordered.map((p) => p.id)).toEqual(["pin-a", "pin-b", "norm-a", "norm-b"]);
+  });
+
+  it("orders active sort by pinned -> live agent -> recent activity without priority blocking", () => {
     const lowPinned = makeProj("p-low-pin", { isPinned: true, priority: "low" });
     const highOld = makeProj("p-high-old", {
       priority: "high",
@@ -120,14 +138,70 @@ describe("sortProjects", () => {
         memoryCount: 0,
       },
     });
-    const lowNew = makeProj("p-low-new", { priority: "low" });
+    const lowLive = makeProj("p-low-live", {
+      priority: "low",
+      claudeActivity: {
+        lastActiveTs: 50,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
 
-    const sorted = sortProjects([lowNew, medNew, highOld, lowPinned], "active");
-    expect(sorted.map((p) => p.id)).toEqual([
+    const stealth = {
+      stealthActive: false,
+      pinOnRestore: false,
+      vaultDir: "",
+      manifestPath: "",
+      protectedSessionIds: [],
+      protectedProjectPaths: [],
+      hiddenAgents: [],
+      liveCount: 1,
+      workingLiveCount: 1,
+      hiddenCount: 0,
+      visibleAgents: [
+        {
+          id: "live-1",
+          sessionId: "s1",
+          name: "Agent",
+          cwd: lowLive.path,
+          state: "working",
+          tempo: null,
+          detail: null,
+          updatedAt: "2026-11-29T01:00:00Z",
+          createdAt: "2026-11-29T00:00:00Z",
+          isLive: true,
+          livePids: [1],
+          isPinned: false,
+          isProtectedSession: false,
+          isProtectedByProject: false,
+          isProtected: false,
+        },
+      ],
+    };
+
+    const byActive = sortProjects(
+      [highOld, medNew, lowPinned, lowLive],
+      "active",
+      stealth
+    );
+    expect(byActive.map((p) => p.id)).toEqual([
+      "p-low-pin",
+      "p-low-live",
+      "p-med-new",
+      "p-high-old",
+    ]);
+
+    const byPriority = sortProjects(
+      [highOld, medNew, lowPinned, lowLive],
+      "priority",
+      stealth
+    );
+    expect(byPriority.map((p) => p.id)).toEqual([
       "p-low-pin",
       "p-high-old",
       "p-med-new",
-      "p-low-new",
+      "p-low-live",
     ]);
   });
 });
@@ -225,5 +299,86 @@ describe("buildKanbanLanes", () => {
       "dev:1",
       "general:1",
     ]);
+  });
+});
+
+describe("saved views, attention, dormancy & tags", () => {
+  it("detects health attention including stale AI Init and respects general project rules", () => {
+    const cleanDev = makeProj("clean");
+    expect(hasAnyHealthAttention(cleanDev)).toBe(false);
+
+    const staleInit = makeProj("stale", {
+      health: {
+        ...cleanDev.health,
+        aiInit: { ...cleanDev.health.aiInit, stale: true },
+      },
+    });
+    expect(hasAnyHealthAttention(staleInit)).toBe(true);
+
+    const dirtyGeneral = makeProj("gen", {
+      projectKind: "general",
+      health: {
+        ...cleanDev.health,
+        git: { ...cleanDev.health.git, state: "dirty", dirtyCount: 3 },
+      },
+    });
+    expect(hasAnyHealthAttention(dirtyGeneral)).toBe(false);
+  });
+
+  it("identifies dormant active projects older than 14 days without live sessions", () => {
+    const now = 2_000_000_000;
+    const oldProj = makeProj("old", {
+      claudeActivity: {
+        lastActiveTs: now - 20 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    const freshProj = makeProj("fresh", {
+      claudeActivity: {
+        lastActiveTs: now - 2 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    const pausedOld = makeProj("paused", {
+      stage: "paused",
+      claudeActivity: {
+        lastActiveTs: now - 40 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
+    expect(isProjectDormant(oldProj, null, now, 14)).toBe(true);
+    expect(isProjectDormant(freshProj, null, now, 14)).toBe(false);
+    expect(isProjectDormant(pausedOld, null, now, 14)).toBe(false);
+  });
+
+  it("matches built-in and custom saved views deterministically and gives stable tag colors", () => {
+    const dormantView = BUILTIN_OVERVIEW_VIEWS.find(
+      (v) => v.id === "builtin:dormant"
+    )!;
+    expect(
+      matchesSavedView(
+        {
+          search: "",
+          stageFilter: "all",
+          healthFilter: null,
+          attentionOnly: false,
+          dormantOnly: true,
+          agentFilter: null,
+          tagFilter: null,
+          groupBy: "none",
+          sortKey: "updated",
+          viewMode: "table",
+        },
+        dormantView
+      )
+    ).toBe(true);
+    expect(tagChipClass("前端")).toBe(tagChipClass("前端"));
+    expect(tagChipClass("前端")).toContain("border-");
   });
 });

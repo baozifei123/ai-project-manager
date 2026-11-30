@@ -23,6 +23,7 @@ impl LifecycleStage {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "idea" => Self::Idea,
@@ -50,6 +51,7 @@ impl ProjectKind {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "dev" => Some(Self::Dev),
@@ -78,6 +80,7 @@ impl ChangeKind {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "feature" => Self::Feature,
@@ -88,19 +91,15 @@ impl ChangeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     High,
+    #[default]
     Medium,
     Low,
 }
 
-impl Default for Priority {
-    fn default() -> Self {
-        Self::Medium
-    }
-}
 
 impl Priority {
     pub fn as_str(&self) -> &'static str {
@@ -111,6 +110,7 @@ impl Priority {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "high" => Self::High,
@@ -139,6 +139,7 @@ impl ChangeStatus {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "in_progress" => Self::InProgress,
@@ -218,9 +219,15 @@ pub struct ProjectRecord {
     #[serde(default)]
     pub is_hidden: bool,
     #[serde(default)]
+    pub sort_order: Option<i64>,
+    #[serde(default)]
     pub last_reviewed_commit: Option<String>,
     #[serde(default)]
     pub last_reviewed_at: Option<String>,
+    #[serde(default)]
+    pub last_init_checked_commit: Option<String>,
+    #[serde(default)]
+    pub last_init_checked_at: Option<String>,
     #[serde(default)]
     pub skip_github_check: bool,
     #[serde(default)]
@@ -263,6 +270,20 @@ pub struct AiInitStatus {
     pub bg_isolation: Option<String>,
     pub bg_isolation_source: Option<String>,
     pub bg_isolation_none: bool,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub stale_reason: Option<String>,
+    #[serde(default)]
+    pub commits_since_init: Option<u32>,
+    #[serde(default)]
+    pub changed_files_since_init: Option<u32>,
+    #[serde(default)]
+    pub manifest_changed_since_init: bool,
+    #[serde(default)]
+    pub init_doc_updated_ts: Option<i64>,
+    #[serde(default)]
+    pub init_base_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -475,6 +496,12 @@ pub struct PeriodReportProjectItem {
     pub progress_entries: Vec<String>,
     pub commit_count: u32,
     pub commit_subjects: Vec<String>,
+    #[serde(default)]
+    pub token_total: u64,
+    #[serde(default)]
+    pub token_billed: u64,
+    #[serde(default)]
+    pub token_messages: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -487,6 +514,14 @@ pub struct PeriodReport {
     pub total_completed_changes: u32,
     pub total_progress_entries: u32,
     pub total_commits: u32,
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub total_billed_tokens: u64,
+    #[serde(default)]
+    pub total_token_messages: u64,
+    #[serde(default)]
+    pub token_cache_hit_rate: Option<f64>,
     pub projects: Vec<PeriodReportProjectItem>,
     pub markdown: String,
 }
@@ -534,6 +569,106 @@ pub struct SkillItemInfo {
     pub description: String,
     pub kind: String, // "skill" | "command" | "agent"
     pub entry_path: String,
+    #[serde(default)]
+    pub scope: String, // "project" | "global"
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub tools: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginItemView {
+    pub id: String,
+    pub name: String,
+    pub marketplace: Option<String>,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub installed: bool,
+    pub global_enabled: Option<bool>,
+    pub shared_enabled: Option<bool>,
+    pub local_enabled: Option<bool>,
+    pub effective_enabled: bool,
+    pub effective_source: String, // "local" | "shared" | "global" | "default"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowItemView {
+    pub file_name: String,
+    pub name: String,
+    pub description: String,
+    pub phases: Vec<String>,
+    pub scope: String, // "project" | "global"
+    pub entry_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookRuleView {
+    pub event: String,
+    pub matcher: Option<String>,
+    pub hook_type: String,
+    pub summary: String, // sanitized command/url summary; NEVER secrets
+    pub scope: String,   // "global" | "shared" | "local"
+    pub timeout: Option<u64>,
+    pub is_async: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionFileView {
+    pub label: String,
+    pub relative_path: String,
+    pub full_path: String,
+    pub scope: String, // "global" | "project" | "local" | "rule"
+    pub exists: bool,
+    pub size_bytes: u64,
+    pub line_count: usize,
+    pub paths_filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehaviorLayerSnapshot {
+    pub exists: bool,
+    pub full_path: String,
+    pub default_mode: Option<String>,
+    pub model: Option<String>,
+    pub output_style: Option<String>,
+    pub allow_rules: Vec<String>,
+    pub deny_rules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBehaviorProfile {
+    pub global: BehaviorLayerSnapshot,
+    pub shared: BehaviorLayerSnapshot,
+    pub local: BehaviorLayerSnapshot,
+    pub effective_default_mode: Option<String>,
+    pub effective_default_mode_source: String, // "local" | "shared" | "global" | "default"
+    pub effective_model: Option<String>,
+    pub effective_model_source: String,
+    pub effective_output_style: Option<String>,
+    pub effective_output_style_source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBehaviorSettingsInput {
+    pub scope: String, // "local" | "shared"
+    #[serde(default)]
+    pub default_mode: Option<String>, // Some("") clears override
+    #[serde(default)]
+    pub model: Option<String>, // Some("") clears override
+    #[serde(default)]
+    pub output_style: Option<String>, // Some("") clears override
+    #[serde(default)]
+    pub allow_rules: Option<Vec<String>>,
+    #[serde(default)]
+    pub deny_rules: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,6 +701,28 @@ pub struct ProjectAiProfile {
     pub project_skills: Vec<SkillItemInfo>,
     pub project_commands: Vec<SkillItemInfo>,
     pub project_agents: Vec<SkillItemInfo>,
+    #[serde(default)]
+    pub global_skills: Vec<SkillItemInfo>,
+    #[serde(default)]
+    pub global_commands: Vec<SkillItemInfo>,
+    #[serde(default)]
+    pub global_agents: Vec<SkillItemInfo>,
+    #[serde(default)]
+    pub plugins: Vec<PluginItemView>,
+    #[serde(default)]
+    pub project_workflows: Vec<WorkflowItemView>,
+    #[serde(default)]
+    pub global_workflows: Vec<WorkflowItemView>,
+    #[serde(default)]
+    pub hooks: Vec<HookRuleView>,
+    #[serde(default)]
+    pub instruction_files: Vec<InstructionFileView>,
+    #[serde(default)]
+    pub project_rules: Vec<InstructionFileView>,
+    #[serde(default)]
+    pub global_rules: Vec<InstructionFileView>,
+    #[serde(default)]
+    pub behavior: ProjectBehaviorProfile,
     pub global_mcps: Vec<McpServerView>,
     pub project_mcps: Vec<McpServerView>,
     pub shared_settings: SettingsFileSummary,
@@ -653,6 +810,8 @@ pub struct ChangeItem {
     pub priority: Priority,
     pub status: ChangeStatus,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
@@ -801,6 +960,8 @@ pub struct CreateChangeItemInput {
     pub kind: Option<ChangeKind>,
     pub priority: Option<Priority>,
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub pin_to_top: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

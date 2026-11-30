@@ -3,6 +3,7 @@ import {
   FileBarChart2,
   Flame,
   FolderKanban,
+  Keyboard,
   ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
@@ -10,8 +11,8 @@ import {
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
 } from "lucide-react";
+import { BrandLogo } from "./BrandLogo";
 import type { ProjectView } from "../types";
 import { formatRelativeTime } from "../lib/promptBundle";
 
@@ -28,6 +29,7 @@ export function Sidebar({
   onSelectTab,
   onOpenCommandPalette,
   onOpenQuickCapture,
+  onOpenShortcuts,
   projects,
   stealthHiddenCount,
   scanning,
@@ -40,6 +42,7 @@ export function Sidebar({
   onSelectTab: (tab: NavTab) => void;
   onOpenCommandPalette: () => void;
   onOpenQuickCapture?: () => void;
+  onOpenShortcuts?: () => void;
   projects: ProjectView[];
   stealthHiddenCount: number;
   scanning: boolean;
@@ -123,16 +126,14 @@ export function Sidebar({
             title="展开侧边栏 (Ctrl+B)"
             aria-label="展开侧边栏"
             aria-expanded={false}
-            className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15 transition hover:brightness-110"
+            className="flex h-8 w-8 items-center justify-center rounded-xl transition hover:brightness-110"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <BrandLogo className="h-8 w-8 drop-shadow-xs" />
           </button>
         </div>
       ) : (
         <div className="flex items-center gap-2.5 px-3.5 py-3.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm ring-1 ring-white/15">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
+          <BrandLogo className="h-7 w-7 shrink-0 drop-shadow-xs" />
           <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
             AI 项目管理器
           </span>
@@ -308,6 +309,18 @@ export function Sidebar({
               }`}
             />
           </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              data-testid="sidebar-shortcuts-btn"
+              onClick={onOpenShortcuts}
+              title="快捷键速查表 (?)"
+              aria-label="快捷键速查表"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             onClick={onToggleCollapsed}
             title="展开侧边栏 (Ctrl+B)"
@@ -319,7 +332,7 @@ export function Sidebar({
           </button>
         </div>
       ) : (
-        <div className="border-t border-[var(--border-hairline)] px-3 py-2.5">
+        <div className="flex items-center gap-1 border-t border-[var(--border-hairline)] px-3 py-2.5">
           <button
             onClick={onRefreshAll}
             disabled={scanning}
@@ -328,7 +341,7 @@ export function Sidebar({
                 ? `上次扫描：${formatRelativeTime(lastScannedAt)}`
                 : "刷新全部项目状态"
             }
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <span className="flex items-center gap-2">
               <RefreshCw
@@ -342,6 +355,18 @@ export function Sidebar({
               {lastScannedAt ? formatRelativeTime(lastScannedAt) : ""}
             </span>
           </button>
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              data-testid="sidebar-shortcuts-btn"
+              onClick={onOpenShortcuts}
+              title="快捷键速查表 (?)"
+              aria-label="快捷键速查表"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       )}
     </aside>

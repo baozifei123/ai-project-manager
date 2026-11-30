@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildInitRefreshPrompt,
   buildPromptBundle,
   bumpSemver,
   formatLag,
@@ -192,9 +193,29 @@ describe("matchesHealthFilter", () => {
       },
     });
     expect(matchesHealthFilter(uninitGeneral, "missing_init")).toBe(true);
+    expect(matchesHealthFilter(uninitGeneral, "init_stale")).toBe(false);
     expect(matchesHealthFilter(uninitGeneral, "missing_bg_isolation")).toBe(
       true
     );
+
+    const staleProj = makeProject({
+      health: {
+        ...proj.health,
+        aiInit: {
+          ...proj.health.aiInit,
+          initialized: true,
+          hasClaudeMd: true,
+          stale: true,
+          staleReason: "距上次同步已新增 18 次提交 · 涉及核心清单变更",
+          initBaseCommit: "deadbeef1234",
+        },
+      },
+    });
+    expect(matchesHealthFilter(staleProj, "init_stale")).toBe(true);
+    const refreshPrompt = buildInitRefreshPrompt(staleProj);
+    expect(refreshPrompt).toContain("CLAUDE.md");
+    expect(refreshPrompt).toContain("deadbeef1234..HEAD");
+    expect(refreshPrompt).toContain("严禁删除或改写");
     expect(matchesHealthFilter(uninitGeneral, "dirty_git")).toBe(false);
 
     const missingGeneral = makeProject({

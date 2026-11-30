@@ -62,6 +62,18 @@ export function QuickCaptureModal({
     window.setTimeout(() => inputRef.current?.focus(), 15);
   }, [open, defaultProjectId, activeProjects, projects]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !saving) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, saving, onClose]);
+
   if (!open) return null;
 
   return (

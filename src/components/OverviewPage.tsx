@@ -1,17 +1,22 @@
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
+  ArrowUpToLine,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clock,
   Code2,
-  Columns3,
   Edit3,
   Eye,
   EyeOff,
+  Filter,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Kanban,
   Layers,
   LayoutGrid,
@@ -25,6 +30,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Table as TableIcon,
+  Tag,
   Terminal,
   Trash2,
   X,
@@ -46,20 +52,28 @@ import {
   type ProjectView,
 } from "../types";
 import {
+  BUILTIN_OVERVIEW_VIEWS,
   COL_LIMITS,
   DEFAULT_VISIBLE_COLS,
   GROUP_BY_OPTIONS,
   KANBAN_LANE_OPTIONS,
   TOGGLEABLE_COLS,
   buildProjectGroups,
+  effectiveLastActiveTs,
+  hasAnyHealthAttention,
+  isProjectDormant,
+  matchesSavedView,
   sortProjects,
+  tagChipClass,
   type ColKey,
   type GroupByMode,
   type KanbanLaneMode,
+  type OverviewSavedView,
   type SortKey,
   type ToggleableColKey,
 } from "../lib/overviewUtils";
 import { OverviewKanbanView } from "./OverviewKanbanView";
+import { NextChangeSwitcher } from "./NextChangePopover";
 import {
   formatRelativeTime,
   matchesHealthFilter,
@@ -78,9 +92,10 @@ const HEALTH_GROUPS: {
   items: { id: HealthFilter; label: string }[];
 }[] = [
   {
-    title: "工程基建",
+    title: "开发环境",
     items: [
       { id: "missing_init", label: "缺 AI Init" },
+      { id: "init_stale", label: "AI Init 需更新" },
       { id: "missing_bg_isolation", label: "未配 bg:none" },
       { id: "missing_codegraph", label: "缺 CodeGraph" },
       { id: "stale_codegraph", label: "索引滞后" },
@@ -101,6 +116,7 @@ const HEALTH_GROUPS: {
 
 const HEALTH_LABEL_MAP: Record<HealthFilter, string> = {
   missing_init: "缺 AI Init",
+  init_stale: "AI Init 需更新",
   missing_bg_isolation: "未配 bg:none",
   missing_codegraph: "缺 CodeGraph",
   stale_codegraph: "索引滞后",
@@ -182,6 +198,9 @@ function loadSavedGroupBy(): GroupByMode {
 }
 
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
+const HIDE_STEALTH_STORAGE_KEY = "ai-pm-overview-hide-stealth-v1";
+const VIEW_MODE_STORAGE_KEY = "ai-pm-overview-view-mode-v1";
+const SAVED_VIEWS_STORAGE_KEY = "ai-pm-overview-saved-views-v1";
 
 const OVERVIEW_UI_KEY = "ai-pm-overview-ui-v1";
 
@@ -189,10 +208,46 @@ interface OverviewUiSnapshot {
   search: string;
   stageFilter: LifecycleStage | "all";
   healthFilter: HealthFilter | null;
-  agentFilter: "in_agent_view" | "hidden" | null;
+  attentionOnly?: boolean;
+  dormantOnly?: boolean;
+  agentFilter: "live" | "in_agent_view" | "hidden" | null;
+  tagFilter?: string | null;
   viewMode: "table" | "card" | "kanban";
   selectedIds: string[];
   scrollTop: number;
+}
+
+function loadSavedViews(): OverviewSavedView[] {
+  try {
+    const raw = window.localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (v): v is OverviewSavedView =>
+          Boolean(v) && typeof v.id === "string" && typeof v.name === "string"
+      );
+    }
+  } catch {}
+  return [];
+}
+
+function loadSavedViewMode(
+  fallback?: "table" | "card" | "kanban"
+): "table" | "card" | "kanban" {
+  try {
+    const v = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
+    if (v === "table" || v === "card" || v === "kanban") return v;
+  } catch {}
+  return fallback ?? "table";
+}
+
+function loadSavedHideStealth(): boolean {
+  try {
+    return window.localStorage.getItem(HIDE_STEALTH_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 function loadOverviewUi(): Partial<OverviewUiSnapshot> {
@@ -207,7 +262,14 @@ function loadOverviewUi(): Partial<OverviewUiSnapshot> {
 function loadSavedSort(): SortKey {
   try {
     const v = window.localStorage.getItem(SORT_STORAGE_KEY);
-    if (v === "active" || v === "changes" || v === "updated" || v === "name") {
+    if (
+      v === "active" ||
+      v === "manual" ||
+      v === "priority" ||
+      v === "changes" ||
+      v === "updated" ||
+      v === "name"
+    ) {
       return v;
     }
   } catch {}
@@ -271,7 +333,11 @@ export function OverviewPage({
   onContinueClaude?: (path: string) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onBatchDone: (fastOnly?: boolean) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
   if (initialUiRef.current === null) {
@@ -285,21 +351,38 @@ export function OverviewPage({
   const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement | null>(null);
-  const [columnsOpen, setColumnsOpen] = useState(false);
-  const columnsRef = useRef<HTMLDivElement | null>(null);
-  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const displayRef = useRef<HTMLDivElement | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    projectId: string;
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
   const [groupPicker, setGroupPicker] = useState<{
     projectId: string;
     x: number;
     y: number;
   } | null>(null);
   const [groupPickerDraft, setGroupPickerDraft] = useState("");
+  const [tagPicker, setTagPicker] = useState<{
+    projectId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [tagPickerDraft, setTagPickerDraft] = useState("");
+  const [customViews, setCustomViews] =
+    useState<OverviewSavedView[]>(loadSavedViews);
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [saveViewName, setSaveViewName] = useState("");
   const [contextMenu, setContextMenu] = useState<{
     project: ProjectView;
     x: number;
     y: number;
   } | null>(null);
-  const [hideStealthProjects, setHideStealthProjects] = useState(false);
+  const [hideStealthProjects, setHideStealthProjects] = useState<boolean>(
+    loadSavedHideStealth
+  );
   const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
   const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
@@ -308,10 +391,11 @@ export function OverviewPage({
   useEffect(() => {
     if (
       !filterOpen &&
-      !columnsOpen &&
-      !openRowMenuId &&
+      !displayOpen &&
+      !rowMenu &&
       !contextMenu &&
-      !groupPicker
+      !groupPicker &&
+      !tagPicker
     )
       return;
     const onDocClick = (e: MouseEvent) => {
@@ -320,16 +404,16 @@ export function OverviewPage({
         setFilterOpen(false);
       }
       if (
-        columnsOpen &&
-        columnsRef.current &&
-        !columnsRef.current.contains(target)
+        displayOpen &&
+        displayRef.current &&
+        !displayRef.current.contains(target)
       ) {
-        setColumnsOpen(false);
+        setDisplayOpen(false);
       }
-      if (openRowMenuId) {
+      if (rowMenu) {
         const el = e.target as HTMLElement | null;
         if (!el?.closest("[data-row-action-menu]")) {
-          setOpenRowMenuId(null);
+          setRowMenu(null);
         }
       }
       if (contextMenu) {
@@ -344,14 +428,21 @@ export function OverviewPage({
           setGroupPicker(null);
         }
       }
+      if (tagPicker) {
+        const el = e.target as HTMLElement | null;
+        if (!el?.closest("[data-tag-picker]")) {
+          setTagPicker(null);
+        }
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setFilterOpen(false);
-        setColumnsOpen(false);
-        setOpenRowMenuId(null);
+        setDisplayOpen(false);
+        setRowMenu(null);
         setContextMenu(null);
         setGroupPicker(null);
+        setTagPicker(null);
       }
     };
     document.addEventListener("mousedown", onDocClick);
@@ -360,7 +451,14 @@ export function OverviewPage({
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKey);
     };
-  }, [filterOpen, columnsOpen, openRowMenuId, contextMenu, groupPicker]);
+  }, [
+    filterOpen,
+    displayOpen,
+    rowMenu,
+    contextMenu,
+    groupPicker,
+    tagPicker,
+  ]);
 
   const handleToggleProjectStealth = async (p: ProjectView) => {
     const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -414,8 +512,8 @@ export function OverviewPage({
     await runHide(false);
   };
 
-  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(
-    initialUi.viewMode ?? "table"
+  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(() =>
+    loadSavedViewMode(initialUi.viewMode)
   );
   const [kanbanLaneMode, setKanbanLaneMode] =
     useState<KanbanLaneMode>(loadSavedKanbanLane);
@@ -427,9 +525,18 @@ export function OverviewPage({
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
     initialUi.healthFilter ?? null
   );
+  const [attentionOnly, setAttentionOnly] = useState<boolean>(
+    initialUi.attentionOnly ?? false
+  );
+  const [dormantOnly, setDormantOnly] = useState<boolean>(
+    initialUi.dormantOnly ?? false
+  );
   const [agentFilter, setAgentFilter] = useState<
-    "in_agent_view" | "hidden" | null
+    "live" | "in_agent_view" | "hidden" | null
   >(initialUi.agentFilter ?? null);
+  const [tagFilter, setTagFilter] = useState<string | null>(
+    initialUi.tagFilter ?? null
+  );
   const [sortKey, setSortKey] = useState<SortKey>(loadSavedSort);
   const [groupBy, setGroupBy] = useState<GroupByMode>(loadSavedGroupBy);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
@@ -437,9 +544,14 @@ export function OverviewPage({
   );
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [batchMode, setBatchMode] = useState<boolean>(
+    () => (initialUi.selectedIds?.length ?? 0) > 0
+  );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(initialUi.selectedIds ?? [])
   );
+  const [draggingProjectId, setDraggingProjectId] = useState<string | null>(null);
+  const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
   const [batchStage, setBatchStage] = useState<LifecycleStage>("active");
   const [batchPriority, setBatchPriority] = useState<Priority>("high");
   const [batchGroupInput, setBatchGroupInput] = useState("");
@@ -491,7 +603,10 @@ export function OverviewPage({
       search,
       stageFilter,
       healthFilter,
+      attentionOnly,
+      dormantOnly,
       agentFilter,
+      tagFilter,
       viewMode,
       selectedIds: [...selectedIds],
       scrollTop: scrollTopRef.current,
@@ -501,7 +616,26 @@ export function OverviewPage({
     } catch {
       // ignore storage quota errors
     }
-  }, [search, stageFilter, healthFilter, agentFilter, viewMode, selectedIds]);
+  }, [
+    search,
+    stageFilter,
+    healthFilter,
+    attentionOnly,
+    dormantOnly,
+    agentFilter,
+    tagFilter,
+    viewMode,
+    selectedIds,
+  ]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SAVED_VIEWS_STORAGE_KEY,
+        JSON.stringify(customViews)
+      );
+    } catch {}
+  }, [customViews]);
 
   // Wait until projects have loaded, otherwise the empty list clamps scrollTop to 0.
   useLayoutEffect(() => {
@@ -511,7 +645,12 @@ export function OverviewPage({
   }, [projects]);
 
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    scrollTopRef.current = e.currentTarget.scrollTop;
+    if (e.currentTarget.clientHeight === 0) return;
+    const nextTop = e.currentTarget.scrollTop;
+    if (rowMenu && Math.abs(nextTop - scrollTopRef.current) > 4) {
+      setRowMenu(null);
+    }
+    scrollTopRef.current = nextTop;
     try {
       const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
       const snapshot = raw ? JSON.parse(raw) : {};
@@ -575,7 +714,7 @@ export function OverviewPage({
           ["project", "项目", "text-left"],
           ["priority", "优", "text-center"],
           ["stage", "阶段", "text-left"],
-          ["health", "基建", "text-left"],
+          ["health", "环境", "text-left"],
           ["delivery", "交付", "text-left"],
           ["focus", "下一步", "text-left"],
           ["active", "活跃", "text-left"],
@@ -601,13 +740,13 @@ export function OverviewPage({
 
   const tableMinWidthPx = useMemo(() => {
     return (
-      32 +
+      (batchMode ? 32 : 0) +
       activeTableCols.reduce(
         (sum, [key]) => sum + (colOverrides[key] ?? COL_LIMITS[key].min),
         0
       )
     );
-  }, [activeTableCols, colOverrides]);
+  }, [activeTableCols, colOverrides, batchMode]);
 
   const hiddenColCount = useMemo(
     () => TOGGLEABLE_COLS.filter((c) => !visibleCols[c.key]).length,
@@ -656,8 +795,8 @@ export function OverviewPage({
         .toLowerCase();
       return hay.includes(q);
     });
-    return sortProjects(list, sortKey);
-  }, [projects, search, stageFilter, sortKey]);
+    return sortProjects(list, sortKey, stealthOverview);
+  }, [projects, search, stageFilter, sortKey, stealthOverview]);
 
   const hiddenZoneTotalCount = useMemo(
     () =>
@@ -672,16 +811,18 @@ export function OverviewPage({
   const includeArchived = stageFilter === "archived";
 
   const agentCounts = useMemo(() => {
+    let live = 0;
     let inView = 0;
     let hidden = 0;
     for (const p of projects) {
       if (p.isHidden) continue;
       if (!includeArchived && p.stage === "archived") continue;
       const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (stats.liveCount > 0) live += 1;
       if (stats.visible.length > 0) inView += 1;
       if (stats.hidden.length > 0) hidden += 1;
     }
-    return { inView, hidden };
+    return { live, inView, hidden };
   }, [projects, stealthOverview, includeArchived]);
 
   const summaryStats = useMemo(() => {
@@ -710,8 +851,143 @@ export function OverviewPage({
     } catch {}
   }, [sortKey]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        HIDE_STEALTH_STORAGE_KEY,
+        hideStealthProjects ? "1" : "0"
+      );
+    } catch {}
+  }, [hideStealthProjects]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, viewMode);
+    } catch {}
+  }, [viewMode]);
+
+  const allTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of projects) {
+      if (p.isHidden) continue;
+      if (!includeArchived && p.stage === "archived") continue;
+      for (const raw of p.tags) {
+        const t = raw.trim();
+        if (!t) continue;
+        counts.set(t, (counts.get(t) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort(
+        (a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-CN")
+      );
+  }, [projects, includeArchived]);
+
+  const builtinViewCounts = useMemo(() => {
+    const main = projects.filter((p) => !p.isHidden && p.stage !== "archived");
+    const nowSec = Math.floor(Date.now() / 1000);
+    return {
+      "builtin:all": main.length,
+      "builtin:active_core": main.filter((p) => p.stage === "active").length,
+      "builtin:live_agents": main.filter(
+        (p) => getProjectStealthStats(stealthOverview, p.path).liveCount > 0
+      ).length,
+      "builtin:needs_attention": main.filter((p) =>
+        hasAnyHealthAttention(p)
+      ).length,
+      "builtin:dormant": main.filter((p) =>
+        isProjectDormant(p, stealthOverview, nowSec, 14)
+      ).length,
+    } as Record<string, number>;
+  }, [projects, stealthOverview]);
+
+  const currentViewSnapshot = useMemo(
+    () => ({
+      search,
+      stageFilter,
+      healthFilter,
+      attentionOnly,
+      dormantOnly,
+      agentFilter,
+      tagFilter,
+      groupBy,
+      sortKey,
+      viewMode,
+    }),
+    [
+      search,
+      stageFilter,
+      healthFilter,
+      attentionOnly,
+      dormantOnly,
+      agentFilter,
+      tagFilter,
+      groupBy,
+      sortKey,
+      viewMode,
+    ]
+  );
+
+  const applySavedView = (v: OverviewSavedView) => {
+    setSearch(v.search ?? "");
+    setStageFilter(v.stageFilter ?? "all");
+    setHealthFilter(v.healthFilter ?? null);
+    setAttentionOnly(Boolean(v.attentionOnly));
+    setDormantOnly(Boolean(v.dormantOnly));
+    setAgentFilter(v.agentFilter ?? null);
+    setTagFilter(v.tagFilter ?? null);
+    if (v.groupBy !== undefined) setGroupBy(v.groupBy);
+    if (v.sortKey !== undefined) setSortKey(v.sortKey);
+    if (v.viewMode !== undefined) setViewMode(v.viewMode);
+  };
+
+  const handleSaveCurrentView = () => {
+    const clean = saveViewName.trim();
+    if (!clean) return;
+    const view: OverviewSavedView = {
+      id: `custom:${Date.now()}`,
+      name: clean,
+      search: search.trim(),
+      stageFilter,
+      healthFilter,
+      attentionOnly,
+      dormantOnly,
+      agentFilter,
+      tagFilter,
+      groupBy,
+      sortKey,
+      viewMode,
+    };
+    setCustomViews((prev) => [...prev, view]);
+    setSaveViewName("");
+    setSaveViewOpen(false);
+    onToast(`已保存场景视图「${clean}」`, "success");
+  };
+
+  const handleDeleteCustomView = (id: string, name: string) => {
+    setCustomViews((prev) => prev.filter((v) => v.id !== id));
+    onToast(`已删除场景视图「${name}」`, "info");
+  };
+
+  const handleUpdateProjectTags = async (
+    projectId: string,
+    nextTags: string[]
+  ) => {
+    const dedup = Array.from(
+      new Set(nextTags.map((t) => t.trim()).filter(Boolean))
+    );
+    try {
+      await api.updateProject({ id: projectId, tags: dedup });
+      onBatchDone(true);
+    } catch (err) {
+      onToast(`更新标签失败: ${String(err)}`, "error");
+    }
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
       if (p.isHidden) return false;
       if (stageFilter === "all") {
@@ -720,6 +996,15 @@ export function OverviewPage({
         return false;
       }
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
+        return false;
+      }
+      if (attentionOnly && !hasAnyHealthAttention(p)) {
+        return false;
+      }
+      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14)) {
+        return false;
+      }
+      if (tagFilter && !p.tags.includes(tagFilter)) {
         return false;
       }
       const stats = getProjectStealthStats(stealthOverview, p.path);
@@ -731,6 +1016,9 @@ export function OverviewPage({
         return false;
       }
       if (agentFilter) {
+        if (agentFilter === "live" && stats.liveCount === 0) {
+          return false;
+        }
         if (agentFilter === "in_agent_view" && stats.visible.length === 0) {
           return false;
         }
@@ -755,13 +1043,16 @@ export function OverviewPage({
       return true;
     });
 
-    return sortProjects(list, sortKey);
+    return sortProjects(list, sortKey, stealthOverview);
   }, [
     projects,
     search,
     stageFilter,
     healthFilter,
+    attentionOnly,
+    dormantOnly,
     agentFilter,
+    tagFilter,
     hideStealthProjects,
     stealthOverview,
     sortKey,
@@ -771,6 +1062,128 @@ export function OverviewPage({
     () => buildProjectGroups(filtered, groupBy),
     [filtered, groupBy]
   );
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (
+        filterOpen ||
+        displayOpen ||
+        rowMenu ||
+        contextMenu ||
+        groupPicker ||
+        tagPicker ||
+        saveViewOpen ||
+        quickAddTarget
+      ) {
+        return;
+      }
+      setBatchMode(false);
+      setSelectedIds(new Set());
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    batchMode,
+    filterOpen,
+    displayOpen,
+    rowMenu,
+    contextMenu,
+    groupPicker,
+    tagPicker,
+    saveViewOpen,
+    quickAddTarget,
+  ]);
+
+  const toggleBatchMode = () => {
+    setBatchMode((prev) => {
+      if (prev) setSelectedIds(new Set());
+      return !prev;
+    });
+  };
+
+  const canManualReorder = groupBy === "none" && viewMode !== "kanban";
+
+  const persistVisibleTierReorder = async (
+    nextTierIds: string[],
+    tierIdSet: Set<string>,
+    successMsg?: string
+  ) => {
+    const fullSorted = sortProjects(projects, sortKey, stealthOverview);
+    let cursor = 0;
+    const nextFullIds = fullSorted.map((item) =>
+      tierIdSet.has(item.id) ? nextTierIds[cursor++] : item.id
+    );
+    try {
+      await api.reorderProjects(nextFullIds);
+      const switchedToManual = sortKey !== "manual";
+      if (switchedToManual) {
+        setSortKey("manual");
+      }
+      onBatchDone(true);
+      onToast(
+        switchedToManual
+          ? "已切换为「手动排序」并保存顺序"
+          : (successMsg ?? "已更新项目顺序"),
+        "success"
+      );
+    } catch (err) {
+      onToast(`保存项目排序失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleProjectDrop = async (targetProject: ProjectView) => {
+    const sourceId = draggingProjectId;
+    setDraggingProjectId(null);
+    setDragOverProjectId(null);
+    if (!canManualReorder || !sourceId || sourceId === targetProject.id) return;
+    const sourceProject = filtered.find((item) => item.id === sourceId);
+    if (!sourceProject) return;
+    if (sourceProject.isPinned !== targetProject.isPinned) {
+      onToast("置顶区与普通区各自独立排序；如需跨区请先切换置顶", "info");
+      return;
+    }
+    const sameTier = filtered.filter(
+      (item) => item.isPinned === targetProject.isPinned
+    );
+    const tierIds = sameTier.map((item) => item.id);
+    const fromIdx = tierIds.indexOf(sourceId);
+    const toIdx = tierIds.indexOf(targetProject.id);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const nextTierIds = [...tierIds];
+    const [moved] = nextTierIds.splice(fromIdx, 1);
+    nextTierIds.splice(toIdx, 0, moved);
+    await persistVisibleTierReorder(nextTierIds, new Set(tierIds));
+  };
+
+  const handleMoveProject = async (
+    project: ProjectView,
+    direction: "top" | "up" | "down"
+  ) => {
+    if (!canManualReorder) return;
+    const sameTier = filtered.filter(
+      (item) => item.isPinned === project.isPinned
+    );
+    const tierIds = sameTier.map((item) => item.id);
+    const idx = tierIds.indexOf(project.id);
+    if (idx < 0) return;
+    const targetIdx =
+      direction === "top" ? 0 : direction === "up" ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= tierIds.length || targetIdx === idx) {
+      return;
+    }
+    const nextTierIds = [...tierIds];
+    const [moved] = nextTierIds.splice(idx, 1);
+    nextTierIds.splice(targetIdx, 0, moved);
+    const label =
+      direction === "top"
+        ? `已将「${projectTitle(project)}」移至${project.isPinned ? "置顶区" : ""}顶部`
+        : direction === "up"
+        ? `已将「${projectTitle(project)}」上移一位`
+        : `已将「${projectTitle(project)}」下移一位`;
+    await persistVisibleTierReorder(nextTierIds, new Set(tierIds), label);
+  };
 
   const kanbanProjects = useMemo(() => {
     if (
@@ -784,11 +1197,24 @@ export function OverviewPage({
       return filtered;
     }
     const q = search.trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
       if (p.isHidden) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
+      if (attentionOnly && !hasAnyHealthAttention(p)) return false;
+      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14))
+        return false;
+      if (tagFilter && !p.tags.includes(tagFilter)) return false;
+      const stats = getProjectStealthStats(stealthOverview, p.path);
+      if (
+        hideStealthProjects &&
+        stats.hidden.length > 0 &&
+        stats.visible.length === 0
+      ) {
+        return false;
+      }
       if (agentFilter) {
-        const stats = getProjectStealthStats(stealthOverview, p.path);
+        if (agentFilter === "live" && stats.liveCount === 0) return false;
         if (agentFilter === "in_agent_view" && stats.visible.length === 0)
           return false;
         if (agentFilter === "hidden" && stats.hidden.length === 0) return false;
@@ -809,7 +1235,7 @@ export function OverviewPage({
       }
       return true;
     });
-    return sortProjects(list, sortKey);
+    return sortProjects(list, sortKey, stealthOverview);
   }, [
     viewMode,
     kanbanLaneMode,
@@ -819,7 +1245,11 @@ export function OverviewPage({
     projects,
     search,
     healthFilter,
+    attentionOnly,
+    dormantOnly,
     agentFilter,
+    tagFilter,
+    hideStealthProjects,
     stealthOverview,
     sortKey,
   ]);
@@ -1027,41 +1457,33 @@ export function OverviewPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Calm 2-Layer Frosted Header */}
-      <div className="pm-glass shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] px-6 py-3.5">
-        {/* Layer 1: Title + Inline Summary + Search/Filter/Actions */}
+      {/* Clean 2-Row Linear/Notion-Style Header */}
+      <div className="pm-glass relative z-20 shrink-0 border-b border-[var(--border-hairline)] px-6 py-3">
+        {/* Row 1: Title + Calm Counter on Left; Search + Import + New on Right */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
               项目总览
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
-              <span>
-                <strong className="font-mono text-[var(--text-primary)]">
+              <span className="font-mono">
+                <strong className="text-[var(--text-primary)]">
                   {filtered.length}
                 </strong>
-                {filtered.length !== (includeArchived ? stageCounts.archived : summaryStats.total) && (
-                  <span className="font-mono opacity-65">
+                {filtered.length !==
+                  (includeArchived
+                    ? stageCounts.archived
+                    : summaryStats.total) && (
+                  <span className="opacity-65">
                     /{includeArchived ? stageCounts.archived : summaryStats.total}
                   </span>
                 )}
               </span>
-              <span>·</span>
-              <button
-                onClick={() =>
-                  setStageFilter((cur) => (cur === "active" ? "all" : "active"))
-                }
-                className="transition hover:text-emerald-600 dark:hover:text-emerald-400"
-              >
-                <strong className="font-mono text-emerald-600 dark:text-emerald-400">
-                  {summaryStats.active}
-                </strong>{" "}
-                进行中
-              </button>
               {summaryStats.pendingChanges > 0 && (
                 <>
-                  <span>·</span>
+                  <span className="opacity-45">·</span>
                   <button
+                    type="button"
                     onClick={onOpenChangePool}
                     className="transition hover:text-sky-600 dark:hover:text-sky-400"
                   >
@@ -1081,7 +1503,7 @@ export function OverviewPage({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-2">
             {/* Search */}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -1091,10 +1513,11 @@ export function OverviewPage({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索项目..."
-                className="w-40 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:border-sky-500 focus:outline-none xl:w-48"
+                className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-sky-500 focus:outline-none xl:w-56"
               />
               {search && (
                 <button
+                  type="button"
                   onClick={() => setSearch("")}
                   className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
@@ -1103,145 +1526,170 @@ export function OverviewPage({
               )}
             </div>
 
-            {/* Health & Delivery Filter Popover */}
-            <div className="relative" ref={filterRef}>
-              <button
-                onClick={() => setFilterOpen((v) => !v)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                  healthFilter
-                    ? "border-amber-500/45 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>{healthFilter ? HEALTH_LABEL_MAP[healthFilter] : "筛选"}</span>
-                <ChevronDown className="h-3 w-3 opacity-65" />
-              </button>
+            {/* Batch Import */}
+            <button
+              type="button"
+              onClick={onAddManualProject}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
+            >
+              <FolderPlus className="h-3.5 w-3.5 text-sky-500" />
+              导入
+            </button>
 
-              {filterOpen && (
-                <div className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 shadow-xl">
-                  {HEALTH_GROUPS.map((group, gi) => (
-                    <div
-                      key={group.title}
-                      className={gi > 0 ? "mt-2 border-t border-[var(--border-hairline)] pt-2" : ""}
-                    >
-                      <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                        {group.title}
-                      </div>
-                      <div className="space-y-0.5">
-                        {group.items.map((item) => {
-                          const active = healthFilter === item.id;
-                          const count = projects.filter(
-                            (p) =>
-                              (includeArchived || p.stage !== "archived") &&
-                              matchesHealthFilter(p, item.id)
-                          ).length;
-                          return (
-                            <button
-                              key={item.id}
-                              onClick={() => {
-                                setHealthFilter(active ? null : item.id);
-                                setFilterOpen(false);
-                              }}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition ${
-                                active
-                                  ? "bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              <span>{item.label}</span>
-                              <span className="font-mono text-[11px] opacity-65">
-                                {count}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                  {healthFilter && (
-                    <div className="mt-2 border-t border-[var(--border-hairline)] pt-1.5">
-                      <button
-                        onClick={() => {
-                          setHealthFilter(null);
-                          setFilterOpen(false);
-                        }}
-                        className="w-full rounded-lg py-1 text-center text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
-                      >
-                        清除筛选
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            {/* New Project */}
+            <button
+              type="button"
+              onClick={onNewProject}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-emerald-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新建
+            </button>
+          </div>
+        </div>
 
-            {/* Group By (Table/Card) OR Kanban Lane Dimension (Kanban) */}
-            {viewMode === "kanban" ? (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/8 px-2 py-1 text-xs text-[var(--text-secondary)]">
-                <Kanban className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                <select
-                  data-testid="overview-kanban-lane-select"
-                  value={kanbanLaneMode}
-                  onChange={(e) =>
-                    setKanbanLaneMode(e.target.value as KanbanLaneMode)
+        {/* Row 2: Unified View Tabs (Left) + 4 Compact Tools (Right) */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          {/* Left: Single Unified View Strip (Built-in + Custom Saved Views) */}
+          <div
+            data-testid="overview-saved-views-bar"
+            className="flex flex-wrap items-center gap-1"
+          >
+            {BUILTIN_OVERVIEW_VIEWS.map((v) => {
+              const active = matchesSavedView(currentViewSnapshot, v);
+              const count = builtinViewCounts[v.id];
+              const isLive = v.id === "builtin:live_agents";
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  data-testid={`saved-view-${v.id}`}
+                  onClick={() => applySavedView(v)}
+                  title={
+                    v.id === "builtin:dormant"
+                      ? "进行中/维护中且超过 14 天无提交且无 AI 对话的项目"
+                      : v.id === "builtin:needs_attention"
+                      ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
+                      : undefined
                   }
-                  title="看板分列维度"
-                  className="cursor-pointer bg-transparent text-xs font-medium text-[var(--text-primary)] focus:outline-none"
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    active
+                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
                 >
-                  {KANBAN_LANE_OPTIONS.map((opt) => (
-                    <option
-                      key={opt.value}
-                      value={opt.value}
-                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
-                <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                <select
-                  data-testid="overview-group-select"
-                  value={groupBy}
-                  onChange={(e) => setGroupBy(e.target.value as GroupByMode)}
-                  title="分组方式"
-                  className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
-                >
-                  {GROUP_BY_OPTIONS.map((opt) => (
-                    <option
-                      key={opt.value}
-                      value={opt.value}
-                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+                  {isLive && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        (count ?? 0) > 0
+                          ? "animate-pulse bg-emerald-500"
+                          : "bg-[var(--text-muted)]/40"
+                      }`}
+                    />
+                  )}
+                  <span>{v.name}</span>
+                  {typeof count === "number" && (
+                    <span className="font-mono text-[10.5px] opacity-60">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
 
-            {/* Sort */}
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-secondary)]">
-              <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <select
-                value={sortKey}
-                onChange={(e) => setSortKey(e.target.value as SortKey)}
-                title="排序方式（置顶与高优项目始终排在最前）"
-                className="cursor-pointer bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
+            {customViews.map((v) => {
+              const active = matchesSavedView(currentViewSnapshot, v);
+              return (
+                <div
+                  key={v.id}
+                  className={`inline-flex items-center rounded-lg border text-xs font-medium transition ${
+                    active
+                      ? "border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid={`saved-view-${v.id}`}
+                    onClick={() => applySavedView(v)}
+                    className="py-1 pr-1.5 pl-2.5"
+                  >
+                    {v.name}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`delete-saved-view-${v.id}`}
+                    onClick={() => handleDeleteCustomView(v.id, v.name)}
+                    title={`删除视图「${v.name}」`}
+                    className="rounded-r-lg py-1 pr-1.5 pl-0.5 text-[var(--text-muted)] opacity-55 transition hover:text-rose-500 hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+
+            {saveViewOpen ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveCurrentView();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/45 bg-[var(--surface-base)] py-0.5 pr-1 pl-2"
               >
-                <option value="active">最近活跃</option>
-                <option value="changes">待改数</option>
-                <option value="updated">最近更新</option>
-                <option value="name">名称 A-Z</option>
-              </select>
-            </div>
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="save-view-name-input"
+                  value={saveViewName}
+                  onChange={(e) => setSaveViewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setSaveViewOpen(false);
+                      setSaveViewName("");
+                    }
+                  }}
+                  placeholder="视图名称..."
+                  className="w-24 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="save-view-submit"
+                  disabled={!saveViewName.trim()}
+                  className="rounded-md bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                >
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaveViewOpen(false);
+                    setSaveViewName("");
+                  }}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                data-testid="save-view-trigger"
+                onClick={() => setSaveViewOpen(true)}
+                title="将当前筛选、分组与排序保存为自定义视图"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-sky-600 dark:hover:text-sky-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
 
-            {/* View Switch */}
+          {/* Right: 4 Compact Controls — [View Switch] [Filter] [Display] [Batch] */}
+          <div className="flex items-center gap-1.5">
+            {/* 1. View Switch */}
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
               <button
+                type="button"
                 data-testid="view-mode-table"
                 onClick={() => setViewMode("table")}
                 title="表格视图"
@@ -1254,6 +1702,7 @@ export function OverviewPage({
                 <TableIcon className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 data-testid="view-mode-card"
                 onClick={() => setViewMode("card")}
                 title="卡片视图"
@@ -1266,6 +1715,7 @@ export function OverviewPage({
                 <LayoutGrid className="h-3.5 w-3.5" />
               </button>
               <button
+                type="button"
                 data-testid="view-mode-kanban"
                 onClick={() => setViewMode("kanban")}
                 title="看板视图（支持跨列拖拽）"
@@ -1279,243 +1729,576 @@ export function OverviewPage({
               </button>
             </div>
 
-            {/* Table Column Visibility & Reset Popover */}
-            {viewMode === "table" && (
-              <div className="relative" ref={columnsRef}>
-                <button
-                  data-testid="overview-columns-btn"
-                  onClick={() => setColumnsOpen((v) => !v)}
-                  title="列显隐与宽度设置"
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
-                    hiddenColCount > 0 || hasCustomColWidths
-                      ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Columns3 className="h-3.5 w-3.5" />
-                  <span>列</span>
-                  {hiddenColCount > 0 && (
-                    <span className="font-mono text-[10px]">
-                      -{hiddenColCount}
-                    </span>
-                  )}
-                </button>
-                {columnsOpen && (
-                  <div className="absolute right-0 z-30 mt-1.5 w-52 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 shadow-xl">
-                    <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                      显示列（项目与操作常驻）
-                    </div>
-                    <div className="space-y-0.5">
-                      {TOGGLEABLE_COLS.map(({ key, label }) => (
-                        <label
-                          key={key}
-                          className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                        >
-                          <span>{label}</span>
-                          <input
-                            type="checkbox"
-                            checked={visibleCols[key]}
-                            onChange={() =>
-                              setVisibleCols((prev) => ({
-                                ...prev,
-                                [key]: !prev[key],
-                              }))
-                            }
-                            className="rounded border-[var(--border-hairline)] accent-sky-600"
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <div className="mt-2 flex items-center gap-1 border-t border-[var(--border-hairline)] pt-2">
-                      <button
-                        onClick={() => {
-                          setVisibleCols({
-                            ...DEFAULT_VISIBLE_COLS,
-                            delivery: false,
-                            active: false,
-                          });
-                          setColOverrides({});
-                        }}
-                        className="flex-1 rounded-lg bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        窄屏精简
-                      </button>
-                      <button
-                        onClick={resetTableLayout}
-                        className="flex-1 rounded-lg px-2 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
-                      >
-                        恢复默认
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Batch Import */}
-            <button
-              onClick={onAddManualProject}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <FolderPlus className="h-3.5 w-3.5 text-sky-500" />
-              导入
-            </button>
-
-            {/* New Project */}
-            <button
-              onClick={onNewProject}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-emerald-700"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建
-            </button>
-          </div>
-        </div>
-
-        {/* Layer 2: Stage Tabs + Right-side Agent View Toggles */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-0.5">
-            <button
-              onClick={() => setStageFilter("all")}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                stageFilter === "all"
-                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              全部
-              <span className="ml-1 font-mono text-[10px] opacity-65">
-                {stageCounts.all}
-              </span>
-            </button>
-            {STAGE_ORDER.map((stage) => {
-              const meta = STAGE_META[stage];
-              const active = stageFilter === stage;
-              const cnt = stageCounts[stage] ?? 0;
-              if (stage === "archived" && cnt === 0 && !active) return null;
+            {/* 2. Consolidated Filter Popover (Stage + Tags + Agent State + Health/Delivery) */}
+            {(() => {
+              const filterCount =
+                (stageFilter !== "all" ? 1 : 0) +
+                (tagFilter ? 1 : 0) +
+                (healthFilter ? 1 : 0) +
+                (agentFilter ? 1 : 0);
               return (
-                <button
-                  key={stage}
-                  onClick={() => setStageFilter(stage)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-[var(--surface-subtle)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${meta.dotClass} ${
-                      active ? "opacity-100" : "opacity-65"
+                <div className="relative" ref={filterRef}>
+                  <button
+                    type="button"
+                    data-testid="overview-filter-btn"
+                    onClick={() => {
+                      setDisplayOpen(false);
+                      setFilterOpen((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      filterCount > 0
+                        ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
-                  />
-                  {meta.label}
-                  {cnt > 0 && (
-                    <span className="font-mono text-[10px] opacity-60">
-                      {cnt}
-                    </span>
+                  >
+                    <Filter className="h-3.5 w-3.5" />
+                    <span>筛选</span>
+                    {filterCount > 0 && (
+                      <span className="rounded-full bg-sky-500/20 px-1.5 font-mono text-[10px] font-semibold">
+                        {filterCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {filterOpen && (
+                    <div
+                      data-testid="overview-filter-popover"
+                      className="pm-popover absolute right-0 z-30 mt-1.5 max-h-[75vh] w-[340px] space-y-3 overflow-y-auto rounded-xl p-3 text-xs shadow-xl"
+                    >
+                      {/* Section 1: Stage */}
+                      <div>
+                        <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                          项目阶段
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setStageFilter("all")}
+                            className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                              stageFilter === "all"
+                                ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                            }`}
+                          >
+                            全部 {stageCounts.all}
+                          </button>
+                          {STAGE_ORDER.map((st) => {
+                            const meta = STAGE_META[st];
+                            const cnt = stageCounts[st] ?? 0;
+                            const active = stageFilter === st;
+                            return (
+                              <button
+                                key={st}
+                                type="button"
+                                data-testid={`filter-stage-${st}`}
+                                onClick={() =>
+                                  setStageFilter(active ? "all" : st)
+                                }
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                                  active
+                                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`}
+                                />
+                                <span>{meta.label}</span>
+                                <span className="font-mono text-[10px] opacity-60">
+                                  {cnt}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Section 2: Project Tags */}
+                      {allTags.length > 0 && (
+                        <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                          <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                            <span>项目标签</span>
+                            {tagFilter && (
+                              <button
+                                type="button"
+                                onClick={() => setTagFilter(null)}
+                                className="font-normal text-sky-600 normal-case hover:underline dark:text-sky-400"
+                              >
+                                清除标签
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {allTags.map(({ tag, count }) => {
+                              const active = tagFilter === tag;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  data-testid={`tag-filter-option-${tag}`}
+                                  onClick={() => {
+                                    setTagFilter(active ? null : tag);
+                                    setFilterOpen(false);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                                    active
+                                      ? `${tagChipClass(tag)} ring-1 ring-sky-500`
+                                      : `${tagChipClass(tag)} opacity-85 hover:opacity-100`
+                                  }`}
+                                >
+                                  <span>#{tag}</span>
+                                  <span className="font-mono text-[10px] opacity-70">
+                                    {count}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Section 3: Agent Status */}
+                      <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                        <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                          Agent 会话状态
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            [
+                              ["live", "对话中", agentCounts.live],
+                              ["in_agent_view", "Agent View", agentCounts.inView],
+                              ["hidden", "有已隐身", agentCounts.hidden],
+                            ] as const
+                          ).map(([id, label, count]) => {
+                            const active = agentFilter === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                data-testid={`filter-agent-${id}`}
+                                onClick={() =>
+                                  setAgentFilter(active ? null : id)
+                                }
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                                  active
+                                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                                }`}
+                              >
+                                <span>{label}</span>
+                                <span className="font-mono text-[10px] opacity-60">
+                                  {count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Section 4: Environment & Delivery Health */}
+                      {HEALTH_GROUPS.map((group) => (
+                        <div
+                          key={group.title}
+                          className="border-t border-[var(--border-hairline)] pt-2.5"
+                        >
+                          <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                            {group.title}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {group.items.map((item) => {
+                              const active = healthFilter === item.id;
+                              const count = projects.filter(
+                                (p) =>
+                                  (includeArchived || p.stage !== "archived") &&
+                                  matchesHealthFilter(p, item.id)
+                              ).length;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setHealthFilter(active ? null : item.id);
+                                    setFilterOpen(false);
+                                  }}
+                                  className={`flex items-center justify-between rounded-lg px-2 py-1 text-[11.5px] transition ${
+                                    active
+                                      ? "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+                                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  <span className="truncate">{item.label}</span>
+                                  <span className="ml-1 font-mono text-[10px] opacity-60">
+                                    {count}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+
+                      {(filterCount > 0 || attentionOnly || dormantOnly) && (
+                        <div className="border-t border-[var(--border-hairline)] pt-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStageFilter("all");
+                              setHealthFilter(null);
+                              setAttentionOnly(false);
+                              setDormantOnly(false);
+                              setAgentFilter(null);
+                              setTagFilter(null);
+                              setFilterOpen(false);
+                            }}
+                            className="w-full rounded-lg py-1 text-center text-[11.5px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                          >
+                            清除筛选
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
-                </button>
+                </div>
               );
-            })}
-          </div>
+            })()}
 
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() =>
-                setAgentFilter((cur) =>
-                  cur === "in_agent_view" ? null : "in_agent_view"
-                )
-              }
-              title="筛选在 Claude Agent View 中有会话记录的项目"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                agentFilter === "in_agent_view"
-                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-              }`}
-            >
-              Agent View
-              <span className="font-mono text-[10px] opacity-65">
-                {agentCounts.inView}
-              </span>
-            </button>
+            {/* 3. Consolidated Display Popover (Sort + Group/Kanban + Table Columns + Stealth/Hidden) */}
+            {(() => {
+              const displayCustomized =
+                sortKey !== "active" ||
+                groupBy !== "none" ||
+                hiddenColCount > 0 ||
+                hasCustomColWidths ||
+                hideStealthProjects ||
+                showHiddenSection;
+              return (
+                <div className="relative" ref={displayRef}>
+                  <button
+                    type="button"
+                    data-testid="overview-display-btn"
+                    onClick={() => {
+                      setFilterOpen(false);
+                      setDisplayOpen((v) => !v);
+                    }}
+                    title="排序、分组、列显示与隐藏区设置"
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                      displayCustomized
+                        ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>显示</span>
+                    {displayCustomized && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                    )}
+                  </button>
 
-            <button
-              onClick={() =>
-                setAgentFilter((cur) => (cur === "hidden" ? null : "hidden"))
-              }
-              title="只看 Agent View 中有已隐身会话的项目"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                agentFilter === "hidden"
-                  ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-              }`}
-            >
-              已隐身
-              <span className="font-mono text-[10px] opacity-65">
-                {agentCounts.hidden}
-              </span>
-            </button>
+                  {displayOpen && (
+                    <div
+                      data-testid="overview-display-popover"
+                      className="pm-popover absolute right-0 z-30 mt-1.5 max-h-[78vh] w-72 space-y-3 overflow-y-auto rounded-xl p-3 text-xs shadow-xl"
+                    >
+                      {/* Sort */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                          <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          排序方式
+                        </span>
+                        <select
+                          data-testid="overview-sort-select"
+                          value={sortKey}
+                          onChange={(e) =>
+                            setSortKey(e.target.value as SortKey)
+                          }
+                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                        >
+                          <option value="active">最近活跃</option>
+                          <option value="manual">手动排序</option>
+                          <option value="priority">优先级优先</option>
+                          <option value="changes">待改数</option>
+                          <option value="updated">最近更新</option>
+                          <option value="name">名称 A-Z</option>
+                        </select>
+                      </div>
 
-            <button
-              type="button"
-              data-testid="overview-hide-stealth-toggle"
-              onClick={() => setHideStealthProjects((v) => !v)}
-              title="开启后，在主列表中临时过滤掉「Agent 会话已全部隐身」的项目"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
-                hideStealthProjects
-                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                  : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <EyeOff className="h-3 w-3" />
-              {hideStealthProjects ? "已过滤隐身" : "隐藏已隐身"}
-            </button>
+                      {/* Group By OR Kanban Lane Dimension */}
+                      {viewMode === "kanban" ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                            <Kanban className="h-3.5 w-3.5 text-sky-500" />
+                            看板分列
+                          </span>
+                          <select
+                            data-testid="overview-kanban-lane-select"
+                            value={kanbanLaneMode}
+                            onChange={(e) =>
+                              setKanbanLaneMode(
+                                e.target.value as KanbanLaneMode
+                              )
+                            }
+                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                          >
+                            {KANBAN_LANE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                            <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                            分组方式
+                          </span>
+                          <select
+                            data-testid="overview-group-select"
+                            value={groupBy}
+                            onChange={(e) =>
+                              setGroupBy(e.target.value as GroupByMode)
+                            }
+                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                          >
+                            {GROUP_BY_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
 
-            {onToggleShowHiddenSection && (
+                      {/* Table Columns (Table mode only) */}
+                      {viewMode === "table" && (
+                        <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                          <div className="mb-1.5 flex items-center justify-between">
+                            <span className="text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                              显示列
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVisibleCols({
+                                    ...DEFAULT_VISIBLE_COLS,
+                                    delivery: false,
+                                    active: false,
+                                  });
+                                  setColOverrides({});
+                                }}
+                                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                窄屏精简
+                              </button>
+                              <span className="text-[var(--border-strong)]">
+                                ·
+                              </span>
+                              <button
+                                type="button"
+                                onClick={resetTableLayout}
+                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                              >
+                                恢复默认
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {TOGGLEABLE_COLS.map(({ key, label }) => {
+                              const on = visibleCols[key];
+                              return (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  onClick={() =>
+                                    setVisibleCols((prev) => ({
+                                      ...prev,
+                                      [key]: !prev[key],
+                                    }))
+                                  }
+                                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                                    on
+                                      ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Stealth & Hidden Zone Toggles */}
+                      <div className="space-y-1 border-t border-[var(--border-hairline)] pt-2.5">
+                        <div className="mb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                          隐身与隐藏区
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="overview-hide-stealth-toggle"
+                          onClick={() => setHideStealthProjects((v) => !v)}
+                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                            hideStealthProjects
+                              ? "bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <EyeOff className="h-3.5 w-3.5" />
+                            {hideStealthProjects ? "已过滤隐身" : "隐藏已隐身项目"}
+                          </span>
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              hideStealthProjects
+                                ? "bg-amber-500"
+                                : "bg-[var(--border-strong)]"
+                            }`}
+                          />
+                        </button>
+                        {onToggleShowHiddenSection && (
+                          <button
+                            type="button"
+                            data-testid="overview-hidden-zone-toggle"
+                            onClick={() => {
+                              onToggleShowHiddenSection();
+                              setDisplayOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                              showHiddenSection
+                                ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                                : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              {showHiddenSection ? (
+                                <Eye className="h-3.5 w-3.5" />
+                              ) : (
+                                <EyeOff className="h-3.5 w-3.5 opacity-75" />
+                              )}
+                              {showHiddenSection
+                                ? "收起底部隐藏区"
+                                : "展开底部隐藏与归档区"}
+                            </span>
+                            {hiddenZoneTotalCount > 0 && (
+                              <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                {hiddenZoneTotalCount}
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* 4. Explicit Batch Mode Toggle */}
+            {viewMode !== "kanban" && (
               <button
                 type="button"
-                data-testid="overview-hidden-zone-toggle"
-                onClick={onToggleShowHiddenSection}
-                title={
-                  showHiddenSection
-                    ? "收起底部的隐藏与归档项目区"
-                    : "显示已在总览中隐藏或归档的项目区"
-                }
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition ${
-                  showHiddenSection
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                data-testid="overview-batch-toggle"
+                onClick={toggleBatchMode}
+                title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  batchMode
+                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {showHiddenSection ? (
-                  <Eye className="h-3 w-3 text-[var(--accent)]" />
-                ) : (
-                  <EyeOff className="h-3 w-3 opacity-70" />
-                )}
-                {showHiddenSection ? "收起隐藏区" : "显示隐藏区"}
-                {hiddenZoneTotalCount > 0 && (
-                  <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.2 font-mono text-[10px] text-[var(--text-muted)]">
-                    {hiddenZoneTotalCount}
-                  </span>
-                )}
-              </button>
-            )}
-
-            {(healthFilter || agentFilter || hideStealthProjects) && (
-              <button
-                onClick={() => {
-                  setHealthFilter(null);
-                  setAgentFilter(null);
-                  setHideStealthProjects(false);
-                }}
-                title="清除所有筛选条件"
-                className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>{batchMode ? "退出批量" : "批量"}</span>
               </button>
             )}
           </div>
         </div>
+
+        {/* Conditional Active Filter Chips (0px when idle; appears only when secondary filters are active) */}
+        {(healthFilter ||
+          tagFilter ||
+          hideStealthProjects ||
+          (stageFilter !== "all" && stageFilter !== "active") ||
+          (agentFilter && agentFilter !== "live")) && (
+          <div
+            data-testid="overview-active-filters-bar"
+            className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/60 pt-2 text-[11px]"
+          >
+            <span className="text-[var(--text-muted)]">已筛选</span>
+            {stageFilter !== "all" && stageFilter !== "active" && (
+              <button
+                type="button"
+                onClick={() => setStageFilter("all")}
+                className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-700 hover:bg-sky-500/18 dark:text-sky-300"
+              >
+                <span>阶段：{STAGE_META[stageFilter].label}</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {tagFilter && (
+              <button
+                type="button"
+                data-testid="overview-tag-filter-clear"
+                onClick={() => setTagFilter(null)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-medium hover:brightness-95 ${tagChipClass(tagFilter)}`}
+              >
+                <span>#{tagFilter}</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {healthFilter && (
+              <button
+                type="button"
+                data-testid="active-health-filter-chip"
+                onClick={() => setHealthFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-500/18 dark:text-amber-300"
+              >
+                <span>{HEALTH_LABEL_MAP[healthFilter]}</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {agentFilter && agentFilter !== "live" && (
+              <button
+                type="button"
+                onClick={() => setAgentFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 font-medium text-violet-700 hover:bg-violet-500/18 dark:text-violet-300"
+              >
+                <span>
+                  {agentFilter === "in_agent_view"
+                    ? "Agent View"
+                    : "有已隐身会话"}
+                </span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+            {hideStealthProjects && (
+              <button
+                type="button"
+                onClick={() => setHideStealthProjects(false)}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-500/18 dark:text-amber-300"
+              >
+                <span>已过滤隐身</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setStageFilter("all");
+                setHealthFilter(null);
+                setAttentionOnly(false);
+                setDormantOnly(false);
+                setAgentFilter(null);
+                setTagFilter(null);
+                setHideStealthProjects(false);
+              }}
+              className="ml-1 text-[var(--text-muted)] hover:text-sky-600 dark:hover:text-sky-400"
+            >
+              清除全部
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Content */}
@@ -1549,13 +2332,22 @@ export function OverviewPage({
             <p className="text-sm font-medium text-[var(--text-secondary)]">
               当前筛选条件下没有匹配的项目
             </p>
-            {(healthFilter || agentFilter || search || stageFilter !== "all") && (
+            {(healthFilter ||
+              attentionOnly ||
+              dormantOnly ||
+              agentFilter ||
+              tagFilter ||
+              search ||
+              stageFilter !== "all") && (
               <button
                 onClick={() => {
                   setSearch("");
                   setStageFilter("all");
                   setHealthFilter(null);
+                  setAttentionOnly(false);
+                  setDormantOnly(false);
                   setAgentFilter(null);
+                  setTagFilter(null);
                 }}
                 className="mt-2 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
               >
@@ -1571,22 +2363,24 @@ export function OverviewPage({
               className="w-full table-fixed border-collapse text-left text-sm"
             >
               <colgroup>
-                <col style={{ width: "32px" }} />
+                {batchMode && <col style={{ width: "32px" }} />}
                 {activeTableCols.map(([key]) => (
                   <col key={key} style={colStyleFor(key)} />
                 ))}
               </colgroup>
               <thead>
                 <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/35 text-[11px] font-medium text-[var(--text-muted)]">
-                  <th className="py-2.5 pr-1 pl-2.5 text-center">
-                    <input
-                      type="checkbox"
-                      checked={allFilteredSelected}
-                      onChange={toggleAllFiltered}
-                      title="全选当前列表"
-                      className="rounded border-[var(--border-hairline)] accent-sky-600"
-                    />
-                  </th>
+                  {batchMode && (
+                    <th className="py-2.5 pr-1 pl-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleAllFiltered}
+                        title="全选当前列表"
+                        className="rounded border-[var(--border-hairline)] accent-sky-600"
+                      />
+                    </th>
+                  )}
                   {activeTableCols.map(([key, label, align]) => (
                     <th
                       key={key}
@@ -1642,17 +2436,19 @@ export function OverviewPage({
                           data-testid={`overview-group-header-${bucket.key}`}
                           className="bg-[var(--surface-subtle)]/65 text-xs"
                         >
-                          <td className="py-1.5 pr-1 pl-2.5 text-center">
-                            <input
-                              type="checkbox"
-                              checked={allGroupChecked}
-                              onChange={() =>
-                                toggleGroupSelection(bucket.items)
-                              }
-                              title={`全选「${bucket.label}」分组`}
-                              className="rounded border-[var(--border-hairline)] accent-sky-600"
-                            />
-                          </td>
+                          {batchMode && (
+                            <td className="py-1.5 pr-1 pl-2.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={allGroupChecked}
+                                onChange={() =>
+                                  toggleGroupSelection(bucket.items)
+                                }
+                                title={`全选「${bucket.label}」分组`}
+                                className="rounded border-[var(--border-hairline)] accent-sky-600"
+                              />
+                            </td>
+                          )}
                           <td
                             colSpan={activeTableCols.length}
                             className="px-2 py-1.5"
@@ -1749,20 +2545,51 @@ export function OverviewPage({
                             stealthOverview,
                             p.path
                           );
-                          const hasAnyAgents =
-                            stealthStats.visible.length > 0 ||
-                            stealthStats.hidden.length > 0;
                           const isStealthHiddenOnly =
                             stealthStats.hidden.length > 0 &&
                             stealthStats.visible.length === 0;
-                          const menuOpen = openRowMenuId === p.id;
+                          const menuOpen = rowMenu?.projectId === p.id;
+                          const isDragging = draggingProjectId === p.id;
+                          const isDragOver =
+                            dragOverProjectId === p.id &&
+                            draggingProjectId !== p.id;
                           return (
                             <tr
                               key={p.id}
+                              data-testid={`overview-row-${p.id}`}
+                              draggable={canManualReorder}
+                              onDragStart={(e) => {
+                                if (!canManualReorder) return;
+                                setDraggingProjectId(p.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", p.id);
+                              }}
+                              onDragOver={(e) => {
+                                if (!canManualReorder || !draggingProjectId) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = "move";
+                                if (dragOverProjectId !== p.id) {
+                                  setDragOverProjectId(p.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverProjectId === p.id) {
+                                  setDragOverProjectId(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                if (!canManualReorder) return;
+                                e.preventDefault();
+                                void handleProjectDrop(p);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingProjectId(null);
+                                setDragOverProjectId(null);
+                              }}
                               onClick={() => onOpenProject(p.id)}
                               onContextMenu={(e) => {
                                 e.preventDefault();
-                                setOpenRowMenuId(null);
+                                setRowMenu(null);
                                 setGroupPicker(null);
                                 const x = Math.min(
                                   e.clientX,
@@ -1770,29 +2597,54 @@ export function OverviewPage({
                                 );
                                 const y = Math.min(
                                   e.clientY,
-                                  window.innerHeight - 320
+                                  window.innerHeight - 400
                                 );
                                 setContextMenu({ project: p, x, y });
                               }}
                               className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
                                 checked ? "bg-[var(--accent-soft)]" : ""
+                              } ${isDragging ? "opacity-45" : ""} ${
+                                isDragOver
+                                  ? "bg-sky-500/8 ring-1 ring-inset ring-sky-500/70"
+                                  : ""
                               }`}
                             >
-                              <td
-                                className="py-2.5 pr-1 pl-2.5 text-center"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() => toggleOne(p.id)}
-                                  className="rounded border-[var(--border-hairline)] accent-sky-600"
-                                />
-                              </td>
+                              {batchMode && (
+                                <td
+                                  className="py-2.5 pr-1 pl-2.5 text-center"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    data-testid={`overview-batch-checkbox-${p.id}`}
+                                    checked={checked}
+                                    onChange={() => toggleOne(p.id)}
+                                    className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                  />
+                                </td>
+                              )}
 
                               {/* Project cell */}
                               <td className="overflow-hidden px-2 py-2.5">
                                 <div className="flex min-w-0 items-center gap-1.5">
+                                  {canManualReorder && (
+                                    <span
+                                      data-testid={`overview-drag-${p.id}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={
+                                        sortKey === "manual"
+                                          ? "拖动调整项目顺序"
+                                          : "拖动调整项目顺序（自动切换为手动排序）"
+                                      }
+                                      className={`shrink-0 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
+                                        sortKey === "manual"
+                                          ? "opacity-55 group-hover:opacity-100"
+                                          : "opacity-0 group-hover:opacity-55 hover:opacity-100"
+                                      }`}
+                                    >
+                                      <GripVertical className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -1817,34 +2669,9 @@ export function OverviewPage({
                                   >
                                     {title}
                                   </span>
-                                  {groupBy !== "custom" && (
-                                    p.groupName ? (
-                                      <button
-                                        type="button"
-                                        data-testid={`inline-group-btn-${p.id}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          const rect =
-                                            e.currentTarget.getBoundingClientRect();
-                                          setGroupPickerDraft("");
-                                          setGroupPicker({
-                                            projectId: p.id,
-                                            x: Math.min(
-                                              rect.left,
-                                              window.innerWidth - 220
-                                            ),
-                                            y: Math.min(
-                                              rect.bottom + 6,
-                                              window.innerHeight - 240
-                                            ),
-                                          });
-                                        }}
-                                        title={`自定义分组：${p.groupName}（点击快速修改）`}
-                                        className="hidden shrink-0 max-w-[78px] truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] sm:inline-block"
-                                      >
-                                        {p.groupName}
-                                      </button>
-                                    ) : (
+                                  {groupBy !== "custom" &&
+                                    !p.groupName &&
+                                    p.tags.length === 0 && (
                                       <button
                                         type="button"
                                         data-testid={`inline-group-btn-${p.id}`}
@@ -1870,14 +2697,27 @@ export function OverviewPage({
                                       >
                                         +分组
                                       </button>
-                                    )
-                                  )}
+                                    )}
                                   {p.isMissing && (
                                     <span
                                       title="目录不可访问，点击进入重定位"
                                       className="shrink-0 text-rose-500"
                                     >
                                       <AlertTriangle className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
+                                  {stealthStats.liveCount > 0 && (
+                                    <span
+                                      data-testid={`project-live-dot-${p.id}`}
+                                      title={
+                                        stealthStats.workingLiveCount > 0
+                                          ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话`
+                                          : `Agent 对话中：${stealthStats.liveCount} 个在线会话`
+                                      }
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
+                                    >
+                                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                                      {stealthStats.liveCount}
                                     </span>
                                   )}
                                   {stealthStats.isProtected && (
@@ -1946,6 +2786,74 @@ export function OverviewPage({
                                     />
                                   ) : null}
                                 </div>
+                                {((groupBy !== "custom" && p.groupName) ||
+                                  p.tags.length > 0) && (
+                                  <div
+                                    className={`mt-1 flex flex-wrap items-center gap-1 ${
+                                      canManualReorder ? "pl-9" : "pl-5"
+                                    }`}
+                                  >
+                                    {groupBy !== "custom" && p.groupName && (
+                                      <button
+                                        type="button"
+                                        data-testid={`inline-group-btn-${p.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect =
+                                            e.currentTarget.getBoundingClientRect();
+                                          setGroupPickerDraft("");
+                                          setGroupPicker({
+                                            projectId: p.id,
+                                            x: Math.min(
+                                              rect.left,
+                                              window.innerWidth - 220
+                                            ),
+                                            y: Math.min(
+                                              rect.bottom + 6,
+                                              window.innerHeight - 240
+                                            ),
+                                          });
+                                        }}
+                                        title={`自定义分组：${p.groupName}（点击快速修改）`}
+                                        className="max-w-[84px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]"
+                                      >
+                                        {p.groupName}
+                                      </button>
+                                    )}
+                                    {p.tags.slice(0, 3).map((t) => (
+                                      <button
+                                        key={t}
+                                        type="button"
+                                        data-testid={`project-tag-${p.id}-${t}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setTagFilter((cur) =>
+                                            cur === t ? null : t
+                                          );
+                                        }}
+                                        title={`点击按标签 #${t} 筛选`}
+                                        className={`max-w-[80px] shrink-0 truncate rounded-full border px-1.5 py-0 text-[9.5px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
+                                          tagFilter === t
+                                            ? "ring-1 ring-sky-500"
+                                            : ""
+                                        }`}
+                                      >
+                                        #{t}
+                                      </button>
+                                    ))}
+                                    {p.tags.length > 3 && (
+                                      <span
+                                        title={p.tags
+                                          .slice(3)
+                                          .map((t) => `#${t}`)
+                                          .join(" ")}
+                                        className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]"
+                                      >
+                                        +{p.tags.length - 3}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </td>
 
                               {/* Priority Dropdown */}
@@ -2083,6 +2991,13 @@ export function OverviewPage({
                                       <span className="block min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
                                         {p.nextChange.title}
                                       </span>
+                                      <NextChangeSwitcher
+                                        project={p}
+                                        pendingCount={pending}
+                                        onOpenProject={onOpenProject}
+                                        onDataChanged={() => onBatchDone(true)}
+                                        onToast={onToast}
+                                      />
                                       {onQuickAddChange && (
                                         <button
                                           type="button"
@@ -2128,35 +3043,48 @@ export function OverviewPage({
                               )}
 
                               {/* Last Active */}
-                              {visibleCols.active && (
-                                <td className="overflow-hidden px-1.5 py-2.5">
-                                  {p.claudeActivity.lastActiveTs ? (
-                                    <span
-                                      title={
-                                        [
-                                          p.claudeActivity.sessionCount > 0
-                                            ? `本地会话 ${p.claudeActivity.sessionCount} 个`
-                                            : null,
-                                          p.claudeActivity.lastPromptPreview
-                                            ? `最近提示：${p.claudeActivity.lastPromptPreview}`
-                                            : null,
-                                        ]
-                                          .filter(Boolean)
-                                          .join("\n") || undefined
-                                      }
-                                      className="block truncate font-mono text-[11px] text-[var(--text-muted)]"
-                                    >
-                                      {formatRelativeTime(
-                                        p.claudeActivity.lastActiveTs
-                                      )}
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs text-[var(--text-muted)]/40">
-                                      —
-                                    </span>
-                                  )}
-                                </td>
-                              )}
+                              {visibleCols.active && (() => {
+                                const activeTs = effectiveLastActiveTs(
+                                  p,
+                                  stealthOverview
+                                );
+                                return (
+                                  <td className="overflow-hidden px-1.5 py-2.5">
+                                    {activeTs > 0 ? (
+                                      <span
+                                        title={
+                                          [
+                                            stealthStats.liveCount > 0
+                                              ? `当前在线 Agent ${stealthStats.liveCount} 个`
+                                              : null,
+                                            p.claudeActivity.sessionCount > 0
+                                              ? `本地会话 ${p.claudeActivity.sessionCount} 个`
+                                              : null,
+                                            p.claudeActivity.lastPromptPreview
+                                              ? `最近提示：${p.claudeActivity.lastPromptPreview}`
+                                              : null,
+                                          ]
+                                            .filter(Boolean)
+                                            .join("\n") || undefined
+                                        }
+                                        className={`block truncate font-mono text-[11px] ${
+                                          stealthStats.liveCount > 0
+                                            ? "font-medium text-emerald-600 dark:text-emerald-400"
+                                            : "text-[var(--text-muted)]"
+                                        }`}
+                                      >
+                                        {stealthStats.liveCount > 0
+                                          ? "对话中"
+                                          : formatRelativeTime(activeTs)}
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-[var(--text-muted)]/40">
+                                        —
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })()}
 
                               {/* Pending Changes */}
                               {visibleCols.changes && (
@@ -2182,12 +3110,12 @@ export function OverviewPage({
 
                               {/* Sticky Compact Quick Actions + More Menu */}
                               <td
-                                className="sticky right-0 bg-[var(--surface-panel)] py-2.5 pr-2 pl-1 text-right group-hover:bg-[var(--surface-subtle)]"
+                                className="sticky right-0 whitespace-nowrap bg-[var(--surface-panel)] py-2.5 pr-2 pl-1 text-right group-hover:bg-[var(--surface-subtle)]"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <div
                                   data-row-action-menu
-                                  className="relative inline-flex items-center justify-end gap-0.5"
+                                  className="inline-flex items-center justify-end gap-0.5"
                                 >
                                   {!p.isMissing && (
                                     <>
@@ -2197,7 +3125,7 @@ export function OverviewPage({
                                           data-testid={`quick-continue-claude-${p.id}`}
                                           onClick={() => onContinueClaude(p.path)}
                                           title="一键续聊 Claude (--continue)"
-                                          className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
+                                          className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
                                             menuOpen
                                               ? "opacity-100"
                                               : "opacity-55 group-hover:opacity-100"
@@ -2207,9 +3135,10 @@ export function OverviewPage({
                                         </button>
                                       )}
                                       <button
+                                        type="button"
                                         onClick={() => onOpenEditor(p.path)}
                                         title="打开编辑器"
-                                        className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-sky-600 ${
+                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-sky-600 ${
                                           menuOpen
                                             ? "opacity-100"
                                             : "opacity-50 group-hover:opacity-100"
@@ -2218,9 +3147,10 @@ export function OverviewPage({
                                         <Code2 className="h-3.5 w-3.5" />
                                       </button>
                                       <button
+                                        type="button"
                                         onClick={() => onOpenTerminal(p.path)}
                                         title="打开终端"
-                                        className={`rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)] ${
+                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)] ${
                                           menuOpen
                                             ? "opacity-100"
                                             : "opacity-50 group-hover:opacity-100"
@@ -2231,157 +3161,51 @@ export function OverviewPage({
                                     </>
                                   )}
                                   <button
-                                    onClick={() =>
-                                      setOpenRowMenuId((cur) =>
-                                        cur === p.id ? null : p.id
-                                      )
-                                    }
+                                    type="button"
+                                    data-testid={`row-more-btn-${p.id}`}
+                                    onClick={(e) => {
+                                      if (rowMenu?.projectId === p.id) {
+                                        setRowMenu(null);
+                                        return;
+                                      }
+                                      setContextMenu(null);
+                                      setGroupPicker(null);
+                                      const rect =
+                                        e.currentTarget.getBoundingClientRect();
+                                      const menuWidth = 188;
+                                      const estHeight = 320;
+                                      const openUp =
+                                        rect.bottom + estHeight >
+                                          window.innerHeight && rect.top > 200;
+                                      const left = Math.max(
+                                        8,
+                                        Math.min(
+                                          rect.right - menuWidth,
+                                          window.innerWidth - menuWidth - 8
+                                        )
+                                      );
+                                      const top = openUp
+                                        ? Math.max(8, rect.top - 6)
+                                        : Math.min(
+                                            rect.bottom + 6,
+                                            window.innerHeight - 24
+                                          );
+                                      setRowMenu({
+                                        projectId: p.id,
+                                        top,
+                                        left,
+                                        openUp,
+                                      });
+                                    }}
                                     title="更多操作"
-                                    className={`rounded-md p-1 transition ${
+                                    className={`shrink-0 rounded-md p-1 transition ${
                                       menuOpen || isStealthHiddenOnly
                                         ? "bg-[var(--surface-subtle)] text-[var(--text-primary)] opacity-100"
-                                        : "text-[var(--text-muted)] opacity-50 group-hover:opacity-100 hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+                                        : "text-[var(--text-muted)] opacity-60 group-hover:opacity-100 hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
                                     }`}
                                   >
                                     <MoreHorizontal className="h-3.5 w-3.5" />
                                   </button>
-
-                                  {menuOpen && (
-                                    <div className="pm-popover absolute top-full right-0 z-30 mt-1 w-44 rounded-xl p-1 text-left text-xs">
-                                      {!p.isMissing && onContinueClaude && (
-                                        <button
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            onContinueClaude(p.path);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                                        >
-                                          <Play className="h-3.5 w-3.5" />
-                                          续聊 Claude
-                                        </button>
-                                      )}
-                                      {!p.isMissing && (
-                                        <button
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            onOpenExplorer(p.path);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                                        >
-                                          <FolderOpen className="h-3.5 w-3.5" />
-                                          打开目录
-                                        </button>
-                                      )}
-                                      {onToggleProtectProject && (
-                                        <button
-                                          data-testid={`row-protect-project-${p.id}`}
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            onToggleProtectProject(p);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                                        >
-                                          {stealthStats.isProtected ? (
-                                            <>
-                                              <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-                                              取消保护
-                                            </>
-                                          ) : (
-                                            <>
-                                              <Shield className="h-3.5 w-3.5 text-violet-500" />
-                                              保护项目（防隐身）
-                                            </>
-                                          )}
-                                        </button>
-                                      )}
-                                      {onToggleHideProject && (
-                                        <button
-                                          data-testid={`row-hide-project-${p.id}`}
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            onToggleHideProject(p);
-                                          }}
-                                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                                            stealthStats.isProtected
-                                              ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
-                                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                                          }`}
-                                        >
-                                          <EyeOff className="h-3.5 w-3.5 text-amber-500" />
-                                          {stealthStats.isProtected
-                                            ? "已保护（不可隐藏）"
-                                            : "在总览中隐藏"}
-                                        </button>
-                                      )}
-                                      {hasAnyAgents && (
-                                        <button
-                                          disabled={stealthBusyPath === p.path}
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            handleToggleProjectStealth(p);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                                        >
-                                          {isStealthHiddenOnly ? (
-                                            <>
-                                              <Eye className="h-3.5 w-3.5 text-emerald-500" />
-                                              恢复隐身会话
-                                            </>
-                                          ) : (
-                                            <>
-                                              <EyeOff className="h-3.5 w-3.5 text-violet-500" />
-                                              隐身 Agent 会话
-                                            </>
-                                          )}
-                                        </button>
-                                      )}
-                                      {existingGroupNames.length > 0 && (
-                                        <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
-                                          <div className="px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
-                                            移入分组
-                                          </div>
-                                          {existingGroupNames
-                                            .slice(0, 5)
-                                            .map((g) => (
-                                              <button
-                                                key={g}
-                                                onClick={() => {
-                                                  setOpenRowMenuId(null);
-                                                  onQuickChangeGroup(
-                                                    p.id,
-                                                    p.groupName === g ? null : g
-                                                  );
-                                                }}
-                                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--surface-subtle)] ${
-                                                  p.groupName === g
-                                                    ? "font-semibold text-sky-600 dark:text-sky-400"
-                                                    : "text-[var(--text-secondary)]"
-                                                }`}
-                                              >
-                                                <span className="truncate">
-                                                  {g}
-                                                </span>
-                                                {p.groupName === g && (
-                                                  <span>✓</span>
-                                                )}
-                                              </button>
-                                            ))}
-                                        </div>
-                                      )}
-                                      <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
-                                        <button
-                                          onClick={() => {
-                                            setOpenRowMenuId(null);
-                                            onRemoveProject(p);
-                                          }}
-                                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-500 hover:bg-rose-500/10"
-                                        >
-                                          <Trash2 className="h-3.5 w-3.5" />
-                                          从管理器移除
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -2406,12 +3230,14 @@ export function OverviewPage({
                   {groupBy !== "none" && (
                     <div className="flex items-center justify-between rounded-lg bg-[var(--surface-subtle)]/65 px-3 py-1.5 text-xs">
                       <div className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={allGroupChecked}
-                          onChange={() => toggleGroupSelection(bucket.items)}
-                          className="rounded border-[var(--border-hairline)] accent-sky-600"
-                        />
+                        {batchMode && (
+                          <input
+                            type="checkbox"
+                            checked={allGroupChecked}
+                            onChange={() => toggleGroupSelection(bucket.items)}
+                            className="rounded border-[var(--border-hairline)] accent-sky-600"
+                          />
+                        )}
                         <button
                           onClick={() => toggleGroupCollapsed(bucket.key)}
                           className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
@@ -2451,9 +3277,43 @@ export function OverviewPage({
                         const isStealthHiddenOnly =
                           stealthStats.hidden.length > 0 &&
                           stealthStats.visible.length === 0;
+                        const isDragging = draggingProjectId === p.id;
+                        const isDragOver =
+                          dragOverProjectId === p.id &&
+                          draggingProjectId !== p.id;
                         return (
                           <div
                             key={p.id}
+                            data-testid={`overview-card-${p.id}`}
+                            draggable={canManualReorder}
+                            onDragStart={(e) => {
+                              if (!canManualReorder) return;
+                              setDraggingProjectId(p.id);
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", p.id);
+                            }}
+                            onDragOver={(e) => {
+                              if (!canManualReorder || !draggingProjectId) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (dragOverProjectId !== p.id) {
+                                setDragOverProjectId(p.id);
+                              }
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverProjectId === p.id) {
+                                setDragOverProjectId(null);
+                              }
+                            }}
+                            onDrop={(e) => {
+                              if (!canManualReorder) return;
+                              e.preventDefault();
+                              void handleProjectDrop(p);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingProjectId(null);
+                              setDragOverProjectId(null);
+                            }}
                             onClick={() => onOpenProject(p.id)}
                             onContextMenu={(e) => {
                               e.preventDefault();
@@ -2463,26 +3323,49 @@ export function OverviewPage({
                               );
                               const y = Math.min(
                                 e.clientY,
-                                window.innerHeight - 320
+                                window.innerHeight - 400
                               );
                               setContextMenu({ project: p, x, y });
                             }}
                             className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
                               checked
                                 ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                                : isDragOver
+                                ? "border-sky-500 ring-1 ring-sky-500/40"
                                 : "border-[var(--border-hairline)]"
-                            }`}
+                            } ${isDragging ? "opacity-45" : ""}`}
                           >
                             <div>
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-1.5">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={() => toggleOne(p.id)}
-                                    className="rounded border-[var(--border-hairline)] accent-sky-600"
-                                  />
+                                  {batchMode && (
+                                    <input
+                                      type="checkbox"
+                                      data-testid={`overview-batch-checkbox-${p.id}`}
+                                      checked={checked}
+                                      onClick={(e) => e.stopPropagation()}
+                                      onChange={() => toggleOne(p.id)}
+                                      className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                    />
+                                  )}
+                                  {canManualReorder && (
+                                    <span
+                                      data-testid={`overview-drag-${p.id}`}
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={
+                                        sortKey === "manual"
+                                          ? "拖动调整项目顺序"
+                                          : "拖动调整项目顺序（自动切换为手动排序）"
+                                      }
+                                      className={`shrink-0 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
+                                        sortKey === "manual"
+                                          ? "opacity-55 group-hover:opacity-100"
+                                          : "opacity-0 group-hover:opacity-55 hover:opacity-100"
+                                      }`}
+                                    >
+                                      <GripVertical className="h-3.5 w-3.5" />
+                                    </span>
+                                  )}
                                   <select
                                     value={p.priority}
                                     onClick={(e) => e.stopPropagation()}
@@ -2540,6 +3423,37 @@ export function OverviewPage({
                                 <StageBadge stage={p.stage} />
                               </div>
 
+                              {p.tags.length > 0 && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1">
+                                  {p.tags.slice(0, 4).map((t) => (
+                                    <button
+                                      key={t}
+                                      type="button"
+                                      data-testid={`card-project-tag-${p.id}-${t}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setTagFilter((cur) =>
+                                          cur === t ? null : t
+                                        );
+                                      }}
+                                      title={`点击按标签 #${t} 筛选`}
+                                      className={`rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
+                                        tagFilter === t
+                                          ? "ring-1 ring-sky-500"
+                                          : ""
+                                      }`}
+                                    >
+                                      #{t}
+                                    </button>
+                                  ))}
+                                  {p.tags.length > 4 && (
+                                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                      +{p.tags.length - 4}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
                               {p.isMissing ? (
                                 <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
                                   <AlertTriangle className="h-3.5 w-3.5" />
@@ -2592,9 +3506,16 @@ export function OverviewPage({
                                         className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
                                       />
                                     )}
-                                    <span className="line-clamp-2">
+                                    <span className="line-clamp-2 flex-1">
                                       {p.nextChange.title}
                                     </span>
+                                    <NextChangeSwitcher
+                                      project={p}
+                                      pendingCount={pending}
+                                      onOpenProject={onOpenProject}
+                                      onDataChanged={() => onBatchDone(true)}
+                                      onToast={onToast}
+                                    />
                                   </span>
                                 ) : (
                                   <span className="text-[var(--text-muted)]/60">
@@ -2692,6 +3613,24 @@ export function OverviewPage({
             })}
           </div>
         )}
+
+        {/* Subtle bottom-of-list link to expand Hidden/Archived Zone when collapsed */}
+        {viewMode !== "kanban" &&
+          !showHiddenSection &&
+          hiddenZoneTotalCount > 0 &&
+          onToggleShowHiddenSection && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                data-testid="overview-bottom-hidden-link"
+                onClick={onToggleShowHiddenSection}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 px-3 py-1 text-[11px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              >
+                <EyeOff className="h-3 w-3 opacity-75" />
+                <span>查看隐藏与归档项目（{hiddenZoneTotalCount}）</span>
+              </button>
+            </div>
+          )}
 
         {/* Collapsible Hidden & Archived Zone at bottom of Overview */}
         {viewMode !== "kanban" && showHiddenSection && (
@@ -2794,7 +3733,10 @@ export function OverviewPage({
                 已选 {selectedList.length}
               </span>
               <button
-                onClick={() => setSelectedIds(new Set())}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setBatchMode(false);
+                }}
                 className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 取消
@@ -3082,6 +4024,196 @@ export function OverviewPage({
         </div>
       )}
 
+      {/* Viewport-Fixed Row Action ("...") Menu — immune to sticky-cell stacking & overflow clipping */}
+      {rowMenu &&
+        (() => {
+          const p = projects.find((item) => item.id === rowMenu.projectId);
+          if (!p) return null;
+          const stealthStats = getProjectStealthStats(stealthOverview, p.path);
+          const hasAnyAgents =
+            stealthStats.visible.length > 0 || stealthStats.hidden.length > 0;
+          const isStealthHiddenOnly =
+            stealthStats.hidden.length > 0 && stealthStats.visible.length === 0;
+          return (
+            <div
+              data-row-action-menu
+              data-testid="overview-row-action-menu"
+              data-open-up={rowMenu.openUp ? "1" : "0"}
+              style={
+                rowMenu.openUp
+                  ? {
+                      left: rowMenu.left,
+                      bottom: Math.max(8, window.innerHeight - rowMenu.top),
+                    }
+                  : {
+                      left: rowMenu.left,
+                      top: rowMenu.top,
+                    }
+              }
+              className="pm-popover fixed z-50 max-h-[75vh] w-[188px] overflow-y-auto rounded-xl p-1 text-left text-xs shadow-xl"
+            >
+              {!p.isMissing && onContinueClaude && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onContinueClaude(p.path);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  续聊 Claude
+                </button>
+              )}
+              {!p.isMissing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onOpenExplorer(p.path);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  打开目录
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid={`row-tags-project-${p.id}`}
+                onClick={() => {
+                  const pos = {
+                    x: Math.max(8, Math.min(rowMenu.left - 36, window.innerWidth - 248)),
+                    y: Math.max(
+                      8,
+                      Math.min(
+                        rowMenu.openUp ? rowMenu.top - 210 : rowMenu.top,
+                        window.innerHeight - 250
+                      )
+                    ),
+                  };
+                  setRowMenu(null);
+                  setTagPickerDraft("");
+                  setTagPicker({ projectId: p.id, ...pos });
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Tag className="h-3.5 w-3.5 text-sky-500" />
+                管理标签
+                {p.tags.length > 0 && (
+                  <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
+                    {p.tags.length}
+                  </span>
+                )}
+              </button>
+              {onToggleProtectProject && (
+                <button
+                  type="button"
+                  data-testid={`row-protect-project-${p.id}`}
+                  onClick={() => {
+                    setRowMenu(null);
+                    onToggleProtectProject(p);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  {stealthStats.isProtected ? (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                      取消保护
+                    </>
+                  ) : (
+                    <>
+                      <Shield className="h-3.5 w-3.5 text-violet-500" />
+                      保护项目（防隐身）
+                    </>
+                  )}
+                </button>
+              )}
+              {onToggleHideProject && (
+                <button
+                  type="button"
+                  data-testid={`row-hide-project-${p.id}`}
+                  onClick={() => {
+                    setRowMenu(null);
+                    onToggleHideProject(p);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
+                    stealthStats.isProtected
+                      ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <EyeOff className="h-3.5 w-3.5 text-amber-500" />
+                  {stealthStats.isProtected
+                    ? "已保护（不可隐藏）"
+                    : "在总览中隐藏"}
+                </button>
+              )}
+              {hasAnyAgents && (
+                <button
+                  type="button"
+                  disabled={stealthBusyPath === p.path}
+                  onClick={() => {
+                    setRowMenu(null);
+                    handleToggleProjectStealth(p);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                >
+                  {isStealthHiddenOnly ? (
+                    <>
+                      <Eye className="h-3.5 w-3.5 text-emerald-500" />
+                      恢复隐身会话
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5 text-violet-500" />
+                      隐身 Agent 会话
+                    </>
+                  )}
+                </button>
+              )}
+              {existingGroupNames.length > 0 && (
+                <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
+                  <div className="px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+                    移入分组
+                  </div>
+                  {existingGroupNames.slice(0, 5).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => {
+                        setRowMenu(null);
+                        onQuickChangeGroup(p.id, p.groupName === g ? null : g);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--surface-subtle)] ${
+                        p.groupName === g
+                          ? "font-semibold text-sky-600 dark:text-sky-400"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <span className="truncate">{g}</span>
+                      {p.groupName === g && <span>✓</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onRemoveProject(p);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-500 hover:bg-rose-500/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  从管理器移除
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Right-click Context Menu for Project Row / Card */}
       {contextMenu && (
         <div
@@ -3166,6 +4298,22 @@ export function OverviewPage({
           )}
           <button
             type="button"
+            data-testid="ctx-tags-project-btn"
+            onClick={() => {
+              const p = contextMenu.project;
+              const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - 248));
+              const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - 250));
+              setContextMenu(null);
+              setTagPickerDraft("");
+              setTagPicker({ projectId: p.id, x, y });
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Tag className="h-3.5 w-3.5 text-sky-500" />
+            管理标签
+          </button>
+          <button
+            type="button"
             onClick={() => {
               const p = contextMenu.project;
               setContextMenu(null);
@@ -3176,6 +4324,61 @@ export function OverviewPage({
             <Pin className="h-3.5 w-3.5 text-amber-500" />
             {contextMenu.project.isPinned ? "取消置顶" : "置顶项目"}
           </button>
+          {canManualReorder &&
+            !contextMenu.project.isHidden &&
+            (() => {
+              const p = contextMenu.project;
+              const sameTier = filtered.filter(
+                (item) => item.isPinned === p.isPinned
+              );
+              const tierIdx = sameTier.findIndex((item) => item.id === p.id);
+              if (tierIdx < 0 || sameTier.length <= 1) return null;
+              const atTop = tierIdx === 0;
+              const atBottom = tierIdx === sameTier.length - 1;
+              return (
+                <>
+                  <button
+                    type="button"
+                    data-testid="ctx-move-top-btn"
+                    disabled={atTop}
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleMoveProject(p, "top");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowUpToLine className="h-3.5 w-3.5 text-sky-500" />
+                    移至顶部
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ctx-move-up-btn"
+                    disabled={atTop}
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleMoveProject(p, "up");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5 text-sky-500" />
+                    上移一位
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ctx-move-down-btn"
+                    disabled={atBottom}
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleMoveProject(p, "down");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5 text-sky-500" />
+                    下移一位
+                  </button>
+                </>
+              );
+            })()}
           {onToggleProtectProject && (() => {
             const isProt = getProjectStealthStats(
               stealthOverview,
@@ -3328,6 +4531,123 @@ export function OverviewPage({
           </div>
         </div>
       )}
+
+      {/* Inline Quick Tag Picker Popover */}
+      {tagPicker &&
+        (() => {
+          const targetProj = projects.find(
+            (item) => item.id === tagPicker.projectId
+          );
+          if (!targetProj) return null;
+          const currentTags = targetProj.tags;
+          const addTag = (raw: string) => {
+            const clean = raw.trim().replace(/^#+/, "");
+            if (!clean) return;
+            if (!currentTags.includes(clean)) {
+              void handleUpdateProjectTags(targetProj.id, [
+                ...currentTags,
+                clean,
+              ]);
+            }
+            setTagPickerDraft("");
+          };
+          const toggleTag = (t: string) => {
+            const next = currentTags.includes(t)
+              ? currentTags.filter((item) => item !== t)
+              : [...currentTags, t];
+            void handleUpdateProjectTags(targetProj.id, next);
+          };
+          return (
+            <div
+              data-tag-picker
+              data-testid="inline-tag-picker"
+              style={{ left: tagPicker.x, top: tagPicker.y }}
+              className="pm-popover fixed z-50 w-60 rounded-xl p-2.5 text-xs shadow-xl"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                  管理标签 · {projectTitle(targetProj)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTagPicker(null)}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  addTag(tagPickerDraft);
+                }}
+                className="mb-2 flex gap-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  data-testid="inline-tag-input"
+                  value={tagPickerDraft}
+                  onChange={(e) => setTagPickerDraft(e.target.value)}
+                  placeholder="输入新标签按回车..."
+                  className="min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  data-testid="inline-tag-submit"
+                  disabled={!tagPickerDraft.trim()}
+                  className="rounded-md bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                >
+                  添加
+                </button>
+              </form>
+              {currentTags.length > 0 && (
+                <div className="mb-2">
+                  <div className="mb-1 text-[10px] text-[var(--text-muted)]">
+                    当前标签（点击移除）
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {currentTags.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        data-testid={`tag-picker-current-${t}`}
+                        onClick={() => toggleTag(t)}
+                        className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition hover:opacity-80 ${tagChipClass(t)}`}
+                      >
+                        <span>#{t}</span>
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {allTags.some((item) => !currentTags.includes(item.tag)) && (
+                <div>
+                  <div className="mb-1 text-[10px] text-[var(--text-muted)]">
+                    常用标签（点击快速添加）
+                  </div>
+                  <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                    {allTags
+                      .filter((item) => !currentTags.includes(item.tag))
+                      .slice(0, 12)
+                      .map(({ tag }) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          data-testid={`tag-picker-suggest-${tag}`}
+                          onClick={() => toggleTag(tag)}
+                          className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition hover:border-sky-500/45 hover:text-sky-600 dark:hover:text-sky-400"
+                        >
+                          + #{tag}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 }

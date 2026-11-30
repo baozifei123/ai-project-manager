@@ -87,7 +87,7 @@ export function NewProjectModal({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                新建 AI 项目（一键配齐工程基建）
+                新建 AI 项目（一键配齐开发环境）
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">
                 自动建目录并完成 Git、.gitignore、bgIsolation 与项目 CLAUDE.md 初始化
@@ -189,7 +189,7 @@ export function NewProjectModal({
           {/* Scaffold Checklist */}
           <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3">
             <div className="mb-1 font-medium text-[var(--text-secondary)]">
-              自动初始化基建项
+              自动初始化开发环境项
             </div>
             <label className="flex cursor-pointer items-center gap-2 text-[var(--text-primary)]">
               <input

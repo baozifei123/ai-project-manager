@@ -1,26 +1,62 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
-import { AgentStealthPage } from "./components/AgentStealthPage";
-import { BatchImportModal } from "./components/BatchImportModal";
-import { ChangePoolPage } from "./components/ChangePoolPage";
-import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
-import { NewProjectModal } from "./components/NewProjectModal";
 import { OverviewPage } from "./components/OverviewPage";
-import { ProjectDetailPage } from "./components/ProjectDetailPage";
+import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
-import { ReportPage } from "./components/ReportPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { SettingsPage } from "./components/SettingsPage";
 import { TodayPage } from "./components/TodayPage";
+
+const AgentStealthPage = lazy(() =>
+  import("./components/AgentStealthPage").then((m) => ({
+    default: m.AgentStealthPage,
+  }))
+);
+const BatchImportModal = lazy(() =>
+  import("./components/BatchImportModal").then((m) => ({
+    default: m.BatchImportModal,
+  }))
+);
+const ChangePoolPage = lazy(() =>
+  import("./components/ChangePoolPage").then((m) => ({
+    default: m.ChangePoolPage,
+  }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette").then((m) => ({
+    default: m.CommandPalette,
+  }))
+);
+const NewProjectModal = lazy(() =>
+  import("./components/NewProjectModal").then((m) => ({
+    default: m.NewProjectModal,
+  }))
+);
+const ProjectDetailPage = lazy(() =>
+  import("./components/ProjectDetailPage").then((m) => ({
+    default: m.ProjectDetailPage,
+  }))
+);
+const ReportPage = lazy(() =>
+  import("./components/ReportPage").then((m) => ({ default: m.ReportPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const ShortcutHelpModal = lazy(() =>
+  import("./components/ShortcutHelpModal").then((m) => ({
+    default: m.ShortcutHelpModal,
+  }))
+);
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
 import {
   projectTitle,
   type ActionJobEvent,
   type AgentStealthOverview,
   type AppSettings,
+  type AutoHideRunInfo,
   type ChangeKind,
   type LifecycleStage,
   type Priority,
@@ -70,10 +106,38 @@ export function App() {
   const [stealthOverview, setStealthOverview] =
     useState<AgentStealthOverview | null>(null);
   const [stealthLoading, setStealthLoading] = useState(false);
+  const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
+    () => {
+      try {
+        const raw = window.localStorage.getItem("ai-pm-last-auto-hide-v1");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<AutoHideRunInfo>;
+        if (typeof parsed.at === "string" && typeof parsed.hiddenCount === "number") {
+          return { at: parsed.at, hiddenCount: parsed.hiddenCount };
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
-  const [showOverviewHiddenSection, setShowOverviewHiddenSection] =
-    useState(false);
+  const [quickCaptureProjectId, setQuickCaptureProjectId] = useState<
+    string | null
+  >(null);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const [showOverviewHiddenSection, setShowOverviewHiddenSection] = useState(
+    () => {
+      try {
+        return (
+          window.localStorage.getItem("ai-pm-overview-show-hidden-v1") === "1"
+        );
+      } catch {
+        return false;
+      }
+    }
+  );
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -97,6 +161,17 @@ export function App() {
       // ignore storage quota errors
     }
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-overview-show-hidden-v1",
+        showOverviewHiddenSection ? "1" : "0"
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [showOverviewHiddenSection]);
 
   const pushToast = useCallback(
     (
@@ -191,6 +266,32 @@ export function App() {
     scanAll(true);
   }, [scanAll, syncFastSnapshot, loadStealthOverview]);
 
+  // Auto silent refresh when returning to the app window (15s throttle)
+  const lastFocusRefreshRef = useRef<number>(0);
+  useEffect(() => {
+    const triggerRefresh = () => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 15_000) return;
+      lastFocusRefreshRef.current = now;
+      loadStealthOverview(true);
+      if (now - lastScanTimeRef.current > 15_000) {
+        scanAll(true);
+        setRefreshNonce((n) => n + 1);
+      } else {
+        syncFastSnapshot();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") triggerRefresh();
+    };
+    window.addEventListener("focus", triggerRefresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", triggerRefresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [loadStealthOverview, scanAll, syncFastSnapshot]);
+
   // Apply theme & visual preset
   useEffect(() => {
     const root = document.documentElement;
@@ -213,23 +314,25 @@ export function App() {
     return () => mq.removeEventListener("change", handler);
   }, [settings.theme, settings.visualPreset]);
 
-  // Lightweight refresh when window regains focus (throttled to 15s)
-  useEffect(() => {
-    const onFocus = () => {
-      if (Date.now() - lastScanTimeRef.current > 15000) {
-        scanAll(true);
-        loadStealthOverview(true);
-        setRefreshNonce((n) => n + 1);
-      }
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [scanAll, loadStealthOverview]);
-
-  // Background auto-hide scheduler (every 10 minutes when enabled)
+  // Background auto-hide scheduler (initial check 5s after enabling/start, then every 10 minutes)
   const autoHideEnabled = stealthOverview?.autoHideEnabled ?? false;
   const autoHideHours = stealthOverview?.autoHideHours ?? 72;
   const autoHideSkipPinned = stealthOverview?.autoHideSkipPinned ?? true;
+  const autoHideSkipLive = stealthOverview?.autoHideSkipLive ?? true;
+  const autoHideKeepPerProject = stealthOverview?.autoHideKeepPerProject ?? 1;
+
+  const recordAutoHideRun = useCallback((hiddenCount: number) => {
+    const info: AutoHideRunInfo = {
+      at: new Date().toISOString(),
+      hiddenCount,
+    };
+    setLastAutoHideRun(info);
+    try {
+      window.localStorage.setItem("ai-pm-last-auto-hide-v1", JSON.stringify(info));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!autoHideEnabled) return;
@@ -238,9 +341,12 @@ export function App() {
       try {
         const rep = await api.smartHideStaleAgentSessions(
           autoHideHours,
-          autoHideSkipPinned
+          autoHideSkipPinned,
+          autoHideSkipLive,
+          autoHideKeepPerProject
         );
         if (cancelled) return;
+        recordAutoHideRun(rep.succeeded.length);
         if (rep.succeeded.length > 0) {
           await loadStealthOverview(true);
           const hiddenIds = [...rep.succeeded];
@@ -265,17 +371,22 @@ export function App() {
         // silent background check
       }
     };
+    const initialTimer = window.setTimeout(runAutoHide, 5_000);
     const timer = window.setInterval(runAutoHide, 10 * 60 * 1000);
     return () => {
       cancelled = true;
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
     };
   }, [
     autoHideEnabled,
     autoHideHours,
     autoHideSkipPinned,
+    autoHideSkipLive,
+    autoHideKeepPerProject,
     loadStealthOverview,
     pushToast,
+    recordAutoHideRun,
   ]);
 
   const handleSelectTab = useCallback(
@@ -328,6 +439,12 @@ export function App() {
         const idx = Number(e.key) - 1;
         e.preventDefault();
         handleSelectTab(NAV_ORDER[idx]);
+        return;
+      }
+      if (e.key === "?" && !mod && !e.altKey) {
+        if (editing) return;
+        e.preventDefault();
+        setShortcutHelpOpen((v) => !v);
         return;
       }
       if (e.key === "/" && !mod && !e.altKey) {
@@ -740,7 +857,9 @@ export function App() {
     try {
       const rep = await api.smartHideStaleAgentSessions(
         autoHideHours,
-        autoHideSkipPinned
+        autoHideSkipPinned,
+        autoHideSkipLive,
+        autoHideKeepPerProject
       );
       await loadStealthOverview(true);
       pushToast(rep.message, rep.succeeded.length > 0 ? "success" : "info");
@@ -791,6 +910,7 @@ export function App() {
         onSelectTab={handleSelectTab}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+        onOpenShortcuts={() => setShortcutHelpOpen(true)}
         projects={projects}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         scanning={scanning}
@@ -804,176 +924,218 @@ export function App() {
       />
 
       <main className="pm-workspace-bg min-w-0 flex-1 overflow-hidden">
-        {selectedProjectId ? (
-          <ProjectDetailPage
-            projectId={selectedProjectId}
-            refreshNonce={refreshNonce}
-            allGroupNames={allGroupNames}
-            stealthOverview={stealthOverview}
-            onStealthChanged={() => loadStealthOverview(true)}
-            onBack={() => setSelectedProjectId(null)}
-            onProjectUpdated={() => refreshSingleProject(selectedProjectId)}
-            onProjectRemoved={() => {
-              const removedId = selectedProjectId;
-              setSelectedProjectId(null);
-              setProjects((prev) => prev.filter((p) => p.id !== removedId));
-            }}
-            onConfirm={setConfirmState}
-            onToast={pushToast}
-          />
-        ) : activeTab === "today" ? (
-          <TodayPage
-            projects={projects}
-            onOpenProject={(id) => {
-              setActiveTab("overview");
-              setSelectedProjectId(id);
-            }}
-            onOpenReport={() => setActiveTab("report")}
-            onCompleteNextChange={handleCompleteNextChange}
-            onContinueClaude={handleContinueClaude}
-            onDataChanged={() => syncFastSnapshot()}
-            onToast={pushToast}
-          />
-        ) : activeTab === "overview" ? (
-          <OverviewPage
-            projects={projects}
-            stealthOverview={stealthOverview}
-            onStealthChanged={() => loadStealthOverview(true)}
-            onOpenProject={(id) => setSelectedProjectId(id)}
-            onQuickChangeStage={handleQuickChangeStage}
-            onQuickChangePriority={handleQuickChangePriority}
-            onQuickChangeGroup={handleQuickChangeGroup}
-            onQuickChangeProjectKind={handleQuickChangeProjectKind}
-            onTogglePin={handleTogglePin}
-            onToggleProtectProject={handleToggleProtectProject}
-            onToggleHideProject={handleToggleHideProject}
-            showHiddenSection={showOverviewHiddenSection}
-            onToggleShowHiddenSection={() =>
-              setShowOverviewHiddenSection((v) => !v)
+        <PageErrorBoundary
+          resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
+          onGoOverview={() => {
+            setSelectedProjectId(null);
+            setActiveTab("overview");
+          }}
+          onToast={pushToast}
+        >
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+                加载视图中...
+              </div>
             }
-            onCompleteNextChange={handleCompleteNextChange}
-            onQuickAddChange={handleQuickAddChange}
-            onNewProject={() => setNewProjectOpen(true)}
-            onAddManualProject={handleOpenBatchImport}
-            onOpenChangePool={() => setActiveTab("pool")}
-            onRemoveProject={handleRemoveProject}
-            onOpenExplorer={(path) =>
-              api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onOpenEditor={(path) =>
-              api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onOpenTerminal={(path) =>
-              api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onContinueClaude={handleContinueClaude}
-            onConfirm={setConfirmState}
-            onBatchDone={(fastOnly?: boolean) =>
-              fastOnly ? syncFastSnapshot() : scanAll(true)
-            }
-            onToast={pushToast}
-          />
-        ) : activeTab === "pool" ? (
-          <ChangePoolPage
-            projects={projects}
-            onOpenProject={(id) => {
-              setActiveTab("overview");
-              setSelectedProjectId(id);
-            }}
-            onDataChanged={() => syncFastSnapshot()}
-            onToast={pushToast}
-          />
-        ) : activeTab === "stealth" ? (
-          <AgentStealthPage
-            projects={projects}
-            overview={stealthOverview}
-            loading={stealthLoading}
-            onReloadOverview={loadStealthOverview}
-            onConfirm={setConfirmState}
-            onToast={pushToast}
-          />
-        ) : activeTab === "report" ? (
-          <ReportPage onToast={pushToast} />
-        ) : (
-          <SettingsPage
-            settings={settings}
-            onSettingsSaved={(s) => setSettings(s)}
-            onRescanRequired={() => scanAll(false)}
-            onConfirm={setConfirmState}
-            onToast={pushToast}
-          />
-        )}
+          >
+            {selectedProjectId ? (
+              <ProjectDetailPage
+                projectId={selectedProjectId}
+                refreshNonce={refreshNonce}
+                allGroupNames={allGroupNames}
+                stealthOverview={stealthOverview}
+                onStealthChanged={() => loadStealthOverview(true)}
+                onBack={() => setSelectedProjectId(null)}
+                onProjectUpdated={() => refreshSingleProject(selectedProjectId)}
+                onProjectRemoved={() => {
+                  const removedId = selectedProjectId;
+                  setSelectedProjectId(null);
+                  setProjects((prev) => prev.filter((p) => p.id !== removedId));
+                }}
+                onConfirm={setConfirmState}
+                onToast={pushToast}
+              />
+            ) : activeTab === "today" ? (
+              <TodayPage
+                projects={projects}
+                stealthOverview={stealthOverview}
+                onOpenProject={(id) => {
+                  setActiveTab("overview");
+                  setSelectedProjectId(id);
+                }}
+                onOpenReport={() => setActiveTab("report")}
+                onCompleteNextChange={handleCompleteNextChange}
+                onQuickCaptureForProject={(projectId) => {
+                  setQuickCaptureProjectId(projectId);
+                  setQuickCaptureOpen(true);
+                }}
+                onContinueClaude={handleContinueClaude}
+                onDataChanged={() => syncFastSnapshot()}
+                onToast={pushToast}
+              />
+            ) : activeTab === "overview" ? (
+              <OverviewPage
+                projects={projects}
+                stealthOverview={stealthOverview}
+                onStealthChanged={() => loadStealthOverview(true)}
+                onOpenProject={(id) => setSelectedProjectId(id)}
+                onQuickChangeStage={handleQuickChangeStage}
+                onQuickChangePriority={handleQuickChangePriority}
+                onQuickChangeGroup={handleQuickChangeGroup}
+                onQuickChangeProjectKind={handleQuickChangeProjectKind}
+                onTogglePin={handleTogglePin}
+                onToggleProtectProject={handleToggleProtectProject}
+                onToggleHideProject={handleToggleHideProject}
+                showHiddenSection={showOverviewHiddenSection}
+                onToggleShowHiddenSection={() =>
+                  setShowOverviewHiddenSection((v) => !v)
+                }
+                onCompleteNextChange={handleCompleteNextChange}
+                onQuickAddChange={handleQuickAddChange}
+                onNewProject={() => setNewProjectOpen(true)}
+                onAddManualProject={handleOpenBatchImport}
+                onOpenChangePool={() => setActiveTab("pool")}
+                onRemoveProject={handleRemoveProject}
+                onOpenExplorer={(path) =>
+                  api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
+                }
+                onOpenEditor={(path) =>
+                  api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
+                }
+                onOpenTerminal={(path) =>
+                  api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
+                }
+                onContinueClaude={handleContinueClaude}
+                onConfirm={setConfirmState}
+                onBatchDone={(fastOnly?: boolean) =>
+                  fastOnly ? syncFastSnapshot() : scanAll(true)
+                }
+                onToast={pushToast}
+              />
+            ) : activeTab === "pool" ? (
+              <ChangePoolPage
+                projects={projects}
+                onOpenProject={(id) => {
+                  setActiveTab("overview");
+                  setSelectedProjectId(id);
+                }}
+                onDataChanged={() => syncFastSnapshot()}
+                onToast={pushToast}
+              />
+            ) : activeTab === "stealth" ? (
+              <AgentStealthPage
+                projects={projects}
+                overview={stealthOverview}
+                loading={stealthLoading}
+                lastAutoHideRun={lastAutoHideRun}
+                onReloadOverview={loadStealthOverview}
+                onConfirm={setConfirmState}
+                onToast={pushToast}
+              />
+            ) : activeTab === "report" ? (
+              <ReportPage onToast={pushToast} />
+            ) : (
+              <SettingsPage
+                settings={settings}
+                onSettingsSaved={(s) => setSettings(s)}
+                onRescanRequired={() => scanAll(false)}
+                onConfirm={setConfirmState}
+                onToast={pushToast}
+              />
+            )}
+          </Suspense>
+        </PageErrorBoundary>
       </main>
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
 
-      <NewProjectModal
-        open={newProjectOpen}
-        onClose={() => setNewProjectOpen(false)}
-        onCreated={async (created, openAfter) => {
-          await scanAll(true);
-          setActiveTab("overview");
-          setSelectedProjectId(created.id);
-          pushToast(`已创建并初始化项目：${projectTitle(created)}`, "success");
-          if (openAfter === "editor") {
-            api
-              .openInEditor(created.path)
-              .catch((e) => pushToast(String(e), "error"));
-          } else if (openAfter === "claude") {
-            api
-              .openClaudeInitTerminal(created.path)
-              .catch((e) => pushToast(String(e), "error"));
-          }
-        }}
-        onToast={pushToast}
-      />
-
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        projects={projects}
-        onOpenProject={(id) => {
-          setActiveTab("overview");
-          setSelectedProjectId(id);
-        }}
-        onContinueClaude={handleContinueClaude}
-        onOpenEditor={(path) =>
-          api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
-        }
-        onSelectTab={(tab) => {
-          handleSelectTab(tab);
-        }}
-        onRefreshAll={() => scanAll(false)}
-        onAddManualProject={handleOpenBatchImport}
-        onQuickCapture={() => setQuickCaptureOpen(true)}
-        onSmartHideStale={handleSmartHideFromPalette}
-        onToggleOverviewHidden={() => {
-          setActiveTab("overview");
-          setSelectedProjectId(null);
-          setShowOverviewHiddenSection((v) => !v);
-        }}
-        onCycleVisualPreset={handleCycleVisualPreset}
-      />
-
       <QuickCaptureModal
         open={quickCaptureOpen}
-        onClose={() => setQuickCaptureOpen(false)}
+        onClose={() => {
+          setQuickCaptureOpen(false);
+          setQuickCaptureProjectId(null);
+        }}
         projects={projects}
-        defaultProjectId={selectedProjectId}
+        defaultProjectId={quickCaptureProjectId ?? selectedProjectId}
         onSubmit={handleQuickAddChange}
       />
 
-      <BatchImportModal
-        open={batchImportOpen}
-        onClose={() => setBatchImportOpen(false)}
-        projects={projects}
-        stealthOverview={stealthOverview}
-        onImported={async () => {
-          await scanAll(true);
-          await loadStealthOverview(true);
-        }}
-        onToast={pushToast}
-      />
+      <Suspense fallback={null}>
+        {newProjectOpen && (
+          <NewProjectModal
+            open={newProjectOpen}
+            onClose={() => setNewProjectOpen(false)}
+            onCreated={async (created, openAfter) => {
+              await scanAll(true);
+              setActiveTab("overview");
+              setSelectedProjectId(created.id);
+              pushToast(`已创建并初始化项目：${projectTitle(created)}`, "success");
+              if (openAfter === "editor") {
+                api
+                  .openInEditor(created.path)
+                  .catch((e) => pushToast(String(e), "error"));
+              } else if (openAfter === "claude") {
+                api
+                  .openClaudeInitTerminal(created.path)
+                  .catch((e) => pushToast(String(e), "error"));
+              }
+            }}
+            onToast={pushToast}
+          />
+        )}
+
+        {paletteOpen && (
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            projects={projects}
+            onOpenProject={(id) => {
+              setActiveTab("overview");
+              setSelectedProjectId(id);
+            }}
+            onContinueClaude={handleContinueClaude}
+            onOpenEditor={(path) =>
+              api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
+            }
+            onSelectTab={(tab) => {
+              handleSelectTab(tab);
+            }}
+            onRefreshAll={() => scanAll(false)}
+            onAddManualProject={handleOpenBatchImport}
+            onQuickCapture={() => setQuickCaptureOpen(true)}
+            onSmartHideStale={handleSmartHideFromPalette}
+            onToggleOverviewHidden={() => {
+              setActiveTab("overview");
+              setSelectedProjectId(null);
+              setShowOverviewHiddenSection((v) => !v);
+            }}
+            onCycleVisualPreset={handleCycleVisualPreset}
+            onOpenShortcuts={() => setShortcutHelpOpen(true)}
+          />
+        )}
+
+        {shortcutHelpOpen && (
+          <ShortcutHelpModal
+            open={shortcutHelpOpen}
+            onClose={() => setShortcutHelpOpen(false)}
+          />
+        )}
+
+        {batchImportOpen && (
+          <BatchImportModal
+            open={batchImportOpen}
+            onClose={() => setBatchImportOpen(false)}
+            projects={projects}
+            stealthOverview={stealthOverview}
+            onImported={async () => {
+              await scanAll(true);
+              await loadStealthOverview(true);
+            }}
+            onToast={pushToast}
+          />
+        )}
+      </Suspense>
 
       <ActionJobDrawer
         jobs={jobs}
@@ -982,13 +1144,15 @@ export function App() {
         }
       />
 
-      {/* Refined Frosted Toast Stack */}
+      {/* Refined Frosted Toast Stack — bottom-center so it never covers row right-side actions */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed top-3.5 right-4 z-50 flex flex-col gap-2">
+        <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pm-glass pm-toast pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[var(--text-primary)] ${
+              className={`pm-glass pm-toast flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[var(--text-primary)] ${
+                t.action ? "pointer-events-auto" : "pointer-events-none"
+              } ${
                 t.tone === "success"
                   ? "border-emerald-500/35"
                   : t.tone === "error"

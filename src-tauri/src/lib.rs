@@ -8,6 +8,7 @@ pub mod models;
 pub mod scanner;
 pub mod token_usage;
 pub mod token_usage_range;
+pub mod token_usage_series;
 
 use db::Database;
 use models::WindowGeometry;
@@ -244,23 +245,20 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            match event {
-                WindowEvent::CloseRequested { api, .. } => {
-                    let app = window.app_handle();
-                    if let Some(wv) = app.get_webview_window("main") {
-                        persist_window_geometry(app, &wv);
-                    }
-                    let close_to_tray = app
-                        .try_state::<Database>()
-                        .and_then(|db| db.get_settings().ok())
-                        .map(|s| s.close_to_tray)
-                        .unwrap_or(true);
-                    if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(wv) = app.get_webview_window("main") {
+                    persist_window_geometry(app, &wv);
                 }
-                _ => {}
+                let close_to_tray = app
+                    .try_state::<Database>()
+                    .and_then(|db| db.get_settings().ok())
+                    .map(|s| s.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -291,7 +289,13 @@ pub fn run() {
             commands::create_change_item,
             commands::update_change_item,
             commands::batch_mark_in_progress,
+            commands::batch_mark_done,
+            commands::reorder_projects,
             commands::delete_change_item,
+            commands::restore_change_item,
+            commands::reorder_change_items,
+            commands::promote_change_item_to_next,
+            commands::list_project_open_changes,
             commands::read_planning_artifact,
             commands::open_in_explorer,
             commands::open_in_editor,
@@ -311,6 +315,7 @@ pub fn run() {
             commands::remove_release_policy_from_project_claude_md,
             commands::delete_merged_branches,
             commands::mark_project_reviewed,
+            commands::mark_project_init_checked,
             commands::set_worktree_bg_isolation_none,
             commands::remove_worktree_bg_isolation,
             commands::run_command_in_terminal,
@@ -330,6 +335,16 @@ pub fn run() {
             commands::upsert_project_mcp_server,
             commands::remove_project_mcp_server,
             commands::toggle_project_mcpjson_server,
+            commands::set_project_plugin_enabled,
+            commands::clear_project_plugin_override,
+            commands::update_project_behavior_settings,
+            commands::import_global_item,
+            commands::remove_project_item,
+            commands::create_project_agent,
+            commands::create_project_workflow,
+            commands::create_project_rule,
+            commands::create_project_local_md,
+            commands::remove_project_rule,
             commands::get_project_docs_and_memory,
             commands::read_memory_file,
             commands::get_self_mcp_status,
@@ -353,6 +368,10 @@ pub fn run() {
             commands::generate_period_report,
             commands::get_token_usage_overview,
             commands::get_token_usage_range,
+            commands::get_token_usage_series,
+            commands::get_token_cache_stats,
+            commands::clear_token_usage_cache,
+            commands::open_app_data_dir,
             commands::write_text_file,
             commands::get_agent_stealth_overview,
             commands::update_agent_stealth_config,
@@ -363,7 +382,10 @@ pub fn run() {
             commands::batch_hide_project_agent_sessions,
             commands::batch_restore_project_agent_sessions,
             commands::batch_add_protected_projects,
+            commands::set_agent_session_pins,
+            commands::set_agent_session_protection,
             commands::toggle_global_agent_stealth,
+            commands::preview_smart_hide_stale_sessions,
             commands::smart_hide_stale_agent_sessions,
             commands::set_agent_session_note,
             commands::prune_hidden_agent_vault,
