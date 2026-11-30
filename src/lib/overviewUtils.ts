@@ -110,6 +110,15 @@ export function effectiveLastActiveTs(
   return Math.max(base, stats.latestActivityTs ?? 0);
 }
 
+export function isStealthHiddenProject(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null
+): boolean {
+  if (!stealthOverview) return false;
+  const stats = getProjectStealthStats(stealthOverview, project.path);
+  return stats.hidden.length > 0 && stats.visible.length === 0;
+}
+
 export function sortProjects(
   list: ProjectView[],
   sortKey: SortKey,

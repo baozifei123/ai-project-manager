@@ -6,6 +6,7 @@ import {
   buildProjectGroups,
   hasAnyHealthAttention,
   isProjectDormant,
+  isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
   tagChipClass,
@@ -380,5 +381,73 @@ describe("saved views, attention, dormancy & tags", () => {
     ).toBe(true);
     expect(tagChipClass("前端")).toBe(tagChipClass("前端"));
     expect(tagChipClass("前端")).toContain("border-");
+  });
+
+  it("detects stealth-only hidden projects accurately", () => {
+    const pHidden = makeProj("p-hid");
+    const pMixed = makeProj("p-mix");
+    const stealth = {
+      stealthActive: true,
+      pinOnRestore: false,
+      vaultDir: "",
+      manifestPath: "",
+      protectedSessionIds: [],
+      protectedProjectPaths: [],
+      liveCount: 0,
+      workingLiveCount: 0,
+      hiddenCount: 2,
+      visibleAgents: [
+        {
+          id: "v1",
+          sessionId: "v1",
+          name: "Visible",
+          cwd: pMixed.path,
+          state: "idle",
+          tempo: null,
+          detail: null,
+          updatedAt: "2026-11-29T00:00:00Z",
+          createdAt: "2026-11-29T00:00:00Z",
+          isLive: false,
+          livePids: [],
+          isPinned: false,
+          isProtectedSession: false,
+          isProtectedByProject: false,
+          isProtected: false,
+        },
+      ],
+      hiddenAgents: [
+        {
+          id: "h1",
+          sessionId: "h1",
+          name: "HiddenOnly",
+          cwd: pHidden.path,
+          detail: null,
+          originalState: "idle",
+          wasPinned: false,
+          wasLive: false,
+          hiddenAt: "2026-11-29T00:00:00Z",
+          hiddenByGlobalToggle: false,
+          isProtected: false,
+          vaultFolderExists: true,
+        },
+        {
+          id: "h2",
+          sessionId: "h2",
+          name: "HiddenMixed",
+          cwd: pMixed.path,
+          detail: null,
+          originalState: "idle",
+          wasPinned: false,
+          wasLive: false,
+          hiddenAt: "2026-11-29T00:00:00Z",
+          hiddenByGlobalToggle: false,
+          isProtected: false,
+          vaultFolderExists: true,
+        },
+      ],
+    };
+    expect(isStealthHiddenProject(pHidden, stealth)).toBe(true);
+    expect(isStealthHiddenProject(pMixed, stealth)).toBe(false);
+    expect(isStealthHiddenProject(pHidden, null)).toBe(false);
   });
 });

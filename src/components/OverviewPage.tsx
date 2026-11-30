@@ -62,6 +62,7 @@ import {
   effectiveLastActiveTs,
   hasAnyHealthAttention,
   isProjectDormant,
+  isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
   tagChipClass,
@@ -779,10 +780,16 @@ export function OverviewPage({
   const hiddenZoneProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
-      const isHiddenOrArchived =
+      const isStealthFiltered =
+        hideStealthProjects &&
+        !p.isHidden &&
+        p.stage !== "archived" &&
+        isStealthHiddenProject(p, stealthOverview);
+      const isInHiddenZone =
         Boolean(p.isHidden) ||
-        (stageFilter === "all" && p.stage === "archived");
-      if (!isHiddenOrArchived) return false;
+        (stageFilter === "all" && p.stage === "archived") ||
+        isStealthFiltered;
+      if (!isInHiddenZone) return false;
       if (!q) return true;
       const hay = [
         p.displayName ?? "",
@@ -796,16 +803,40 @@ export function OverviewPage({
       return hay.includes(q);
     });
     return sortProjects(list, sortKey, stealthOverview);
-  }, [projects, search, stageFilter, sortKey, stealthOverview]);
+  }, [
+    projects,
+    search,
+    stageFilter,
+    hideStealthProjects,
+    sortKey,
+    stealthOverview,
+  ]);
+
+  const hiddenZoneStealthCount = useMemo(
+    () =>
+      hideStealthProjects
+        ? projects.filter(
+            (p) =>
+              !p.isHidden &&
+              p.stage !== "archived" &&
+              isStealthHiddenProject(p, stealthOverview)
+          ).length
+        : 0,
+    [projects, hideStealthProjects, stealthOverview]
+  );
 
   const hiddenZoneTotalCount = useMemo(
     () =>
       projects.filter(
         (p) =>
           Boolean(p.isHidden) ||
-          (stageFilter === "all" && p.stage === "archived")
+          (stageFilter === "all" && p.stage === "archived") ||
+          (hideStealthProjects &&
+            !p.isHidden &&
+            p.stage !== "archived" &&
+            isStealthHiddenProject(p, stealthOverview))
       ).length,
-    [projects, stageFilter]
+    [projects, stageFilter, hideStealthProjects, stealthOverview]
   );
 
   const includeArchived = stageFilter === "archived";
@@ -2147,7 +2178,9 @@ export function OverviewPage({
                         >
                           <span className="inline-flex items-center gap-1.5">
                             <EyeOff className="h-3.5 w-3.5" />
-                            {hideStealthProjects ? "已过滤隐身" : "隐藏已隐身项目"}
+                            {hideStealthProjects
+                              ? "已过滤隐身（折叠至隐藏区）"
+                              : "主列表折叠已隐身项目"}
                           </span>
                           <span
                             className={`h-2 w-2 rounded-full ${
@@ -3638,83 +3671,123 @@ export function OverviewPage({
             data-testid="overview-hidden-zone"
             className="pm-card mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-4 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-4 py-2.5">
               <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
                 <EyeOff className="h-3.5 w-3.5 opacity-75" />
-                <span>总览隐藏区（已隐藏与已归档项目）</span>
+                <span>总览隐藏区（已隐藏、已过滤隐身与已归档）</span>
                 <span className="rounded-full bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                   {hiddenZoneProjects.length}
                 </span>
               </div>
-              {onToggleShowHiddenSection && (
-                <button
-                  type="button"
-                  onClick={onToggleShowHiddenSection}
-                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  收起
-                </button>
-              )}
+              <div className="flex items-center gap-3">
+                {hiddenZoneStealthCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="hidden-zone-unfilter-stealth"
+                    onClick={() => setHideStealthProjects(false)}
+                    className="text-[11px] font-medium text-violet-600 hover:underline dark:text-violet-300"
+                  >
+                    全部显回主列表（{hiddenZoneStealthCount}）
+                  </button>
+                )}
+                {onToggleShowHiddenSection && (
+                  <button
+                    type="button"
+                    onClick={onToggleShowHiddenSection}
+                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    收起
+                  </button>
+                )}
+              </div>
             </div>
             {hiddenZoneProjects.length === 0 ? (
               <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                隐藏区为空 — 右键任意项目或点击行末 ··· 即可选择「在总览中隐藏」
+                隐藏区为空 — 可右键项目选「在总览中隐藏」，或在「显示」面板开启「主列表折叠已隐身项目」
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
-                {hiddenZoneProjects.map((p) => (
-                  <div
-                    key={p.id}
-                    onClick={() => onOpenProject(p.id)}
-                    className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="truncate font-medium text-[var(--text-secondary)]">
-                        {projectTitle(p)}
-                      </span>
-                      {p.isHidden && (
-                        <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
-                          总览隐藏
-                        </span>
-                      )}
-                      {p.stage === "archived" && (
-                        <span className="rounded-full border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                          已归档
-                        </span>
-                      )}
-                      {p.groupName && (
-                        <span className="truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                          {p.groupName}
-                        </span>
-                      )}
-                    </div>
+                {hiddenZoneProjects.map((p) => {
+                  const isStealthFiltered =
+                    hideStealthProjects &&
+                    !p.isHidden &&
+                    p.stage !== "archived" &&
+                    isStealthHiddenProject(p, stealthOverview);
+                  return (
                     <div
-                      className="flex shrink-0 items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
+                      key={p.id}
+                      data-testid={`hidden-zone-row-${p.id}`}
+                      onClick={() => onOpenProject(p.id)}
+                      className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
                     >
-                      {p.isHidden && onToggleHideProject && (
-                        <button
-                          type="button"
-                          data-testid={`unhide-project-${p.id}`}
-                          onClick={() => onToggleHideProject(p)}
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                        >
-                          <Eye className="h-3 w-3" />
-                          取消隐藏
-                        </button>
-                      )}
-                      {p.stage === "archived" && (
-                        <button
-                          type="button"
-                          onClick={() => onQuickChangeStage(p.id, "active")}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        >
-                          恢复进行中
-                        </button>
-                      )}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium text-[var(--text-secondary)]">
+                          {projectTitle(p)}
+                        </span>
+                        {p.isHidden && (
+                          <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                            总览隐藏
+                          </span>
+                        )}
+                        {isStealthFiltered && (
+                          <span
+                            data-testid={`hidden-zone-stealth-badge-${p.id}`}
+                            className="shrink-0 rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300"
+                          >
+                            Agent 已隐身（已过滤）
+                          </span>
+                        )}
+                        {p.stage === "archived" && (
+                          <span className="shrink-0 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] text-zinc-500">
+                            已归档
+                          </span>
+                        )}
+                        {p.groupName && (
+                          <span className="truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                            {p.groupName}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="flex shrink-0 items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {p.isHidden && onToggleHideProject && (
+                          <button
+                            type="button"
+                            data-testid={`unhide-project-${p.id}`}
+                            onClick={() => onToggleHideProject(p)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                          >
+                            <Eye className="h-3 w-3" />
+                            取消隐藏
+                          </button>
+                        )}
+                        {isStealthFiltered && (
+                          <button
+                            type="button"
+                            data-testid={`restore-stealth-project-${p.id}`}
+                            disabled={stealthBusyPath === p.path}
+                            onClick={() => handleToggleProjectStealth(p)}
+                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                          >
+                            <Eye className="h-3 w-3" />
+                            恢复会话
+                          </button>
+                        )}
+                        {p.stage === "archived" && (
+                          <button
+                            type="button"
+                            onClick={() => onQuickChangeStage(p.id, "active")}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          >
+                            恢复进行中
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
