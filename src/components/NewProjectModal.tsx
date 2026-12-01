@@ -4,6 +4,7 @@ import { api } from "../api";
 import {
   STAGE_META,
   STAGE_ORDER,
+  type AiConfigPreset,
   type LifecycleStage,
   type ProjectView,
 } from "../types";
@@ -27,6 +28,9 @@ export function NewProjectModal({
   const [addGitignore, setAddGitignore] = useState(true);
   const [setBgNone, setSetBgNone] = useState(true);
   const [writePolicy, setWritePolicy] = useState(true);
+  const [presets, setPresets] = useState<AiConfigPreset[]>([]);
+  const [aiPresetId, setAiPresetId] = useState<string>("");
+  const [aiPresetScope, setAiPresetScope] = useState<"local" | "shared">("local");
   const [openAfter, setOpenAfter] = useState<"none" | "editor" | "claude">("none");
   const [busy, setBusy] = useState(false);
 
@@ -35,6 +39,7 @@ export function NewProjectModal({
     setFolderName("");
     setDisplayName("");
     setStage("active");
+    setAiPresetId("");
     api
       .listScanRoots()
       .then((roots) => {
@@ -42,6 +47,10 @@ export function NewProjectModal({
         if (first) setParentDir(first.path);
       })
       .catch(() => {});
+    api
+      .listGlobalAiPresets()
+      .then((list) => setPresets(list))
+      .catch(() => setPresets([]));
   }, [open]);
 
   if (!open) return null;
@@ -60,6 +69,8 @@ export function NewProjectModal({
         addGitignore,
         setBgIsolationNone: setBgNone,
         writeReleasePolicy: writePolicy,
+        aiPresetId: aiPresetId || null,
+        aiPresetScope: aiPresetId ? aiPresetScope : null,
       });
       onClose();
       onCreated(created, openAfter);
@@ -230,6 +241,40 @@ export function NewProjectModal({
               创建项目 <code className="font-mono">CLAUDE.md</code> 并写入你的版本发布规范
             </label>
           </div>
+
+          {/* Optional Initial AI Config Preset */}
+          {presets.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2">
+              <span className="shrink-0 font-medium text-[var(--text-secondary)]">
+                初始 AI 预设：
+              </span>
+              <select
+                value={aiPresetId}
+                onChange={(e) => setAiPresetId(e.target.value)}
+                className="min-w-[160px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="">不套用（沿用全局）</option>
+                {presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.isBuiltin ? "（内置）" : ""}
+                  </option>
+                ))}
+              </select>
+              {aiPresetId && (
+                <select
+                  value={aiPresetScope}
+                  onChange={(e) =>
+                    setAiPresetScope(e.target.value as "local" | "shared")
+                  }
+                  className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs text-[var(--text-secondary)]"
+                >
+                  <option value="local">仅本机 (.local)</option>
+                  <option value="shared">项目共享</option>
+                </select>
+              )}
+            </div>
+          )}
 
           {/* Open After */}
           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-[var(--text-secondary)]">

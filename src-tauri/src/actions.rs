@@ -1579,6 +1579,8 @@ mod tests {
             add_gitignore: true,
             set_bg_isolation_none: true,
             write_release_policy: true,
+            ai_preset_id: None,
+            ai_preset_scope: None,
         };
         let created = create_project_scaffold(&scaffold_input, 3).unwrap();
         let created_path = Path::new(&created);

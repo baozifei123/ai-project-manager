@@ -12,76 +12,56 @@ export function BrandLogo({
     >
       <defs>
         <linearGradient
-          id="pmLogoBg"
-          x1="48"
-          y1="32"
-          x2="464"
-          y2="480"
+          id="pmOrbitBg"
+          x1="40"
+          y1="24"
+          x2="468"
+          y2="488"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#0EA5E9" />
-          <stop offset="48%" stopColor="#2563EB" />
-          <stop offset="100%" stopColor="#1E1B4B" />
+          <stop offset="0%" stopColor="#172033" />
+          <stop offset="55%" stopColor="#0B1120" />
+          <stop offset="100%" stopColor="#050811" />
         </linearGradient>
         <radialGradient
-          id="pmLogoGlow"
+          id="pmOrbitGlow"
           cx="0"
           cy="0"
           r="1"
           gradientUnits="userSpaceOnUse"
-          gradientTransform="translate(150 100) rotate(42) scale(320 260)"
+          gradientTransform="translate(348 162) rotate(90) scale(152 152)"
         >
-          <stop offset="0%" stopColor="#7DD3FC" stopOpacity="0.45" />
-          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+          <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.36" />
+          <stop offset="100%" stopColor="#F59E0B" stopOpacity="0" />
         </radialGradient>
         <linearGradient
-          id="pmLogoFront"
-          x1="150"
-          y1="184"
+          id="pmOrbitRing"
+          x1="124"
+          y1="124"
+          x2="388"
+          y2="388"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#F8FAFC" />
+          <stop offset="65%" stopColor="#94A3B8" />
+          <stop offset="100%" stopColor="#475569" />
+        </linearGradient>
+        <linearGradient
+          id="pmOrbitBeacon"
+          x1="316"
+          y1="126"
           x2="378"
-          y2="384"
+          y2="192"
           gradientUnits="userSpaceOnUse"
         >
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#E0F2FE" />
-        </linearGradient>
-        <linearGradient
-          id="pmLogoBack"
-          x1="106"
-          y1="120"
-          x2="326"
-          y2="288"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.34" />
-          <stop offset="100%" stopColor="#BAE6FD" stopOpacity="0.16" />
-        </linearGradient>
-        <linearGradient
-          id="pmLogoBar1"
-          x1="228"
-          y1="248"
-          x2="346"
-          y2="248"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#0284C7" />
-          <stop offset="100%" stopColor="#2563EB" />
-        </linearGradient>
-        <linearGradient
-          id="pmLogoBar2"
-          x1="228"
-          y1="316"
-          x2="312"
-          y2="316"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#6366F1" />
-          <stop offset="100%" stopColor="#818CF8" />
+          <stop offset="0%" stopColor="#FEF08A" />
+          <stop offset="52%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#D97706" />
         </linearGradient>
       </defs>
 
-      <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmLogoBg)" />
-      <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmLogoGlow)" />
+      <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmOrbitBg)" />
+      <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmOrbitGlow)" />
       <rect
         x="15"
         y="15"
@@ -89,41 +69,42 @@ export function BrandLogo({
         height="482"
         rx="113"
         stroke="#FFFFFF"
-        strokeOpacity="0.22"
+        strokeOpacity="0.14"
         strokeWidth="6"
       />
-
-      <rect
-        x="100"
-        y="120"
-        width="232"
-        height="168"
-        rx="32"
-        fill="url(#pmLogoBack)"
-        stroke="#FFFFFF"
-        strokeOpacity="0.34"
-        strokeWidth="4"
-      />
-      <rect
-        x="134"
-        y="154"
-        width="96"
-        height="20"
-        rx="10"
-        fill="#FFFFFF"
-        fillOpacity="0.58"
-      />
-
-      <rect x="146" y="184" width="238" height="202" rx="36" fill="url(#pmLogoFront)" />
-      <circle cx="196" cy="248" r="18" fill="#10B981" />
-      <rect x="230" y="232" width="118" height="32" rx="16" fill="url(#pmLogoBar1)" />
-      <circle cx="196" cy="318" r="18" fill="#38BDF8" />
-      <rect x="230" y="302" width="84" height="32" rx="16" fill="url(#pmLogoBar2)" />
-
       <path
-        d="M368 78 C371 114 381 124 418 128 C381 132 371 142 368 178 C365 142 355 132 318 128 C355 124 365 114 368 78 Z"
-        fill="#FFFFFF"
+        d="M 304 128 A 136 136 0 1 0 384 210"
+        stroke="url(#pmOrbitRing)"
+        strokeWidth="36"
+        strokeLinecap="round"
       />
+      <path d="M256 200 L312 256 L256 312 L200 256 Z" fill="#F8FAFC" />
+      <circle cx="348" cy="162" r="34" fill="url(#pmOrbitBeacon)" />
+    </svg>
+  );
+}
+
+/** Frameless emblem glyph (no square icon box) for sleek floating dock widgets */
+export function BrandGlyph({
+  className = "h-5 w-5",
+}: {
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M 14.8 4.4 A 8 8 0 1 0 19.6 9.2"
+        stroke="#F8FAFC"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      <path d="M12 8.7 L15.3 12 L12 15.3 L8.7 12 Z" fill="#E2E8F0" />
+      <circle cx="17.6" cy="6.4" r="2.1" fill="#F59E0B" />
     </svg>
   );
 }

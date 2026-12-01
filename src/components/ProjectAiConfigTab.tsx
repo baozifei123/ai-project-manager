@@ -1,25 +1,24 @@
 import {
-  ArrowRightLeft,
   Code2,
-  Download,
   FileCode2,
   FileText,
   FolderGit2,
-  Layers,
-  Lock,
+  Gauge,
+  HelpCircle,
   Plug,
   Plus,
   Search,
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
+  Sliders,
   Trash2,
   Webhook,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { formatEstTokens } from "../lib/aiConfigUtils";
 import type {
   BehaviorLayerSnapshot,
   McpServerView,
@@ -29,6 +28,9 @@ import type {
   WorkflowItemView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import { PluginsMarketplacePane } from "./ai-config/PluginsMarketplacePane";
+import { PresetManagerModal } from "./ai-config/PresetManagerModal";
+import { SkillsAbilitiesPane } from "./ai-config/SkillsAbilitiesPane";
 
 // Form inputs may contain credentials; keep drafts in memory only, never storage.
 type McpDraft = {
@@ -42,7 +44,7 @@ type McpDraft = {
 const mcpDrafts = new Map<string, McpDraft>();
 
 type WriteScope = "local" | "shared";
-type WorkspaceTab = "mcp" | "abilities" | "behavior" | "instructions";
+type WorkspaceTab = "mcp" | "plugins" | "skills" | "behavior" | "instructions";
 type AbilityKind = "skill" | "agent" | "command" | "workflow";
 type ImportKind = "skill" | "command" | "agent" | "workflow";
 
@@ -265,14 +267,18 @@ export function ProjectAiConfigTab({
   const [writeScope, setWriteScope] = useState<WriteScope>(() =>
     readStored(SCOPE_STORAGE_KEY, ["local", "shared"] as const, "local")
   );
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(() =>
-    readStored(
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(() => {
+    try {
+      const raw = window.localStorage.getItem(TAB_STORAGE_KEY);
+      if (raw === "abilities") return "skills";
+    } catch {}
+    return readStored(
       TAB_STORAGE_KEY,
-      ["mcp", "abilities", "behavior", "instructions"] as const,
+      ["mcp", "plugins", "skills", "behavior", "instructions"] as const,
       "mcp"
-    )
-  );
-  const [abilityKind, setAbilityKind] = useState<AbilityKind>("skill");
+    );
+  });
+  const [showPresets, setShowPresets] = useState(false);
   const [creator, setCreator] = useState<CreatorState>(null);
   const [ruleDrafts, setRuleDrafts] = useState<{ allow: string; deny: string }>({
     allow: "",
@@ -390,21 +396,10 @@ export function ProjectAiConfigTab({
 
   const enabledGlobalCount = config.globalMcps.filter((m) => m.enabled).length;
   const enabledPluginCount = config.plugins.filter((p) => p.effectiveEnabled).length;
-  const overriddenPluginCount = config.plugins.filter(
-    (p) => p.effectiveSource === "local" || p.effectiveSource === "shared"
+  const overriddenSkillCount = config.globalSkills.filter(
+    (s) => s.effectiveSource === "local" || s.effectiveSource === "shared"
   ).length;
-  const abilityCounts: Record<AbilityKind, number> = {
-    skill: config.projectSkills.length,
-    agent: config.projectAgents.length,
-    command: config.projectCommands.length,
-    workflow: config.projectWorkflows.length,
-  };
-  const globalAbilityCounts: Record<AbilityKind, number> = {
-    skill: config.globalSkills.length,
-    agent: config.globalAgents.length,
-    command: config.globalCommands.length,
-    workflow: config.globalWorkflows.length,
-  };
+  const contextBudget = config.contextBudget;
   const writeScopeLabel = writeScope === "local" ? "仅本机 (.local)" : "项目共享";
 
   const updateGlobalDisabled = async (nextDisabled: string[]) => {
@@ -849,252 +844,119 @@ export function ProjectAiConfigTab({
     }));
   })();
 
-  const currentProjectItems = (kind: AbilityKind): SkillItemInfo[] => {
-    if (kind === "skill") return config.projectSkills;
-    if (kind === "agent") return config.projectAgents;
-    if (kind === "command") return config.projectCommands;
-    return [];
-  };
-
-  const renderAbilityCard = (item: SkillItemInfo) => (
-    <div
-      key={`${item.kind}:${item.dirName}`}
-      className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs"
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate font-mono font-medium text-[var(--text-primary)]">
-            {item.dirName}
-          </span>
-          {item.model && (
-            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-              {item.model}
-            </span>
-          )}
-        </div>
-        {item.description && (
-          <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-            {item.description}
-          </p>
-        )}
-        {item.tools && (
-          <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]" title={item.tools}>
-            工具：{item.tools}
-          </p>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          onClick={() =>
-            api.openInEditor(item.entryPath).catch((e) => onToast(String(e), "error"))
-          }
-          title="在编辑器中打开"
-          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
-        >
-          <Code2 className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          data-testid={`ai-remove-${item.kind}-${item.dirName}`}
-          onClick={() => removeProjectItem(item.kind as AbilityKind, item.dirName, item.dirName)}
-          title={`移除项目${ABILITY_KIND_META[item.kind as AbilityKind].label}副本`}
-          className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
-    </div>
-  );
-
-  const renderWorkflowCard = (item: WorkflowItemView) => (
-    <div
-      key={`workflow:${item.fileName}`}
-      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate font-mono font-medium text-[var(--text-primary)]">
-              {item.name}
-            </span>
-            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-              {item.fileName}
-            </span>
-          </div>
-          {item.description && (
-            <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-              {item.description}
-            </p>
-          )}
-          {item.phases.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1">
-              {item.phases.map((phase, idx) => (
-                <span
-                  key={`${phase}:${idx}`}
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-                >
-                  {idx + 1}. {phase}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              api.openInEditor(item.entryPath).catch((e) => onToast(String(e), "error"))
-            }
-            title="在编辑器中打开"
-            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
-          >
-            <Code2 className="h-3.5 w-3.5" />
-          </button>
-          {item.scope === "project" && (
-            <button
-              type="button"
-              data-testid={`ai-remove-workflow-${item.name}`}
-              onClick={() => removeProjectItem("workflow", item.name, item.name)}
-              title="移除项目工作流副本"
-              className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-
-  const renderImportButton = (kind: ImportKind, extraClass = "") => (
-    <button
-      type="button"
-      data-testid={`ai-import-open-${kind}`}
-      onClick={() => {
-        setImportKind(kind);
-        setImportSearch("");
-      }}
-      title={`从全局库把 ${ABILITY_KIND_META[kind].label} 引入当前项目`}
-      className={`inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] ${extraClass}`}
-    >
-      <Download className="h-3.5 w-3.5" />
-      从全局库引入
-    </button>
-  );
-
   const tabs: { key: WorkspaceTab; label: string; count: string }[] = [
     {
       key: "mcp",
-      label: "MCP 工具",
-      count: `${enabledGlobalCount}/${config.globalMcps.length} · 项目 ${config.projectMcps.length}`,
+      label: "MCP",
+      count: `${enabledGlobalCount}/${config.globalMcps.length}`,
     },
     {
-      key: "abilities",
-      label: "插件与能力",
-      count: `插件 ${enabledPluginCount} · 能力 ${config.projectSkills.length + config.projectAgents.length + config.projectCommands.length + config.projectWorkflows.length}`,
+      key: "plugins",
+      label: "插件",
+      count: `${enabledPluginCount}/${config.plugins.length}`,
+    },
+    {
+      key: "skills",
+      label: "Skills",
+      count: `${config.globalSkills.length}${overriddenSkillCount > 0 ? ` · ${overriddenSkillCount}` : ""}`,
     },
     {
       key: "behavior",
-      label: "行为与钩子",
-      count: `Hooks ${config.hooks.length} · 权限 ${targetLayer.allowRules.length}/${targetLayer.denyRules.length}`,
+      label: "行为",
+      count: `${config.hooks.length}`,
     },
     {
       key: "instructions",
-      label: "指令与规则",
-      count: `指令 ${config.instructionFiles.filter((f) => f.exists).length}/${config.instructionFiles.length} · 规则 ${config.projectRules.length + config.globalRules.length}`,
+      label: "指令",
+      count: `${config.projectRules.length + config.globalRules.length}`,
     },
   ];
 
   return (
     <div className="space-y-4">
-      {/* Top summary + write-scope control */}
+      {/* Single unified, calm top bar: 5 clean tabs on left; Budget + Presets + WriteScope on right */}
       <div
         data-testid="ai-workspace-header"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2.5"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2.5"
       >
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="mr-1 flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-            <Sparkles className="h-3.5 w-3.5 text-violet-500" />
-            AI 配置全景
-          </span>
-          <button
-            type="button"
-            data-testid="ai-overview-mcp"
-            onClick={() => setWorkspaceTab("mcp")}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            MCP <strong className="font-mono text-[var(--text-primary)]">{enabledGlobalCount}/{config.globalMcps.length}</strong>
-          </button>
-          <button
-            type="button"
-            data-testid="ai-overview-plugins"
-            onClick={() => setWorkspaceTab("abilities")}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            插件 <strong className="font-mono text-[var(--text-primary)]">{enabledPluginCount}</strong>
-            <span className="text-[var(--text-muted)]">/{config.plugins.length}</span>
-            {overriddenPluginCount > 0 && (
-              <span className="ml-1 rounded bg-amber-500/15 px-1 text-[9.5px] text-amber-700 dark:text-amber-300">
-                覆盖 {overriddenPluginCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="ai-overview-abilities"
-            onClick={() => setWorkspaceTab("abilities")}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            Agent <strong className="font-mono text-[var(--text-primary)]">{abilityCounts.agent}</strong>
-            <span className="text-[var(--text-muted)]"> · Flow </span>
-            <strong className="font-mono text-[var(--text-primary)]">{abilityCounts.workflow}</strong>
-          </button>
-          <button
-            type="button"
-            data-testid="ai-overview-hooks"
-            onClick={() => setWorkspaceTab("behavior")}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            Hooks <strong className="font-mono text-[var(--text-primary)]">{config.hooks.length}</strong>
-          </button>
-          <button
-            type="button"
-            data-testid="ai-overview-rules"
-            onClick={() => setWorkspaceTab("instructions")}
-            className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            规则 <strong className="font-mono text-[var(--text-primary)]">{config.projectRules.length + config.globalRules.length}</strong>
-          </button>
+        <div
+          data-testid="ai-workspace-tabs"
+          className="flex flex-wrap items-center gap-1 text-xs"
+        >
+          {tabs.map((tab) => {
+            const active = workspaceTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                data-testid={`ai-tab-${tab.key}`}
+                onClick={() => setWorkspaceTab(tab.key)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
+                  active
+                    ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-hairline)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--surface-panel)]/60 hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="font-mono text-[10.5px] font-normal text-[var(--text-muted)]">
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
-            <ArrowRightLeft className="h-3 w-3" />
-            写入目标
-          </span>
+          {contextBudget && (
+            <div
+              data-testid="ai-context-budget-bar"
+              title={`常驻上下文预估明细：\n• MCP: ~${contextBudget.mcpTokens} tokens\n• Skills: ~${contextBudget.skillsTokens} tokens\n• 插件: ~${contextBudget.pluginsTokens} tokens\n• 已通过项目精简节省: ~${contextBudget.savedTokens} tokens`}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] ring-1 ring-[var(--border-hairline)]"
+            >
+              <Gauge className="h-3.5 w-3.5 text-sky-500" />
+              <span className="font-mono font-medium text-[var(--text-primary)]">
+                ~{formatEstTokens(contextBudget.totalTokens)} tok
+              </span>
+              {contextBudget.savedTokens > 0 && (
+                <span className="font-mono text-[10.5px] text-emerald-600 dark:text-emerald-400">
+                  -{formatEstTokens(contextBudget.savedTokens)}
+                </span>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="ai-open-presets"
+            onClick={() => setShowPresets(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+          >
+            <Sliders className="h-3.5 w-3.5 text-sky-500" />
+            预设
+          </button>
+
           <div
             data-testid="ai-write-scope"
-            className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]"
+            className="inline-flex rounded-lg bg-[var(--surface-base)] p-0.5 text-[11px] ring-1 ring-[var(--border-hairline)]"
           >
             <button
               type="button"
               data-testid="ai-scope-local"
               onClick={() => setWriteScope("local")}
-              title="写入 .claude/settings.local.json（仅本机生效，不污染 Git 仓库）"
+              title="写入 .claude/settings.local.json（仅本机生效，不污染 Git，自动 .ai-pm.bak 备份）"
               className={`rounded-md px-2 py-0.5 font-medium transition ${
                 writeScope === "local"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              仅本机 (.local)
+              仅本机
             </button>
             <button
               type="button"
               data-testid="ai-scope-shared"
               onClick={() => setWriteScope("shared")}
-              title="写入 .claude/settings.json（项目共享，会提交到 Git）"
+              title="写入 .claude/settings.json（项目共享，会提交到 Git，自动 .ai-pm.bak 备份）"
               className={`rounded-md px-2 py-0.5 font-medium transition ${
                 writeScope === "shared"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
@@ -1104,41 +966,7 @@ export function ProjectAiConfigTab({
               项目共享
             </button>
           </div>
-          <span
-            data-testid="ai-scope-hint"
-            className="hidden items-center gap-1 text-[10px] text-[var(--text-muted)] lg:flex"
-          >
-            <Lock className="h-2.5 w-2.5" />
-            {writeScope === "local"
-              ? "默认本机生效 · 自动 .ai-pm.bak 备份"
-              : "会随 Git 提交共享给团队"}
-          </span>
         </div>
-      </div>
-
-      {/* Sub-tab bar */}
-      <div
-        data-testid="ai-workspace-tabs"
-        className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-[11.5px]"
-      >
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            data-testid={`ai-tab-${tab.key}`}
-            onClick={() => setWorkspaceTab(tab.key)}
-            className={`inline-flex flex-wrap items-center gap-1.5 rounded-lg px-2.5 py-1 font-medium transition ${
-              workspaceTab === tab.key
-                ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
-                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <span>{tab.label}</span>
-            <span className="font-mono text-[10px] font-normal text-[var(--text-muted)]">
-              {tab.count}
-            </span>
-          </button>
-        ))}
       </div>
 
       {/* ---------------- Tab: MCP ---------------- */}
@@ -1146,17 +974,20 @@ export function ProjectAiConfigTab({
         <div className="space-y-4" data-testid="ai-pane-mcp">
           <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
+              <div className="flex items-center gap-2">
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                   <Plug className="h-4 w-4 text-sky-500" />
-                  全局 MCP 在本项目的生效状态（已脱敏）
+                  全局 MCP
                 </h2>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  已启用 <strong className="font-mono">{enabledGlobalCount}</strong> /{" "}
-                  <span className="font-mono">{config.globalMcps.length}</span> 个全局
-                  MCP · 仅展示名称与连接方式，绝不读取或显示 API Key / Token；改动仅作用于本项目且自动备份{" "}
-                  <code className="font-mono">~/.claude.json.ai-pm.bak</code>
-                </p>
+                <span className="font-mono text-xs text-[var(--text-muted)]">
+                  {enabledGlobalCount}/{config.globalMcps.length} 启用
+                </span>
+                <span
+                  title="脱敏展示，不含密钥；改动仅作用于本项目的 ~/.claude.json disabledMcpServers 并自动备份到 .ai-pm.bak"
+                  className="cursor-help text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </span>
               </div>
               {savingMcp && (
                 <span className="text-xs text-sky-600 dark:text-sky-400">
@@ -1236,9 +1067,19 @@ export function ProjectAiConfigTab({
                                 {srv.name}
                               </span>
                             </div>
-                            <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                              {srv.transport}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {srv.estimatedAlwaysOnTokens ? (
+                                <span
+                                  className="rounded bg-violet-500/10 px-1 py-0.5 font-mono text-[9.5px] text-violet-700 dark:text-violet-300"
+                                  title="预估常驻工具定义上下文"
+                                >
+                                  ~{formatEstTokens(srv.estimatedAlwaysOnTokens)}
+                                </span>
+                              ) : null}
+                              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                {srv.transport}
+                              </span>
+                            </div>
                           </label>
                         ))}
                       </div>
@@ -1470,232 +1311,45 @@ export function ProjectAiConfigTab({
         </div>
       )}
 
-      {/* ---------------- Tab: Plugins & Abilities ---------------- */}
-      {workspaceTab === "abilities" && (
-        <div className="space-y-4" data-testid="ai-pane-abilities">
-          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                  <Plug className="h-4 w-4 text-violet-500" />
-                  插件（Plugins）
-                </h2>
-                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                  继承自全局 <code className="font-mono">enabledPlugins</code>；在当前项目切换会写入
-                  <strong> {writeScopeLabel} </strong>
-                  并可与全局状态解耦，随时「恢复继承」。
-                </p>
-              </div>
-              <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                {enabledPluginCount}/{config.plugins.length} 生效
-              </span>
-            </div>
+      {/* ---------------- Tab: Plugins & Marketplace ---------------- */}
+      {workspaceTab === "plugins" && (
+        <PluginsMarketplacePane
+          projectId={projectId}
+          plugins={config.plugins}
+          writeScope={writeScope}
+          busy={busy}
+          onTogglePlugin={togglePlugin}
+          onRestorePluginInheritance={restorePluginInheritance}
+          onReloadProfile={() => loadConfig(true)}
+          onConfirm={onConfirm}
+          onToast={onToast}
+        />
+      )}
 
-            {config.plugins.length === 0 ? (
-              <p className="py-4 text-center text-xs text-[var(--text-muted)]">
-                未检测到已安装插件（~/.claude/plugins/installed_plugins.json）
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-1.5 xl:grid-cols-2">
-                {config.plugins.map((plugin) => (
-                  <div
-                    key={plugin.id}
-                    data-testid={`ai-plugin-row-${plugin.id}`}
-                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition ${
-                      plugin.effectiveEnabled
-                        ? "border-emerald-500/25 bg-[var(--surface-base)]"
-                        : "border-[var(--border-hairline)] bg-[var(--surface-subtle)]/40"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate font-mono font-medium text-[var(--text-primary)]">
-                          {plugin.name}
-                        </span>
-                        {plugin.version && (
-                          <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                            v{plugin.version}
-                          </span>
-                        )}
-                        {plugin.marketplace && (
-                          <span className="truncate text-[10px] text-[var(--text-muted)]">
-                            @{plugin.marketplace}
-                          </span>
-                        )}
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${sourceBadgeClass(plugin.effectiveSource)}`}
-                        >
-                          {sourceLabel(plugin.effectiveSource)}
-                        </span>
-                        {!plugin.installed && (
-                          <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-300">
-                            仅配置未安装
-                          </span>
-                        )}
-                      </div>
-                      {plugin.description && (
-                        <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                          {plugin.description}
-                        </p>
-                      )}
-                      <p className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                        全局{" "}
-                        {plugin.globalEnabled === null
-                          ? "未设置"
-                          : plugin.globalEnabled
-                          ? "开"
-                          : "关"}{" "}
-                        · 共享{" "}
-                        {plugin.sharedEnabled === null
-                          ? "继承"
-                          : plugin.sharedEnabled
-                          ? "开"
-                          : "关"}{" "}
-                        · 本机{" "}
-                        {plugin.localEnabled === null
-                          ? "继承"
-                          : plugin.localEnabled
-                          ? "开"
-                          : "关"}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {(plugin.effectiveSource === "local" ||
-                        plugin.effectiveSource === "shared") && (
-                        <button
-                          type="button"
-                          data-testid={`ai-plugin-restore-${plugin.id}`}
-                          disabled={busy === `plugin:${plugin.id}`}
-                          onClick={() => restorePluginInheritance(plugin)}
-                          title="移除项目级覆盖，恢复全局继承状态"
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-40"
-                        >
-                          <ArrowRightLeft className="h-3 w-3" />
-                          恢复继承
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid={`ai-plugin-toggle-${plugin.id}`}
-                        disabled={busy === `plugin:${plugin.id}`}
-                        onClick={() => togglePlugin(plugin)}
-                        aria-pressed={plugin.effectiveEnabled}
-                        title={`${plugin.effectiveEnabled ? "禁用" : "启用"}（写入${writeScopeLabel}）`}
-                        className={`relative h-4.5 w-8 shrink-0 rounded-full transition disabled:opacity-40 ${
-                          plugin.effectiveEnabled
-                            ? "bg-emerald-500"
-                            : "bg-[var(--border-strong)]"
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-all ${
-                            plugin.effectiveEnabled ? "left-4" : "left-0.5"
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                  <Layers className="h-4 w-4 text-sky-500" />
-                  项目能力库（Skills / Agents / Commands / Workflows）
-                </h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  项目专属能力随仓库生效；可从全局库一键复制，或按模板新建。全局条目始终只读。
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {renderImportButton(abilityKind)}
-                {abilityKind === "agent" && (
-                  <button
-                    type="button"
-                    data-testid="ai-create-agent"
-                    onClick={() =>
-                      setCreator({ kind: "agent", template: "reviewer", name: "", paths: "" })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    新建 Agent
-                  </button>
-                )}
-                {abilityKind === "workflow" && (
-                  <button
-                    type="button"
-                    data-testid="ai-create-workflow"
-                    onClick={() =>
-                      setCreator({ kind: "workflow", template: "pipeline", name: "", paths: "" })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    新建 Flow
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="mb-3 flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
-              {(["skill", "agent", "command", "workflow"] as AbilityKind[]).map(
-                (kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    data-testid={`ai-ability-tab-${kind}`}
-                    onClick={() => setAbilityKind(kind)}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-medium transition ${
-                      abilityKind === kind
-                        ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {ABILITY_KIND_META[kind].label}
-                    <span className="font-mono text-[10px] font-normal">
-                      {abilityCounts[kind]}
-                    </span>
-                    <span className="font-mono text-[10px] font-normal text-[var(--text-muted)]">
-                      / 全局 {globalAbilityCounts[kind]}
-                    </span>
-                  </button>
-                )
-              )}
-            </div>
-
-            {abilityKind === "workflow" ? (
-              config.projectWorkflows.length === 0 ? (
-                <p className="py-5 text-center text-xs text-[var(--text-muted)]">
-                  {ABILITY_KIND_META.workflow.empty}
-                </p>
-              ) : (
-                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
-                  {config.projectWorkflows.map(renderWorkflowCard)}
-                </div>
-              )
-            ) : currentProjectItems(abilityKind).length === 0 ? (
-              <p className="py-5 text-center text-xs text-[var(--text-muted)]">
-                {ABILITY_KIND_META[abilityKind].empty}
-              </p>
-            ) : (
-              <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
-                {currentProjectItems(abilityKind).map(renderAbilityCard)}
-              </div>
-            )}
-
-            {globalAbilityCounts[abilityKind] > 0 && (
-              <p className="mt-2.5 border-t border-[var(--border-hairline)] pt-2 text-[10.5px] text-[var(--text-muted)]">
-                全局库有 {globalAbilityCounts[abilityKind]} 个{ABILITY_KIND_META[abilityKind].label}默认可用；
-                仅当需要固定版本到仓库时才复制到项目。
-              </p>
-            )}
-          </section>
-        </div>
+      {/* ---------------- Tab: Skills & Abilities ---------------- */}
+      {workspaceTab === "skills" && (
+        <SkillsAbilitiesPane
+          projectId={projectId}
+          config={config}
+          writeScope={writeScope}
+          onReloadProfile={() => loadConfig(true)}
+          onOpenImportGlobal={(kind) => {
+            setImportKind(kind);
+            setImportSearch("");
+          }}
+          onOpenCreator={(kind) =>
+            setCreator({
+              kind,
+              template: kind === "agent" ? "reviewer" : "pipeline",
+              name: "",
+              paths: "",
+            })
+          }
+          onRemoveProjectItem={removeProjectItem}
+          onJumpToPlugins={() => setWorkspaceTab("plugins")}
+          onConfirm={onConfirm}
+          onToast={onToast}
+        />
       )}
 
       {/* ---------------- Tab: Behavior & Hooks ---------------- */}
@@ -2122,6 +1776,18 @@ export function ProjectAiConfigTab({
             )}
           </section>
         </div>
+      )}
+
+      {/* ---------------- Preset Manager Modal ---------------- */}
+      {showPresets && (
+        <PresetManagerModal
+          projectId={projectId}
+          profile={config}
+          writeScope={writeScope}
+          onClose={() => setShowPresets(false)}
+          onApplied={() => loadConfig(true)}
+          onToast={onToast}
+        />
       )}
 
       {/* ---------------- Template creator modal ---------------- */}

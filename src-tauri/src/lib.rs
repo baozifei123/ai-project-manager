@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod agent_stealth;
+pub mod ai_discovery;
 pub mod claude_config;
 mod commands;
 pub mod db;
@@ -11,13 +12,16 @@ pub mod token_usage_range;
 pub mod token_usage_series;
 
 use db::Database;
-use models::WindowGeometry;
+use models::{FloatingBallPosition, WindowGeometry};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{
+    Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 pub struct AppPaths {
@@ -28,7 +32,12 @@ pub struct StealthTrayMenuItem {
     pub item: MenuItem<tauri::Wry>,
 }
 
+pub struct FloatingBallTrayMenuItem {
+    pub item: MenuItem<tauri::Wry>,
+}
+
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
+static FB_DRAG_ORIGIN: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 pub fn stealth_boss_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyH)
@@ -66,25 +75,540 @@ fn trigger_stealth_toggle_async(app: tauri::AppHandle) {
     });
 }
 
+pub fn main_window_is_open(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+        .unwrap_or(false)
+}
+
+fn emit_main_window_visibility(app: &tauri::AppHandle) {
+    let visible = main_window_is_open(app);
+    let _ = app.emit("main-window-visibility", visible);
+}
+
 fn show_and_focus_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
     }
+    emit_main_window_visibility(app);
 }
 
-fn toggle_main_window(app: &tauri::AppHandle) {
+pub fn toggle_main_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let visible = win.is_visible().unwrap_or(false);
         let minimized = win.is_minimized().unwrap_or(false);
         let focused = win.is_focused().unwrap_or(false);
         if visible && !minimized && focused {
             let _ = win.hide();
+            emit_main_window_visibility(app);
         } else {
             show_and_focus_main(app);
         }
     }
+}
+
+pub fn refresh_tray_floating_ball_label(app: &tauri::AppHandle, enabled: bool) {
+    if let Some(state) = app.try_state::<FloatingBallTrayMenuItem>() {
+        let label = if enabled {
+            "隐藏桌面贴边悬浮条"
+        } else {
+            "显示桌面贴边悬浮条"
+        };
+        let _ = state.item.set_text(label);
+    }
+}
+
+fn set_floating_ball_enabled_persisted(app: &tauri::AppHandle, enabled: bool) {
+    if let Some(db) = app.try_state::<Database>() {
+        if let Ok(mut settings) = db.get_settings() {
+            settings.floating_ball_enabled = enabled;
+            let _ = db.save_settings(&settings);
+        }
+    }
+    sync_floating_ball(app, enabled);
+    let _ = app.emit("settings-changed", ());
+}
+
+const FB_COLLAPSED_V_W: f64 = 16.0;
+const FB_COLLAPSED_V_H: f64 = 64.0;
+const FB_COLLAPSED_H_W: f64 = 64.0;
+const FB_COLLAPSED_H_H: f64 = 16.0;
+const FB_COLLAPSED_FREE_W: f64 = 60.0;
+const FB_COLLAPSED_FREE_H: f64 = 64.0;
+const FB_EXPANDED_W: f64 = 152.0;
+const FB_EXPANDED_H: f64 = 64.0;
+
+fn normalize_edge(raw: &str) -> &'static str {
+    match raw {
+        "left" => "left",
+        "top" => "top",
+        "free" => "free",
+        _ => "right",
+    }
+}
+
+pub fn current_floating_ball_edge(app: &tauri::AppHandle) -> String {
+    app.try_state::<Database>()
+        .and_then(|db| db.get_floating_ball_position())
+        .map(|p| normalize_edge(&p.edge).to_string())
+        .unwrap_or_else(|| "right".to_string())
+}
+
+pub fn trigger_floating_ball_quick_capture(app: &tauri::AppHandle) {
+    show_and_focus_main(app);
+    let _ = app.emit("open-quick-capture", ());
+}
+
+pub fn trigger_floating_ball_stealth(app: &tauri::AppHandle) {
+    trigger_stealth_toggle_async(app.clone());
+}
+
+fn dock_floating_ball_geometry(
+    app: &tauri::AppHandle,
+    win: &tauri::WebviewWindow,
+    edge: &str,
+    expanded: bool,
+    preferred_x: Option<i32>,
+    preferred_y: Option<i32>,
+) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
+    let mon = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let mpos = mon.position();
+    let msize = mon.size();
+    let scale = mon.scale_factor();
+    let edge = normalize_edge(edge);
+
+    let (w_log, h_log) = match (edge, expanded) {
+        ("free", false) => (FB_COLLAPSED_FREE_W, FB_COLLAPSED_FREE_H),
+        ("free", true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+        ("top", false) => (FB_COLLAPSED_H_W, FB_COLLAPSED_H_H),
+        ("top", true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+        (_, false) => (FB_COLLAPSED_V_W, FB_COLLAPSED_V_H),
+        (_, true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+    };
+    let target_w = (w_log * scale).round() as u32;
+    let target_h = (h_log * scale).round() as u32;
+
+    let min_x = mpos.x + (8.0 * scale).round() as i32;
+    let max_x = (mpos.x + msize.width as i32 - target_w as i32 - (8.0 * scale).round() as i32)
+        .max(min_x);
+    let min_y = mpos.y + (12.0 * scale).round() as i32;
+    let max_y = (mpos.y + msize.height as i32 - target_h as i32 - (56.0 * scale).round() as i32)
+        .max(min_y);
+
+    let (x, y) = match edge {
+        "left" => {
+            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
+            (mpos.x, preferred_y.unwrap_or(default_y).clamp(min_y, max_y))
+        }
+        "right" => {
+            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
+            (
+                mpos.x + msize.width as i32 - target_w as i32,
+                preferred_y.unwrap_or(default_y).clamp(min_y, max_y),
+            )
+        }
+        "top" => {
+            let default_cx = mpos.x + (msize.width as i32) / 2;
+            let x = preferred_x
+                .unwrap_or(default_cx - (target_w as i32) / 2)
+                .clamp(min_x, max_x);
+            (x, mpos.y)
+        }
+        _ => {
+            // "free": stay pinned right where dropped, always-on-top
+            let default_x = max_x - (16.0 * scale).round() as i32;
+            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
+            (
+                preferred_x.unwrap_or(default_x).clamp(min_x, max_x),
+                preferred_y.unwrap_or(default_y).clamp(min_y, max_y),
+            )
+        }
+    };
+    Some((
+        PhysicalPosition::new(x, y),
+        PhysicalSize::new(target_w, target_h),
+    ))
+}
+
+fn apply_dock_geometry(
+    win: &tauri::WebviewWindow,
+    pos: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    move_first: bool,
+) {
+    if move_first {
+        let _ = win.set_position(pos);
+        let _ = win.set_size(size);
+    } else {
+        let _ = win.set_size(size);
+        let _ = win.set_position(pos);
+    }
+    let _ = win.set_always_on_top(true);
+}
+
+fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
+    let target_edge = normalize_edge(target_edge);
+    let Some(w) = app.get_webview_window("floating-ball") else {
+        return;
+    };
+    let cur_pos = w.outer_position().ok();
+    let cur_size = w.outer_size().ok();
+    let cur_y = cur_pos.map(|p| p.y);
+    let cur_x = if target_edge == "top" {
+        match (cur_pos, cur_size) {
+            (Some(p), Some(s)) => Some(p.x + (s.width as i32) / 2 - 32),
+            _ => None,
+        }
+    } else {
+        cur_pos.map(|p| p.x)
+    };
+    let expanded = target_edge == "free";
+    if let Some((pos, size)) =
+        dock_floating_ball_geometry(app, &w, target_edge, expanded, cur_x, cur_y)
+    {
+        apply_dock_geometry(&w, pos, size, false);
+        if let Some(db) = app.try_state::<Database>() {
+            db.save_floating_ball_position(&FloatingBallPosition {
+                x: pos.x,
+                y: pos.y,
+                edge: target_edge.to_string(),
+            });
+        }
+        let _ = app.emit("floating-ball-edge-changed", target_edge);
+    }
+}
+
+fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    if let Some(win) = app.get_webview_window("floating-ball") {
+        return Ok(win);
+    }
+    let saved = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_floating_ball_position());
+    let edge = saved
+        .as_ref()
+        .map(|p| normalize_edge(&p.edge))
+        .unwrap_or("right");
+    let (init_w, init_h) = match edge {
+        "free" => (FB_COLLAPSED_FREE_W, FB_COLLAPSED_FREE_H),
+        "top" => (FB_COLLAPSED_H_W, FB_COLLAPSED_H_H),
+        _ => (FB_COLLAPSED_V_W, FB_COLLAPSED_V_H),
+    };
+    let fb_win = WebviewWindowBuilder::new(
+        app,
+        "floating-ball",
+        WebviewUrl::App("index.html?window=floating-ball".into()),
+    )
+    .title("AI 项目管理器 悬浮球")
+    .inner_size(init_w, init_h)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("创建桌面悬浮窗失败: {e}"))?;
+
+    let pref_x = saved.as_ref().map(|p| p.x);
+    let pref_y = saved.as_ref().map(|p| p.y);
+    if let Some((pos, size)) =
+        dock_floating_ball_geometry(app, &fb_win, edge, false, pref_x, pref_y)
+    {
+        apply_dock_geometry(&fb_win, pos, size, false);
+    }
+
+    let app_for_menu = app.clone();
+    fb_win.on_menu_event(move |_win, event| match event.id().as_ref() {
+        "fb-open" => toggle_main_window(&app_for_menu),
+        "fb-quick-capture" => trigger_floating_ball_quick_capture(&app_for_menu),
+        "fb-stealth" => trigger_stealth_toggle_async(app_for_menu.clone()),
+        "fb-dock-top" => dock_floating_ball_to_edge(&app_for_menu, "top"),
+        "fb-dock-right" => dock_floating_ball_to_edge(&app_for_menu, "right"),
+        "fb-dock-left" => dock_floating_ball_to_edge(&app_for_menu, "left"),
+        "fb-hide" => {
+            set_floating_ball_enabled_persisted(&app_for_menu, false);
+        }
+        _ => {}
+    });
+
+    Ok(fb_win)
+}
+
+pub fn begin_floating_ball_drag_op(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return Ok(());
+    };
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let scale = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+    let target_w = (FB_EXPANDED_W * scale).round() as u32;
+    let target_h = (FB_EXPANDED_H * scale).round() as u32;
+
+    // If drag started from a collapsed edge fin, expand smoothly around the cursor first
+    let mut start_x = pos.x;
+    let start_y = pos.y;
+    if size.width < target_w || size.height < target_h {
+        let edge = current_floating_ball_edge(app);
+        if edge == "right" {
+            start_x = pos.x - (target_w as i32 - size.width as i32);
+        } else if edge == "top" {
+            start_x = pos.x - (target_w as i32 - size.width as i32) / 2;
+        }
+        apply_dock_geometry(
+            &win,
+            PhysicalPosition::new(start_x, start_y),
+            PhysicalSize::new(target_w, target_h),
+            edge == "right" || edge == "top",
+        );
+    }
+    if let Ok(mut guard) = FB_DRAG_ORIGIN.lock() {
+        *guard = Some((start_x, start_y));
+    }
+    Ok(())
+}
+
+pub fn move_floating_ball_by_op(app: &tauri::AppHandle, dx_px: i32, dy_px: i32) -> Result<(), String> {
+    let origin = FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g);
+    let Some((ox, oy)) = origin else {
+        return Ok(());
+    };
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return Ok(());
+    };
+    let _ = win.set_position(PhysicalPosition::new(ox + dx_px, oy + dy_px));
+    Ok(())
+}
+
+pub fn end_floating_ball_drag_op(app: &tauri::AppHandle) -> Result<String, String> {
+    if let Ok(mut guard) = FB_DRAG_ORIGIN.lock() {
+        *guard = None;
+    }
+    snap_and_save_floating_ball_position(app)
+}
+
+pub fn set_floating_ball_expanded_state(
+    app: &tauri::AppHandle,
+    expanded: bool,
+) -> Result<String, String> {
+    // Never collapse/reposition while an active manual drag is in progress
+    if FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g).is_some() {
+        return Ok(current_floating_ball_edge(app));
+    }
+    let edge = current_floating_ball_edge(app);
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return Ok(edge);
+    };
+    let cur_pos = win.outer_position().ok();
+    let cur_size = win.outer_size().ok();
+    let cur_y = cur_pos.map(|p| p.y);
+    // Keep horizontal anchor stable:
+    // - "top": keep horizontal center anchored
+    // - "free": keep saved anchor x (left orb position) when expanding/collapsing so the orb never jumps under cursor
+    let pref_x = if edge == "top" {
+        match (cur_pos, cur_size) {
+            (Some(p), Some(s)) => {
+                let scale = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .map(|m| m.scale_factor())
+                    .unwrap_or(1.0);
+                let next_w = ((if expanded {
+                    FB_EXPANDED_W
+                } else {
+                    FB_COLLAPSED_H_W
+                }) * scale)
+                    .round() as i32;
+                Some(p.x + (s.width as i32 - next_w) / 2)
+            }
+            _ => None,
+        }
+    } else if edge == "free" {
+        app.try_state::<Database>()
+            .and_then(|db| db.get_floating_ball_position())
+            .map(|p| p.x)
+            .or_else(|| cur_pos.map(|p| p.x))
+    } else {
+        cur_pos.map(|p| p.x)
+    };
+
+    if let Some((pos, size)) =
+        dock_floating_ball_geometry(app, &win, &edge, expanded, pref_x, cur_y)
+    {
+        apply_dock_geometry(&win, pos, size, expanded && (edge == "right" || edge == "top"));
+    }
+    Ok(edge)
+}
+
+pub fn sync_floating_ball(app: &tauri::AppHandle, enabled: bool) {
+    refresh_tray_floating_ball_label(app, enabled);
+    if enabled {
+        if let Ok(win) = ensure_floating_ball_window(app) {
+            let _ = win.show();
+            let _ = win.set_always_on_top(true);
+            emit_main_window_visibility(app);
+        }
+    } else if let Some(win) = app.get_webview_window("floating-ball") {
+        let _ = win.hide();
+    }
+}
+
+pub fn snap_and_save_floating_ball_position(app: &tauri::AppHandle) -> Result<String, String> {
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return Ok(current_floating_ball_edge(app));
+    };
+    let pos = win.outer_position().map_err(|e| e.to_string())?;
+    let size = win.outer_size().map_err(|e| e.to_string())?;
+    let win_w = size.width as i32;
+
+    let mon = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+
+    let edge = if let Some(m) = mon {
+        let mpos = m.position();
+        let msize = m.size();
+        let scale = m.scale_factor();
+        let snap_dist = (32.0 * scale).round() as i32;
+        let dist_left = pos.x - mpos.x;
+        let dist_right = (mpos.x + msize.width as i32) - (pos.x + win_w);
+        let dist_top = pos.y - mpos.y;
+
+        if dist_top <= snap_dist {
+            "top"
+        } else if dist_left <= snap_dist {
+            "left"
+        } else if dist_right <= snap_dist {
+            "right"
+        } else {
+            "free"
+        }
+    } else {
+        "free"
+    };
+
+    let expanded = size.width > 80;
+    if let Some((snap_pos, snap_size)) =
+        dock_floating_ball_geometry(app, &win, edge, expanded, Some(pos.x), Some(pos.y))
+    {
+        apply_dock_geometry(&win, snap_pos, snap_size, false);
+        if let Some(db) = app.try_state::<Database>() {
+            db.save_floating_ball_position(&FloatingBallPosition {
+                x: snap_pos.x,
+                y: snap_pos.y,
+                edge: edge.to_string(),
+            });
+        }
+    }
+    let _ = app.emit("floating-ball-edge-changed", edge);
+    Ok(edge.to_string())
+}
+
+pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return Err("悬浮窗未就绪".to_string());
+    };
+    let hidden_count = agent_stealth::inspect_agent_stealth_state()
+        .map(|ov| ov.hidden_count)
+        .unwrap_or(0);
+    let open_label = if main_window_is_open(app) {
+        "收起主界面 (Alt+Shift+P)"
+    } else {
+        "打开主界面 (Alt+Shift+P)"
+    };
+    let stealth_label = if hidden_count > 0 {
+        format!("恢复已隐身会话 ({hidden_count} 条)")
+    } else {
+        "开启一键隐身 (Alt+Shift+H)".to_string()
+    };
+    let cur_edge = current_floating_ball_edge(app);
+
+    let open_item = MenuItem::with_id(app, "fb-open", open_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let capture_item = MenuItem::with_id(
+        app,
+        "fb-quick-capture",
+        "快速记待改 (Ctrl+Shift+N)",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let stealth_item = MenuItem::with_id(app, "fb-stealth", &stealth_label, true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+    let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let dock_top = MenuItem::with_id(
+        app,
+        "fb-dock-top",
+        if cur_edge == "top" {
+            "✓ 贴靠顶部（灵动条）"
+        } else {
+            "贴靠顶部（灵动条）"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_right = MenuItem::with_id(
+        app,
+        "fb-dock-right",
+        if cur_edge == "right" {
+            "✓ 贴靠屏幕右侧"
+        } else {
+            "贴靠屏幕右侧"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let dock_left = MenuItem::with_id(
+        app,
+        "fb-dock-left",
+        if cur_edge == "left" {
+            "✓ 贴靠屏幕左侧"
+        } else {
+            "贴靠屏幕左侧"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep2 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let hide_item = MenuItem::with_id(app, "fb-hide", "隐藏桌面悬浮条", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &capture_item,
+            &stealth_item,
+            &sep1,
+            &dock_top,
+            &dock_right,
+            &dock_left,
+            &sep2,
+            &hide_item,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    win.popup_menu(&menu).map_err(|e| e.to_string())
 }
 
 fn persist_window_geometry(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
@@ -185,15 +709,37 @@ pub fn run() {
                 MenuItem::with_id(app, "refresh", "刷新工程状态", true, None::<&str>)?;
             let stealth_item =
                 MenuItem::with_id(app, "toggle-stealth", &stealth_label, true, None::<&str>)?;
+            let floating_label = if initial_settings.floating_ball_enabled {
+                "隐藏桌面贴边悬浮条"
+            } else {
+                "显示桌面贴边悬浮条"
+            };
+            let floating_item = MenuItem::with_id(
+                app,
+                "toggle-floating-ball",
+                floating_label,
+                true,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
             let tray_menu = Menu::with_items(
                 app,
-                &[&show_item, &refresh_item, &stealth_item, &sep, &quit_item],
+                &[
+                    &show_item,
+                    &refresh_item,
+                    &stealth_item,
+                    &floating_item,
+                    &sep,
+                    &quit_item,
+                ],
             )?;
 
             app.manage(StealthTrayMenuItem {
                 item: stealth_item.clone(),
+            });
+            app.manage(FloatingBallTrayMenuItem {
+                item: floating_item.clone(),
             });
 
             let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))
@@ -213,9 +759,20 @@ pub fn run() {
                     "toggle-stealth" => {
                         trigger_stealth_toggle_async(app.clone());
                     }
+                    "toggle-floating-ball" => {
+                        let cur = app
+                            .try_state::<Database>()
+                            .and_then(|db| db.get_settings().ok())
+                            .map(|s| s.floating_ball_enabled)
+                            .unwrap_or(true);
+                        set_floating_ball_enabled_persisted(app, !cur);
+                    }
                     "quit" => {
                         if let Some(win) = app.get_webview_window("main") {
                             persist_window_geometry(app, &win);
+                        }
+                        if let Some(fb) = app.get_webview_window("floating-ball") {
+                            let _ = fb.close();
                         }
                         ALLOW_EXIT.store(true, Ordering::SeqCst);
                         app.exit(0);
@@ -238,6 +795,7 @@ pub fn run() {
             let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
             let _ = app.global_shortcut().register(shortcut);
             sync_stealth_shortcut(app.handle(), initial_settings.stealth_shortcut_enabled);
+            sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
 
             Ok(())
         })
@@ -245,20 +803,29 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                if let Some(wv) = app.get_webview_window("main") {
-                    persist_window_geometry(app, &wv);
+            match event {
+                WindowEvent::Focused(_) | WindowEvent::Resized(_) => {
+                    emit_main_window_visibility(window.app_handle());
                 }
-                let close_to_tray = app
-                    .try_state::<Database>()
-                    .and_then(|db| db.get_settings().ok())
-                    .map(|s| s.close_to_tray)
-                    .unwrap_or(true);
-                if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.hide();
+                WindowEvent::CloseRequested { api, .. } => {
+                    let app = window.app_handle();
+                    if let Some(wv) = app.get_webview_window("main") {
+                        persist_window_geometry(app, &wv);
+                    }
+                    let close_to_tray = app
+                        .try_state::<Database>()
+                        .and_then(|db| db.get_settings().ok())
+                        .map(|s| s.close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        emit_main_window_visibility(app);
+                    } else if let Some(fb) = app.get_webview_window("floating-ball") {
+                        let _ = fb.close();
+                    }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -340,6 +907,28 @@ pub fn run() {
             commands::update_project_behavior_settings,
             commands::import_global_item,
             commands::remove_project_item,
+            commands::set_project_skill_overrides,
+            commands::clear_project_skill_override,
+            commands::set_skill_custom_tags,
+            commands::list_marketplace_plugins,
+            commands::install_project_plugin,
+            commands::add_plugin_marketplace,
+            commands::update_plugin_marketplaces,
+            commands::update_project_plugin,
+            commands::uninstall_project_plugin,
+            commands::read_ai_markdown_preview,
+            commands::list_global_ai_presets,
+            commands::batch_apply_ai_preset,
+            commands::list_external_local_skills,
+            commands::enable_external_skill_for_project,
+            commands::sync_project_skill_from_source,
+            commands::search_online_skills,
+            commands::install_online_skill_to_project,
+            commands::list_ai_presets,
+            commands::save_ai_preset,
+            commands::delete_ai_preset,
+            commands::preview_apply_ai_preset,
+            commands::apply_ai_preset,
             commands::create_project_agent,
             commands::create_project_workflow,
             commands::create_project_rule,
@@ -383,6 +972,7 @@ pub fn run() {
             commands::batch_restore_project_agent_sessions,
             commands::batch_add_protected_projects,
             commands::set_agent_session_pins,
+            commands::unpin_stopped_agent_sessions,
             commands::set_agent_session_protection,
             commands::toggle_global_agent_stealth,
             commands::preview_smart_hide_stale_sessions,
@@ -392,6 +982,17 @@ pub fn run() {
             commands::open_claude_resume_terminal,
             commands::open_claude_resume_picker_terminal,
             commands::open_claude_with_prompt_terminal,
+            commands::toggle_main_window_cmd,
+            commands::is_main_window_visible,
+            commands::snap_and_save_floating_ball_pos,
+            commands::begin_floating_ball_drag,
+            commands::move_floating_ball_by,
+            commands::end_floating_ball_drag,
+            commands::set_floating_ball_expanded,
+            commands::get_floating_ball_edge,
+            commands::floating_ball_quick_capture,
+            commands::floating_ball_toggle_stealth,
+            commands::show_floating_ball_menu,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

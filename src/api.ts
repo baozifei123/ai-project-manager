@@ -3,19 +3,26 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AgentSessionEntry,
   AgentStealthOverview,
+  AiConfigPreset,
+  AiPresetPayload,
   AppSettings,
   BatchActionReport,
   ChangeItem,
   ChangeKind,
   ChangeStatus,
   DiscoveredAgentDir,
+  ExternalLocalSkillItem,
   GitMergeResult,
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
   GlobalChangeItem,
   IgnoredDirectory,
   LifecycleStage,
+  MarketplacePluginItem,
+  OnlineSkillItem,
   PeriodReport,
+  PluginInstallResult,
+  PresetApplyPreview,
   Priority,
   ProgressEntry,
   ProjectAiProfile,
@@ -59,6 +66,8 @@ export const api = {
     addGitignore: boolean;
     setBgIsolationNone: boolean;
     writeReleasePolicy: boolean;
+    aiPresetId?: string | null;
+    aiPresetScope?: "local" | "shared" | null;
   }) => invoke<ProjectView>("create_project_scaffold", { input }),
   updateProject: (input: {
     id: string;
@@ -345,6 +354,136 @@ export const api = {
     kind: "skill" | "command" | "agent" | "workflow",
     itemName: string
   ) => invoke<string>("remove_project_item", { projectId, kind, itemName }),
+  setProjectSkillOverrides: (
+    projectId: string,
+    updates: { skillName: string; mode: string | null }[],
+    scope: "shared" | "local"
+  ) => invoke<string>("set_project_skill_overrides", { projectId, updates, scope }),
+  clearProjectSkillOverride: (projectId: string, skillName: string) =>
+    invoke<string>("clear_project_skill_override", { projectId, skillName }),
+  setSkillCustomTags: (skillName: string, tags: string[]) =>
+    invoke<string[]>("set_skill_custom_tags", { skillName, tags }),
+
+  // AI Config Workbench v2: Local Marketplace & Single-Project Plugin Install
+  listMarketplacePlugins: (projectId: string) =>
+    invoke<MarketplacePluginItem[]>("list_marketplace_plugins", {
+      projectId,
+    }),
+  installProjectPlugin: (
+    projectId: string,
+    pluginId: string,
+    scope: "shared" | "local",
+    acceptCommandSha256?: string | null
+  ) =>
+    invoke<PluginInstallResult>("install_project_plugin", {
+      projectId,
+      pluginId,
+      scope,
+      acceptCommandSha256: acceptCommandSha256 ?? null,
+    }),
+  addPluginMarketplace: (source: string) =>
+    invoke<string>("add_plugin_marketplace", { source }),
+  updatePluginMarketplaces: () =>
+    invoke<string>("update_plugin_marketplaces"),
+  updateProjectPlugin: (projectId: string, pluginId: string) =>
+    invoke<string>("update_project_plugin", { projectId, pluginId }),
+  uninstallProjectPlugin: (
+    projectId: string,
+    pluginId: string,
+    scope: "shared" | "local"
+  ) =>
+    invoke<string>("uninstall_project_plugin", { projectId, pluginId, scope }),
+  readAiMarkdownPreview: (fullPath: string) =>
+    invoke<string>("read_ai_markdown_preview", { fullPath }),
+  listGlobalAiPresets: () =>
+    invoke<AiConfigPreset[]>("list_global_ai_presets"),
+  batchApplyAiPreset: (
+    projectIds: string[],
+    presetId: string,
+    writeScope: "shared" | "local",
+    alignMode: "merge" | "align"
+  ) =>
+    invoke<BatchActionReport>("batch_apply_ai_preset", {
+      projectIds,
+      presetId,
+      writeScope,
+      alignMode,
+    }),
+
+  // AI Config Workbench v2: External Local Skill Vaults
+  listExternalLocalSkills: (projectId: string) =>
+    invoke<ExternalLocalSkillItem[]>("list_external_local_skills", {
+      projectId,
+    }),
+  enableExternalSkillForProject: (
+    projectId: string,
+    sourceDir: string,
+    skillDirName: string | null,
+    writeScope: "shared" | "local"
+  ) =>
+    invoke<string>("enable_external_skill_for_project", {
+      projectId,
+      sourceDir,
+      skillDirName,
+      writeScope,
+    }),
+  syncProjectSkillFromSource: (projectId: string, skillDirName: string) =>
+    invoke<string>("sync_project_skill_from_source", {
+      projectId,
+      skillDirName,
+    }),
+
+  // AI Config Workbench v2: Online Skill Search (`skills.sh`) & Isolated Install
+  searchOnlineSkills: (query: string) =>
+    invoke<OnlineSkillItem[]>("search_online_skills", { query }),
+  installOnlineSkillToProject: (
+    projectId: string,
+    packageSpec: string,
+    skillNameHint: string | null,
+    writeScope: "shared" | "local"
+  ) =>
+    invoke<string>("install_online_skill_to_project", {
+      projectId,
+      packageSpec,
+      skillNameHint,
+      writeScope,
+    }),
+
+  // AI Config Workbench v2: AI Config Presets
+  listAiPresets: (projectId: string) =>
+    invoke<AiConfigPreset[]>("list_ai_presets", { projectId }),
+  saveAiPreset: (input: {
+    id?: string | null;
+    name: string;
+    description: string;
+    payload: AiPresetPayload;
+  }) => invoke<AiConfigPreset>("save_ai_preset", { input }),
+  deleteAiPreset: (presetId: string) =>
+    invoke<void>("delete_ai_preset", { presetId }),
+  previewApplyAiPreset: (
+    projectId: string,
+    presetId: string,
+    writeScope: "shared" | "local",
+    alignMode: "merge" | "align"
+  ) =>
+    invoke<PresetApplyPreview>("preview_apply_ai_preset", {
+      projectId,
+      presetId,
+      writeScope,
+      alignMode,
+    }),
+  applyAiPreset: (
+    projectId: string,
+    presetId: string,
+    writeScope: "shared" | "local",
+    alignMode: "merge" | "align"
+  ) =>
+    invoke<string>("apply_ai_preset", {
+      projectId,
+      presetId,
+      writeScope,
+      alignMode,
+    }),
   createProjectAgent: (
     projectId: string,
     name: string,
@@ -520,6 +659,8 @@ export const api = {
     }),
   setAgentSessionPins: (ids: string[], pinned: boolean) =>
     invoke<number>("set_agent_session_pins", { ids, pinned }),
+  unpinStoppedAgentSessions: () =>
+    invoke<number>("unpin_stopped_agent_sessions"),
   setAgentSessionProtection: (ids: string[], protect: boolean) =>
     invoke<AgentStealthOverview>("set_agent_session_protection", { ids, protect }),
   toggleGlobalAgentStealth: () =>
@@ -560,6 +701,20 @@ export const api = {
     invoke<void>("open_claude_resume_picker_terminal", { projectPath }),
   openClaudeWithPromptTerminal: (projectPath: string, prompt: string) =>
     invoke<void>("open_claude_with_prompt_terminal", { projectPath, prompt }),
+  toggleMainWindow: () => invoke<void>("toggle_main_window_cmd"),
+  isMainWindowVisible: () => invoke<boolean>("is_main_window_visible"),
+  snapAndSaveFloatingBallPos: () =>
+    invoke<string>("snap_and_save_floating_ball_pos"),
+  beginFloatingBallDrag: () => invoke<void>("begin_floating_ball_drag"),
+  moveFloatingBallBy: (dxPx: number, dyPx: number) =>
+    invoke<void>("move_floating_ball_by", { dxPx, dyPx }),
+  endFloatingBallDrag: () => invoke<string>("end_floating_ball_drag"),
+  setFloatingBallExpanded: (expanded: boolean) =>
+    invoke<string>("set_floating_ball_expanded", { expanded }),
+  getFloatingBallEdge: () => invoke<string>("get_floating_ball_edge"),
+  floatingBallQuickCapture: () => invoke<void>("floating_ball_quick_capture"),
+  floatingBallToggleStealth: () => invoke<void>("floating_ball_toggle_stealth"),
+  showFloatingBallMenu: () => invoke<void>("show_floating_ball_menu"),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

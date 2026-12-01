@@ -463,17 +463,34 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleSelectTab]);
 
-  // Listen to tray menu "refresh" event
+  // Listen to tray menu "refresh", floating-ball "open-quick-capture", and "settings-changed" events
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
+    let unlistenRefresh: (() => void) | null = null;
+    let unlistenCapture: (() => void) | null = null;
+    let unlistenSettings: (() => void) | null = null;
     listen("tray-refresh", () => {
       scanAll(false);
       setRefreshNonce((n) => n + 1);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenRefresh = fn;
+    });
+    listen("open-quick-capture", () => {
+      setQuickCaptureOpen(true);
+    }).then((fn) => {
+      unlistenCapture = fn;
+    });
+    listen("settings-changed", () => {
+      api
+        .getSettings()
+        .then((s) => setSettings(s))
+        .catch(() => {});
+    }).then((fn) => {
+      unlistenSettings = fn;
     });
     return () => {
-      if (unlisten) unlisten();
+      if (unlistenRefresh) unlistenRefresh();
+      if (unlistenCapture) unlistenCapture();
+      if (unlistenSettings) unlistenSettings();
     };
   }, [scanAll]);
 
