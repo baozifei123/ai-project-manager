@@ -76,7 +76,7 @@ pub struct StealthManifest {
     pub version: u32,
     #[serde(default)]
     pub stealth_active: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub pin_on_restore: bool,
     #[serde(default)]
     pub auto_hide_enabled: bool,
@@ -119,7 +119,7 @@ impl Default for StealthManifest {
         Self {
             version: 1,
             stealth_active: false,
-            pin_on_restore: true,
+            pin_on_restore: false,
             auto_hide_enabled: false,
             auto_hide_hours: default_auto_hide_hours(),
             auto_hide_skip_pinned: true,
@@ -388,6 +388,55 @@ pub fn set_agent_session_pins_at(
 
 pub fn set_agent_session_pins(ids: &[String], pinned: bool) -> Result<usize, String> {
     set_agent_session_pins_at(&StealthPaths::default_user()?, ids, pinned)
+}
+
+/// Remove pins from `~/.claude/jobs/pins.json` for visible offline sessions whose state is
+/// `stopped`, `done`, or `unknown`. Active/live/working/blocked pinned sessions stay untouched.
+pub fn unpin_stopped_agent_sessions_at(paths: &StealthPaths) -> Result<usize, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut pins = load_pins_for_update(paths)?;
+    if pins.is_empty() {
+        return Ok(0);
+    }
+    let (live_by_job, live_by_sid) = collect_live_pid_maps(paths);
+    let mut stale_ids = HashSet::new();
+    for id in &pins {
+        let dir = paths.jobs_dir.join(id);
+        if !dir.is_dir() {
+            continue;
+        }
+        let Some(meta) = read_job_state_dir(&dir) else {
+            continue;
+        };
+        let is_live = live_by_job.contains_key(id)
+            || meta
+                .session_id
+                .as_deref()
+                .map(|sid| live_by_sid.contains_key(sid))
+                .unwrap_or(false);
+        if is_live {
+            continue;
+        }
+        if matches!(meta.state.as_str(), "stopped" | "done" | "unknown") {
+            stale_ids.insert(id.clone());
+        }
+    }
+    if stale_ids.is_empty() {
+        return Ok(0);
+    }
+    let before = pins.len();
+    pins.retain(|id| !stale_ids.contains(id));
+    let removed = before.saturating_sub(pins.len());
+    if removed > 0 {
+        save_pins(paths, &pins)?;
+    }
+    Ok(removed)
+}
+
+pub fn unpin_stopped_agent_sessions() -> Result<usize, String> {
+    unpin_stopped_agent_sessions_at(&StealthPaths::default_user()?)
 }
 
 /// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
@@ -1057,7 +1106,6 @@ pub fn restore_agent_sessions_at(
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
     let mut pins_changed = false;
-    let is_single_restore = ids.len() == 1;
 
     let mut dedup = HashSet::new();
     for raw_id in ids {
@@ -1092,16 +1140,19 @@ pub fn restore_agent_sessions_at(
             continue;
         }
 
-        // Q3 Scheme A (Smart Pin):
-        // - Always restore original pin if `was_pinned`
-        // - Single-session restore pins whenever `pin_on_restore` is enabled
-        // - Batch / project restore only auto-pins sessions that were live or non-done,
-        //   preventing dozens of historical done sessions from flooding Agent View's top section.
+        // Restore pin policy:
+        // - Always preserve original pin (`was_pinned == true`)
+        // - When `pin_on_restore` is explicitly enabled, ONLY auto-pin active/live sessions
+        //   (`was_live` or `working`/`blocked`). NEVER auto-pin `stopped`/`done`/`unknown`
+        //   offline sessions so Claude Agent View's pinned area is never flooded with stopped cards.
         let rec = manifest.hidden.get(id);
         let was_pinned = rec.map(|r| r.was_pinned).unwrap_or(false);
         let deserves_smart_pin = rec
-            .map(|r| is_single_restore || r.was_live || r.original_state != "done")
-            .unwrap_or(is_single_restore);
+            .map(|r| {
+                r.was_live
+                    || matches!(r.original_state.as_str(), "working" | "blocked")
+            })
+            .unwrap_or(false);
         if (was_pinned || (should_pin_default && deserves_smart_pin))
             && !pins.iter().any(|p| p == id)
         {
@@ -2071,25 +2122,44 @@ mod tests {
         write_job(&paths, "aa110001", "项目历史旧会话", r"E:\code\Alpha", "done");
         write_job(&paths, "aa110002", "项目原置顶会话", r"E:\code\Alpha", "done");
         write_job(&paths, "aa110003", "项目子目录阻塞会话", r"E:\code\Alpha\sub", "blocked");
+        write_job(&paths, "aa110004", "项目已停止离线会话", r"E:\code\Alpha", "stopped");
         write_job(&paths, "bb220001", "其他项目会话", r"E:\code\Beta", "done");
         save_pins(&paths, &["aa110002".to_string()]).unwrap();
 
         let hide_rep = hide_project_agent_sessions_at(&paths, r"e:/code/alpha/", false).unwrap();
         assert_eq!(hide_rep.action, "hide");
-        assert_eq!(hide_rep.succeeded.len(), 3);
+        assert_eq!(hide_rep.succeeded.len(), 4);
         assert!(paths.jobs_dir.join("bb220001").is_dir());
         assert!(!paths.jobs_dir.join("aa110001").exists());
         assert!(!paths.jobs_dir.join("aa110002").exists());
         assert!(!paths.jobs_dir.join("aa110003").exists());
+        assert!(!paths.jobs_dir.join("aa110004").exists());
 
-        let res_rep = restore_project_agent_sessions_at(&paths, r"E:\code\Alpha", None).unwrap();
+        // Even with pin_after = Some(true), stopped & done sessions are NEVER auto-pinned!
+        let res_rep =
+            restore_project_agent_sessions_at(&paths, r"E:\code\Alpha", Some(true)).unwrap();
         assert_eq!(res_rep.action, "restore");
-        assert_eq!(res_rep.succeeded.len(), 3);
+        assert_eq!(res_rep.succeeded.len(), 4);
         let pins = load_pins(&paths);
-        // Smart pin: aa110002 (was_pinned) + aa110003 (blocked) are pinned; old done aa110001 is NOT spammed into pins
         assert!(!pins.contains(&"aa110001".to_string()));
+        assert!(!pins.contains(&"aa110004".to_string()));
         assert!(pins.contains(&"aa110002".to_string()));
         assert!(pins.contains(&"aa110003".to_string()));
+
+        // Cleanup command removes pinned stopped/done sessions while keeping blocked/active pins
+        save_pins(
+            &paths,
+            &[
+                "aa110002".to_string(),
+                "aa110003".to_string(),
+                "aa110004".to_string(),
+            ],
+        )
+        .unwrap();
+        let removed = unpin_stopped_agent_sessions_at(&paths).unwrap();
+        assert_eq!(removed, 2);
+        let after_pins = load_pins(&paths);
+        assert_eq!(after_pins, vec!["aa110003".to_string()]);
 
         let _ = fs::remove_dir_all(&root);
     }

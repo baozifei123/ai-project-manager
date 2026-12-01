@@ -1,9 +1,9 @@
 use crate::models::{
-    BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, HookRuleView,
-    InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView, ProjectAiProfile,
-    ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput, SelfMcpStatus,
-    SettingsFileSummary, SkillItemInfo, UpdateBehaviorSettingsInput, WorkflowItemView,
-    normalize_display_path, path_key,
+    BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, ContextBudgetSummary,
+    HookRuleView, InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView,
+    ProjectAiProfile, ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput,
+    SelfMcpStatus, SettingsFileSummary, SkillItemInfo, SkillOverrideUpdate,
+    UpdateBehaviorSettingsInput, WorkflowItemView, normalize_display_path, path_key,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,20 +13,276 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-fn claude_json_path() -> Option<PathBuf> {
+pub(crate) fn claude_json_path() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude.json"))
 }
 
-fn global_skills_dir() -> Option<PathBuf> {
+pub(crate) fn global_skills_dir() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude").join("skills"))
 }
 
 fn claude_projects_dir() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude").join("projects"))
+}
+
+pub(crate) fn estimate_text_tokens(text: &str) -> u64 {
+    let mut cjk = 0u64;
+    let mut other = 0u64;
+    for ch in text.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+            || ('\u{3400}'..='\u{4DBF}').contains(&ch)
+            || ('\u{3000}'..='\u{303F}').contains(&ch)
+            || ('\u{FF00}'..='\u{FFEF}').contains(&ch)
+        {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    // Approximate tokenizer density: ~0.75 tokens per CJK char, ~0.27 tokens per ASCII/Latin char.
+    ((cjk * 75 + other * 27) + 99) / 100
+}
+
+pub(crate) fn estimate_skill_tokens_for_mode(name: &str, description: &str, mode: &str) -> u64 {
+    match mode {
+        "off" | "user-invocable-only" => 0,
+        "name-only" => estimate_text_tokens(name) + 4,
+        _ => estimate_text_tokens(name) + estimate_text_tokens(description) + 6,
+    }
+}
+
+pub(crate) fn classify_skill_category(name: &str, dir_name: &str, description: &str) -> &'static str {
+    let text = format!(
+        "{} {} {}",
+        name.to_lowercase(),
+        dir_name.to_lowercase(),
+        description.to_lowercase()
+    );
+    let has_any = |keys: &[&str]| keys.iter().any(|k| text.contains(k));
+
+    if has_any(&[
+        "audit", "ipo", "审计", "准则", "证监会", "问询", "底稿", "现金流", "会计", "监管处罚",
+        "财报", "财务", "tax", "陈奕蔚",
+    ]) {
+        "audit"
+    } else if has_any(&[
+        "valuation", "估值", "股票", "a股", "基金", "期货", "行业深度", "企查查", "见微", "公告",
+        "finance", "dcf",
+    ]) {
+        "finance"
+    } else if has_any(&[
+        "ppt", "pptx", "xlsx", "docx", "pdf", "officecli", "中汇", "spreadsheet", "excel",
+        "word", "表格",
+    ]) {
+        "office"
+    } else if has_any(&[
+        "video", "image", "canvas", "libtv", "dreamina", "即梦", "blender", "music", "gflow",
+        "comfy", "海报", "视觉", "短剧", "分镜", "design", "dataviz", "archify", "game-tuning",
+        "novel", "小说",
+    ]) {
+        "media"
+    } else if has_any(&[
+        "perspective", "思维", "女娲", "nuwa", "book2skill", "拆书", "humanizer", "记忆",
+        "course-generator", "课程", "马斯克", "naval", "logic-equation",
+    ]) {
+        "thinking"
+    } else if has_any(&[
+        "obsidian", "ima-skill", "知识库", "笔记", "summarize", "defuddle", "agent-reach",
+        "search-engine", "research", "handoff",
+    ]) {
+        "notes"
+    } else if has_any(&[
+        "code", "tdd", "bug", "debug", "git", "merge", "pr", "spec", "openspec", "workflow",
+        "skill", "plugin", "claude", "api", "reverse-engineer", "planning", "prototype",
+        "grilling", "grill", "cli", "browser", "frontend", "simplify", "permission", "hook",
+        "keybinding", "cache-hit",
+    ]) {
+        "dev"
+    } else {
+        "other"
+    }
+}
+
+pub(crate) fn estimate_mcp_always_on_tokens(name: &str, group: &str) -> u64 {
+    let lower = name.to_lowercase();
+    if lower == "rea" {
+        1800
+    } else if lower.contains("qcc-executive") || lower.contains("qcc-risk") || lower.contains("qcc-operation") {
+        1100
+    } else if lower.contains("qcc-history") || lower.contains("qcc-ipr") || lower.contains("qcc-company") {
+        750
+    } else if group == "qcc" {
+        450
+    } else if group == "finance" {
+        650
+    } else if lower.contains("libtv") || lower.contains("comfy") || lower.contains("dida") {
+        750
+    } else if lower.contains("github") {
+        600
+    } else {
+        260
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PluginCatalogEntryStats {
+    pub always_on_tokens: Option<u64>,
+    pub on_invoke_tokens: Option<u64>,
+    pub skills_count: usize,
+    pub commands_count: usize,
+    pub agents_count: usize,
+    pub skill_names: Vec<String>,
+    pub command_names: Vec<String>,
+    pub agent_names: Vec<String>,
+}
+
+fn extract_component_names(comp: &Map<String, Value>, key: &str) -> Vec<String> {
+    comp.get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            item.get("name")
+                                .and_then(|n| n.as_str())
+                                .map(|s| s.to_string())
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn load_plugin_catalog_stats(
+    home_claude: Option<&Path>,
+) -> HashMap<String, PluginCatalogEntryStats> {
+    let mut map = HashMap::new();
+    let Some(hc) = home_claude else {
+        return map;
+    };
+    let cache_path = hc.join("plugins").join("plugin-catalog-cache.json");
+    let Some(root) = read_json_object(&cache_path) else {
+        return map;
+    };
+    let Some(plugins_obj) = root
+        .get("catalog")
+        .and_then(|c| c.get("plugins"))
+        .and_then(|p| p.as_object())
+    else {
+        return map;
+    };
+    for (plugin_id, val) in plugins_obj {
+        let mut stats = PluginCatalogEntryStats::default();
+        if let Some(tokens_obj) = val.get("tokens").and_then(|t| t.as_object()) {
+            let chosen = tokens_obj.values().find_map(|m| m.as_object());
+            if let Some(m) = chosen {
+                stats.always_on_tokens = m.get("always_on").and_then(|v| v.as_u64());
+                stats.on_invoke_tokens = m.get("on_invoke").and_then(|v| v.as_u64());
+            }
+        }
+        if let Some(comp) = val.get("components").and_then(|c| c.as_object()) {
+            stats.skill_names = extract_component_names(comp, "skills");
+            stats.command_names = extract_component_names(comp, "commands");
+            stats.agent_names = extract_component_names(comp, "agents");
+            stats.skills_count = stats.skill_names.len();
+            stats.commands_count = stats.command_names.len();
+            stats.agents_count = stats.agent_names.len();
+        }
+        map.insert(plugin_id.clone(), stats);
+    }
+    map
+}
+
+pub(crate) fn read_skill_overrides_map(obj: &Map<String, Value>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(ov) = obj.get("skillOverrides").and_then(|v| v.as_object()) {
+        for (k, v) in ov {
+            if let Some(s) = v.as_str() {
+                let norm = s.trim();
+                if matches!(norm, "on" | "name-only" | "user-invocable-only" | "off") {
+                    map.insert(k.clone(), norm.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(crate) fn compute_context_budget(
+    global_skills: &[SkillItemInfo],
+    project_skills: &[SkillItemInfo],
+    plugins: &[PluginItemView],
+    global_mcps: &[McpServerView],
+    project_mcps: &[McpServerView],
+) -> ContextBudgetSummary {
+    let mut skills_tokens = 0u64;
+    let mut baseline_skills_tokens = 0u64;
+    let mut overridden_global_skill_count = 0usize;
+
+    for s in global_skills {
+        let base = estimate_skill_tokens_for_mode(&s.name, &s.description, "on");
+        baseline_skills_tokens += base;
+        skills_tokens += estimate_skill_tokens_for_mode(&s.name, &s.description, &s.effective_mode);
+        if s.effective_source == "local" || s.effective_source == "shared" {
+            overridden_global_skill_count += 1;
+        }
+    }
+    for s in project_skills {
+        let tok = estimate_skill_tokens_for_mode(&s.name, &s.description, &s.effective_mode);
+        skills_tokens += tok;
+        baseline_skills_tokens += tok;
+    }
+
+    let mut plugins_tokens = 0u64;
+    let mut baseline_plugins_tokens = 0u64;
+    for p in plugins {
+        let est = p.always_on_tokens.unwrap_or(if p.installed { 350 } else { 0 });
+        if p.effective_enabled {
+            plugins_tokens += est;
+        }
+        if p.global_enabled.unwrap_or(false) {
+            baseline_plugins_tokens += est;
+        }
+    }
+
+    let mut mcp_tokens = 0u64;
+    let mut baseline_mcp_tokens = 0u64;
+    let mut disabled_global_mcp_count = 0usize;
+    for m in global_mcps {
+        baseline_mcp_tokens += m.estimated_always_on_tokens;
+        if m.enabled {
+            mcp_tokens += m.estimated_always_on_tokens;
+        } else {
+            disabled_global_mcp_count += 1;
+        }
+    }
+    for m in project_mcps {
+        baseline_mcp_tokens += m.estimated_always_on_tokens;
+        if m.enabled {
+            mcp_tokens += m.estimated_always_on_tokens;
+        }
+    }
+
+    let total_tokens = skills_tokens + plugins_tokens + mcp_tokens;
+    let baseline_total_tokens = baseline_skills_tokens + baseline_plugins_tokens + baseline_mcp_tokens;
+    let saved_tokens = baseline_total_tokens.saturating_sub(total_tokens);
+
+    ContextBudgetSummary {
+        skills_tokens,
+        plugins_tokens,
+        mcp_tokens,
+        total_tokens,
+        baseline_total_tokens,
+        saved_tokens,
+        overridden_global_skill_count,
+        disabled_global_mcp_count,
+    }
 }
 
 fn file_mtime_secs(path: &Path) -> Option<i64> {
@@ -182,7 +438,7 @@ pub fn parse_markdown_frontmatter(content: &str) -> (Option<String>, Option<Stri
     (fm.name, fm.description)
 }
 
-fn read_skills_in_dir(skills_root: &Path, scope: &str) -> Vec<SkillItemInfo> {
+pub(crate) fn read_skills_in_dir(skills_root: &Path, scope: &str) -> Vec<SkillItemInfo> {
     let Ok(entries) = fs::read_dir(skills_root) else {
         return Vec::new();
     };
@@ -206,8 +462,11 @@ fn read_skills_in_dir(skills_root: &Path, scope: &str) -> Vec<SkillItemInfo> {
         let fm = parse_markdown_frontmatter_rich(&raw);
         let desc = fm.description.unwrap_or_default();
         let short_desc: String = desc.chars().take(180).collect();
+        let display_name = fm.name.unwrap_or_else(|| dir_name.to_string());
+        let auto_category = classify_skill_category(&display_name, dir_name, &desc).to_string();
+        let estimated_always_on_tokens = estimate_skill_tokens_for_mode(&display_name, &desc, "on");
         out.push(SkillItemInfo {
-            name: fm.name.unwrap_or_else(|| dir_name.to_string()),
+            name: display_name,
             dir_name: dir_name.to_string(),
             description: short_desc,
             kind: "skill".to_string(),
@@ -215,6 +474,16 @@ fn read_skills_in_dir(skills_root: &Path, scope: &str) -> Vec<SkillItemInfo> {
             scope: scope.to_string(),
             model: fm.model,
             tools: fm.tools,
+            auto_category,
+            custom_tags: Vec::new(),
+            estimated_always_on_tokens,
+            global_override: None,
+            shared_override: None,
+            local_override: None,
+            effective_mode: "on".to_string(),
+            effective_source: "default".to_string(),
+            provenance: None,
+            local_git_excluded: false,
         });
     }
     out.sort_by_key(|a| a.dir_name.to_lowercase());
@@ -270,8 +539,11 @@ fn collect_md_items_in_dir(
             let raw = fs::read_to_string(&p).unwrap_or_default();
             let fm = parse_markdown_frontmatter_rich(&raw);
             let desc: String = fm.description.unwrap_or_default().chars().take(160).collect();
+            let display_name = fm.name.unwrap_or_else(|| full_name.clone());
+            let auto_category = classify_skill_category(&display_name, &full_name, &desc).to_string();
+            let estimated_always_on_tokens = estimate_skill_tokens_for_mode(&display_name, &desc, "on");
             out.push(SkillItemInfo {
-                name: fm.name.unwrap_or_else(|| full_name.clone()),
+                name: display_name,
                 dir_name: full_name,
                 description: desc,
                 kind: kind.to_string(),
@@ -279,6 +551,16 @@ fn collect_md_items_in_dir(
                 scope: scope.to_string(),
                 model: fm.model,
                 tools: fm.tools,
+                auto_category,
+                custom_tags: Vec::new(),
+                estimated_always_on_tokens,
+                global_override: None,
+                shared_override: None,
+                local_override: None,
+                effective_mode: "on".to_string(),
+                effective_source: "default".to_string(),
+                provenance: None,
+                local_git_excluded: false,
             });
         }
     }
@@ -291,7 +573,7 @@ pub fn list_global_skills() -> Result<Vec<SkillItemInfo>, String> {
     Ok(read_skills_in_dir(&dir, "global"))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败: {e}"))?;
     let entries = fs::read_dir(src).map_err(|e| format!("读取源目录失败: {e}"))?;
     for entry in entries.flatten() {
@@ -420,6 +702,8 @@ pub fn summarize_mcp_entry(name: &str, val: &Value, scope: &str, enabled: bool) 
         classify_mcp_group(name).to_string()
     };
 
+    let estimated_always_on_tokens = estimate_mcp_always_on_tokens(name, &group);
+
     McpServerView {
         name: name.to_string(),
         transport,
@@ -427,6 +711,7 @@ pub fn summarize_mcp_entry(name: &str, val: &Value, scope: &str, enabled: bool) 
         group,
         scope: scope.to_string(),
         enabled,
+        estimated_always_on_tokens,
     }
 }
 
@@ -719,7 +1004,7 @@ pub fn sanitize_hook_summary(hook_type: &str, raw: &str) -> String {
     }
 }
 
-fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
+pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
     let raw = fs::read_to_string(path).ok()?;
     let val = serde_json::from_str::<Value>(&raw).ok()?;
     val.as_object().cloned()
@@ -773,7 +1058,7 @@ fn collect_hooks_from_settings(obj: &Map<String, Value>, scope: &str, out: &mut 
     }
 }
 
-fn read_enabled_plugins_map(obj: &Map<String, Value>) -> HashMap<String, bool> {
+pub(crate) fn read_enabled_plugins_map(obj: &Map<String, Value>) -> HashMap<String, bool> {
     let mut map = HashMap::new();
     if let Some(ep) = obj.get("enabledPlugins").and_then(|v| v.as_object()) {
         for (k, v) in ep {
@@ -856,6 +1141,7 @@ fn build_plugin_views(
     struct InstalledMeta {
         version: Option<String>,
         description: Option<String>,
+        install_path: Option<String>,
     }
 
     let mut installed_map: BTreeMap<String, InstalledMeta> = BTreeMap::new();
@@ -876,20 +1162,28 @@ fn build_plugin_views(
                     .and_then(|o| o.get("version"))
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
-                let description = first_entry
+                let install_path = first_entry
                     .and_then(|o| o.get("installPath"))
                     .and_then(|v| v.as_str())
-                    .and_then(|ip| {
-                        let pj = Path::new(ip).join(".claude-plugin").join("plugin.json");
-                        read_json_object(&pj)
-                            .and_then(|m| {
-                                m.get("description")
-                                    .and_then(|d| d.as_str())
-                                    .map(|s| s.trim().chars().take(160).collect::<String>())
-                            })
-                            .filter(|s| !s.is_empty())
-                    });
-                installed_map.insert(plugin_id.clone(), InstalledMeta { version, description });
+                    .map(|s| s.to_string());
+                let description = install_path.as_deref().and_then(|ip| {
+                    let pj = Path::new(ip).join(".claude-plugin").join("plugin.json");
+                    read_json_object(&pj)
+                        .and_then(|m| {
+                            m.get("description")
+                                .and_then(|d| d.as_str())
+                                .map(|s| s.trim().chars().take(160).collect::<String>())
+                        })
+                        .filter(|s| !s.is_empty())
+                });
+                installed_map.insert(
+                    plugin_id.clone(),
+                    InstalledMeta {
+                        version,
+                        description,
+                        install_path,
+                    },
+                );
             }
         }
     }
@@ -918,6 +1212,8 @@ fn build_plugin_views(
         all_ids.insert(k.clone(), ());
     }
 
+    let catalog_stats = load_plugin_catalog_stats(home_claude);
+
     let mut views = Vec::new();
     for id in all_ids.into_keys() {
         let (name, marketplace) = match id.split_once('@') {
@@ -925,6 +1221,7 @@ fn build_plugin_views(
             None => (id.clone(), None),
         };
         let meta = installed_map.get(&id);
+        let stats = catalog_stats.get(&id);
         let global_enabled = global_map.get(&id).copied();
         let shared_enabled = shared_map.get(&id).copied();
         let local_enabled = local_map.get(&id).copied();
@@ -937,6 +1234,37 @@ fn build_plugin_views(
         } else {
             (false, "default".to_string())
         };
+        let mut skill_names = stats.map(|s| s.skill_names.clone()).unwrap_or_default();
+        let mut command_names = stats.map(|s| s.command_names.clone()).unwrap_or_default();
+        let mut agent_names = stats.map(|s| s.agent_names.clone()).unwrap_or_default();
+        if skill_names.is_empty() && command_names.is_empty() && agent_names.is_empty() {
+            if let Some(ip) = meta.and_then(|m| m.install_path.as_deref()) {
+                let root = Path::new(ip);
+                skill_names = read_skills_in_dir(&root.join("skills"), "plugin")
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
+                let mut cmds = Vec::new();
+                collect_md_items_in_dir(&root.join("commands"), "command", "plugin", "", 0, &mut cmds);
+                command_names = cmds.into_iter().map(|c| c.name).collect();
+                let mut ags = Vec::new();
+                collect_md_items_in_dir(&root.join("agents"), "agent", "plugin", "", 0, &mut ags);
+                agent_names = ags.into_iter().map(|a| a.name).collect();
+            }
+        }
+        let skills_count = stats
+            .map(|s| s.skills_count)
+            .filter(|&c| c > 0)
+            .unwrap_or(skill_names.len());
+        let commands_count = stats
+            .map(|s| s.commands_count)
+            .filter(|&c| c > 0)
+            .unwrap_or(command_names.len());
+        let agents_count = stats
+            .map(|s| s.agents_count)
+            .filter(|&c| c > 0)
+            .unwrap_or(agent_names.len());
+
         views.push(PluginItemView {
             id,
             name,
@@ -949,6 +1277,14 @@ fn build_plugin_views(
             local_enabled,
             effective_enabled,
             effective_source,
+            always_on_tokens: stats.and_then(|s| s.always_on_tokens),
+            on_invoke_tokens: stats.and_then(|s| s.on_invoke_tokens),
+            skills_count,
+            commands_count,
+            agents_count,
+            skill_names,
+            command_names,
+            agent_names,
         });
     }
     // Enabled first, then project-overridden, then alphabetical
@@ -1048,7 +1384,7 @@ pub fn inspect_project_ai_profile_with_home(
     let home_buf = home_override.map(PathBuf::from).or_else(home_dir);
     let home_claude = home_buf.as_ref().map(|h| h.join(".claude"));
 
-    let project_skills = read_skills_in_dir(&proj_dir.join(".claude").join("skills"), "project");
+    let mut project_skills = read_skills_in_dir(&proj_dir.join(".claude").join("skills"), "project");
     let mut project_commands = Vec::new();
     collect_md_items_in_dir(
         &proj_dir.join(".claude").join("commands"),
@@ -1068,7 +1404,7 @@ pub fn inspect_project_ai_profile_with_home(
         &mut project_agents,
     );
 
-    let (global_skills, global_commands, global_agents, global_workflows) =
+    let (mut global_skills, global_commands, global_agents, global_workflows) =
         if let Some(ref hc) = home_claude {
             let gs = read_skills_in_dir(&hc.join("skills"), "global");
             let mut gc = Vec::new();
@@ -1100,6 +1436,47 @@ pub fn inspect_project_ai_profile_with_home(
         shared_obj.as_ref(),
         local_obj.as_ref(),
     );
+
+    // Apply 3-layer skillOverrides precedence: local > shared > global > default ("on")
+    let global_ov_map = global_obj
+        .as_ref()
+        .map(read_skill_overrides_map)
+        .unwrap_or_default();
+    let shared_ov_map = shared_obj
+        .as_ref()
+        .map(read_skill_overrides_map)
+        .unwrap_or_default();
+    let local_ov_map = local_obj
+        .as_ref()
+        .map(read_skill_overrides_map)
+        .unwrap_or_default();
+
+    let apply_skill_overrides = |skills: &mut Vec<SkillItemInfo>| {
+        for s in skills.iter_mut() {
+            // Exact match on declared frontmatter name first, then directory name
+            let lookup = |m: &HashMap<String, String>| -> Option<String> {
+                m.get(&s.name).or_else(|| m.get(&s.dir_name)).cloned()
+            };
+            s.global_override = lookup(&global_ov_map);
+            s.shared_override = lookup(&shared_ov_map);
+            s.local_override = lookup(&local_ov_map);
+            let (eff_mode, eff_src) = if let Some(ref v) = s.local_override {
+                (v.clone(), "local".to_string())
+            } else if let Some(ref v) = s.shared_override {
+                (v.clone(), "shared".to_string())
+            } else if let Some(ref v) = s.global_override {
+                (v.clone(), "global".to_string())
+            } else {
+                ("on".to_string(), "default".to_string())
+            };
+            s.effective_mode = eff_mode;
+            s.effective_source = eff_src;
+            s.estimated_always_on_tokens =
+                estimate_skill_tokens_for_mode(&s.name, &s.description, &s.effective_mode);
+        }
+    };
+    apply_skill_overrides(&mut global_skills);
+    apply_skill_overrides(&mut project_skills);
 
     let mut hooks = Vec::new();
     if let Some(ref obj) = global_obj {
@@ -1282,6 +1659,14 @@ pub fn inspect_project_ai_profile_with_home(
     }
     project_mcps.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let context_budget = compute_context_budget(
+        &global_skills,
+        &project_skills,
+        &plugins,
+        &global_mcps,
+        &project_mcps,
+    );
+
     Ok(ProjectAiProfile {
         project_skills,
         project_commands,
@@ -1302,6 +1687,7 @@ pub fn inspect_project_ai_profile_with_home(
         shared_settings,
         local_settings,
         claude_json_exists,
+        context_budget,
     })
 }
 
@@ -1764,7 +2150,7 @@ pub fn register_self_mcp_server(db_path: &Path) -> Result<SelfMcpStatus, String>
 
 // --- Project-enriched AI workspace: safe authors for plugins, behavior, items ---
 
-fn settings_path_for_scope(proj_dir: &Path, scope: &str) -> Result<PathBuf, String> {
+pub(crate) fn settings_path_for_scope(proj_dir: &Path, scope: &str) -> Result<PathBuf, String> {
     match scope {
         "local" => Ok(proj_dir.join(".claude").join("settings.local.json")),
         "shared" => Ok(proj_dir.join(".claude").join("settings.json")),
@@ -1773,7 +2159,7 @@ fn settings_path_for_scope(proj_dir: &Path, scope: &str) -> Result<PathBuf, Stri
 }
 
 /// Strict settings reader: a malformed JSON file is a hard error so authors never clobber user config.
-fn read_settings_object_strict(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn read_settings_object_strict(path: &Path) -> Result<Map<String, Value>, String> {
     if !path.exists() {
         return Ok(Map::new());
     }
@@ -1788,7 +2174,7 @@ fn read_settings_object_strict(path: &Path) -> Result<Map<String, Value>, String
         .ok_or_else(|| format!("{} 根节点不是 JSON 对象", path.display()))
 }
 
-fn prune_empty_map_key(obj: &mut Map<String, Value>, key: &str) {
+pub(crate) fn prune_empty_map_key(obj: &mut Map<String, Value>, key: &str) {
     let empty = obj
         .get(key)
         .and_then(|v| v.as_object())
@@ -1875,6 +2261,124 @@ pub fn clear_project_plugin_override(project_path: &str, plugin_id: &str) -> Res
     }
     Ok(format!(
         "已移除插件 {id} 的{}，恢复全局继承",
+        cleared_layers.join("与")
+    ))
+}
+
+fn sanitize_skill_override_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err("无效的 Skill 名称".to_string());
+    }
+    if trimmed.contains("..") || trimmed.chars().any(char::is_control) {
+        return Err(format!("Skill 名称包含非法字符: \"{trimmed}\""));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_skill_override_mode(mode: &str) -> Result<String, String> {
+    let m = mode.trim();
+    if matches!(m, "on" | "name-only" | "user-invocable-only" | "off") {
+        Ok(m.to_string())
+    } else {
+        Err(format!(
+            "无效的 skillOverrides 模式: \"{m}\"（仅支持 on / name-only / user-invocable-only / off）"
+        ))
+    }
+}
+
+/// Batch-update `skillOverrides` in `.claude/settings.local.json` or `.claude/settings.json`.
+/// `mode == None` or `Some("")` removes that key from the target scope.
+pub fn set_project_skill_overrides(
+    project_path: &str,
+    updates: &[SkillOverrideUpdate],
+    scope: &str,
+) -> Result<String, String> {
+    if updates.is_empty() {
+        return Ok("未选择任何 Skill，未做修改".to_string());
+    }
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let path = settings_path_for_scope(proj_dir, scope)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
+    }
+    let mut root = read_settings_object_strict(&path)?;
+    let overrides_val = root
+        .entry("skillOverrides".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let overrides_obj = overrides_val
+        .as_object_mut()
+        .ok_or_else(|| format!("{} 中的 skillOverrides 不是对象", path.display()))?;
+
+    let mut applied = 0usize;
+    let mut cleared = 0usize;
+    for upd in updates {
+        let name = sanitize_skill_override_name(&upd.skill_name)?;
+        match upd.mode.as_deref().map(str::trim) {
+            None | Some("") => {
+                if overrides_obj.remove(&name).is_some() {
+                    cleared += 1;
+                }
+            }
+            Some(raw_mode) => {
+                let valid = validate_skill_override_mode(raw_mode)?;
+                overrides_obj.insert(name, Value::String(valid));
+                applied += 1;
+            }
+        }
+    }
+    prune_empty_map_key(&mut root, "skillOverrides");
+    write_json_atomically_with_backup(&path, &Value::Object(root), ".ai-pm.bak")?;
+
+    let scope_label = if scope == "local" {
+        "本机 settings.local.json"
+    } else {
+        "共享 settings.json"
+    };
+    if applied > 0 && cleared > 0 {
+        Ok(format!(
+            "已在{scope_label}更新 {applied} 项并清除 {cleared} 项 Skill 覆盖"
+        ))
+    } else if applied > 0 {
+        Ok(format!("已在{scope_label}更新 {applied} 项 Skill 覆盖"))
+    } else {
+        Ok(format!("已从{scope_label}清除 {cleared} 项 Skill 覆盖"))
+    }
+}
+
+/// Remove project-level `skillOverrides` entries from both local and shared layers so the skill inherits global default.
+pub fn clear_project_skill_override(project_path: &str, skill_name: &str) -> Result<String, String> {
+    let name = sanitize_skill_override_name(skill_name)?;
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let mut cleared_layers = Vec::new();
+    for scope in ["local", "shared"] {
+        let path = settings_path_for_scope(proj_dir, scope)?;
+        if !path.is_file() {
+            continue;
+        }
+        let mut root = read_settings_object_strict(&path)?;
+        let removed = root
+            .get_mut("skillOverrides")
+            .and_then(|v| v.as_object_mut())
+            .map(|m| m.remove(&name).is_some())
+            .unwrap_or(false);
+        if removed {
+            prune_empty_map_key(&mut root, "skillOverrides");
+            write_json_atomically_with_backup(&path, &Value::Object(root), ".ai-pm.bak")?;
+            cleared_layers.push(if scope == "local" { "本机覆盖" } else { "共享配置" });
+        }
+    }
+    if cleared_layers.is_empty() {
+        return Ok(format!("Skill {name} 当前未设置项目级覆盖"));
+    }
+    Ok(format!(
+        "已移除 Skill {name} 的{}，恢复全局默认",
         cleared_layers.join("与")
     ))
 }

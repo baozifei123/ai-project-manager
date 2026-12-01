@@ -175,6 +175,18 @@ fn tool_definitions() -> Value {
                     "project_query": { "type": "string", "description": "可选，按项目名称模糊匹配筛选" }
                 }
             }
+        },
+        {
+            "name": "get_project_ai_profile",
+            "description": "只读诊断指定项目的 Claude Code AI 配置全景（脱敏 MCP 启停、全局 Skill 的 skillOverrides 生效与分类统计、项目专属 Skills、插件启停及常驻上下文 token 预算估算），便于给出上下文瘦身与预设建议。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "项目 ID" },
+                    "project_path": { "type": "string", "description": "项目本地路径" },
+                    "project_query": { "type": "string", "description": "项目名称模糊匹配" }
+                }
+            }
         }
     ])
 }
@@ -527,6 +539,102 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
             }))
         }
 
+        "get_project_ai_profile" => {
+            let projects = db.list_projects()?;
+            let proj = find_project(
+                &projects,
+                args.get("project_id").and_then(|v| v.as_str()),
+                args.get("project_path").and_then(|v| v.as_str()),
+                args.get("project_query").and_then(|v| v.as_str()),
+            )
+            .ok_or_else(|| "未找到匹配的项目，请确认项目路径或先在 AI 项目管理器中收录".to_string())?;
+
+            let profile = ai_project_manager_lib::claude_config::inspect_project_ai_profile(&proj.path)?;
+            let profile = ai_project_manager_lib::ai_discovery::enrich_project_ai_profile_with_db(
+                db, &proj.path, profile,
+            );
+            let enabled_mcps: Vec<&str> = profile
+                .global_mcps
+                .iter()
+                .filter(|m| m.enabled)
+                .map(|m| m.name.as_str())
+                .collect();
+            let disabled_mcps: Vec<&str> = profile
+                .global_mcps
+                .iter()
+                .filter(|m| !m.enabled)
+                .map(|m| m.name.as_str())
+                .collect();
+            let mut skills_by_mode: HashMap<&str, usize> = HashMap::new();
+            let mut skills_by_category: HashMap<&str, usize> = HashMap::new();
+            let mut overridden_skills: Vec<Value> = Vec::new();
+            for s in &profile.global_skills {
+                *skills_by_mode.entry(s.effective_mode.as_str()).or_insert(0) += 1;
+                *skills_by_category.entry(s.auto_category.as_str()).or_insert(0) += 1;
+                if s.effective_source == "local" || s.effective_source == "shared" {
+                    overridden_skills.push(json!({
+                        "name": s.name,
+                        "mode": s.effective_mode,
+                        "source": s.effective_source,
+                        "category": s.auto_category,
+                    }));
+                }
+            }
+            let enabled_plugins: Vec<Value> = profile
+                .plugins
+                .iter()
+                .filter(|p| p.effective_enabled)
+                .map(|p| {
+                    json!({
+                        "id": p.id,
+                        "source": p.effective_source,
+                        "alwaysOnTokens": p.always_on_tokens,
+                        "skills": p.skill_names,
+                    })
+                })
+                .collect();
+            let project_skills: Vec<Value> = profile
+                .project_skills
+                .iter()
+                .map(|s| {
+                    json!({
+                        "name": s.name,
+                        "dirName": s.dir_name,
+                        "localGitExcluded": s.local_git_excluded,
+                        "sourceKind": s.provenance.as_ref().map(|p| p.source_kind.as_str()),
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "project": {
+                    "id": proj.id,
+                    "name": proj.display_name.as_deref().unwrap_or(&proj.folder_name),
+                    "path": proj.path,
+                },
+                "contextBudget": profile.context_budget,
+                "globalMcps": {
+                    "enabledCount": enabled_mcps.len(),
+                    "disabledCount": disabled_mcps.len(),
+                    "enabled": enabled_mcps,
+                    "disabled": disabled_mcps,
+                },
+                "projectMcps": profile.project_mcps,
+                "globalSkills": {
+                    "total": profile.global_skills.len(),
+                    "byMode": skills_by_mode,
+                    "byCategory": skills_by_category,
+                    "overridden": overridden_skills,
+                },
+                "projectSkills": project_skills,
+                "enabledPlugins": enabled_plugins,
+                "behavior": {
+                    "effectiveModel": profile.behavior.effective_model,
+                    "effectiveDefaultMode": profile.behavior.effective_default_mode,
+                    "effectiveOutputStyle": profile.behavior.effective_output_style,
+                }
+            }))
+        }
+
         _ => Err(format!("未知工具: {name}")),
     }
 }
@@ -720,6 +828,16 @@ mod tests {
             &json!({ "project_path": proj.path, "include_closed_changes": true }),
         )
         .unwrap();
+
+        // 5b. get_project_ai_profile (read-only sanitized diagnostic)
+        let ai_prof = handle_tool_call(
+            &db,
+            "get_project_ai_profile",
+            &json!({ "project_path": proj.path }),
+        )
+        .unwrap();
+        assert_eq!(ai_prof["project"]["id"], proj.id);
+        assert!(ai_prof["contextBudget"].is_object());
         assert_eq!(ctx["project"]["currentFocus"], "发布 v2");
         assert_eq!(ctx["changeItems"].as_array().unwrap().len(), 1);
         assert_eq!(ctx["recentProgress"].as_array().unwrap().len(), 1);

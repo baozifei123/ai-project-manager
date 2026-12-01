@@ -1,13 +1,14 @@
 use crate::models::{
-    normalize_display_path, path_key, AppSettings, BackupPayload, ChangeItem, ChangeKind,
-    ChangeStatus, CreateChangeItemInput, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
-    NextChange, Priority, ProgressEntry, ProjectKind, ProjectRecord, RunbookCommand, ScanRoot,
-    UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
+    normalize_display_path, path_key, AiConfigPreset, AiPresetPayload, AppSettings, BackupPayload,
+    ChangeItem, ChangeKind, ChangeStatus, CreateChangeItemInput, FloatingBallPosition,
+    GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
+    ProjectKind, ProjectRecord, ProjectSkillProvenance, RunbookCommand, SaveAiPresetInput,
+    ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -155,6 +156,32 @@ impl Database {
                 file_size INTEGER NOT NULL,
                 timezone_key TEXT NOT NULL,
                 summary_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skill_custom_tags (
+                skill_name TEXT PRIMARY KEY,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS project_skill_provenance (
+                project_key TEXT NOT NULL,
+                skill_name TEXT NOT NULL,
+                source_kind TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                write_scope TEXT NOT NULL,
+                source_mtime INTEGER,
+                installed_at TEXT NOT NULL,
+                PRIMARY KEY (project_key, skill_name)
+            );
+
+            CREATE TABLE IF NOT EXISTS ai_config_presets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
             "#,
         )
@@ -1542,11 +1569,23 @@ impl Database {
                 "stealth_shortcut_enabled" => {
                     settings.stealth_shortcut_enabled = v != "false" && v != "0";
                 }
+                "floating_ball_enabled" => {
+                    settings.floating_ball_enabled = v != "false" && v != "0";
+                }
                 "visual_preset" => {
                     settings.visual_preset = match v.as_str() {
                         "paper" | "obsidian" | "neutral" => v,
                         _ => "neutral".to_string(),
                     };
+                }
+                "extra_skill_dirs_json" => {
+                    if let Ok(dirs) = serde_json::from_str::<Vec<String>>(&v) {
+                        settings.extra_skill_dirs = dirs
+                            .into_iter()
+                            .map(|d| d.trim().to_string())
+                            .filter(|d| !d.is_empty())
+                            .collect();
+                    }
                 }
                 _ => {}
             }
@@ -1557,6 +1596,20 @@ impl Database {
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut clean_extra_dirs: Vec<String> = Vec::new();
+        let mut seen_dirs: HashSet<String> = HashSet::new();
+        for d in &settings.extra_skill_dirs {
+            let trimmed = d.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_display_path(trimmed);
+            if seen_dirs.insert(path_key(&norm)) {
+                clean_extra_dirs.push(norm);
+            }
+        }
+        let extra_dirs_json =
+            serde_json::to_string(&clean_extra_dirs).unwrap_or_else(|_| "[]".to_string());
         let pairs = [
             ("editor_command", settings.editor_command.clone()),
             ("terminal_command", settings.terminal_command.clone()),
@@ -1576,12 +1629,17 @@ impl Database {
                 settings.stealth_shortcut_enabled.to_string(),
             ),
             (
+                "floating_ball_enabled",
+                settings.floating_ball_enabled.to_string(),
+            ),
+            (
                 "visual_preset",
                 match settings.visual_preset.as_str() {
                     "paper" | "obsidian" | "neutral" => settings.visual_preset.clone(),
                     _ => "neutral".to_string(),
                 },
             ),
+            ("extra_skill_dirs_json", extra_dirs_json),
         ];
         for (k, v) in pairs {
             tx.execute(
@@ -1798,6 +1856,298 @@ impl Database {
         }
     }
 
+    pub fn get_floating_ball_position(&self) -> Option<FloatingBallPosition> {
+        let conn = self.conn.lock().ok()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_pos'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| serde_json::from_str::<FloatingBallPosition>(&s).ok())
+    }
+
+    pub fn save_floating_ball_position(&self, pos: &FloatingBallPosition) {
+        if let Ok(json) = serde_json::to_string(pos) {
+            if let Ok(conn) = self.conn.lock() {
+                let _ = conn.execute(
+                    "INSERT INTO settings (key, value) VALUES ('floating_ball_pos', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![json],
+                );
+            }
+        }
+    }
+
+    // --- AI Config Workbench Metadata (Skill Tags, Provenance, Presets) ---
+
+    pub fn list_skill_custom_tags(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT skill_name, tags_json FROM skill_custom_tags ORDER BY skill_name ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let name: String = r.get(0)?;
+                let json: String = r.get(1)?;
+                let tags = serde_json::from_str::<Vec<String>>(&json).unwrap_or_default();
+                Ok((name, tags))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (name, tags) = row.map_err(|e| e.to_string())?;
+            if !tags.is_empty() {
+                out.insert(name, tags);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_skill_custom_tags(&self, skill_name: &str, tags: &[String]) -> Result<Vec<String>, String> {
+        let name = skill_name.trim();
+        if name.is_empty() {
+            return Err("技能名称不能为空".to_string());
+        }
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for t in tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                clean.push(trimmed.chars().take(40).collect::<String>());
+            }
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if clean.is_empty() {
+            conn.execute("DELETE FROM skill_custom_tags WHERE skill_name = ?1", params![name])
+                .map_err(|e| e.to_string())?;
+        } else {
+            let json = serde_json::to_string(&clean).unwrap_or_else(|_| "[]".to_string());
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO skill_custom_tags (skill_name, tags_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(skill_name) DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at",
+                params![name, json, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(clean)
+    }
+
+    pub fn list_project_skill_provenance(
+        &self,
+        project_path: &str,
+    ) -> Result<HashMap<String, ProjectSkillProvenance>, String> {
+        let pkey = path_key(project_path);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT project_key, skill_name, source_kind, source_ref, write_scope, source_mtime, installed_at
+                 FROM project_skill_provenance WHERE project_key = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![pkey], |r| {
+                Ok(ProjectSkillProvenance {
+                    project_key: r.get(0)?,
+                    skill_name: r.get(1)?,
+                    source_kind: r.get(2)?,
+                    source_ref: r.get(3)?,
+                    write_scope: r.get(4)?,
+                    source_mtime: r.get(5)?,
+                    installed_at: r.get(6)?,
+                    has_source_update: false,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let p = row.map_err(|e| e.to_string())?;
+            map.insert(p.skill_name.clone(), p);
+        }
+        Ok(map)
+    }
+
+    pub fn list_all_project_skill_provenance(&self) -> Result<Vec<ProjectSkillProvenance>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT project_key, skill_name, source_kind, source_ref, write_scope, source_mtime, installed_at
+                 FROM project_skill_provenance ORDER BY project_key ASC, skill_name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ProjectSkillProvenance {
+                    project_key: r.get(0)?,
+                    skill_name: r.get(1)?,
+                    source_kind: r.get(2)?,
+                    source_ref: r.get(3)?,
+                    write_scope: r.get(4)?,
+                    source_mtime: r.get(5)?,
+                    installed_at: r.get(6)?,
+                    has_source_update: false,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_project_skill_provenance(
+        &self,
+        project_path: &str,
+        skill_name: &str,
+        source_kind: &str,
+        source_ref: &str,
+        write_scope: &str,
+        source_mtime: Option<i64>,
+    ) -> Result<(), String> {
+        let pkey = path_key(project_path);
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO project_skill_provenance (project_key, skill_name, source_kind, source_ref, write_scope, source_mtime, installed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(project_key, skill_name) DO UPDATE SET
+               source_kind = excluded.source_kind,
+               source_ref = excluded.source_ref,
+               write_scope = excluded.write_scope,
+               source_mtime = excluded.source_mtime,
+               installed_at = excluded.installed_at",
+            params![pkey, skill_name, source_kind, source_ref, write_scope, source_mtime, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_project_skill_provenance(
+        &self,
+        project_path: &str,
+        skill_name: &str,
+    ) -> Result<(), String> {
+        let pkey = path_key(project_path);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM project_skill_provenance WHERE project_key = ?1 AND skill_name = ?2",
+            params![pkey, skill_name],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_ai_presets(&self) -> Result<Vec<AiConfigPreset>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, description, payload_json, created_at, updated_at
+                 FROM ai_config_presets ORDER BY updated_at DESC, name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let payload_json: String = r.get(3)?;
+                let payload = serde_json::from_str::<AiPresetPayload>(&payload_json)
+                    .unwrap_or_default();
+                Ok(AiConfigPreset {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    is_builtin: false,
+                    payload,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_ai_preset(&self, id: &str) -> Result<Option<AiConfigPreset>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id, name, description, payload_json, created_at, updated_at
+             FROM ai_config_presets WHERE id = ?1",
+            params![id],
+            |r| {
+                let payload_json: String = r.get(3)?;
+                let payload = serde_json::from_str::<AiPresetPayload>(&payload_json)
+                    .unwrap_or_default();
+                Ok(AiConfigPreset {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    is_builtin: false,
+                    payload,
+                    created_at: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn save_ai_preset(&self, input: SaveAiPresetInput) -> Result<AiConfigPreset, String> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err("预设名称不能为空".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let id = input
+            .id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && !s.starts_with("builtin:"))
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let existing_created = self
+            .get_ai_preset(&id)?
+            .map(|p| p.created_at)
+            .unwrap_or_else(|| now.clone());
+        let payload_json =
+            serde_json::to_string(&input.payload).map_err(|e| format!("序列化预设失败: {e}"))?;
+        let preset = AiConfigPreset {
+            id: id.clone(),
+            name,
+            description: input.description.trim().to_string(),
+            is_builtin: false,
+            payload: input.payload,
+            created_at: existing_created.clone(),
+            updated_at: now.clone(),
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO ai_config_presets (id, name, description, payload_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               description = excluded.description,
+               payload_json = excluded.payload_json,
+               updated_at = excluded.updated_at",
+            params![
+                preset.id,
+                preset.name,
+                preset.description,
+                payload_json,
+                preset.created_at,
+                preset.updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(preset)
+    }
+
+    pub fn delete_ai_preset(&self, id: &str) -> Result<(), String> {
+        if id.starts_with("builtin:") {
+            return Err("内置建议模板不可删除".to_string());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM ai_config_presets WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     // --- Backup Export / Import ---
 
     pub fn export_backup(&self) -> Result<BackupPayload, String> {
@@ -1805,6 +2155,9 @@ impl Database {
         let scan_roots = self.list_scan_roots()?;
         let ignored_directories = self.list_ignored_directories()?;
         let projects = self.list_projects()?;
+        let skill_custom_tags = self.list_skill_custom_tags()?;
+        let ai_config_presets = self.list_ai_presets()?;
+        let project_skill_provenance = self.list_all_project_skill_provenance()?;
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let progress_entries = {
@@ -1846,6 +2199,9 @@ impl Database {
             projects,
             progress_entries,
             change_items,
+            skill_custom_tags,
+            ai_config_presets,
+            project_skill_provenance,
         })
     }
 
@@ -1854,10 +2210,12 @@ impl Database {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         tx.execute_batch(
-            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings;",
+            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings; DELETE FROM skill_custom_tags; DELETE FROM ai_config_presets; DELETE FROM project_skill_provenance;",
         )
         .map_err(|e| e.to_string())?;
 
+        let extra_dirs_json = serde_json::to_string(&payload.settings.extra_skill_dirs)
+            .unwrap_or_else(|_| "[]".to_string());
         let setting_pairs = [
             ("editor_command", payload.settings.editor_command),
             ("terminal_command", payload.settings.terminal_command),
@@ -1872,6 +2230,7 @@ impl Database {
                 "release_keep_versions",
                 payload.settings.release_keep_versions.clamp(1, 20).to_string(),
             ),
+            ("extra_skill_dirs_json", extra_dirs_json),
         ];
         for (k, v) in setting_pairs {
             tx.execute(
@@ -1971,6 +2330,50 @@ impl Database {
                     c.created_at,
                     c.updated_at,
                     c.completed_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        let now = Utc::now().to_rfc3339();
+        for (skill_name, tags) in payload.skill_custom_tags {
+            if tags.is_empty() {
+                continue;
+            }
+            let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO skill_custom_tags (skill_name, tags_json, updated_at) VALUES (?1, ?2, ?3)",
+                params![skill_name, tags_json, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for pr in payload.ai_config_presets {
+            if pr.is_builtin {
+                continue;
+            }
+            let payload_json =
+                serde_json::to_string(&pr.payload).unwrap_or_else(|_| "{}".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO ai_config_presets (id, name, description, payload_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![pr.id, pr.name, pr.description, payload_json, pr.created_at, pr.updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for prov in payload.project_skill_provenance {
+            tx.execute(
+                "INSERT OR REPLACE INTO project_skill_provenance (project_key, skill_name, source_kind, source_ref, write_scope, source_mtime, installed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    prov.project_key,
+                    prov.skill_name,
+                    prov.source_kind,
+                    prov.source_ref,
+                    prov.write_scope,
+                    prov.source_mtime,
+                    prov.installed_at
                 ],
             )
             .map_err(|e| e.to_string())?;

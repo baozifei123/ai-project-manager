@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Terminal,
@@ -153,6 +154,10 @@ export function ProjectDetailPage({
   const [resumeSessionsLoading, setResumeSessionsLoading] = useState(false);
   const resumeMenuRef = useRef<HTMLDivElement>(null);
 
+  // Compact project properties popover (replaces bloated 2nd header row)
+  const [metaMenuOpen, setMetaMenuOpen] = useState(false);
+  const metaMenuRef = useRef<HTMLDivElement>(null);
+
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
@@ -217,6 +222,24 @@ export function ProjectDetailPage({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [resumeMenuOpen]);
+
+  useEffect(() => {
+    if (!metaMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (metaMenuRef.current && !metaMenuRef.current.contains(e.target as Node)) {
+        setMetaMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMetaMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [metaMenuOpen]);
 
   const toggleResumeMenu = () => {
     if (resumeMenuOpen) {
@@ -986,10 +1009,10 @@ export function ProjectDetailPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
+      {/* Compact Single-Row Header */}
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               onClick={onBack}
               className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -998,183 +1021,246 @@ export function ProjectDetailPage({
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                {editingName ? (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      autoFocus
-                      value={nameDraft}
-                      onChange={(e) => setNameDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") saveDisplayName();
-                        if (e.key === "Escape") setEditingName(false);
-                      }}
-                      placeholder={view.folderName}
-                      className="rounded-md border border-sky-500 bg-[var(--surface-base)] px-2 py-0.5 text-base font-semibold text-[var(--text-primary)] focus:outline-none"
-                    />
-                    <button
-                      onClick={saveDisplayName}
-                      className="rounded bg-sky-600 p-1 text-white"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <h1
-                    className="group flex cursor-pointer items-center gap-1.5 truncate text-lg font-semibold text-[var(--text-primary)]"
-                    onClick={() => setEditingName(true)}
-                    title="点击修改自定义别名"
-                  >
-                    <span className="truncate">{title}</span>
-                    <Edit3 className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100" />
-                  </h1>
-                )}
-
-                <div
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 ${STAGE_META[view.stage].selectClass}`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {editingName ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") saveDisplayName();
+                      if (e.key === "Escape") setEditingName(false);
+                    }}
+                    placeholder={view.folderName}
+                    className="rounded-md border border-sky-500 bg-[var(--surface-base)] px-2 py-0.5 text-sm font-semibold text-[var(--text-primary)] focus:outline-none"
                   />
-                  <select
-                    value={view.stage}
-                    onChange={(e) =>
-                      changeStage(e.target.value as LifecycleStage)
-                    }
-                    className="cursor-pointer bg-transparent text-xs font-medium focus:outline-none"
+                  <button
+                    onClick={saveDisplayName}
+                    className="rounded bg-sky-600 p-1 text-white"
                   >
-                    {STAGE_ORDER.map((s) => (
-                      <option
-                        key={s}
-                        value={s}
-                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                      >
-                        {STAGE_META[s].label}
-                      </option>
-                    ))}
-                  </select>
+                    <Check className="h-3.5 w-3.5" />
+                  </button>
                 </div>
+              ) : (
+                <h1
+                  className="group flex max-w-[260px] cursor-pointer items-center gap-1.5 truncate text-[15px] font-semibold text-[var(--text-primary)] sm:max-w-[360px]"
+                  onClick={() => setEditingName(true)}
+                  title={`${title} · 点击修改别名`}
+                >
+                  <span className="truncate">{title}</span>
+                  <Edit3 className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100" />
+                </h1>
+              )}
+
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${STAGE_META[view.stage].selectClass}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
+                />
+                <select
+                  value={view.stage}
+                  onChange={(e) => changeStage(e.target.value as LifecycleStage)}
+                  className="cursor-pointer bg-transparent text-[11.5px] font-medium focus:outline-none"
+                >
+                  {STAGE_ORDER.map((s) => (
+                    <option
+                      key={s}
+                      value={s}
+                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                    >
+                      {STAGE_META[s].label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="mt-1 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await copyTextToClipboard(view.path);
+                  onToast("已复制项目路径", "success");
+                }}
+                title={`点击复制路径：${view.path}`}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+
+              {/* Compact Properties Popover */}
+              <div ref={metaMenuRef} className="relative">
                 <button
-                  onClick={async () => {
-                    await copyTextToClipboard(view.path);
-                    onToast("已复制项目路径", "success");
-                  }}
-                  title="点击复制路径"
-                  className="inline-flex items-center gap-1 font-mono text-xs text-[var(--text-muted)] hover:text-sky-600 dark:hover:text-sky-400"
+                  type="button"
+                  data-testid="project-properties-trigger"
+                  onClick={() => setMetaMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
+                    metaMenuOpen
+                      ? "border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                  }`}
                 >
-                  <span>{view.path}</span>
-                  <Copy className="h-3 w-3 opacity-60" />
+                  <SlidersHorizontal className="h-3 w-3" />
+                  <span>属性</span>
+                  {(view.priority === "high" ||
+                    view.groupName ||
+                    view.tags.length > 0 ||
+                    view.projectKind === "general") && (
+                    <span className="max-w-[140px] truncate font-mono text-[10px] text-[var(--text-muted)]">
+                      {[
+                        view.priority === "high" ? "高优" : null,
+                        view.projectKind === "general" ? "普通" : null,
+                        view.groupName || null,
+                        view.tags.length > 0 ? `#${view.tags.length}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  )}
                 </button>
 
-                {/* Dev / General switch */}
-                <div
-                  className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]"
-                  title="普通项目会跳过 Git、CodeGraph 与交付检查"
-                >
-                  {(["dev", "general"] as const).map((kind) => {
-                    const active = (view.projectKind ?? "dev") === kind;
-                    return (
+                {metaMenuOpen && (
+                  <div className="absolute top-full left-0 z-40 mt-1.5 w-80 space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5 text-xs shadow-xl">
+                    <div>
+                      <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        项目路径
+                      </div>
                       <button
-                        key={kind}
-                        onClick={() => changeProjectKind(kind)}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          active
-                            ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
+                        type="button"
+                        onClick={async () => {
+                          await copyTextToClipboard(view.path);
+                          onToast("已复制项目路径", "success");
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-md bg-[var(--surface-base)] px-2.5 py-1.5 text-left font-mono text-[11px] text-[var(--text-secondary)] hover:text-sky-600 dark:hover:text-sky-400"
                       >
-                        {PROJECT_KIND_META[kind].label}
+                        <span className="truncate">{view.path}</span>
+                        <Copy className="h-3 w-3 shrink-0 opacity-60" />
                       </button>
-                    );
-                  })}
-                </div>
+                    </div>
 
-                {/* Project Priority switch */}
-                <div
-                  className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]"
-                  title="项目优先级（高优项目会在总览和今日聚焦置前）"
-                >
-                  {PRIORITY_ORDER.map((pr) => {
-                    const active = view.priority === pr;
-                    return (
-                      <button
-                        key={pr}
-                        onClick={() => changePriority(pr)}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          active
-                            ? PRIORITY_META[pr].badgeClass
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {PRIORITY_META[pr].label}
-                      </button>
-                    );
-                  })}
-                </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                          项目类型
+                        </div>
+                        <div className="grid grid-cols-2 rounded-md bg-[var(--surface-base)] p-0.5 text-[11px]">
+                          {(["dev", "general"] as const).map((kind) => {
+                            const active = (view.projectKind ?? "dev") === kind;
+                            return (
+                              <button
+                                key={kind}
+                                type="button"
+                                onClick={() => changeProjectKind(kind)}
+                                className={`rounded py-1 font-medium transition ${
+                                  active
+                                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-2xs dark:text-sky-400"
+                                    : "text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {PROJECT_KIND_META[kind].label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-                {/* Custom Group input with datalist */}
-                <div className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px]">
-                  <FolderOpen className="h-3 w-3 text-[var(--text-muted)]" />
-                  <input
-                    key={`grp-${view.id}-${view.groupName ?? ""}`}
-                    defaultValue={view.groupName ?? ""}
-                    list="detail-project-groups"
-                    placeholder="分组..."
-                    onBlur={(e) => changeGroup(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
-                    className="w-24 bg-transparent text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
-                  />
-                  <datalist id="detail-project-groups">
-                    {allGroupNames.map((g) => (
-                      <option key={g} value={g} />
-                    ))}
-                  </datalist>
-                  {view.groupName && (
-                    <button
-                      onClick={() => changeGroup("")}
-                      title="移出分组"
-                      className="text-[var(--text-muted)] hover:text-rose-500"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
+                      <div>
+                        <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                          优先级
+                        </div>
+                        <div className="grid grid-cols-3 rounded-md bg-[var(--surface-base)] p-0.5 text-[11px]">
+                          {PRIORITY_ORDER.map((pr) => {
+                            const active = view.priority === pr;
+                            return (
+                              <button
+                                key={pr}
+                                type="button"
+                                onClick={() => changePriority(pr)}
+                                className={`rounded py-1 font-medium transition ${
+                                  active
+                                    ? PRIORITY_META[pr].badgeClass
+                                    : "text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {PRIORITY_META[pr].label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
 
-                {/* Tags */}
-                <div className="flex flex-wrap items-center gap-1">
-                  {view.tags.map((t) => (
-                    <span
-                      key={t}
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                    >
-                      <Tag className="h-2.5 w-2.5 opacity-60" />
-                      {t}
-                      <button
-                        onClick={() => removeTag(t)}
-                        className="text-[var(--text-muted)] hover:text-rose-500"
-                      >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
-                    </span>
-                  ))}
-                  <input
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") addTag();
-                    }}
-                    placeholder="+ 标签"
-                    className="w-16 rounded-full border border-dashed border-[var(--border-hairline)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:w-24 focus:border-sky-500 focus:outline-none"
-                  />
-                </div>
+                    <div>
+                      <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        自定义分组
+                      </div>
+                      <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px]">
+                        <FolderOpen className="h-3 w-3 text-[var(--text-muted)]" />
+                        <input
+                          key={`grp-${view.id}-${view.groupName ?? ""}`}
+                          defaultValue={view.groupName ?? ""}
+                          list="detail-project-groups"
+                          placeholder="输入或选择分组..."
+                          onBlur={(e) => changeGroup(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              (e.target as HTMLInputElement).blur();
+                            }
+                          }}
+                          className="flex-1 bg-transparent text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/70 focus:outline-none"
+                        />
+                        <datalist id="detail-project-groups">
+                          {allGroupNames.map((g) => (
+                            <option key={g} value={g} />
+                          ))}
+                        </datalist>
+                        {view.groupName && (
+                          <button
+                            type="button"
+                            onClick={() => changeGroup("")}
+                            title="移出分组"
+                            className="text-[var(--text-muted)] hover:text-rose-500"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                        标签
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {view.tags.map((t) => (
+                          <span
+                            key={t}
+                            className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            <Tag className="h-2.5 w-2.5 opacity-60" />
+                            {t}
+                            <button
+                              type="button"
+                              onClick={() => removeTag(t)}
+                              className="text-[var(--text-muted)] hover:text-rose-500"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          </span>
+                        ))}
+                        <input
+                          value={tagInput}
+                          onChange={(e) => setTagInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") addTag();
+                          }}
+                          placeholder="+ 新增标签回车"
+                          className="w-24 rounded-full border border-dashed border-[var(--border-hairline)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:w-32 focus:border-sky-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

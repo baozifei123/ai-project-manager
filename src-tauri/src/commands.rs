@@ -2,16 +2,19 @@ use crate::actions;
 use crate::agent_stealth::{
     self, AgentStealthOverview, DiscoveredAgentDir, StealthActionReport, UpdateStealthConfigInput,
 };
+use crate::ai_discovery;
 use crate::claude_config;
 use crate::db::Database;
 use crate::git_ops;
 use crate::models::{
-    AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport, ChangeItem,
-    CreateChangeItemInput, CreateProjectScaffoldInput, GitMergeResult, GitWorkflowSnapshot,
-    GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage, PeriodReport,
-    Priority, ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory,
-    ProjectMcpServerInput, ProjectView, ScanRoot, SelfMcpStatus, SkillItemInfo,
-    UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
+    AiConfigPreset, AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport,
+    ChangeItem, CreateChangeItemInput, CreateProjectScaffoldInput, ExternalLocalSkillItem,
+    GitMergeResult, GitWorkflowSnapshot, GithubRepoVisibilityInfo, GlobalChangeItem,
+    IgnoredDirectory, LifecycleStage, MarketplacePluginItem, OnlineSkillItem, PeriodReport,
+    PluginInstallResult, PresetApplyPreview, Priority, ProgressEntry, ProjectAiProfile,
+    ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, SaveAiPresetInput,
+    ScanRoot, SelfMcpStatus, SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput,
+    UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::scanner;
 use crate::AppPaths;
@@ -106,6 +109,26 @@ pub fn create_project_scaffold(
             skip_review_check: None,
             custom_commands: None,
         })?;
+    }
+    if let Some(preset_id) = input
+        .ai_preset_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let scope = input
+            .ai_preset_scope
+            .as_deref()
+            .filter(|s| *s == "local" || *s == "shared")
+            .unwrap_or("local");
+        let _ = ai_discovery::apply_ai_preset_with_home(
+            db.inner(),
+            &created_path,
+            preset_id,
+            scope,
+            "merge",
+            None,
+        );
     }
     scanner::build_single_project_view(&db, &rec.id)
 }
@@ -837,7 +860,10 @@ pub async fn get_project_ai_profile(
         let proj = db
             .get_project(&project_id)?
             .ok_or_else(|| "项目不存在".to_string())?;
-        claude_config::inspect_project_ai_profile(&proj.path)
+        let profile = claude_config::inspect_project_ai_profile(&proj.path)?;
+        Ok(ai_discovery::enrich_project_ai_profile_with_db(
+            &db, &proj.path, profile,
+        ))
     })
     .await
 }
@@ -868,7 +894,9 @@ pub fn remove_project_skill(
     let proj = db
         .get_project(&project_id)?
         .ok_or_else(|| "项目不存在".to_string())?;
-    claude_config::remove_project_skill(&proj.path, &skill_dir_name)
+    let res = claude_config::remove_project_skill(&proj.path, &skill_dir_name)?;
+    ai_discovery::cleanup_removed_project_skill(db.inner(), &proj.path, &skill_dir_name);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -979,7 +1007,320 @@ pub fn remove_project_item(
     item_name: String,
 ) -> Result<String, String> {
     let path = project_path_for(db.inner(), &project_id)?;
-    claude_config::remove_project_item(&path, &kind, &item_name)
+    let res = claude_config::remove_project_item(&path, &kind, &item_name)?;
+    if kind == "skill" {
+        ai_discovery::cleanup_removed_project_skill(db.inner(), &path, &item_name);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn set_project_skill_overrides(
+    db: State<'_, Database>,
+    project_id: String,
+    updates: Vec<SkillOverrideUpdate>,
+    scope: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::set_project_skill_overrides(&path, &updates, &scope)
+}
+
+#[tauri::command]
+pub fn clear_project_skill_override(
+    db: State<'_, Database>,
+    project_id: String,
+    skill_name: String,
+) -> Result<String, String> {
+    let path = project_path_for(db.inner(), &project_id)?;
+    claude_config::clear_project_skill_override(&path, &skill_name)
+}
+
+#[tauri::command]
+pub fn set_skill_custom_tags(
+    db: State<'_, Database>,
+    skill_name: String,
+    tags: Vec<String>,
+) -> Result<Vec<String>, String> {
+    db.set_skill_custom_tags(&skill_name, &tags)
+}
+
+#[tauri::command]
+pub async fn list_marketplace_plugins(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<Vec<MarketplacePluginItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::list_marketplace_plugins(&path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_project_plugin(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    plugin_id: String,
+    scope: String,
+    accept_command_sha256: Option<String>,
+) -> Result<PluginInstallResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let display = proj.display_name.unwrap_or(proj.folder_name);
+        ai_discovery::install_project_plugin(
+            &app,
+            &project_id,
+            &display,
+            &proj.path,
+            &plugin_id,
+            &scope,
+            accept_command_sha256.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn add_plugin_marketplace(source: String) -> Result<String, String> {
+    run_blocking(move || ai_discovery::add_plugin_marketplace(&source)).await
+}
+
+#[tauri::command]
+pub async fn update_plugin_marketplaces() -> Result<String, String> {
+    run_blocking(ai_discovery::update_plugin_marketplaces).await
+}
+
+#[tauri::command]
+pub async fn update_project_plugin(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    plugin_id: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let display = proj.display_name.unwrap_or(proj.folder_name);
+        ai_discovery::update_project_plugin(&app, &project_id, &display, &proj.path, &plugin_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn uninstall_project_plugin(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    plugin_id: String,
+    scope: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let proj = db
+            .get_project(&project_id)?
+            .ok_or_else(|| "项目不存在".to_string())?;
+        let display = proj.display_name.unwrap_or(proj.folder_name);
+        ai_discovery::uninstall_project_plugin(
+            &app,
+            &project_id,
+            &display,
+            &proj.path,
+            &plugin_id,
+            &scope,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn read_ai_markdown_preview(
+    db: State<'_, Database>,
+    full_path: String,
+) -> Result<String, String> {
+    ai_discovery::read_ai_markdown_preview(db.inner(), &full_path)
+}
+
+#[tauri::command]
+pub async fn list_global_ai_presets(db: State<'_, Database>) -> Result<Vec<AiConfigPreset>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || ai_discovery::list_global_ai_presets(&db)).await
+}
+
+#[tauri::command]
+pub async fn batch_apply_ai_preset(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    preset_id: String,
+    write_scope: String,
+    align_mode: String,
+) -> Result<BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        ai_discovery::batch_apply_ai_preset(
+            &db,
+            &project_ids,
+            &preset_id,
+            &write_scope,
+            &align_mode,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_external_local_skills(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<Vec<ExternalLocalSkillItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        let settings = db.get_settings()?;
+        ai_discovery::list_external_local_skills_with_home(&path, &settings.extra_skill_dirs, None)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn enable_external_skill_for_project(
+    db: State<'_, Database>,
+    project_id: String,
+    source_dir: String,
+    skill_dir_name: Option<String>,
+    write_scope: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::enable_external_skill_for_project(
+            &db,
+            &path,
+            &source_dir,
+            skill_dir_name.as_deref(),
+            &write_scope,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_project_skill_from_source(
+    db: State<'_, Database>,
+    project_id: String,
+    skill_dir_name: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::sync_project_skill_from_source(&db, &path, &skill_dir_name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search_online_skills(query: String) -> Result<Vec<OnlineSkillItem>, String> {
+    run_blocking(move || ai_discovery::search_online_skills(&query)).await
+}
+
+#[tauri::command]
+pub async fn install_online_skill_to_project(
+    db: State<'_, Database>,
+    project_id: String,
+    package_spec: String,
+    skill_name_hint: Option<String>,
+    write_scope: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::install_online_skill_to_project(
+            &db,
+            &path,
+            &package_spec,
+            skill_name_hint.as_deref(),
+            &write_scope,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_ai_presets(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<Vec<AiConfigPreset>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::list_all_ai_presets_for_project(&db, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn save_ai_preset(
+    db: State<'_, Database>,
+    input: SaveAiPresetInput,
+) -> Result<AiConfigPreset, String> {
+    db.save_ai_preset(input)
+}
+
+#[tauri::command]
+pub fn delete_ai_preset(db: State<'_, Database>, preset_id: String) -> Result<(), String> {
+    db.delete_ai_preset(&preset_id)
+}
+
+#[tauri::command]
+pub async fn preview_apply_ai_preset(
+    db: State<'_, Database>,
+    project_id: String,
+    preset_id: String,
+    write_scope: String,
+    align_mode: String,
+) -> Result<PresetApplyPreview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::preview_apply_ai_preset_with_home(
+            &db,
+            &path,
+            &preset_id,
+            &write_scope,
+            &align_mode,
+            None,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_ai_preset(
+    db: State<'_, Database>,
+    project_id: String,
+    preset_id: String,
+    write_scope: String,
+    align_mode: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::apply_ai_preset_with_home(
+            &db,
+            &path,
+            &preset_id,
+            &write_scope,
+            &align_mode,
+            None,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1089,6 +1430,7 @@ pub fn save_settings(
     let mut saved = db.save_settings(&settings)?;
     saved.launch_at_login = actions::is_launch_at_login_enabled();
     crate::sync_stealth_shortcut(&app, saved.stealth_shortcut_enabled);
+    crate::sync_floating_ball(&app, saved.floating_ball_enabled);
     Ok(saved)
 }
 
@@ -1487,6 +1829,11 @@ pub async fn set_agent_session_pins(ids: Vec<String>, pinned: bool) -> Result<us
 }
 
 #[tauri::command]
+pub async fn unpin_stopped_agent_sessions() -> Result<usize, String> {
+    run_blocking(agent_stealth::unpin_stopped_agent_sessions).await
+}
+
+#[tauri::command]
 pub async fn set_agent_session_protection(
     ids: Vec<String>,
     protect: bool,
@@ -1579,4 +1926,59 @@ pub fn open_claude_resume_picker_terminal(project_path: String) -> Result<(), St
 #[tauri::command]
 pub fn open_claude_with_prompt_terminal(project_path: String, prompt: String) -> Result<(), String> {
     actions::open_claude_with_prompt_terminal(&project_path, &prompt)
+}
+
+#[tauri::command]
+pub fn toggle_main_window_cmd(app: AppHandle) {
+    crate::toggle_main_window(&app);
+}
+
+#[tauri::command]
+pub fn is_main_window_visible(app: AppHandle) -> bool {
+    crate::main_window_is_open(&app)
+}
+
+#[tauri::command]
+pub fn snap_and_save_floating_ball_pos(app: AppHandle) -> Result<String, String> {
+    crate::snap_and_save_floating_ball_position(&app)
+}
+
+#[tauri::command]
+pub fn begin_floating_ball_drag(app: AppHandle) -> Result<(), String> {
+    crate::begin_floating_ball_drag_op(&app)
+}
+
+#[tauri::command]
+pub fn move_floating_ball_by(app: AppHandle, dx_px: i32, dy_px: i32) -> Result<(), String> {
+    crate::move_floating_ball_by_op(&app, dx_px, dy_px)
+}
+
+#[tauri::command]
+pub fn end_floating_ball_drag(app: AppHandle) -> Result<String, String> {
+    crate::end_floating_ball_drag_op(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_expanded(app: AppHandle, expanded: bool) -> Result<String, String> {
+    crate::set_floating_ball_expanded_state(&app, expanded)
+}
+
+#[tauri::command]
+pub fn get_floating_ball_edge(app: AppHandle) -> String {
+    crate::current_floating_ball_edge(&app)
+}
+
+#[tauri::command]
+pub fn floating_ball_quick_capture(app: AppHandle) {
+    crate::trigger_floating_ball_quick_capture(&app);
+}
+
+#[tauri::command]
+pub fn floating_ball_toggle_stealth(app: AppHandle) {
+    crate::trigger_floating_ball_stealth(&app);
+}
+
+#[tauri::command]
+pub fn show_floating_ball_menu(app: AppHandle) -> Result<(), String> {
+    crate::popup_floating_ball_menu(&app)
 }

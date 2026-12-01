@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { BatchApplyPresetModal } from "./ai-config/BatchApplyPresetModal";
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
@@ -556,6 +557,7 @@ export function OverviewPage({
   const [batchStage, setBatchStage] = useState<LifecycleStage>("active");
   const [batchPriority, setBatchPriority] = useState<Priority>("high");
   const [batchGroupInput, setBatchGroupInput] = useState("");
+  const [batchPresetOpen, setBatchPresetOpen] = useState(false);
   const [visibleCols, setVisibleCols] = useState<
     Record<ToggleableColKey, boolean>
   >(loadSavedVisibleCols);
@@ -2417,7 +2419,9 @@ export function OverviewPage({
                   {activeTableCols.map(([key, label, align]) => (
                     <th
                       key={key}
-                      className={`group/col relative select-none truncate px-2 py-2.5 ${align} ${
+                      className={`group/col relative select-none truncate py-2.5 ${
+                        key === "project" ? "pr-2 pl-4" : "px-2"
+                      } ${align} ${
                         key === "actions"
                           ? "sticky right-0 z-10 bg-[var(--surface-panel)]/95 backdrop-blur-xs"
                           : ""
@@ -2658,79 +2662,40 @@ export function OverviewPage({
                               )}
 
                               {/* Project cell */}
-                              <td className="overflow-hidden px-2 py-2.5">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  {canManualReorder && (
-                                    <span
-                                      data-testid={`overview-drag-${p.id}`}
-                                      onClick={(e) => e.stopPropagation()}
-                                      title={
-                                        sortKey === "manual"
-                                          ? "拖动调整项目顺序"
-                                          : "拖动调整项目顺序（自动切换为手动排序）"
-                                      }
-                                      className={`shrink-0 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
-                                        sortKey === "manual"
-                                          ? "opacity-55 group-hover:opacity-100"
-                                          : "opacity-0 group-hover:opacity-55 hover:opacity-100"
-                                      }`}
-                                    >
-                                      <GripVertical className="h-3.5 w-3.5" />
-                                    </span>
-                                  )}
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onTogglePin(p);
-                                    }}
-                                    title={p.isPinned ? "取消置顶" : "置顶项目"}
-                                    className={`shrink-0 rounded p-0.5 transition ${
-                                      p.isPinned
-                                        ? "text-amber-500"
-                                        : "text-[var(--text-muted)]/35 opacity-0 group-hover:opacity-100 hover:text-amber-500"
+                              <td className="relative overflow-hidden py-2.5 pr-2 pl-4">
+                                {canManualReorder && (
+                                  <span
+                                    data-testid={`overview-drag-${p.id}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    title={
+                                      sortKey === "manual"
+                                        ? "拖动调整项目顺序"
+                                        : "拖动调整项目顺序（自动切换为手动排序）"
+                                    }
+                                    className={`absolute top-1/2 left-0.5 -translate-y-1/2 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
+                                      sortKey === "manual"
+                                        ? "opacity-50 group-hover:opacity-100"
+                                        : "opacity-0 group-hover:opacity-55 hover:opacity-100"
                                     }`}
                                   >
-                                    <Pin
-                                      className={`h-3 w-3 ${
-                                        p.isPinned ? "fill-amber-500" : ""
-                                      }`}
-                                    />
-                                  </button>
+                                    <GripVertical className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                <div className="flex min-w-0 items-center gap-1">
+                                  {p.isPinned && (
+                                    <span
+                                      title="已置顶（右键可取消置顶）"
+                                      className="inline-flex shrink-0 text-amber-500"
+                                    >
+                                      <Pin className="h-3 w-3 fill-amber-500" />
+                                    </span>
+                                  )}
                                   <span
                                     className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
                                     title={p.path}
                                   >
                                     {title}
                                   </span>
-                                  {groupBy !== "custom" &&
-                                    !p.groupName &&
-                                    p.tags.length === 0 && (
-                                      <button
-                                        type="button"
-                                        data-testid={`inline-group-btn-${p.id}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          const rect =
-                                            e.currentTarget.getBoundingClientRect();
-                                          setGroupPickerDraft("");
-                                          setGroupPicker({
-                                            projectId: p.id,
-                                            x: Math.min(
-                                              rect.left,
-                                              window.innerWidth - 220
-                                            ),
-                                            y: Math.min(
-                                              rect.bottom + 6,
-                                              window.innerHeight - 240
-                                            ),
-                                          });
-                                        }}
-                                        title="点击快速设置项目分组"
-                                        className="hidden shrink-0 rounded-md px-1 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition group-hover:opacity-80 hover:bg-[var(--surface-subtle)] hover:opacity-100 sm:inline-block"
-                                      >
-                                        +分组
-                                      </button>
-                                    )}
                                   {p.isMissing && (
                                     <span
                                       title="目录不可访问，点击进入重定位"
@@ -2821,37 +2786,15 @@ export function OverviewPage({
                                 </div>
                                 {((groupBy !== "custom" && p.groupName) ||
                                   p.tags.length > 0) && (
-                                  <div
-                                    className={`mt-1 flex flex-wrap items-center gap-1 ${
-                                      canManualReorder ? "pl-9" : "pl-5"
-                                    }`}
-                                  >
+                                  <div className="mt-1 flex flex-wrap items-center gap-1">
                                     {groupBy !== "custom" && p.groupName && (
-                                      <button
-                                        type="button"
-                                        data-testid={`inline-group-btn-${p.id}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          const rect =
-                                            e.currentTarget.getBoundingClientRect();
-                                          setGroupPickerDraft("");
-                                          setGroupPicker({
-                                            projectId: p.id,
-                                            x: Math.min(
-                                              rect.left,
-                                              window.innerWidth - 220
-                                            ),
-                                            y: Math.min(
-                                              rect.bottom + 6,
-                                              window.innerHeight - 240
-                                            ),
-                                          });
-                                        }}
-                                        title={`自定义分组：${p.groupName}（点击快速修改）`}
-                                        className="max-w-[84px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]"
+                                      <span
+                                        data-testid={`project-group-badge-${p.id}`}
+                                        title={`自定义分组：${p.groupName}（右键可调整分组）`}
+                                        className="max-w-[84px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)]"
                                       >
                                         {p.groupName}
-                                      </button>
+                                      </span>
                                     )}
                                     {p.tags.slice(0, 3).map((t) => (
                                       <button
@@ -3954,6 +3897,14 @@ export function OverviewPage({
               </button>
 
               <button
+                onClick={() => setBatchPresetOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                AI 预设
+              </button>
+
+              <button
                 onClick={handleBatchBgIsolation}
                 className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
               >
@@ -4008,6 +3959,18 @@ export function OverviewPage({
           </div>
         </div>
       )}
+
+      {/* Batch Apply AI Preset Modal */}
+      <BatchApplyPresetModal
+        open={batchPresetOpen}
+        projects={selectedList}
+        onClose={() => setBatchPresetOpen(false)}
+        onApplied={() => {
+          setSelectedIds(new Set());
+          onBatchDone();
+        }}
+        onToast={onToast}
+      />
 
       {/* Quick Add Change Item Modal */}
       {quickAddTarget && onQuickAddChange && (
@@ -4151,6 +4114,18 @@ export function OverviewPage({
                   打开目录
                 </button>
               )}
+              <button
+                type="button"
+                data-testid={`row-pin-project-${p.id}`}
+                onClick={() => {
+                  setRowMenu(null);
+                  onTogglePin(p);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Pin className="h-3.5 w-3.5 text-amber-500" />
+                {p.isPinned ? "取消置顶" : "置顶项目"}
+              </button>
               <button
                 type="button"
                 data-testid={`row-tags-project-${p.id}`}
@@ -4369,6 +4344,27 @@ export function OverviewPage({
               快速记待改
             </button>
           )}
+          <button
+            type="button"
+            data-testid="ctx-group-project-btn"
+            onClick={() => {
+              const p = contextMenu.project;
+              const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - 220));
+              const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - 240));
+              setContextMenu(null);
+              setGroupPickerDraft("");
+              setGroupPicker({ projectId: p.id, x, y });
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Layers className="h-3.5 w-3.5 text-indigo-500" />
+            设置分组
+            {contextMenu.project.groupName && (
+              <span className="ml-auto max-w-[68px] truncate text-[10px] text-[var(--text-muted)]">
+                {contextMenu.project.groupName}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             data-testid="ctx-tags-project-btn"

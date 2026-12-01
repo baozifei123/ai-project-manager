@@ -184,6 +184,28 @@ export interface ProjectView {
   claudeActivity: ClaudeActivitySummary;
 }
 
+export type SkillOverrideMode = "on" | "name-only" | "user-invocable-only" | "off";
+export type SkillAutoCategory =
+  | "dev"
+  | "audit"
+  | "finance"
+  | "office"
+  | "media"
+  | "thinking"
+  | "notes"
+  | "other";
+
+export interface ProjectSkillProvenance {
+  projectKey: string;
+  skillName: string;
+  sourceKind: "global" | "local_vault" | "online";
+  sourceRef: string;
+  writeScope: "local" | "shared";
+  sourceMtime: number | null;
+  installedAt: string;
+  hasSourceUpdate: boolean;
+}
+
 export interface SkillItemInfo {
   name: string;
   dirName: string;
@@ -193,6 +215,16 @@ export interface SkillItemInfo {
   scope?: "project" | "global";
   model?: string | null;
   tools?: string | null;
+  autoCategory?: SkillAutoCategory;
+  customTags?: string[];
+  estimatedAlwaysOnTokens?: number;
+  globalOverride?: SkillOverrideMode | null;
+  sharedOverride?: SkillOverrideMode | null;
+  localOverride?: SkillOverrideMode | null;
+  effectiveMode?: SkillOverrideMode;
+  effectiveSource?: "local" | "shared" | "global" | "default";
+  provenance?: ProjectSkillProvenance | null;
+  localGitExcluded?: boolean;
 }
 
 export interface PluginItemView {
@@ -207,6 +239,122 @@ export interface PluginItemView {
   localEnabled: boolean | null;
   effectiveEnabled: boolean;
   effectiveSource: "local" | "shared" | "global" | "default";
+  alwaysOnTokens?: number | null;
+  onInvokeTokens?: number | null;
+  skillsCount?: number;
+  commandsCount?: number;
+  agentsCount?: number;
+  skillNames?: string[];
+  commandNames?: string[];
+  agentNames?: string[];
+}
+
+export interface MarketplacePluginItem {
+  id: string;
+  name: string;
+  marketplace: string;
+  description: string;
+  author: string | null;
+  version: string | null;
+  installed: boolean;
+  effectiveEnabled: boolean;
+  isOfficial: boolean;
+  alwaysOnTokens: number | null;
+  onInvokeTokens: number | null;
+  skillsCount: number;
+  commandsCount: number;
+  agentsCount: number;
+  skillNames?: string[];
+  commandNames?: string[];
+  agentNames?: string[];
+}
+
+export interface PluginInstallResult {
+  ok: boolean;
+  pluginId: string;
+  scope: string;
+  message: string;
+  needsCommandConfirm: boolean;
+  shownCommand: string | null;
+  shownCommandSha256: string | null;
+  jobId: string | null;
+}
+
+export interface ExternalLocalSkillItem {
+  name: string;
+  dirName: string;
+  description: string;
+  sourceRoot: string;
+  sourceLabel: string;
+  sourceDir: string;
+  entryPath: string;
+  autoCategory: SkillAutoCategory;
+  estimatedAlwaysOnTokens: number;
+  inGlobal: boolean;
+  installedInProject: boolean;
+}
+
+export interface OnlineSkillItem {
+  id: string;
+  name: string;
+  repo: string;
+  packageSpec: string;
+  description: string;
+  installs: string | null;
+  url: string | null;
+}
+
+export interface ContextBudgetSummary {
+  skillsTokens: number;
+  pluginsTokens: number;
+  mcpTokens: number;
+  totalTokens: number;
+  baselineTotalTokens: number;
+  savedTokens: number;
+  overriddenGlobalSkillCount: number;
+  disabledGlobalMcpCount: number;
+}
+
+export interface AiPresetPayload {
+  includeMcp: boolean;
+  disabledGlobalMcps: string[];
+  includeSkills: boolean;
+  skillOverrides: Record<string, SkillOverrideMode>;
+  includePlugins: boolean;
+  pluginOverrides: Record<string, boolean>;
+  includeBehavior: boolean;
+  defaultMode: string | null;
+  model: string | null;
+  outputStyle: string | null;
+}
+
+export interface AiConfigPreset {
+  id: string;
+  name: string;
+  description: string;
+  isBuiltin: boolean;
+  payload: AiPresetPayload;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PresetDiffItem {
+  section: "mcp" | "skill" | "plugin" | "behavior";
+  target: string;
+  before: string;
+  after: string;
+  action: "set" | "clear";
+}
+
+export interface PresetApplyPreview {
+  presetId: string;
+  presetName: string;
+  writeScope: "local" | "shared";
+  alignMode: "merge" | "align";
+  diffs: PresetDiffItem[];
+  estimatedTokenDelta: number;
+  currentTotalTokens: number;
+  projectedTotalTokens: number;
 }
 
 export interface WorkflowItemView {
@@ -268,6 +416,7 @@ export interface McpServerView {
   group: "qcc" | "finance" | "general" | "project";
   scope: "global" | "project";
   enabled: boolean;
+  estimatedAlwaysOnTokens?: number;
 }
 
 export interface SettingsFileSummary {
@@ -301,6 +450,7 @@ export interface ProjectAiProfile {
   sharedSettings: SettingsFileSummary;
   localSettings: SettingsFileSummary;
   claudeJsonExists: boolean;
+  contextBudget?: ContextBudgetSummary;
 }
 
 export interface ClaudeSessionInfo {
@@ -591,7 +741,9 @@ export interface AppSettings {
   launchAtLogin: boolean;
   releaseKeepVersions: number;
   stealthShortcutEnabled: boolean;
+  floatingBallEnabled?: boolean;
   visualPreset?: VisualPreset;
+  extraSkillDirs?: string[];
 }
 
 export interface AgentSessionEntry {

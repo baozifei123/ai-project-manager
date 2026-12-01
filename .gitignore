@@ -17,6 +17,7 @@ release/*.zip
 release/*.7z
 
 # Local env & OS files
+.codegraph/
 .DS_Store
 Thumbs.db
 *.local

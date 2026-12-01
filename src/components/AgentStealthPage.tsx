@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Layers,
   Pin,
+  PinOff,
   RefreshCw,
   RotateCcw,
   Search,
@@ -1395,17 +1396,57 @@ export function AgentStealthPage({
           </div>
 
           <div className="flex items-center gap-2">
+            {(() => {
+              const pinnedStoppedCount = (overview?.visibleAgents ?? []).filter(
+                (a) =>
+                  a.isPinned &&
+                  !a.isLive &&
+                  (a.state === "stopped" ||
+                    a.state === "done" ||
+                    a.state === "unknown")
+              ).length;
+              if (pinnedStoppedCount === 0) return null;
+              return (
+                <button
+                  type="button"
+                  data-testid="stealth-unpin-stopped-btn"
+                  disabled={busyId !== null}
+                  onClick={async () => {
+                    setBusyId("unpin-stopped");
+                    try {
+                      const removed = await api.unpinStoppedAgentSessions();
+                      onToast(
+                        removed > 0
+                          ? `已取消 ${removed} 条已停止会话的置顶`
+                          : "没有需要清理的已停止置顶会话",
+                        "success"
+                      );
+                      await onReloadOverview(true);
+                    } catch (err) {
+                      onToast(`清理置顶失败: ${String(err)}`, "error");
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                  title="仅取消离线且处于 stopped / done 状态的置顶会话，保留活跃会话的置顶"
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-700 transition hover:bg-amber-500/20 disabled:opacity-60 dark:text-amber-300"
+                >
+                  <PinOff className="h-3.5 w-3.5" />
+                  清理已停止置顶 ({pinnedStoppedCount})
+                </button>
+              );
+            })()}
             <label
-              title="按项目或批量恢复时，只自动置顶活进程、等待中或原置顶会话"
+              title="恢复隐身会话时，仅自动置顶活跃或等待中的会话；绝不会把已停止（stopped）或已完成的离线会话写入置顶"
               className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <input
                 type="checkbox"
-                checked={overview?.pinOnRestore ?? true}
+                checked={overview?.pinOnRestore ?? false}
                 onChange={(e) => handleTogglePinOnRestore(e.target.checked)}
                 className="rounded accent-violet-600"
               />
-              智能置顶
+              恢复活跃置顶
             </label>
 
             <button

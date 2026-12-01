@@ -563,6 +563,21 @@ pub struct ClaudeActivitySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectSkillProvenance {
+    pub project_key: String,
+    pub skill_name: String,
+    pub source_kind: String, // "global" | "local_vault" | "online"
+    pub source_ref: String,
+    pub write_scope: String, // "local" | "shared"
+    #[serde(default)]
+    pub source_mtime: Option<i64>,
+    pub installed_at: String,
+    #[serde(default)]
+    pub has_source_update: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SkillItemInfo {
     pub name: String,
     pub dir_name: String,
@@ -575,6 +590,43 @@ pub struct SkillItemInfo {
     pub model: Option<String>,
     #[serde(default)]
     pub tools: Option<String>,
+    #[serde(default)]
+    pub auto_category: String,
+    #[serde(default)]
+    pub custom_tags: Vec<String>,
+    #[serde(default)]
+    pub estimated_always_on_tokens: u64,
+    #[serde(default)]
+    pub global_override: Option<String>, // "on" | "name-only" | "user-invocable-only" | "off"
+    #[serde(default)]
+    pub shared_override: Option<String>,
+    #[serde(default)]
+    pub local_override: Option<String>,
+    #[serde(default = "default_skill_mode")]
+    pub effective_mode: String, // "on" | "name-only" | "user-invocable-only" | "off"
+    #[serde(default = "default_source_default")]
+    pub effective_source: String, // "local" | "shared" | "global" | "default"
+    #[serde(default)]
+    pub provenance: Option<ProjectSkillProvenance>,
+    #[serde(default)]
+    pub local_git_excluded: bool,
+}
+
+fn default_skill_mode() -> String {
+    "on".to_string()
+}
+
+fn default_source_default() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillOverrideUpdate {
+    pub skill_name: String,
+    /// None or Some("") clears override in target scope; otherwise "on" | "name-only" | "user-invocable-only" | "off"
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -591,6 +643,173 @@ pub struct PluginItemView {
     pub local_enabled: Option<bool>,
     pub effective_enabled: bool,
     pub effective_source: String, // "local" | "shared" | "global" | "default"
+    #[serde(default)]
+    pub always_on_tokens: Option<u64>,
+    #[serde(default)]
+    pub on_invoke_tokens: Option<u64>,
+    #[serde(default)]
+    pub skills_count: usize,
+    #[serde(default)]
+    pub commands_count: usize,
+    #[serde(default)]
+    pub agents_count: usize,
+    #[serde(default)]
+    pub skill_names: Vec<String>,
+    #[serde(default)]
+    pub command_names: Vec<String>,
+    #[serde(default)]
+    pub agent_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplacePluginItem {
+    pub id: String,
+    pub name: String,
+    pub marketplace: String,
+    pub description: String,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    pub installed: bool,
+    pub effective_enabled: bool,
+    pub is_official: bool,
+    pub always_on_tokens: Option<u64>,
+    pub on_invoke_tokens: Option<u64>,
+    pub skills_count: usize,
+    pub commands_count: usize,
+    pub agents_count: usize,
+    #[serde(default)]
+    pub skill_names: Vec<String>,
+    #[serde(default)]
+    pub command_names: Vec<String>,
+    #[serde(default)]
+    pub agent_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInstallResult {
+    pub ok: bool,
+    pub plugin_id: String,
+    pub scope: String,
+    pub message: String,
+    pub needs_command_confirm: bool,
+    pub shown_command: Option<String>,
+    pub shown_command_sha256: Option<String>,
+    pub job_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLocalSkillItem {
+    pub name: String,
+    pub dir_name: String,
+    pub description: String,
+    pub source_root: String,
+    pub source_label: String,
+    pub source_dir: String,
+    pub entry_path: String,
+    pub auto_category: String,
+    pub estimated_always_on_tokens: u64,
+    pub in_global: bool,
+    pub installed_in_project: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSkillItem {
+    pub id: String,
+    pub name: String,
+    pub repo: String,
+    pub package_spec: String,
+    pub description: String,
+    pub installs: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBudgetSummary {
+    pub skills_tokens: u64,
+    pub plugins_tokens: u64,
+    pub mcp_tokens: u64,
+    pub total_tokens: u64,
+    pub baseline_total_tokens: u64,
+    pub saved_tokens: u64,
+    pub overridden_global_skill_count: usize,
+    pub disabled_global_mcp_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPresetPayload {
+    #[serde(default)]
+    pub include_mcp: bool,
+    #[serde(default)]
+    pub disabled_global_mcps: Vec<String>,
+    #[serde(default)]
+    pub include_skills: bool,
+    #[serde(default)]
+    pub skill_overrides: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub include_plugins: bool,
+    #[serde(default)]
+    pub plugin_overrides: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub include_behavior: bool,
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub output_style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub is_builtin: bool,
+    pub payload: AiPresetPayload,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAiPresetInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub payload: AiPresetPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetDiffItem {
+    pub section: String, // "mcp" | "skill" | "plugin" | "behavior"
+    pub target: String,
+    pub before: String,
+    pub after: String,
+    pub action: String, // "set" | "clear"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetApplyPreview {
+    pub preset_id: String,
+    pub preset_name: String,
+    pub write_scope: String,
+    pub align_mode: String, // "merge" | "align"
+    pub diffs: Vec<PresetDiffItem>,
+    pub estimated_token_delta: i64,
+    pub current_total_tokens: u64,
+    pub projected_total_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -680,6 +899,8 @@ pub struct McpServerView {
     pub group: String, // "qcc" | "finance" | "general" | "project"
     pub scope: String, // "global" | "project"
     pub enabled: bool,
+    #[serde(default)]
+    pub estimated_always_on_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -728,6 +949,8 @@ pub struct ProjectAiProfile {
     pub shared_settings: SettingsFileSummary,
     pub local_settings: SettingsFileSummary,
     pub claude_json_exists: bool,
+    #[serde(default)]
+    pub context_budget: ContextBudgetSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -851,8 +1074,12 @@ pub struct AppSettings {
     pub release_keep_versions: u32,
     #[serde(default = "default_true")]
     pub stealth_shortcut_enabled: bool,
+    #[serde(default = "default_true")]
+    pub floating_ball_enabled: bool,
     #[serde(default = "default_visual_preset")]
     pub visual_preset: String,
+    #[serde(default)]
+    pub extra_skill_dirs: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -878,7 +1105,9 @@ impl Default for AppSettings {
             launch_at_login: false,
             release_keep_versions: 3,
             stealth_shortcut_enabled: true,
+            floating_ball_enabled: true,
             visual_preset: default_visual_preset(),
+            extra_skill_dirs: Vec::new(),
         }
     }
 }
@@ -894,6 +1123,10 @@ pub struct CreateProjectScaffoldInput {
     pub add_gitignore: bool,
     pub set_bg_isolation_none: bool,
     pub write_release_policy: bool,
+    #[serde(default)]
+    pub ai_preset_id: Option<String>,
+    #[serde(default)]
+    pub ai_preset_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -908,6 +1141,19 @@ pub struct WindowGeometry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatingBallPosition {
+    pub x: i32,
+    pub y: i32,
+    #[serde(default = "default_edge_right")]
+    pub edge: String,
+}
+
+fn default_edge_right() -> String {
+    "right".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupPayload {
     pub version: u32,
     pub exported_at: String,
@@ -917,6 +1163,12 @@ pub struct BackupPayload {
     pub projects: Vec<ProjectRecord>,
     pub progress_entries: Vec<ProgressEntry>,
     pub change_items: Vec<ChangeItem>,
+    #[serde(default)]
+    pub skill_custom_tags: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub ai_config_presets: Vec<AiConfigPreset>,
+    #[serde(default)]
+    pub project_skill_provenance: Vec<ProjectSkillProvenance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

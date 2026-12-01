@@ -203,6 +203,78 @@ export function SettingsPage({
           )}
         </section>
 
+        {/* Local Extra Skill Vaults */}
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                本地技能冷库目录 (Extra Skill Vaults)
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                用于存放未全局部署到 Claude 的 Skill 目录（每个子文件夹含 SKILL.md），可在单个项目的「AI 配置 → Skills 与能力 → 发现未全局部署的 Skill」中按需开启；本机 <code className="font-mono">~/.agents/skills</code> 已默认自动扫描。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const picked = await api.pickDirectory("选择本地技能冷库目录");
+                if (!picked) return;
+                const cur = draft.extraSkillDirs ?? [];
+                if (cur.some((d) => d.toLowerCase() === picked.toLowerCase())) {
+                  onToast("该冷库目录已在列表中", "info");
+                  return;
+                }
+                const next: AppSettings = {
+                  ...draft,
+                  extraSkillDirs: [...cur, picked],
+                };
+                setDraft(next);
+                await handleSaveSettings(next);
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              添加冷库目录
+            </button>
+          </div>
+
+          {(draft.extraSkillDirs ?? []).length === 0 ? (
+            <p className="py-2 text-xs text-[var(--text-muted)]">
+              尚未添加额外冷库目录（默认仍会自动发现 ~/.agents/skills 中未部署到 Claude 全局的技能）。
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
+              {(draft.extraSkillDirs ?? []).map((dir) => (
+                <div
+                  key={dir}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                >
+                  <span className="truncate font-mono text-[var(--text-primary)]">
+                    {dir}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next: AppSettings = {
+                        ...draft,
+                        extraSkillDirs: (draft.extraSkillDirs ?? []).filter(
+                          (d) => d !== dir
+                        ),
+                      };
+                      setDraft(next);
+                      await handleSaveSettings(next);
+                    }}
+                    title="移除该冷库目录"
+                    className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Ignored Directories */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -286,6 +358,31 @@ export function SettingsPage({
                 checked={draft.launchAtLogin}
                 onChange={(e) => {
                   const next = { ...draft, launchAtLogin: e.target.checked };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  显示桌面贴边悬浮条（Edge Dock）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  自由拖放时平时收起为单枚 44px 暗玻璃圆球，移入自动展开「唤起 / 记待改 / 隐身」胶囊；靠近左/右/上屏边自动吸附为 9px 极细光条
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="settings-floating-ball-toggle"
+                checked={draft.floatingBallEnabled ?? true}
+                onChange={(e) => {
+                  const next = {
+                    ...draft,
+                    floatingBallEnabled: e.target.checked,
+                  };
                   setDraft(next);
                   handleSaveSettings(next);
                 }}
