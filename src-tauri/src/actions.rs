@@ -21,12 +21,45 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const RUN_REG_VALUE: &str = "AIProjectManager";
+#[cfg(windows)]
+const AUTOSTART_TASK_NAME: &str = "AIProjectManager";
+
+#[cfg(windows)]
+fn has_legacy_reg_autostart() -> bool {
+    Command::new("reg")
+        .args(["query", RUN_REG_KEY, "/v", RUN_REG_VALUE])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn delete_legacy_reg_autostart() {
+    let _ = Command::new("reg")
+        .args(["delete", RUN_REG_KEY, "/v", RUN_REG_VALUE, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
+/// Migrate legacy HKCU\...\Run autostart entry (which Windows ignores for elevated apps)
+/// into a Task Scheduler `ONLOGON /RL HIGHEST` task so login autostart runs elevated with 0 UAC prompts.
+pub fn migrate_legacy_autostart_if_needed() {
+    #[cfg(windows)]
+    {
+        if has_legacy_reg_autostart() {
+            if set_launch_at_login(true).is_ok() {
+                delete_legacy_reg_autostart();
+            }
+        }
+    }
+}
 
 pub fn is_launch_at_login_enabled() -> bool {
     #[cfg(windows)]
     {
-        Command::new("reg")
-            .args(["query", RUN_REG_KEY, "/v", RUN_REG_VALUE])
+        Command::new("schtasks")
+            .args(["/Query", "/TN", AUTOSTART_TASK_NAME])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|o| o.status.success())
@@ -44,32 +77,37 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
         if enabled {
             let exe = std::env::current_exe()
                 .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-            let exe_val = format!("\"{}\"", exe.to_string_lossy());
-            let out = Command::new("reg")
+            let task_cmd = format!("\"{}\"", exe.to_string_lossy());
+            let out = Command::new("schtasks")
                 .args([
-                    "add",
-                    RUN_REG_KEY,
-                    "/v",
-                    RUN_REG_VALUE,
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &exe_val,
-                    "/f",
+                    "/Create",
+                    "/TN",
+                    AUTOSTART_TASK_NAME,
+                    "/TR",
+                    &task_cmd,
+                    "/SC",
+                    "ONLOGON",
+                    "/RL",
+                    "HIGHEST",
+                    "/F",
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
-                .map_err(|e| format!("写入开机自启注册表失败: {e}"))?;
+                .map_err(|e| format!("创建高权限开机自启任务失败: {e}"))?;
             if out.status.success() {
+                delete_legacy_reg_autostart();
                 Ok(())
             } else {
-                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if !err.is_empty() { err } else { stdout })
             }
         } else {
-            let _ = Command::new("reg")
-                .args(["delete", RUN_REG_KEY, "/v", RUN_REG_VALUE, "/f"])
+            let _ = Command::new("schtasks")
+                .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
+            delete_legacy_reg_autostart();
             Ok(())
         }
     }

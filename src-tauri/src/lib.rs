@@ -691,6 +691,7 @@ pub fn run() {
             let db_path = app_data_dir.join("data.db");
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
+            actions::migrate_legacy_autostart_if_needed();
             let initial_settings = database.get_settings().unwrap_or_default();
 
             // Restore window geometry if valid
