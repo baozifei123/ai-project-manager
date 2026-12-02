@@ -414,7 +414,7 @@ export function OverviewKanbanView({
                               title={`${stealthStats.liveCount} 个活跃进程`}
                               className={`h-2 w-2 shrink-0 rounded-full ${
                                 stealthStats.workingLiveCount > 0
-                                  ? "animate-pulse bg-emerald-500"
+                                  ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
                                   : "bg-sky-500"
                               }`}
                             />

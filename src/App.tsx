@@ -6,6 +6,10 @@ import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
 import { OverviewPage } from "./components/OverviewPage";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
+import {
+  SessionToProgressModal,
+  type SessionProgressTarget,
+} from "./components/SessionToProgressModal";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { TodayPage } from "./components/TodayPage";
 
@@ -153,6 +157,8 @@ export function App() {
   const [quickCaptureProjectId, setQuickCaptureProjectId] = useState<
     string | null
   >(null);
+  const [sessionProgressTarget, setSessionProgressTarget] =
+    useState<SessionProgressTarget | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [showOverviewHiddenSection, setShowOverviewHiddenSection] = useState(
     () => {
@@ -1080,6 +1086,7 @@ export function App() {
                   setSelectedProjectId(null);
                   setProjects((prev) => prev.filter((p) => p.id !== removedId));
                 }}
+                onRecordSessionProgress={setSessionProgressTarget}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
@@ -1157,6 +1164,7 @@ export function App() {
                 loading={stealthLoading}
                 lastAutoHideRun={lastAutoHideRun}
                 onReloadOverview={loadStealthOverview}
+                onRecordSessionProgress={setSessionProgressTarget}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
@@ -1208,6 +1216,19 @@ export function App() {
                   .openClaudeInitTerminal(created.path)
                   .catch((e) => pushToast(String(e), "error"));
               }
+            }}
+            onToast={pushToast}
+          />
+        )}
+
+        {sessionProgressTarget && (
+          <SessionToProgressModal
+            target={sessionProgressTarget}
+            projects={projects}
+            onClose={() => setSessionProgressTarget(null)}
+            onSaved={(pid) => {
+              refreshSingleProject(pid);
+              setRefreshNonce((n) => n + 1);
             }}
             onToast={pushToast}
           />

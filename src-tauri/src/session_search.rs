@@ -1,6 +1,6 @@
 use crate::agent_stealth::{inspect_agent_stealth_state_at, StealthPaths};
 use crate::db::Database;
-use crate::models::normalize_display_path;
+use crate::models::{normalize_display_path, SessionSummaryExtract};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -586,6 +586,316 @@ pub fn rebuild_session_search_index(
     sync_session_search_index_at(db, &paths.projects_dir, max_days)
 }
 
+fn strip_xml_blocks(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = input.to_string();
+    loop {
+        let Some(start) = out.find(&open) else {
+            break;
+        };
+        if let Some(end_rel) = out[start..].find(&close) {
+            let end = start + end_rel + close.len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
+}
+
+fn clean_assistant_reply_for_summary(raw: &str, max_chars: usize) -> String {
+    let s = strip_xml_blocks(raw, "system-reminder");
+    let s = strip_xml_blocks(&s, "antml:thinking");
+    let mut in_code_fence = false;
+    let mut in_insight_box = false;
+    let mut lines: Vec<String> = Vec::new();
+
+    for line in s.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            continue;
+        }
+        if in_code_fence {
+            continue;
+        }
+        if trimmed.contains("★ Insight") {
+            in_insight_box = true;
+            continue;
+        }
+        if in_insight_box {
+            if trimmed.starts_with("───") || trimmed.ends_with("───`") {
+                in_insight_box = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            if lines.last().map(|l| !l.is_empty()).unwrap_or(false) {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        if trimmed == "---" || trimmed == "***" {
+            continue;
+        }
+        lines.push(trimmed.to_string());
+    }
+
+    while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+
+    let joined = lines.join("\n").trim().to_string();
+    let count = joined.chars().count();
+    if count <= max_chars {
+        joined
+    } else {
+        let mut cut: String = joined.chars().take(max_chars.saturating_sub(1)).collect();
+        cut = cut.trim_end().to_string();
+        cut.push('…');
+        cut
+    }
+}
+
+fn derive_suggested_focus(summary: &str, session_name: Option<&str>) -> String {
+    // Prefer an explicit `result:` headline if present (bg sessions often end with one)
+    for line in summary.lines().rev() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("result:")
+            .or_else(|| trimmed.strip_prefix("Result:"))
+        {
+            let clean = rest.trim().trim_matches('`').trim();
+            if !clean.is_empty() {
+                return clean.chars().take(72).collect();
+            }
+        }
+    }
+    for line in summary.lines() {
+        let clean = line
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '))
+            .replace("**", "")
+            .replace('`', "");
+        let clean = clean.trim();
+        if clean.chars().count() >= 4 {
+            let first_sentence = clean
+                .split(['。', '！', '？', '\n'])
+                .next()
+                .unwrap_or(clean)
+                .trim();
+            let chosen = if first_sentence.chars().count() >= 4 {
+                first_sentence
+            } else {
+                clean
+            };
+            let truncated: String = chosen.chars().take(72).collect();
+            return truncated;
+        }
+    }
+    session_name
+        .map(|s| s.trim().chars().take(72).collect())
+        .unwrap_or_default()
+}
+
+fn find_transcript_for_session(
+    paths: &StealthPaths,
+    session_id: Option<&str>,
+    job_id: Option<&str>,
+) -> Option<(PathBuf, Option<String>, Option<String>, Option<String>)> {
+    let mut resolved_sid = session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut resolved_name: Option<String> = None;
+    let mut resolved_cwd: Option<String> = None;
+
+    let safe_job_id = job_id
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 80
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        });
+
+    if let Some(jid) = safe_job_id {
+        for base in [&paths.jobs_dir, &paths.vault_dir] {
+            let st_path = base.join(jid).join("state.json");
+            if let Ok(raw) = fs::read_to_string(&st_path) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    if resolved_sid.is_none() {
+                        resolved_sid = v
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                    }
+                    if resolved_name.is_none() {
+                        resolved_name = v
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                    }
+                    if resolved_cwd.is_none() {
+                        resolved_cwd = v
+                            .get("cwd")
+                            .and_then(Value::as_str)
+                            .map(normalize_display_path);
+                    }
+                }
+            }
+        }
+    }
+
+    let target_sid_lower = resolved_sid.as_deref().map(str::to_lowercase);
+    let target_job_lower = safe_job_id.map(str::to_lowercase);
+
+    let mut candidates: Vec<(PathBuf, i64)> = Vec::new();
+    let Ok(proj_dirs) = fs::read_dir(&paths.projects_dir) else {
+        return None;
+    };
+    for p_entry in proj_dirs.flatten() {
+        let p_dir = p_entry.path();
+        if !p_dir.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&p_dir) else {
+            continue;
+        };
+        for f_entry in files.flatten() {
+            let fp = f_entry.path();
+            if fp.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let stem_lower = fp
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            let matched = target_sid_lower
+                .as_deref()
+                .map(|sid| stem_lower == sid || stem_lower.starts_with(sid))
+                .unwrap_or(false)
+                || target_job_lower
+                    .as_deref()
+                    .map(|jid| stem_lower.starts_with(jid))
+                    .unwrap_or(false);
+            if matched {
+                let mtime = f_entry
+                    .metadata()
+                    .ok()
+                    .map(|m| file_mtime_secs_and_ns(&m).0)
+                    .unwrap_or(0);
+                candidates.push((fp, mtime));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    let best = candidates.into_iter().next()?.0;
+    if resolved_sid.is_none() {
+        resolved_sid = best
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+    }
+    Some((best, resolved_sid, resolved_name, resolved_cwd))
+}
+
+/// Zero-token local summary extractor: reads the session's `.jsonl` transcript directly
+/// and distills the final non-empty assistant response into a progress entry draft + focus line.
+pub fn extract_session_summary_at(
+    paths: &StealthPaths,
+    session_id: Option<&str>,
+    job_id: Option<&str>,
+    max_chars: usize,
+) -> Result<SessionSummaryExtract, String> {
+    let Some((jsonl_path, resolved_sid, mut session_name, mut project_path)) =
+        find_transcript_for_session(paths, session_id, job_id)
+    else {
+        return Err("未找到该会话对应的本地记录 (.jsonl)".to_string());
+    };
+
+    let file = File::open(&jsonl_path).map_err(|e| format!("读取会话记录失败: {e}"))?;
+    let reader = BufReader::new(file);
+
+    let mut last_assistant_text: Option<String> = None;
+    let mut last_assistant_at: Option<String> = None;
+
+    for line_res in reader.lines() {
+        let Ok(line) = line_res else {
+            continue;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if project_path.is_none() {
+            if let Some(cwd) = val.get("cwd").and_then(Value::as_str) {
+                if !cwd.trim().is_empty() {
+                    project_path = Some(normalize_display_path(cwd));
+                }
+            }
+        }
+        let typ = val.get("type").and_then(Value::as_str).unwrap_or_default();
+        if typ == "custom-title" {
+            if let Some(t) = val.get("customTitle").and_then(Value::as_str) {
+                if !t.trim().is_empty() {
+                    session_name = Some(t.trim().to_string());
+                }
+            }
+            continue;
+        }
+        if typ == "assistant" {
+            if let Some(msg) = val.get("message") {
+                if let Some(raw_text) = extract_message_text(msg) {
+                    let cleaned = clean_assistant_reply_for_summary(&raw_text, max_chars);
+                    if !cleaned.is_empty() {
+                        last_assistant_text = Some(cleaned);
+                        last_assistant_at = val
+                            .get("timestamp")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                    }
+                }
+            }
+        }
+    }
+
+    let summary = last_assistant_text.ok_or_else(|| "该会话尚无有效的助手回复内容".to_string())?;
+    let suggested_focus = derive_suggested_focus(&summary, session_name.as_deref());
+
+    Ok(SessionSummaryExtract {
+        session_id: resolved_sid,
+        job_id: job_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        project_path,
+        session_name,
+        summary,
+        suggested_focus,
+        assistant_message_at: last_assistant_at,
+        transcript_path: Some(normalize_display_path(&jsonl_path.to_string_lossy())),
+    })
+}
+
+pub fn extract_session_summary(
+    session_id: Option<&str>,
+    job_id: Option<&str>,
+) -> Result<SessionSummaryExtract, String> {
+    let paths = StealthPaths::default_user()?;
+    extract_session_summary_at(&paths, session_id, job_id, 650)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,5 +946,46 @@ mod tests {
         assert_eq!(res2.hits.len(), 1);
         assert_eq!(res2.hits[0].short_id, "2222bbbb");
         assert_eq!(res2.hits[0].card_state, "deleted");
+    }
+
+    #[test]
+    fn extract_session_summary_cleans_reminders_code_and_derives_focus() {
+        let dir = tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        let paths = StealthPaths::from_claude_dir(&claude_dir);
+        let proj = paths.projects_dir.join("E--code-Demo");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(paths.jobs_dir.join("abcd1234")).unwrap();
+        fs::write(
+            paths.jobs_dir.join("abcd1234").join("state.json"),
+            r#"{"state":"done","name":"缓存命中率优化","cwd":"E:\\code\\Demo","sessionId":"abcd1234-0000-4000-8000-000000000099"}"#,
+        )
+        .unwrap();
+        fs::write(
+            proj.join("abcd1234-0000-4000-8000-000000000099.jsonl"),
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-12-02T10:00:00Z","message":{"content":[{"type":"tool_use","name":"Read"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","timestamp":"2026-12-02T10:05:00Z","message":{"content":[{"type":"text","text":"<system-reminder>noise</system-reminder>\n已完成缓存命中率统计模块修复：\n- 对齐了 cc-switch 成本字段\n```rust\nlet x = 1;\n```\nresult: 已完成缓存命中率修复并通过 24 项测试"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let extracted = extract_session_summary_at(&paths, None, Some("abcd1234"), 600).unwrap();
+        assert_eq!(
+            extracted.session_id.as_deref(),
+            Some("abcd1234-0000-4000-8000-000000000099")
+        );
+        assert!(!extracted.summary.contains("noise"));
+        assert!(!extracted.summary.contains("let x = 1"));
+        assert!(extracted.summary.contains("对齐了 cc-switch 成本字段"));
+        assert_eq!(
+            extracted.suggested_focus,
+            "已完成缓存命中率修复并通过 24 项测试"
+        );
+
+        // Regression for P1 #4: path traversal job_id must never read outside jobs/vault
+        assert!(extract_session_summary_at(&paths, None, Some("..\\..\\secret"), 600).is_err());
     }
 }

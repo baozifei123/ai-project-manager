@@ -13,10 +13,12 @@ import type {
   CleanTmpReport,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
+  FloatingBallDisplayMode,
   GitMergeResult,
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
   GlobalChangeItem,
+  HibernateReport,
   IgnoredDirectory,
   JobsTmpStats,
   LifecycleStage,
@@ -33,9 +35,12 @@ import type {
   ProjectKind,
   ProjectView,
   RecoverableAgentSession,
+  RemoteBotConfig,
+  RemoteBotStatus,
   RestoreDeletedReport,
   SessionIndexStats,
   SessionSearchResponse,
+  SessionSummaryExtract,
   SkillSecurityReport,
   RunbookCommand,
   ScanRoot,
@@ -637,6 +642,8 @@ export const api = {
     autoHideSkipPinned?: boolean;
     autoHideSkipLive?: boolean;
     autoHideKeepPerProject?: number;
+    autoHibernateEnabled?: boolean;
+    autoHibernateMinutes?: number;
     protectedSessionIds?: string[];
     protectedProjectPaths?: string[];
   }) => invoke<AgentStealthOverview>("update_agent_stealth_config", { input }),
@@ -732,6 +739,10 @@ export const api = {
     }),
   inspectJobsTmpCache: () => invoke<JobsTmpStats>("inspect_jobs_tmp_cache"),
   cleanJobsTmpCache: () => invoke<CleanTmpReport>("clean_jobs_tmp_cache"),
+  hibernateIdleAgentSessions: (minIdleMinutes = 0) =>
+    invoke<HibernateReport>("hibernate_idle_agent_sessions", { minIdleMinutes }),
+  hibernateAgentSession: (jobId: string) =>
+    invoke<HibernateReport>("hibernate_agent_session", { jobId }),
   searchClaudeSessions: (
     query: string,
     limit?: number,
@@ -798,6 +809,26 @@ export const api = {
   floatingBallQuickCapture: () => invoke<void>("floating_ball_quick_capture"),
   floatingBallToggleStealth: () => invoke<void>("floating_ball_toggle_stealth"),
   showFloatingBallMenu: () => invoke<void>("show_floating_ball_menu"),
+  getFloatingBallDisplayMode: () =>
+    invoke<FloatingBallDisplayMode>("get_floating_ball_display_mode"),
+  setFloatingBallDisplayMode: (mode: FloatingBallDisplayMode) =>
+    invoke<FloatingBallDisplayMode>("set_floating_ball_display_mode", { mode }),
+  getFloatingBallMaxItems: () =>
+    invoke<number>("get_floating_ball_max_items"),
+  setFloatingBallMaxItems: (maxItems: number) =>
+    invoke<number>("set_floating_ball_max_items", { maxItems }),
+  extractSessionSummary: (sessionId?: string | null, jobId?: string | null) =>
+    invoke<SessionSummaryExtract>("extract_session_summary", {
+      sessionId: sessionId ?? null,
+      jobId: jobId ?? null,
+    }),
+  getRemoteBotConfig: () => invoke<RemoteBotConfig>("get_remote_bot_config"),
+  saveRemoteBotConfig: (config: RemoteBotConfig) =>
+    invoke<RemoteBotConfig>("save_remote_bot_config", { config }),
+  getRemoteBotStatus: () => invoke<RemoteBotStatus>("get_remote_bot_status"),
+  testRemoteBotNotification: (channel: "feishu" | "webhook") =>
+    invoke<string>("test_remote_bot_notification", { channel }),
+  clearFeishuBinding: () => invoke<RemoteBotConfig>("clear_feishu_binding"),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

@@ -739,6 +739,8 @@ export interface ProjectDetail {
 
 export type VisualPreset = "neutral" | "paper" | "obsidian";
 
+export type FloatingBallDisplayMode = "hover" | "active" | "always";
+
 export interface AppSettings {
   editorCommand: string;
   terminalCommand: string;
@@ -749,6 +751,8 @@ export interface AppSettings {
   releaseKeepVersions: number;
   stealthShortcutEnabled: boolean;
   floatingBallEnabled?: boolean;
+  floatingBallDisplayMode?: FloatingBallDisplayMode;
+  floatingBallMaxItems?: number;
   visualPreset?: VisualPreset;
   extraSkillDirs?: string[];
 }
@@ -798,6 +802,8 @@ export interface AgentStealthOverview {
   autoHideSkipPinned?: boolean;
   autoHideSkipLive?: boolean;
   autoHideKeepPerProject?: number;
+  autoHibernateEnabled?: boolean;
+  autoHibernateMinutes?: number;
   vaultDir: string;
   manifestPath: string;
   protectedSessionIds: string[];
@@ -806,8 +812,16 @@ export interface AgentStealthOverview {
   hiddenAgents: HiddenAgentEntry[];
   liveCount: number;
   workingLiveCount: number;
+  idleLiveCount?: number;
   hiddenCount: number;
   unreadCount?: number;
+}
+
+export interface HibernateReport {
+  stopped: string[];
+  skipped: string[];
+  failed: string[];
+  message: string;
 }
 
 export interface AutoHideRunInfo {
@@ -905,6 +919,42 @@ export interface SkillSecurityReport {
   highCount: number;
   mediumCount: number;
   findings: SkillSecurityFinding[];
+}
+
+export interface RemoteBotConfig {
+  feishuEnabled: boolean;
+  feishuAppId: string;
+  feishuAppSecret: string;
+  feishuDomain: "feishu" | "lark";
+  feishuBoundOpenId: string;
+  feishuBoundChatId: string;
+  webhookEnabled: boolean;
+  webhookUrl: string;
+  notifyOnBlocked: boolean;
+  notifyOnCompleted: boolean;
+}
+
+export interface RemoteBotStatus {
+  feishuConnected: boolean;
+  feishuState: "disabled" | "connecting" | "connected" | "reconnecting" | "error" | string;
+  feishuLastError: string | null;
+  feishuBoundOpenId: string;
+  feishuBoundChatId: string;
+  lastEventAt: string | null;
+  lastPushAt: string | null;
+  sentCount: number;
+  receivedCount: number;
+}
+
+export interface SessionSummaryExtract {
+  sessionId: string | null;
+  jobId: string | null;
+  projectPath: string | null;
+  sessionName: string | null;
+  summary: string;
+  suggestedFocus: string;
+  assistantMessageAt: string | null;
+  transcriptPath: string | null;
 }
 
 export interface DiscoveredAgentDir {

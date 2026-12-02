@@ -1,6 +1,6 @@
 [package]
 name = "ai-project-manager"
-version = "2.5.4"
+version = "2.7.2"
 description = "面向本地 AI 编程工作流的项目总控台"
 authors = ["AI Project Manager"]
 edition = "2021"
@@ -34,6 +34,9 @@ dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 rayon = "1.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+tungstenite = { version = "0.24", default-features = false, features = ["native-tls", "handshake"] }
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

@@ -22,6 +22,7 @@ import type {
   ProjectDocsAndMemory,
 } from "../types";
 import { MarkdownPreview } from "./MarkdownPreview";
+import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 export function ProjectDocsMemoryTab({
   projectId,
@@ -29,6 +30,7 @@ export function ProjectDocsMemoryTab({
   planningArtifacts,
   stealthOverview,
   onStealthChanged,
+  onRecordSessionProgress,
   onToast,
 }: {
   projectId: string;
@@ -36,6 +38,7 @@ export function ProjectDocsMemoryTab({
   planningArtifacts: PlanningArtifactInfo[];
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
+  onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [data, setData] = useState<ProjectDocsAndMemory | null>(null);
@@ -343,6 +346,26 @@ export function ProjectDocsMemoryTab({
                       >
                         <RotateCcw className="h-3 w-3" />
                         {restoringSessionId === s.sessionId ? "恢复中..." : "恢复卡片"}
+                      </button>
+                    )}
+                    {onRecordSessionProgress && (
+                      <button
+                        type="button"
+                        data-testid={`record-progress-${s.sessionId}`}
+                        onClick={() =>
+                          onRecordSessionProgress({
+                            sessionId: s.sessionId,
+                            jobId: visibleMatch?.id ?? hiddenMatch?.id ?? null,
+                            sessionName: s.sessionName || s.firstPrompt || shortId,
+                            projectPath,
+                            projectId,
+                          })
+                        }
+                        title="零 Token 本地抽取本会话末条结论，一键记入项目进展日志"
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <FileText className="h-3 w-3" />
+                        记入进展
                       </button>
                     )}
                     <button

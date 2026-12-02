@@ -1,6 +1,6 @@
 use crate::actions;
 use crate::agent_stealth::{
-    self, AgentStealthOverview, CleanTmpReport, DiscoveredAgentDir, JobsTmpStats,
+    self, AgentStealthOverview, CleanTmpReport, DiscoveredAgentDir, HibernateReport, JobsTmpStats,
     RecoverableAgentSession, RestoreDeletedReport, StealthActionReport, UpdateStealthConfigInput,
 };
 use crate::ai_discovery;
@@ -13,10 +13,12 @@ use crate::models::{
     GitMergeResult, GitWorkflowSnapshot, GithubRepoVisibilityInfo, GlobalChangeItem,
     IgnoredDirectory, LifecycleStage, MarketplacePluginItem, OnlineSkillItem, PeriodReport,
     PluginInstallResult, PresetApplyPreview, Priority, ProgressEntry, ProjectAiProfile,
-    ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, SaveAiPresetInput,
-    ScanRoot, SelfMcpStatus, SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput,
-    UpdateChangeItemInput, UpdateProjectInput,
+    ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig,
+    RemoteBotStatus, SaveAiPresetInput, ScanRoot, SelfMcpStatus, SessionSummaryExtract,
+    SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput, UpdateChangeItemInput,
+    UpdateProjectInput,
 };
+use crate::remote_bot;
 use crate::scanner;
 use crate::session_search::{SessionIndexStats, SessionSearchResponse};
 use crate::skill_security::SkillSecurityReport;
@@ -467,8 +469,33 @@ pub fn open_claude_init_terminal(project_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_claude_continue_terminal(project_path: String) -> Result<(), String> {
-    actions::open_claude_continue_terminal(&project_path)
+pub fn open_claude_continue_terminal(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<(), String> {
+    actions::open_claude_continue_terminal(&project_path)?;
+    if let Ok(ov) = agent_stealth::inspect_agent_stealth_state() {
+        let target_key = crate::models::path_key(&project_path);
+        let ids: Vec<String> = ov
+            .visible_agents
+            .into_iter()
+            .filter(|a| a.state == "done")
+            .filter(|a| {
+                a.cwd
+                    .as_deref()
+                    .is_some_and(|c| crate::models::path_key(c) == target_key)
+            })
+            .map(|a| a.id)
+            .collect();
+        if !ids.is_empty() {
+            let now = chrono::Utc::now().to_rfc3339();
+            let _ = db.mark_agent_sessions_read(&ids, &now);
+            agent_stealth::invalidate_stealth_cache();
+            let _ = app.emit("agent-stealth-changed", ());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1463,6 +1490,8 @@ pub fn save_settings(
     saved.launch_at_login = actions::is_launch_at_login_enabled();
     crate::sync_stealth_shortcut(&app, saved.stealth_shortcut_enabled);
     crate::sync_floating_ball(&app, saved.floating_ball_enabled);
+    let _ = app.emit("floating-ball-mode-changed", &saved.floating_ball_display_mode);
+    let _ = app.emit("floating-ball-max-items-changed", saved.floating_ball_max_items);
     Ok(saved)
 }
 
@@ -1764,7 +1793,9 @@ pub async fn get_agent_stealth_overview(
 ) -> Result<AgentStealthOverview, String> {
     let db = db.inner().clone();
     let ov = run_blocking(move || {
-        let mut ov = agent_stealth::inspect_agent_stealth_state()?;
+        let mut ov = agent_stealth::inspect_agent_stealth_state_cached(
+            std::time::Duration::from_secs(3),
+        )?;
         apply_db_unread_marks(&db, &mut ov);
         Ok(ov)
     })
@@ -1783,6 +1814,7 @@ pub async fn mark_agent_sessions_read(
     let ov = run_blocking(move || {
         let now = chrono::Utc::now().to_rfc3339();
         db.mark_agent_sessions_read(&ids, &now)?;
+        agent_stealth::invalidate_stealth_cache();
         let mut ov = agent_stealth::inspect_agent_stealth_state()?;
         apply_db_unread_marks(&db, &mut ov);
         Ok(ov)
@@ -1801,6 +1833,7 @@ pub async fn mark_all_agent_sessions_read(
     let ov = run_blocking(move || {
         let now = chrono::Utc::now().to_rfc3339();
         db.mark_all_agent_sessions_read(&now)?;
+        agent_stealth::invalidate_stealth_cache();
         let mut ov = agent_stealth::inspect_agent_stealth_state()?;
         apply_db_unread_marks(&db, &mut ov);
         Ok(ov)
@@ -1837,6 +1870,7 @@ pub async fn hide_agent_sessions(
     let db = db.inner().clone();
     let rep = run_blocking(move || {
         let rep = agent_stealth::hide_agent_sessions(&ids, force_working)?;
+        agent_stealth::invalidate_stealth_cache();
         if !rep.succeeded.is_empty() {
             let now = chrono::Utc::now().to_rfc3339();
             let _ = db.mark_agent_sessions_read(&rep.succeeded, &now);
@@ -1855,7 +1889,12 @@ pub async fn restore_agent_sessions(
     ids: Vec<String>,
     pin_after: Option<bool>,
 ) -> Result<StealthActionReport, String> {
-    let rep = run_blocking(move || agent_stealth::restore_agent_sessions(&ids, pin_after)).await?;
+    let rep = run_blocking(move || {
+        let rep = agent_stealth::restore_agent_sessions(&ids, pin_after)?;
+        agent_stealth::invalidate_stealth_cache();
+        Ok(rep)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
     Ok(rep)
 }
@@ -2050,6 +2089,31 @@ pub async fn clean_jobs_tmp_cache() -> Result<CleanTmpReport, String> {
 }
 
 #[tauri::command]
+pub async fn hibernate_idle_agent_sessions(
+    app: AppHandle,
+    min_idle_minutes: Option<u32>,
+) -> Result<HibernateReport, String> {
+    let mins = min_idle_minutes.unwrap_or(0);
+    let rep = run_blocking(move || agent_stealth::hibernate_idle_agent_sessions(mins)).await?;
+    if !rep.stopped.is_empty() {
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn hibernate_agent_session(
+    app: AppHandle,
+    job_id: String,
+) -> Result<HibernateReport, String> {
+    let rep = run_blocking(move || agent_stealth::hibernate_single_agent_session(&job_id)).await?;
+    if !rep.stopped.is_empty() {
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
 pub async fn search_claude_sessions(
     db: State<'_, Database>,
     query: String,
@@ -2095,6 +2159,7 @@ pub fn open_claude_resume_terminal(
     if !short.is_empty() {
         let now = chrono::Utc::now().to_rfc3339();
         let _ = db.mark_agent_sessions_read(&[short], &now);
+        agent_stealth::invalidate_stealth_cache();
         let _ = app.emit("agent-stealth-changed", ());
     }
     Ok(())
@@ -2110,6 +2175,7 @@ pub fn open_claude_attach_terminal(
     actions::open_claude_attach_terminal(&project_path, &job_id)?;
     let now = chrono::Utc::now().to_rfc3339();
     let _ = db.mark_agent_sessions_read(&[job_id], &now);
+    agent_stealth::invalidate_stealth_cache();
     let _ = app.emit("agent-stealth-changed", ());
     Ok(())
 }
@@ -2135,6 +2201,7 @@ pub async fn open_claude_session_smart(
             let now = chrono::Utc::now().to_rfc3339();
             let _ = db.mark_agent_sessions_read(&[short], &now);
         }
+        agent_stealth::invalidate_stealth_cache();
         Ok(mode)
     })
     .await?;
@@ -2235,4 +2302,85 @@ pub fn floating_ball_toggle_stealth(app: AppHandle) {
 #[tauri::command]
 pub fn show_floating_ball_menu(app: AppHandle) -> Result<(), String> {
     crate::popup_floating_ball_menu(&app)
+}
+
+#[tauri::command]
+pub fn get_floating_ball_display_mode(app: AppHandle) -> String {
+    crate::current_floating_ball_display_mode(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_display_mode(app: AppHandle, mode: String) -> Result<String, String> {
+    crate::set_floating_ball_display_mode_persisted(&app, &mode)
+}
+
+#[tauri::command]
+pub fn get_floating_ball_max_items(app: AppHandle) -> u32 {
+    crate::current_floating_ball_max_items(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_max_items(app: AppHandle, max_items: u32) -> Result<u32, String> {
+    crate::set_floating_ball_max_items_persisted(&app, max_items)
+}
+
+#[tauri::command]
+pub async fn extract_session_summary(
+    session_id: Option<String>,
+    job_id: Option<String>,
+) -> Result<SessionSummaryExtract, String> {
+    run_blocking(move || {
+        crate::session_search::extract_session_summary(
+            session_id.as_deref(),
+            job_id.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn get_remote_bot_config(db: State<'_, Database>) -> Result<RemoteBotConfig, String> {
+    db.get_remote_bot_config()
+}
+
+#[tauri::command]
+pub fn save_remote_bot_config(
+    app: AppHandle,
+    db: State<'_, Database>,
+    config: RemoteBotConfig,
+) -> Result<RemoteBotConfig, String> {
+    let saved = db.save_remote_bot_config(&config)?;
+    remote_bot::notify_config_updated(db.inner());
+    let status = remote_bot::get_status(db.inner());
+    let _ = app.emit("remote-bot-status-changed", &status);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn get_remote_bot_status(db: State<'_, Database>) -> Result<RemoteBotStatus, String> {
+    Ok(remote_bot::get_status(db.inner()))
+}
+
+#[tauri::command]
+pub async fn test_remote_bot_notification(
+    db: State<'_, Database>,
+    channel: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || remote_bot::send_test_notification(&db, &channel)).await
+}
+
+#[tauri::command]
+pub fn clear_feishu_binding(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<RemoteBotConfig, String> {
+    let mut cfg = db.get_remote_bot_config()?;
+    cfg.feishu_bound_open_id.clear();
+    cfg.feishu_bound_chat_id.clear();
+    let saved = db.save_remote_bot_config(&cfg)?;
+    remote_bot::notify_config_updated(db.inner());
+    let status = remote_bot::get_status(db.inner());
+    let _ = app.emit("remote-bot-status-changed", &status);
+    Ok(saved)
 }

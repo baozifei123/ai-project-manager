@@ -92,6 +92,10 @@ pub struct StealthManifest {
     pub auto_hide_skip_live: bool,
     #[serde(default = "default_auto_hide_keep_per_project")]
     pub auto_hide_keep_per_project: u32,
+    #[serde(default = "default_true")]
+    pub auto_hibernate_enabled: bool,
+    #[serde(default = "default_auto_hibernate_minutes")]
+    pub auto_hibernate_minutes: u32,
     #[serde(default)]
     pub protected_session_ids: Vec<String>,
     #[serde(default)]
@@ -118,6 +122,10 @@ fn default_auto_hide_keep_per_project() -> u32 {
     1
 }
 
+fn default_auto_hibernate_minutes() -> u32 {
+    30
+}
+
 impl Default for StealthManifest {
     fn default() -> Self {
         Self {
@@ -129,6 +137,8 @@ impl Default for StealthManifest {
             auto_hide_skip_pinned: true,
             auto_hide_skip_live: true,
             auto_hide_keep_per_project: default_auto_hide_keep_per_project(),
+            auto_hibernate_enabled: true,
+            auto_hibernate_minutes: default_auto_hibernate_minutes(),
             protected_session_ids: Vec::new(),
             protected_project_paths: Vec::new(),
             session_notes: BTreeMap::new(),
@@ -153,6 +163,8 @@ pub struct AgentSessionEntry {
     pub created_at: Option<String>,
     #[serde(default)]
     pub completed_at: Option<String>,
+    #[serde(skip)]
+    pub native_recap_at_ms: Option<i64>,
     #[serde(default)]
     pub is_unread: bool,
     pub is_live: bool,
@@ -184,6 +196,10 @@ pub struct AgentStealthOverview {
     pub auto_hide_skip_pinned: bool,
     pub auto_hide_skip_live: bool,
     pub auto_hide_keep_per_project: u32,
+    #[serde(default = "default_true")]
+    pub auto_hibernate_enabled: bool,
+    #[serde(default = "default_auto_hibernate_minutes")]
+    pub auto_hibernate_minutes: u32,
     pub vault_dir: String,
     pub manifest_path: String,
     pub protected_session_ids: Vec<String>,
@@ -192,9 +208,20 @@ pub struct AgentStealthOverview {
     pub hidden_agents: Vec<HiddenAgentEntry>,
     pub live_count: usize,
     pub working_live_count: usize,
+    #[serde(default)]
+    pub idle_live_count: usize,
     pub hidden_count: usize,
     #[serde(default)]
     pub unread_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HibernateReport {
+    pub stopped: Vec<String>,
+    pub skipped: Vec<String>,
+    pub failed: Vec<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +258,10 @@ pub struct UpdateStealthConfigInput {
     pub auto_hide_skip_live: Option<bool>,
     #[serde(default)]
     pub auto_hide_keep_per_project: Option<u32>,
+    #[serde(default)]
+    pub auto_hibernate_enabled: Option<bool>,
+    #[serde(default)]
+    pub auto_hibernate_minutes: Option<u32>,
     pub protected_session_ids: Option<Vec<String>>,
     pub protected_project_paths: Option<Vec<String>>,
 }
@@ -333,7 +364,9 @@ fn load_manifest(paths: &StealthPaths) -> StealthManifest {
 fn save_manifest(paths: &StealthPaths, manifest: &StealthManifest) -> Result<(), String> {
     fs::create_dir_all(&paths.vault_dir).map_err(|e| format!("创建隐身保险箱目录失败: {e}"))?;
     let val = serde_json::to_value(manifest).map_err(|e| format!("序列化隐身清单失败: {e}"))?;
-    write_json_atomically_with_backup(&paths.manifest_file, &val, ".ai-pm.bak")
+    write_json_atomically_with_backup(&paths.manifest_file, &val, ".ai-pm.bak")?;
+    invalidate_stealth_cache();
+    Ok(())
 }
 
 fn load_pins(paths: &StealthPaths) -> Vec<String> {
@@ -346,7 +379,9 @@ fn load_pins(paths: &StealthPaths) -> Vec<String> {
 fn save_pins(paths: &StealthPaths, pins: &[String]) -> Result<(), String> {
     fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
     let val = Value::Array(pins.iter().map(|s| json!(s)).collect());
-    write_json_atomically_with_backup(&paths.pins_file, &val, ".ai-pm.bak")
+    write_json_atomically_with_backup(&paths.pins_file, &val, ".ai-pm.bak")?;
+    invalidate_stealth_cache();
+    Ok(())
 }
 
 // Unlike the read-only overview, mutations must never replace an unreadable or
@@ -710,6 +745,64 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
     })
 }
 
+/// Read the tail of `jobs/<id>/timeline.jsonl` (up to 16 KB) and return the timestamp (`at`)
+/// when the session entered its latest contiguous `"done"` run.
+/// This ignores subsequent prompt-echo `"done"` lines (written while Claude prepares the next turn)
+/// and avoids false unread re-triggers caused by housekeeping `state.json.updatedAt` drift on detach.
+fn read_timeline_done_entered_at(job_dir: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let tl_path = job_dir.join("timeline.jsonl");
+    let mut file = fs::File::open(&tl_path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let tail_bytes: u64 = 16 * 1024;
+    let truncated = len > tail_bytes;
+    if truncated {
+        let _ = file.seek(SeekFrom::End(-(tail_bytes as i64)));
+    }
+    let mut raw_bytes = Vec::new();
+    file.read_to_end(&mut raw_bytes).ok()?;
+    // Byte-safe lossy UTF-8 decoding so seeking into the middle of a multi-byte CJK character never fails
+    let decoded = String::from_utf8_lossy(&raw_bytes);
+    let slice: &str = if truncated {
+        decoded
+            .split_once('\n')
+            .map(|(_, rest)| rest)
+            .unwrap_or(&decoded)
+    } else {
+        &decoded
+    };
+
+    let mut entered_at: Option<String> = None;
+    for line in slice.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let st = v.get("state").and_then(Value::as_str).unwrap_or_default();
+        if st == "done" {
+            if let Some(at) = v
+                .get("at")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                // Keep walking backward through contiguous "done" lines to find the first one
+                entered_at = Some(at.to_string());
+            }
+        } else if entered_at.is_some() {
+            // Reached the preceding working/blocked state -> we found the exact entry into "done"
+            break;
+        } else {
+            // Latest timeline state isn't "done" yet
+            break;
+        }
+    }
+    entered_at
+}
+
 fn is_cwd_protected(cwd: Option<&str>, protected_path_keys: &HashSet<String>) -> bool {
     let Some(c) = cwd else {
         return false;
@@ -879,10 +972,17 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
 
             let note = manifest.session_notes.get(&id).cloned();
             let completed_at = if effective_state == "done" {
-                raw.last_terminal_at.clone().or_else(|| raw.updated_at.clone())
+                read_timeline_done_entered_at(&p)
+                    .or_else(|| raw.last_terminal_at.clone())
+                    .or_else(|| raw.updated_at.clone())
             } else {
                 raw.last_terminal_at.clone()
             };
+            let native_recap_at_ms = fs::metadata(p.join("recap.trigger"))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
             visible_agents.push(AgentSessionEntry {
                 id,
                 session_id: raw.session_id,
@@ -895,6 +995,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
                 updated_at: raw.updated_at,
                 created_at: raw.created_at,
                 completed_at,
+                native_recap_at_ms,
                 is_unread: false,
                 is_live,
                 live_pids: pids,
@@ -953,6 +1054,10 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         .iter()
         .filter(|a| a.is_live && a.state == "working")
         .count();
+    let idle_live_count = visible_agents
+        .iter()
+        .filter(|a| is_hibernate_eligible_entry(a))
+        .count();
     let hidden_count = hidden_agents.len();
 
     Ok(AgentStealthOverview {
@@ -963,6 +1068,8 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         auto_hide_skip_pinned: manifest.auto_hide_skip_pinned,
         auto_hide_skip_live: manifest.auto_hide_skip_live,
         auto_hide_keep_per_project: manifest.auto_hide_keep_per_project.min(10),
+        auto_hibernate_enabled: manifest.auto_hibernate_enabled,
+        auto_hibernate_minutes: manifest.auto_hibernate_minutes.clamp(5, 720),
         vault_dir: paths.vault_dir.to_string_lossy().to_string(),
         manifest_path: paths.manifest_file.to_string_lossy().to_string(),
         protected_session_ids: manifest.protected_session_ids,
@@ -971,6 +1078,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         hidden_agents,
         live_count,
         working_live_count,
+        idle_live_count,
         hidden_count,
         unread_count: 0,
     })
@@ -1011,11 +1119,14 @@ pub fn apply_unread_watermarks(
             entry.is_unread = false;
             continue;
         };
-        let seen_ms = watermarks
+        let mut seen_ms = watermarks
             .get(&entry.id.to_lowercase())
             .and_then(|s| parse_rfc3339_ms(Some(s)))
             .map(|ms| ms.max(baseline_ms))
             .unwrap_or(baseline_ms);
+        if let Some(recap_ms) = entry.native_recap_at_ms {
+            seen_ms = seen_ms.max(recap_ms);
+        }
         entry.is_unread = done_ms > seen_ms;
         if entry.is_unread {
             unread += 1;
@@ -1024,9 +1135,265 @@ pub fn apply_unread_watermarks(
     overview.unread_count = unread;
 }
 
+static STEALTH_SNAPSHOT_CACHE: std::sync::OnceLock<
+    Mutex<Option<(std::time::Instant, AgentStealthOverview)>>,
+> = std::sync::OnceLock::new();
+
+fn stealth_snapshot_cache(
+) -> &'static Mutex<Option<(std::time::Instant, AgentStealthOverview)>> {
+    STEALTH_SNAPSHOT_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn invalidate_stealth_cache() {
+    if let Ok(mut guard) = stealth_snapshot_cache().lock() {
+        *guard = None;
+    }
+}
+
 pub fn inspect_agent_stealth_state() -> Result<AgentStealthOverview, String> {
     let paths = StealthPaths::default_user()?;
-    inspect_agent_stealth_state_at(&paths)
+    let ov = inspect_agent_stealth_state_at(&paths)?;
+    if let Ok(mut guard) = stealth_snapshot_cache().lock() {
+        *guard = Some((std::time::Instant::now(), ov.clone()));
+    }
+    Ok(ov)
+}
+
+/// Return a cached `AgentStealthOverview` if collected within `max_age`, otherwise scan fresh.
+/// Deduplicates overlapping polls from Main Window, Floating Ball, Remote Bot, and Title Watcher.
+pub fn inspect_agent_stealth_state_cached(
+    max_age: std::time::Duration,
+) -> Result<AgentStealthOverview, String> {
+    if let Ok(guard) = stealth_snapshot_cache().lock() {
+        if let Some((at, ref cached)) = *guard {
+            if at.elapsed() <= max_age {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    inspect_agent_stealth_state()
+}
+
+/// Strip Claude Code's leading terminal status spinner/glyph (e.g. `✳ `, `⠐ `, `⠂ `, `● `)
+/// and check whether the active terminal window title matches a given Claude session name.
+pub fn terminal_title_matches_session_name(title: &str, session_name: &str) -> bool {
+    let target = session_name.trim().to_lowercase();
+    if target.chars().count() < 2 {
+        return false;
+    }
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Remove a leading single status symbol / braille spinner followed by whitespace
+    // (Claude Code sets titles like "✳ 试算优化" or "⠐ ai管理 claude skills").
+    let stripped_body = {
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            Some(first) if !first.is_alphanumeric() => {
+                let rest = chars.as_str();
+                if rest.starts_with(char::is_whitespace) {
+                    rest.trim()
+                } else {
+                    trimmed
+                }
+            }
+            _ => trimmed,
+        }
+    };
+
+    let candidate = stripped_body.to_lowercase();
+    if candidate == target {
+        return true;
+    }
+    // Terminal title may include prefix/suffix separator, e.g. "Claude - 试算优化"
+    for sep in [" - ", " · ", " | ", ": "] {
+        if let Some(after) = candidate.rsplit_once(sep).map(|(_, rhs)| rhs.trim()) {
+            if after == target {
+                return true;
+            }
+        }
+        if let Some(before) = candidate.split_once(sep).map(|(lhs, _)| lhs.trim()) {
+            if before == target {
+                return true;
+            }
+        }
+    }
+    // Handle long session titles truncated by terminal tab title width (>= 6 chars overlap)
+    if target.chars().count() >= 6 && candidate.chars().count() >= 6 {
+        let cand_clean = candidate.trim_end_matches(['…', '.']);
+        if cand_clean.chars().count() >= 6 && target.starts_with(cand_clean) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn get_foreground_terminal_title() -> Option<String> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetWindowTextW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max_count: i32) -> i32;
+        fn GetClassNameW(hwnd: *mut std::ffi::c_void, buf: *mut u16, max_count: i32) -> i32;
+    }
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut class_buf = [0u16; 128];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len <= 0 {
+            return None;
+        }
+        let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+        let is_terminal_class = matches!(
+            class_name.as_str(),
+            "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass" | "Mintty" | "VirtualConsoleClass"
+        ) || class_name.to_lowercase().contains("wezterm")
+            || class_name.to_lowercase().contains("alacritty")
+            || class_name.to_lowercase().contains("kitty");
+        if !is_terminal_class {
+            return None;
+        }
+
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if title_len <= 0 {
+            return None;
+        }
+        let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+        let trimmed = title.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn get_foreground_terminal_title() -> Option<String> {
+    None
+}
+
+/// Zero-overhead background watcher that detects when the user views a finished Claude session
+/// directly inside native Agent View / Windows Terminal (by matching foreground terminal title),
+/// and automatically clears its unread red-dot in SQLite + notifies all windows.
+pub fn start_native_agent_view_read_watcher(app: tauri::AppHandle, db: crate::db::Database) {
+    use tauri::Emitter;
+    std::thread::Builder::new()
+        .name("native-agent-read-watcher".to_string())
+        .spawn(move || {
+            let mut last_title = String::new();
+            let mut last_check = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(20))
+                .unwrap_or_else(std::time::Instant::now);
+            let mut had_unread = true;
+            // Sessions the user was actively looking at in the foreground terminal.
+            // When they exit/switch away, stamp a leave watermark (+3s detach grace) on any
+            // of those sessions that are in `done` state so detach metadata writes never re-light the dot.
+            let mut active_viewed_ids: Vec<String> = Vec::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let fg_title_opt = get_foreground_terminal_title();
+                let Some(fg_title) = fg_title_opt else {
+                    if !active_viewed_ids.is_empty() {
+                        let leave_ids = std::mem::take(&mut active_viewed_ids);
+                        // Fresh disk inspect on leave so a session that just finished 1-2s ago isn't missed by 3s cache
+                        if let Ok(ov) = inspect_agent_stealth_state() {
+                            let done_leave_ids: Vec<String> = ov
+                                .visible_agents
+                                .iter()
+                                .filter(|a| a.state == "done" && leave_ids.iter().any(|id| id == &a.id))
+                                .map(|a| a.id.clone())
+                                .collect();
+                            if !done_leave_ids.is_empty() {
+                                let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
+                                let _ = db.mark_agent_sessions_read(&done_leave_ids, &leave_ts);
+                                invalidate_stealth_cache();
+                                let _ = app.emit("agent-stealth-changed", ());
+                            }
+                        }
+                    }
+                    last_title.clear();
+                    continue;
+                };
+                let title_changed = fg_title != last_title;
+                if title_changed && !active_viewed_ids.is_empty() {
+                    let prev_ids = std::mem::take(&mut active_viewed_ids);
+                    if let Ok(ov) = inspect_agent_stealth_state() {
+                        let done_prev_ids: Vec<String> = ov
+                            .visible_agents
+                            .iter()
+                            .filter(|a| a.state == "done" && prev_ids.iter().any(|id| id == &a.id))
+                            .map(|a| a.id.clone())
+                            .collect();
+                        if !done_prev_ids.is_empty() {
+                            let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
+                            let _ = db.mark_agent_sessions_read(&done_prev_ids, &leave_ts);
+                            invalidate_stealth_cache();
+                            let _ = app.emit("agent-stealth-changed", ());
+                        }
+                    }
+                }
+                let recheck_interval = if had_unread {
+                    std::time::Duration::from_secs(6)
+                } else {
+                    std::time::Duration::from_secs(15)
+                };
+                if !title_changed && last_check.elapsed() < recheck_interval {
+                    continue;
+                }
+                last_title = fg_title.clone();
+                last_check = std::time::Instant::now();
+
+                let Ok(mut ov) = inspect_agent_stealth_state_cached(std::time::Duration::from_secs(3)) else {
+                    continue;
+                };
+                let Ok((baseline, map)) = db.get_unread_watermarks() else {
+                    continue;
+                };
+                apply_unread_watermarks(&mut ov, &baseline, &map);
+                had_unread = ov.unread_count > 0;
+
+                // Track currently focused session(s) even if already marked read
+                active_viewed_ids = ov
+                    .visible_agents
+                    .iter()
+                    .filter(|a| {
+                        a.name
+                            .as_deref()
+                            .is_some_and(|n| terminal_title_matches_session_name(&fg_title, n))
+                    })
+                    .map(|a| a.id.clone())
+                    .collect();
+
+                if !had_unread {
+                    continue;
+                }
+
+                let matched_ids: Vec<String> = ov
+                    .visible_agents
+                    .iter()
+                    .filter(|a| a.is_unread)
+                    .filter(|a| active_viewed_ids.iter().any(|id| id == &a.id))
+                    .map(|a| a.id.clone())
+                    .collect();
+
+                if !matched_ids.is_empty() {
+                    let now = Utc::now().to_rfc3339();
+                    if db.mark_agent_sessions_read(&matched_ids, &now).is_ok() {
+                        invalidate_stealth_cache();
+                        let _ = app.emit("agent-stealth-changed", ());
+                    }
+                }
+            }
+        })
+        .ok();
 }
 
 pub fn update_stealth_config_at(
@@ -1056,6 +1423,12 @@ pub fn update_stealth_config_at(
     if let Some(keep_per_project) = input.auto_hide_keep_per_project {
         manifest.auto_hide_keep_per_project = keep_per_project.min(10);
     }
+    if let Some(enabled) = input.auto_hibernate_enabled {
+        manifest.auto_hibernate_enabled = enabled;
+    }
+    if let Some(minutes) = input.auto_hibernate_minutes {
+        manifest.auto_hibernate_minutes = minutes.clamp(5, 720);
+    }
     if let Some(ids) = input.protected_session_ids {
         let mut clean = Vec::new();
         let mut seen = HashSet::new();
@@ -1083,6 +1456,149 @@ pub fn update_stealth_config_at(
     save_manifest(paths, &manifest)?;
     drop(_guard);
     inspect_agent_stealth_state_at(paths)
+}
+
+/// Whether a live session is safe to hibernate (`claude stop <id>`):
+/// ONLY live sessions whose effective state is `done`, `stopped`, or `failed`
+/// and NOT protected. NEVER touches `working`, `blocked`, or protected sessions.
+pub fn is_hibernate_eligible_entry(entry: &AgentSessionEntry) -> bool {
+    entry.is_live
+        && !entry.is_protected
+        && matches!(entry.state.as_str(), "done" | "stopped" | "failed")
+}
+
+/// Select live idle sessions eligible for hibernation given `min_idle_minutes` (0 = immediate).
+pub fn select_idle_hibernate_candidates<'a>(
+    agents: &'a [AgentSessionEntry],
+    min_idle_minutes: u32,
+    now_ms: i64,
+) -> Vec<&'a AgentSessionEntry> {
+    let min_age_ms = (min_idle_minutes as i64) * 60_000;
+    agents
+        .iter()
+        .filter(|a| is_hibernate_eligible_entry(a))
+        .filter(|a| {
+            if min_age_ms <= 0 {
+                return true;
+            }
+            let ts = parse_rfc3339_ms(
+                a.completed_at
+                    .as_deref()
+                    .or(a.updated_at.as_deref())
+                    .or(a.created_at.as_deref()),
+            );
+            ts.is_some_and(|t| now_ms.saturating_sub(t) >= min_age_ms)
+        })
+        .collect()
+}
+
+pub fn hibernate_idle_agent_sessions(min_idle_minutes: u32) -> Result<HibernateReport, String> {
+    let ov = inspect_agent_stealth_state()?;
+    let now_ms = Utc::now().timestamp_millis();
+    let targets: Vec<(String, Option<String>)> =
+        select_idle_hibernate_candidates(&ov.visible_agents, min_idle_minutes, now_ms)
+            .into_iter()
+            .map(|a| (a.id.clone(), a.cwd.clone()))
+            .collect();
+
+    if targets.is_empty() {
+        return Ok(HibernateReport {
+            stopped: Vec::new(),
+            skipped: Vec::new(),
+            failed: Vec::new(),
+            message: "当前没有可冬眠的空闲活进程会话".to_string(),
+        });
+    }
+
+    let mut stopped = Vec::new();
+    let mut failed = Vec::new();
+    for (id, cwd) in targets {
+        match crate::actions::stop_claude_job_quietly(&id, cwd.as_deref()) {
+            Ok(()) => stopped.push(id),
+            Err(err) => failed.push(err),
+        }
+    }
+    invalidate_stealth_cache();
+    let message = if failed.is_empty() {
+        format!(
+            "已冬眠 {} 个空闲会话并释放对应进程与 MCP 内存（对话历史完好保留，随时可续聊）",
+            stopped.len()
+        )
+    } else {
+        format!(
+            "已冬眠 {} 个空闲会话，{} 个失败：{}",
+            stopped.len(),
+            failed.len(),
+            failed.join("；")
+        )
+    };
+    Ok(HibernateReport {
+        stopped,
+        skipped: Vec::new(),
+        failed,
+        message,
+    })
+}
+
+pub fn hibernate_single_agent_session(job_id: &str) -> Result<HibernateReport, String> {
+    validate_job_id(job_id)?;
+    let ov = inspect_agent_stealth_state()?;
+    let Some(entry) = ov
+        .visible_agents
+        .iter()
+        .find(|a| a.id.eq_ignore_ascii_case(job_id))
+    else {
+        return Err("未找到对应的会话".to_string());
+    };
+    if !entry.is_live {
+        return Ok(HibernateReport {
+            stopped: Vec::new(),
+            skipped: vec![entry.id.clone()],
+            failed: Vec::new(),
+            message: "该会话进程已处于冬眠状态，无需重复停止".to_string(),
+        });
+    }
+    if entry.state == "working" || entry.state == "blocked" {
+        return Err("该会话正在运行中或等待确认，为避免中断任务已拒绝冬眠".to_string());
+    }
+    crate::actions::stop_claude_job_quietly(&entry.id, entry.cwd.as_deref())?;
+    invalidate_stealth_cache();
+    Ok(HibernateReport {
+        stopped: vec![entry.id.clone()],
+        skipped: Vec::new(),
+        failed: Vec::new(),
+        message: format!(
+            "已冬眠会话「{}」并释放内存（历史记录保留，点接入即可唤醒）",
+            entry.name.as_deref().unwrap_or(&entry.id)
+        ),
+    })
+}
+
+/// Background scheduler that runs every 5 minutes and automatically hibernates idle
+/// completed/failed/stopped Claude sessions older than `auto_hibernate_minutes`.
+pub fn start_auto_hibernate_scheduler(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    std::thread::Builder::new()
+        .name("agent-auto-hibernate".to_string())
+        .spawn(move || {
+            // Wait 90s after app startup before first check so user sees fresh state first
+            std::thread::sleep(std::time::Duration::from_secs(90));
+            loop {
+                if let Ok(paths) = StealthPaths::default_user() {
+                    let manifest = load_manifest(&paths);
+                    if manifest.auto_hibernate_enabled {
+                        let mins = manifest.auto_hibernate_minutes.clamp(5, 720);
+                        if let Ok(rep) = hibernate_idle_agent_sessions(mins) {
+                            if !rep.stopped.is_empty() {
+                                let _ = app.emit("agent-stealth-changed", ());
+                            }
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5 * 60));
+            }
+        })
+        .ok();
 }
 
 pub fn update_stealth_config(input: UpdateStealthConfigInput) -> Result<AgentStealthOverview, String> {
@@ -2786,7 +3302,9 @@ pub fn restore_deleted_agent_sessions(
     pin: bool,
 ) -> Result<RestoreDeletedReport, String> {
     let paths = StealthPaths::default_user()?;
-    restore_deleted_agent_sessions_at(&paths, jsonl_paths, pin)
+    let rep = restore_deleted_agent_sessions_at(&paths, jsonl_paths, pin)?;
+    invalidate_stealth_cache();
+    Ok(rep)
 }
 
 fn dir_total_bytes(dir: &Path) -> u64 {
@@ -3116,6 +3634,8 @@ mod tests {
                 auto_hide_skip_pinned: None,
                 auto_hide_skip_live: None,
                 auto_hide_keep_per_project: None,
+                auto_hibernate_enabled: None,
+                auto_hibernate_minutes: None,
                 protected_session_ids: Some(vec!["2222bbbb".to_string()]),
                 protected_project_paths: Some(vec![r"e:/code/privaterepo/".to_string()]),
             },
@@ -3314,6 +3834,8 @@ mod tests {
                 auto_hide_skip_pinned: Some(true),
                 auto_hide_skip_live: Some(true),
                 auto_hide_keep_per_project: Some(1),
+                auto_hibernate_enabled: None,
+                auto_hibernate_minutes: None,
                 protected_session_ids: Some(vec!["old33333".to_string()]),
                 protected_project_paths: None,
             },
@@ -3679,6 +4201,186 @@ mod tests {
         // Updating baseline ("mark all read") clears everything up to new baseline
         apply_unread_watermarks(&mut ov2, "2026-12-02T13:05:00Z", &watermarks);
         assert_eq!(ov2.unread_count, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn native_agent_view_title_matching_and_recap_trigger_clear_unread() {
+        assert!(terminal_title_matches_session_name("✳ 试算优化", "试算优化"));
+        assert!(terminal_title_matches_session_name(
+            "⠐ ai管理 claude skills",
+            "ai管理 claude skills"
+        ));
+        assert!(terminal_title_matches_session_name(
+            "Claude - 试算优化",
+            "试算优化"
+        ));
+        assert!(terminal_title_matches_session_name(
+            "✳ 兆丰股份 票据台账…",
+            "兆丰股份 票据台账 核查分析"
+        ));
+        assert!(!terminal_title_matches_session_name(
+            "✳ 其他项目",
+            "试算优化"
+        ));
+        assert!(!terminal_title_matches_session_name("试算优化", "a"));
+
+        // Creating recap.trigger with current mtime newer than completedAt clears unread
+        let (root, paths) = make_temp_claude_env();
+        let job_dir = paths.jobs_dir.join("84eadf19");
+        fs::create_dir_all(&job_dir).unwrap();
+        fs::write(
+            job_dir.join("state.json"),
+            json!({
+                "state": "done",
+                "name": "试算优化",
+                "cwd": r"E:\code\试算TB优化",
+                "updatedAt": "2026-12-02T11:00:00Z",
+                "lastTerminalAt": "2026-12-02T11:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let baseline = "2026-12-02T10:00:00Z";
+        let watermarks = HashMap::new();
+        let mut ov = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov, baseline, &watermarks);
+        assert_eq!(ov.unread_count, 1);
+
+        fs::write(job_dir.join("recap.trigger"), b"").unwrap();
+        let mut ov2 = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov2, baseline, &watermarks);
+        assert_eq!(ov2.unread_count, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn idle_hibernate_candidates_never_touch_working_blocked_protected_or_fresh_sessions() {
+        let now = parse_rfc3339_ms(Some("2026-12-02T14:00:00Z")).unwrap();
+        let make = |id: &str, state: &str, is_live: bool, is_protected: bool, ts: &str| AgentSessionEntry {
+            id: id.to_string(),
+            session_id: None,
+            name: Some(id.to_string()),
+            note: None,
+            cwd: Some(r"E:\code\Demo".to_string()),
+            state: state.to_string(),
+            tempo: None,
+            detail: None,
+            updated_at: Some(ts.to_string()),
+            created_at: Some(ts.to_string()),
+            completed_at: Some(ts.to_string()),
+            native_recap_at_ms: None,
+            is_unread: false,
+            is_live,
+            live_pids: if is_live { vec![1234] } else { vec![] },
+            is_pinned: false,
+            is_protected_session: is_protected,
+            is_protected_by_project: false,
+            is_protected,
+        };
+
+        let agents = vec![
+            make("done_old", "done", true, false, "2026-12-02T13:10:00Z"),      // 50m old -> eligible
+            make("failed_old", "failed", true, false, "2026-12-02T13:00:00Z"),  // 60m old -> eligible
+            make("done_fresh", "done", true, false, "2026-12-02T13:50:00Z"),    // 10m old -> skip for 30m, eligible for 0m
+            make("working_old", "working", true, false, "2026-12-02T12:00:00Z"),// NEVER
+            make("blocked_old", "blocked", true, false, "2026-12-02T12:00:00Z"),// NEVER
+            make("protected_old", "done", true, true, "2026-12-02T12:00:00Z"),  // NEVER
+            make("offline_old", "done", false, false, "2026-12-02T12:00:00Z"),  // already stopped
+        ];
+
+        let auto_ids: Vec<&str> = select_idle_hibernate_candidates(&agents, 30, now)
+            .into_iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(auto_ids, vec!["done_old", "failed_old"]);
+
+        let manual_ids: Vec<&str> = select_idle_hibernate_candidates(&agents, 0, now)
+            .into_iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(manual_ids, vec!["done_old", "failed_old", "done_fresh"]);
+    }
+
+    #[test]
+    fn timeline_done_entry_ignores_detach_updated_at_drift_and_prompt_echo() {
+        let (root, paths) = make_temp_claude_env();
+        let job_dir = paths.jobs_dir.join("2b3add37");
+        fs::create_dir_all(&job_dir).unwrap();
+        // state.json has NO lastTerminalAt and its updatedAt drifted later after user detached!
+        fs::write(
+            job_dir.join("state.json"),
+            json!({
+                "state": "done",
+                "name": "ai管理 claude skills",
+                "cwd": r"E:\code\AI项目管理器",
+                "updatedAt": "2026-12-02T15:28:15.000Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // timeline.jsonl shows true completion at 15:26:13Z followed by a prompt echo still in "done" at 15:28:08Z
+        fs::write(
+            job_dir.join("timeline.jsonl"),
+            concat!(
+                r#"{"at":"2026-12-02T15:20:00.000Z","state":"working","detail":"running"}"#, "\n",
+                r#"{"at":"2026-12-02T15:26:13.030Z","state":"done","detail":"finished"}"#, "\n",
+                r#"{"at":"2026-12-02T15:28:08.423Z","state":"done","detail":"user follow-up echo"}"#, "\n"
+            ),
+        )
+        .unwrap();
+
+        let baseline = "2026-12-02T14:00:00Z";
+        let mut watermarks = HashMap::new();
+        // User viewed at 15:27:48Z (after true done 15:26:13Z, BEFORE updatedAt drift & echo!)
+        watermarks.insert("2b3add37".to_string(), "2026-12-02T15:27:48.794Z".to_string());
+
+        let mut ov = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov, baseline, &watermarks);
+        assert_eq!(ov.unread_count, 0, "housekeeping updatedAt drift / prompt echo must NOT re-light red dot");
+
+        // Now a genuine new working -> done turn finishes at 15:35:00Z -> MUST re-light red dot!
+        fs::write(
+            job_dir.join("timeline.jsonl"),
+            concat!(
+                r#"{"at":"2026-12-02T15:26:13.030Z","state":"done","detail":"finished"}"#, "\n",
+                r#"{"at":"2026-12-02T15:30:00.000Z","state":"working","detail":"next turn"}"#, "\n",
+                r#"{"at":"2026-12-02T15:35:00.000Z","state":"done","detail":"next turn finished"}"#, "\n"
+            ),
+        )
+        .unwrap();
+        let mut ov2 = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov2, baseline, &watermarks);
+        assert_eq!(ov2.unread_count, 1, "genuine new working->done turn must re-light red dot");
+
+        // Regression for P0 #1: >16KB CJK timeline where SeekFrom::End(-16384) splits a 3-byte UTF-8 char
+        let mut big_tl = String::new();
+        let cjk_pad = "中文测试内容用于制造跨字节截断边界";
+        for i in 0..420 {
+            big_tl.push_str(&format!(
+                r#"{{"at":"2026-12-02T15:00:{:02}.000Z","state":"working","detail":"{cjk_pad} #{i}"}}"#,
+                i % 60
+            ));
+            big_tl.push('\n');
+        }
+        big_tl.push_str(
+            r#"{"at":"2026-12-02T15:26:13.030Z","state":"done","detail":"完成"}"#,
+        );
+        big_tl.push('\n');
+        assert!(big_tl.len() > 20 * 1024);
+        // Verify at multiple byte offsets (len, len+1, len+2) so at least one lands mid-UTF-8 char
+        for pad in ["", "a", "ab"] {
+            let mut variant = pad.to_string();
+            variant.push_str(&big_tl);
+            fs::write(job_dir.join("timeline.jsonl"), &variant).unwrap();
+            assert_eq!(
+                read_timeline_done_entered_at(&job_dir).as_deref(),
+                Some("2026-12-02T15:26:13.030Z"),
+                "must survive mid-UTF-8-char seek at pad={pad:?}"
+            );
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

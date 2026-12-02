@@ -7,9 +7,11 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileText,
   FolderLock,
   FolderOpen,
   Layers,
+  Moon,
   Pin,
   PinOff,
   RefreshCw,
@@ -38,6 +40,7 @@ import {
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
+import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 type StealthStatusTab = "visible" | "hidden" | "deleted";
 type StealthLayoutMode = "projects" | "sessions";
@@ -188,6 +191,7 @@ export function AgentStealthPage({
   loading,
   lastAutoHideRun = null,
   onReloadOverview,
+  onRecordSessionProgress,
   onConfirm,
   onToast,
 }: {
@@ -196,6 +200,7 @@ export function AgentStealthPage({
   loading: boolean;
   lastAutoHideRun?: AutoHideRunInfo | null;
   onReloadOverview: (silent?: boolean) => Promise<void>;
+  onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
@@ -783,6 +788,16 @@ export function AgentStealthPage({
   const autoHideSkipPinned = overview?.autoHideSkipPinned ?? true;
   const autoHideSkipLive = overview?.autoHideSkipLive ?? true;
   const autoHideKeepPerProject = overview?.autoHideKeepPerProject ?? 1;
+  const autoHibernateEnabled = overview?.autoHibernateEnabled ?? true;
+  const autoHibernateMinutes = overview?.autoHibernateMinutes ?? 30;
+  const idleLiveCount =
+    overview?.idleLiveCount ??
+    (overview?.visibleAgents.filter(
+      (a) =>
+        a.isLive &&
+        !a.isProtected &&
+        (a.state === "done" || a.state === "stopped" || a.state === "failed")
+    ).length ?? 0);
 
   const [smartHidePreviewOpen, setSmartHidePreviewOpen] = useState(false);
   const [backendSmartHideCandidates, setBackendSmartHideCandidates] = useState<
@@ -906,12 +921,44 @@ export function AgentStealthPage({
     autoHideSkipPinned?: boolean;
     autoHideSkipLive?: boolean;
     autoHideKeepPerProject?: number;
+    autoHibernateEnabled?: boolean;
+    autoHibernateMinutes?: number;
   }) => {
     try {
       await api.updateAgentStealthConfig(patch);
       await onReloadOverview(true);
     } catch (err) {
-      onToast(`保存智能隐身配置失败: ${String(err)}`, "error");
+      onToast(`保存自动化配置失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleHibernateAllIdle = async () => {
+    if (idleLiveCount === 0) {
+      onToast("当前没有可冬眠的空闲活进程会话", "info");
+      return;
+    }
+    setBusyId("hibernate-all");
+    try {
+      const rep = await api.hibernateIdleAgentSessions(0);
+      await onReloadOverview(true);
+      onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+    } catch (err) {
+      onToast(`冬眠空闲会话失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleHibernateSingle = async (entry: AgentSessionEntry) => {
+    setBusyId(entry.id);
+    try {
+      const rep = await api.hibernateAgentSession(entry.id);
+      await onReloadOverview(true);
+      onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+    } catch (err) {
+      onToast(`冬眠会话失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -1130,9 +1177,7 @@ export function AgentStealthPage({
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <span
             title={st.label}
-            className={`h-2 w-2 shrink-0 rounded-full ${st.dotClass} ${
-              st.pulse ? "animate-pulse" : ""
-            }`}
+            className={`h-2 w-2 shrink-0 rounded-full ${st.dotClass}`}
           />
           <span
             className="truncate font-medium text-[var(--text-primary)]"
@@ -1328,6 +1373,40 @@ export function AgentStealthPage({
             <Terminal className="h-3.5 w-3.5" />
             {entry.isLive ? "接入" : ""}
           </button>
+          {entry.isLive &&
+            (entry.state === "done" ||
+              entry.state === "stopped" ||
+              entry.state === "failed") && (
+              <button
+                type="button"
+                data-testid={`stealth-hibernate-${entry.id}`}
+                disabled={busyId !== null}
+                onClick={() => handleHibernateSingle(entry)}
+                title="冬眠此空闲会话（claude stop）：立即释放进程与 MCP 内存，完整保留历史随时可续聊"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-500/12 disabled:opacity-40 dark:text-indigo-300"
+              >
+                <Moon className="h-3.5 w-3.5" />
+                冬眠
+              </button>
+            )}
+          {onRecordSessionProgress && (
+            <button
+              type="button"
+              data-testid={`stealth-record-progress-${entry.id}`}
+              onClick={() =>
+                onRecordSessionProgress({
+                  sessionId: entry.sessionId,
+                  jobId: entry.id,
+                  sessionName: entry.name || entry.id,
+                  projectPath: entry.cwd,
+                })
+              }
+              title="零 Token 本地抽取本会话末条结论，一键记入项目进展日志"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-700 dark:hover:text-emerald-300"
+            >
+              <FileText className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1516,6 +1595,21 @@ export function AgentStealthPage({
                 </button>
               );
             })()}
+            {idleLiveCount > 0 && (
+              <button
+                type="button"
+                data-testid="hibernate-idle-sessions-btn"
+                disabled={busyId !== null}
+                onClick={handleHibernateAllIdle}
+                title={`对 ${idleLiveCount} 个已完成/失败且未受保护的挂机活进程执行 claude stop，释放 Claude 与 MCP 内存；绝不碰运行中/待确认会话，历史记录完好保留`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+              >
+                <Moon className="h-3.5 w-3.5" />
+                {busyId === "hibernate-all"
+                  ? "冬眠释放中..."
+                  : `冬眠空闲会话 (${idleLiveCount})`}
+              </button>
+            )}
             {tmpStats && tmpStats.totalBytes > 0 && (
               <button
                 type="button"
@@ -2033,6 +2127,50 @@ export function AgentStealthPage({
               后台自动隐身
             </label>
 
+            <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
+
+            <label
+              title="每 5 分钟自动巡检：只对已完成/已停止/失败且非受保护的挂机活进程执行 claude stop 释放内存，绝不碰运行中(working)和待确认(blocked)会话，不删历史"
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition ${
+                autoHibernateEnabled
+                  ? "bg-indigo-500/12 font-medium text-indigo-700 dark:text-indigo-300"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <input
+                data-testid="auto-hibernate-toggle"
+                type="checkbox"
+                checked={autoHibernateEnabled}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHibernateEnabled: e.target.checked,
+                  })
+                }
+                className="rounded accent-indigo-600"
+              />
+              <Moon className="h-3 w-3" />
+              空闲自动冬眠
+            </label>
+
+            {autoHibernateEnabled && (
+              <select
+                data-testid="auto-hibernate-minutes-select"
+                value={autoHibernateMinutes}
+                onChange={(e) =>
+                  handleUpdateAutoHideConfig({
+                    autoHibernateMinutes: Number(e.target.value),
+                  })
+                }
+                title="完成后闲置超过此时长自动冬眠释放内存"
+                className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-indigo-500"
+              >
+                <option value={15}>闲置 15 分钟</option>
+                <option value={30}>闲置 30 分钟</option>
+                <option value={60}>闲置 1 小时</option>
+                <option value={120}>闲置 2 小时</option>
+              </select>
+            )}
+
             {lastAutoHideRun && (
               <span
                 data-testid="auto-hide-last-run"
@@ -2370,7 +2508,7 @@ export function AgentStealthPage({
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
                                     group.workingLiveCount > 0
-                                      ? "animate-pulse bg-emerald-500"
+                                      ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
                                       : "bg-sky-500"
                                   }`}
                                 />

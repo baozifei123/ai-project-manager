@@ -25,6 +25,7 @@ import type {
   TokenCacheStats,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import { RemoteBotSettingsCard } from "./RemoteBotSettingsCard";
 
 export function SettingsPage({
   settings,
@@ -365,30 +366,113 @@ export function SettingsPage({
               />
             </label>
 
-            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  显示桌面贴边悬浮条（Edge Dock）
+            <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <label className="flex cursor-pointer items-center justify-between gap-4">
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    显示桌面悬浮窗（Edge Dock / 常显监控卡）
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    支持贴边收纳或自由浮窗；卡片右上角 📌 可一键钉死「始终常显」，右键菜单随时切档位
+                  </div>
                 </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  自由拖放时平时收起为单枚 44px 暗玻璃圆球，移入自动展开「唤起 / 记待改 / 隐身」胶囊；靠近左/右/上屏边自动吸附为 9px 极细光条
+                <input
+                  type="checkbox"
+                  data-testid="settings-floating-ball-toggle"
+                  checked={draft.floatingBallEnabled ?? true}
+                  onChange={(e) => {
+                    const next = {
+                      ...draft,
+                      floatingBallEnabled: e.target.checked,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                  }}
+                  className="h-4 w-4 rounded accent-sky-600"
+                />
+              </label>
+
+              {(draft.floatingBallEnabled ?? true) && (
+                <div className="space-y-2 border-t border-[var(--border-hairline)] pt-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">悬浮窗展开模式：</span>
+                    <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">
+                      {(
+                        [
+                          ["active", "有事常显（推荐）"],
+                          ["always", "始终常显"],
+                          ["hover", "仅移入展开"],
+                        ] as const
+                      ).map(([modeVal, modeLabel]) => {
+                        const active = (draft.floatingBallDisplayMode ?? "active") === modeVal;
+                        return (
+                          <button
+                            key={modeVal}
+                            type="button"
+                            data-testid={`settings-fb-mode-${modeVal}`}
+                            onClick={() => {
+                              const next = {
+                                ...draft,
+                                floatingBallDisplayMode: modeVal,
+                              };
+                              setDraft(next);
+                              handleSaveSettings(next);
+                            }}
+                            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? "bg-sky-600 text-white shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {modeLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">
+                      默认显示条数（超出可在悬浮窗原地展开）：
+                    </span>
+                    <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">
+                      {(
+                        [
+                          [4, "4 条"],
+                          [6, "6 条"],
+                          [8, "8 条"],
+                          [10, "10 条"],
+                          [0, "全部"],
+                        ] as const
+                      ).map(([limitVal, limitLabel]) => {
+                        const active = (draft.floatingBallMaxItems ?? 4) === limitVal;
+                        return (
+                          <button
+                            key={limitVal}
+                            type="button"
+                            data-testid={`settings-fb-limit-${limitVal}`}
+                            onClick={() => {
+                              const next = {
+                                ...draft,
+                                floatingBallMaxItems: limitVal,
+                              };
+                              setDraft(next);
+                              handleSaveSettings(next);
+                            }}
+                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? "bg-sky-600 text-white shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {limitLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <input
-                type="checkbox"
-                data-testid="settings-floating-ball-toggle"
-                checked={draft.floatingBallEnabled ?? true}
-                onChange={(e) => {
-                  const next = {
-                    ...draft,
-                    floatingBallEnabled: e.target.checked,
-                  };
-                  setDraft(next);
-                  handleSaveSettings(next);
-                }}
-                className="h-4 w-4 rounded accent-sky-600"
-              />
-            </label>
+              )}
+            </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <div>
@@ -479,6 +563,9 @@ export function SettingsPage({
             </div>
           </div>
         </section>
+
+        {/* Remote Mobile Notification & Feishu Bidirectional Bot */}
+        <RemoteBotSettingsCard onToast={onToast} />
 
         {/* Appearance & Tools */}
         <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">

@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Bell, Eye, EyeOff, Plus, Terminal } from "lucide-react";
+import {
+  Bell,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  Pin,
+  Plus,
+  Terminal,
+} from "lucide-react";
 import { api } from "../api";
-import type { AgentSessionEntry } from "../types";
+import type { AgentSessionEntry, FloatingBallDisplayMode } from "../types";
 import { BrandGlyph } from "./BrandLogo";
 
 const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
@@ -22,14 +33,30 @@ function toDockEdge(v: string): DockEdge {
   return "right";
 }
 
+function toDisplayMode(v: string): FloatingBallDisplayMode {
+  if (v === "hover" || v === "always") return v;
+  return "active";
+}
+
+function normalizeMaxItems(v: number): number {
+  if (!Number.isFinite(v) || v < 0) return 4;
+  if (v === 0) return 0;
+  return Math.min(20, Math.max(1, Math.round(v)));
+}
+
 export function FloatingBallPage() {
-  const [expanded, setExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [displayMode, setDisplayMode] = useState<FloatingBallDisplayMode>("active");
+  const [maxItems, setMaxItems] = useState<number>(4);
+  const [listExpanded, setListExpanded] = useState(false);
+  const lastAutoModeRef = useRef<"active" | "hover">("active");
   const [edge, setEdge] = useState<DockEdge>("right");
   const [mainVisible, setMainVisible] = useState(true);
   const [liveCount, setLiveCount] = useState(0);
   const [workingCount, setWorkingCount] = useState(0);
   const [hiddenCount, setHiddenCount] = useState(0);
-  const [activeSessions, setActiveSessions] = useState<AgentSessionEntry[]>([]);
+  const [notableSessions, setNotableSessions] = useState<AgentSessionEntry[]>([]);
   const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
   const prevStateByIdRef = useRef<Map<string, string>>(new Map());
   const initializedPollRef = useRef(false);
@@ -62,12 +89,29 @@ export function FloatingBallPage() {
       .then((e) => {
         if (!active) return;
         setEdge(toDockEdge(e));
-        setExpanded(false);
+      })
+      .catch(() => {});
+    api
+      .getFloatingBallDisplayMode()
+      .then((m) => {
+        if (!active) return;
+        const norm = toDisplayMode(m);
+        setDisplayMode(norm);
+        if (norm !== "always") lastAutoModeRef.current = norm;
+      })
+      .catch(() => {});
+    api
+      .getFloatingBallMaxItems()
+      .then((n) => {
+        if (!active) return;
+        setMaxItems(normalizeMaxItems(n));
       })
       .catch(() => {});
 
     let unVis: (() => void) | null = null;
     let unEdge: (() => void) | null = null;
+    let unMode: (() => void) | null = null;
+    let unMax: (() => void) | null = null;
     listen<boolean>("main-window-visibility", (ev) => {
       setMainVisible(Boolean(ev.payload));
     })
@@ -77,10 +121,27 @@ export function FloatingBallPage() {
       .catch(() => {});
     listen<string>("floating-ball-edge-changed", (ev) => {
       setEdge(toDockEdge(ev.payload));
-      setExpanded(false);
+      setHovered(false);
     })
       .then((fn) => {
         unEdge = fn;
+      })
+      .catch(() => {});
+    listen<string>("floating-ball-mode-changed", (ev) => {
+      const norm = toDisplayMode(ev.payload);
+      setDisplayMode(norm);
+      if (norm !== "always") lastAutoModeRef.current = norm;
+    })
+      .then((fn) => {
+        unMode = fn;
+      })
+      .catch(() => {});
+    listen<number>("floating-ball-max-items-changed", (ev) => {
+      setMaxItems(normalizeMaxItems(Number(ev.payload)));
+      setListExpanded(false);
+    })
+      .then((fn) => {
+        unMax = fn;
       })
       .catch(() => {});
 
@@ -88,6 +149,8 @@ export function FloatingBallPage() {
       active = false;
       if (unVis) unVis();
       if (unEdge) unEdge();
+      if (unMode) unMode();
+      if (unMax) unMax();
     };
   }, []);
 
@@ -95,7 +158,17 @@ export function FloatingBallPage() {
   useEffect(() => {
     let active = true;
     let pulseTimer: number | null = null;
+    let pollTimer: number | null = null;
+    const scheduleNextPoll = (hasLiveActive: boolean) => {
+      if (!active) return;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 8000 : 15000);
+    };
     const refreshStatus = () => {
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
       api
         .getAgentStealthOverview()
         .then((ov) => {
@@ -104,8 +177,8 @@ export function FloatingBallPage() {
           setWorkingCount(ov.workingLiveCount);
           setHiddenCount(ov.hiddenCount);
 
-          // Collect live blocked > unread completed > live working sessions (priority order)
-          const notable = ov.visibleAgents
+          // Collect all live blocked > unread completed > live working sessions (priority order)
+          const notableAll = ov.visibleAgents
             .filter(
               (a) =>
                 (a.isLive && a.state === "blocked") ||
@@ -118,9 +191,8 @@ export function FloatingBallPage() {
               const diff = rank(a) - rank(b);
               if (diff !== 0) return diff;
               return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
-            })
-            .slice(0, 4);
-          setActiveSessions(notable);
+            });
+          setNotableSessions(notableAll);
 
           // Detect transitions into live `blocked` or `working -> done` for gentle pulse & Windows toast
           const prevMap = prevStateByIdRef.current;
@@ -165,11 +237,17 @@ export function FloatingBallPage() {
               if (active) setRecentCompletedPulse(false);
             }, 12000);
           }
+
+          const hasLiveActive = ov.visibleAgents.some(
+            (a) => a.isLive && (a.state === "working" || a.state === "blocked")
+          );
+          scheduleNextPoll(hasLiveActive);
         })
-        .catch(() => {});
+        .catch(() => {
+          scheduleNextPoll(false);
+        });
     };
     refreshStatus();
-    const timer = window.setInterval(refreshStatus, 8000);
     let unStealth: (() => void) | null = null;
     listen("agent-stealth-changed", () => refreshStatus())
       .then((fn) => {
@@ -179,25 +257,50 @@ export function FloatingBallPage() {
 
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (unStealth) unStealth();
     };
   }, []);
 
-  const blockedCount = activeSessions.filter(
+  const blockedCount = notableSessions.filter(
     (a) => a.isLive && a.state === "blocked"
   ).length;
-  const unreadDoneCount = activeSessions.filter((a) => Boolean(a.isUnread)).length;
+  const unreadDoneCount = notableSessions.filter((a) => Boolean(a.isUnread)).length;
+  const canToggleExpand = maxItems > 0 && notableSessions.length > maxItems;
+  const visibleSessions =
+    maxItems === 0 || listExpanded
+      ? notableSessions
+      : notableSessions.slice(0, maxItems);
+  const overflowCount = Math.max(0, notableSessions.length - visibleSessions.length);
 
-  // Keep expanded window height synchronized when activeSessions count changes while hovered
+  // Auto-reset inline expansion when count drops back within default limit,
+  // or when leaving hover in "hover" display mode.
   useEffect(() => {
-    if (!expanded) return;
+    if (listExpanded && (!canToggleExpand || (displayMode === "hover" && !hovered))) {
+      setListExpanded(false);
+    }
+  }, [listExpanded, canToggleExpand, displayMode, hovered]);
+
+  const shouldStayExpanded =
+    displayMode === "always" ||
+    (displayMode === "active" && notableSessions.length > 0);
+  const expanded = shouldStayExpanded || hovered || dragging;
+
+  const hasFooterBar = canToggleExpand || unreadDoneCount >= 2;
+
+  // Keep native floating window size synchronized with expanded state & visible row count
+  useEffect(() => {
+    if (dragging) return;
+    const rows =
+      expanded && visibleSessions.length > 0
+        ? Math.min(visibleSessions.length, 10) + (hasFooterBar ? 1 : 0)
+        : 0;
     api
-      .setFloatingBallExpanded(true, activeSessions.length)
+      .setFloatingBallExpanded(expanded, rows)
       .then((e) => setEdge(toDockEdge(e)))
       .catch(() => {});
-  }, [expanded, activeSessions.length]);
+  }, [expanded, visibleSessions.length, hasFooterBar, dragging]);
 
   const clearCollapseTimer = () => {
     if (collapseTimerRef.current !== null) {
@@ -208,12 +311,7 @@ export function FloatingBallPage() {
 
   const expandDock = () => {
     clearCollapseTimer();
-    if (expanded) return;
-    setExpanded(true);
-    api
-      .setFloatingBallExpanded(true, activeSessions.length)
-      .then((e) => setEdge(toDockEdge(e)))
-      .catch(() => {});
+    setHovered(true);
   };
 
   const scheduleCollapseDock = () => {
@@ -221,9 +319,15 @@ export function FloatingBallPage() {
     if (draggingRef.current) return;
     collapseTimerRef.current = window.setTimeout(() => {
       if (draggingRef.current) return;
-      setExpanded(false);
-      api.setFloatingBallExpanded(false).catch(() => {});
+      setHovered(false);
     }, 220);
+  };
+
+  const handleToggleAlwaysPin = () => {
+    const next: FloatingBallDisplayMode =
+      displayMode === "always" ? lastAutoModeRef.current : "always";
+    setDisplayMode(next);
+    api.setFloatingBallDisplayMode(next).catch(() => {});
   };
 
   /**
@@ -282,8 +386,8 @@ export function FloatingBallPage() {
         if (Math.hypot(dxCss, dyCss) < 5) return;
         dragged = true;
         draggingRef.current = true;
+        setDragging(true);
         clearCollapseTimer();
-        setExpanded(true);
         dragStartedPromise = api.beginFloatingBallDrag().catch(() => {});
       }
       pendingDx = Math.round(dxCss * dpr);
@@ -309,6 +413,7 @@ export function FloatingBallPage() {
         .catch(() => {})
         .finally(() => {
           draggingRef.current = false;
+          setDragging(false);
         });
     };
 
@@ -398,18 +503,18 @@ export function FloatingBallPage() {
         data-testid="floating-ball-done-dot"
         className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
       >
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-85" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#10b981]" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
       </span>
     ) : liveCount > 0 ? (
       <span
         data-testid="floating-ball-live-dot"
         className="absolute top-0.5 right-0.5 flex h-2 w-2 items-center justify-center"
       >
-        {workingCount > 0 && (
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
-        )}
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_5px_#38bdf8]" />
+        <span
+          className={`relative inline-flex h-1.5 w-1.5 rounded-full bg-sky-400 ${
+            workingCount > 0 ? "shadow-[0_0_8px_#38bdf8]" : "shadow-[0_0_5px_#38bdf8]"
+          }`}
+        />
       </span>
     ) : hiddenCount > 0 ? (
       <span
@@ -472,10 +577,11 @@ export function FloatingBallPage() {
               data-testid="floating-ball-live-dot"
               className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
             >
-              {workingCount > 0 && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
-              )}
-              <span className="relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-sky-400 shadow-[0_0_6px_#38bdf8]" />
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-sky-400 ${
+                  workingCount > 0 ? "shadow-[0_0_8px_#38bdf8]" : "shadow-[0_0_5px_#38bdf8]"
+                }`}
+              />
             </span>
           ) : hiddenCount > 0 ? (
             <span
@@ -508,29 +614,30 @@ export function FloatingBallPage() {
             data-testid="floating-edge-filament"
             className={`rounded-full ${
               edge === "top" ? "h-[2.5px] w-5" : "h-5 w-[2.5px]"
-            } ${filamentClass} ${
-              blockedCount > 0 || workingCount > 0 || recentCompletedPulse
-                ? "animate-pulse"
-                : ""
-            }`}
+            } ${filamentClass}`}
           />
         </button>
       ) : (
         /* Expanded Obsidian Glass Dock (+ quick-attach list when blocked/working sessions exist) */
         <div
           data-testid="floating-dock-pill"
+          data-display-mode={displayMode}
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest("button")) return;
             startDragOrClick(e);
           }}
-          className={`flex flex-col border border-white/16 bg-[#0d111a]/95 shadow-[0_10px_28px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)] ${
-            activeSessions.length > 0
-              ? "w-[260px] rounded-2xl p-2"
+          className={`flex max-h-[calc(100vh-12px)] flex-col border border-white/16 bg-[#0d111a]/95 shadow-[0_10px_28px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)] transition-opacity duration-200 ${
+            visibleSessions.length > 0
+              ? "w-[270px] rounded-2xl p-2"
               : "h-[44px] justify-center rounded-full px-2"
+          } ${
+            !hovered && blockedCount === 0 && unreadDoneCount === 0
+              ? "opacity-80"
+              : "opacity-100"
           } ${pillMargin}`}
         >
           <div className="flex items-center justify-between gap-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               {/* Primary Emblem Button: click toggles main window; drag moves freely or docks */}
               <button
                 type="button"
@@ -586,9 +693,38 @@ export function FloatingBallPage() {
                   <EyeOff className="h-3.5 w-3.5" />
                 )}
               </button>
+
+              {/* Always-Expanded Pin Toggle */}
+              <button
+                type="button"
+                data-testid="floating-ball-pin-btn"
+                onClick={handleToggleAlwaysPin}
+                title={
+                  displayMode === "always"
+                    ? "当前：始终常显（点击切回自动收起；右键可切换全部三档）"
+                    : displayMode === "active"
+                    ? "当前：有事常显（点击锁定始终常显；右键可切换全部三档）"
+                    : "当前：仅移入展开（点击锁定始终常显；右键可切换全部三档）"
+                }
+                aria-label="切换悬浮窗常显锁定"
+                className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition active:scale-95 focus:outline-none ${
+                  displayMode === "always"
+                    ? "bg-amber-400/20 text-amber-300 hover:bg-amber-400/30"
+                    : "text-slate-300 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                <Pin
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    displayMode === "always" ? "rotate-0" : "-rotate-45"
+                  }`}
+                />
+                {displayMode === "active" && (
+                  <span className="absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full bg-sky-400" />
+                )}
+              </button>
             </div>
 
-            {activeSessions.length > 0 && (
+            {visibleSessions.length > 0 && (
               <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 font-mono text-[10px] text-slate-300">
                 {blockedCount > 0 ? (
                   <>
@@ -607,56 +743,122 @@ export function FloatingBallPage() {
             )}
           </div>
 
-          {activeSessions.length > 0 && (
-            <div className="mt-1.5 space-y-1 border-t border-white/10 pt-1.5">
-              {activeSessions.map((s) => {
-                const isBlocked = s.isLive && s.state === "blocked";
-                const isUnread = Boolean(s.isUnread);
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      api
-                        .openClaudeAttachTerminal(s.cwd ?? "", s.id)
-                        .catch(() => {});
-                    }}
-                    title={
-                      isUnread
-                        ? `点击查看刚完成的会话（自动消红点）`
-                        : `点击执行 claude attach ${s.id} 接管会话`
-                    }
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-white/[0.05] px-2 py-1 text-left text-[11px] text-slate-200 transition hover:bg-white/[0.12]"
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          isBlocked
-                            ? "animate-pulse bg-amber-400"
-                            : isUnread
-                            ? "bg-rose-400"
-                            : "animate-pulse bg-sky-400"
-                        }`}
-                      />
-                      <span className="truncate font-medium">
-                        {s.name || s.id}
-                      </span>
-                    </span>
-                    <span
-                      className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${
-                        isBlocked
-                          ? "text-amber-300"
-                          : isUnread
-                          ? "text-rose-300"
-                          : "text-sky-300"
+          {visibleSessions.length > 0 && (
+            <div className="mt-1.5 flex min-h-0 flex-1 flex-col border-t border-white/10 pt-1.5">
+              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 [scrollbar-width:thin]">
+                {visibleSessions.map((s) => {
+                  const isBlocked = s.isLive && s.state === "blocked";
+                  const isUnread = Boolean(s.isUnread);
+                  return (
+                    <div
+                      key={s.id}
+                      className="group flex w-full items-center gap-1 rounded-lg bg-white/[0.05] pr-1 transition hover:bg-white/[0.12]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          api
+                            .openClaudeAttachTerminal(s.cwd ?? "", s.id)
+                            .catch(() => {});
+                        }}
+                        title={
+                          isUnread
+                            ? `点击查看刚完成的会话（自动消红点）`
+                            : `点击执行 claude attach ${s.id} 接管会话`
+                        }
+                        className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 px-2 py-1 text-left text-[11px] text-slate-200 focus:outline-none"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              isBlocked
+                                ? "bg-amber-400 shadow-[0_0_6px_#f59e0b]"
+                                : isUnread
+                                ? "bg-rose-400 shadow-[0_0_6px_#f43f5e]"
+                                : "bg-sky-400 shadow-[0_0_6px_#38bdf8]"
+                            }`}
+                          />
+                          <span className="truncate font-medium">
+                            {s.name || s.id}
+                          </span>
+                        </span>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${
+                            isBlocked
+                              ? "text-amber-300"
+                              : isUnread
+                              ? "text-rose-300"
+                              : "text-sky-300"
+                          }`}
+                        >
+                          <Terminal className="h-2.5 w-2.5" />
+                          {isBlocked ? "去确认" : isUnread ? "去查看" : "接入"}
+                        </span>
+                      </button>
+                      {isUnread && (
+                        <button
+                          type="button"
+                          data-testid={`floating-ball-mark-read-${s.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            api.markAgentSessionsRead([s.id]).catch(() => {});
+                          }}
+                          title="标记已读（清除红点，不打开终端）"
+                          aria-label="标记已读"
+                          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-70 transition hover:bg-emerald-500/20 hover:text-emerald-300 hover:opacity-100 focus:outline-none"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {hasFooterBar && (
+                <div className="mt-1 flex items-center gap-1">
+                  {canToggleExpand && (
+                    <button
+                      type="button"
+                      data-testid="floating-ball-expand-toggle"
+                      onClick={() => setListExpanded((v) => !v)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[10px] text-slate-300 transition hover:bg-white/[0.12] hover:text-white focus:outline-none"
+                    >
+                      {overflowCount > 0 ? (
+                        <>
+                          <ChevronDown className="h-3 w-3 shrink-0 text-sky-400" />
+                          <span className="truncate">
+                            还有 {overflowCount} 条 · 点击展开
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronUp className="h-3 w-3 shrink-0 text-slate-400" />
+                          <span className="truncate">
+                            收起（保留前 {maxItems} 条）
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  {unreadDoneCount >= 2 && (
+                    <button
+                      type="button"
+                      data-testid="floating-ball-mark-all-read"
+                      onClick={() => {
+                        api.markAllAgentSessionsRead().catch(() => {});
+                      }}
+                      title="清除全部未读红点"
+                      className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-[10px] font-medium text-rose-300 transition hover:bg-rose-500/25 focus:outline-none ${
+                        canToggleExpand ? "" : "flex-1"
                       }`}
                     >
-                      <Terminal className="h-2.5 w-2.5" />
-                      {isBlocked ? "去确认" : isUnread ? "去查看" : "接入"}
-                    </span>
-                  </button>
-                );
-              })}
+                      <CheckCheck className="h-3 w-3" />
+                      全标已读
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

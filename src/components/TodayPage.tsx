@@ -276,7 +276,7 @@ export function TodayPage({
                               title={`Agent 对话中：${liveStats.liveCount} 个在线会话`}
                               className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
                             >
-                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
                               {liveStats.liveCount}
                             </span>
                           )}

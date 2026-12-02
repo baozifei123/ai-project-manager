@@ -1086,6 +1086,11 @@ pub struct AppSettings {
     pub stealth_shortcut_enabled: bool,
     #[serde(default = "default_true")]
     pub floating_ball_enabled: bool,
+    #[serde(default = "default_floating_ball_display_mode")]
+    pub floating_ball_display_mode: String,
+    /// Max visible rows before inline expand (`0` means show all; default `4`).
+    #[serde(default = "default_floating_ball_max_items")]
+    pub floating_ball_max_items: u32,
     #[serde(default = "default_visual_preset")]
     pub visual_preset: String,
     #[serde(default)]
@@ -1104,6 +1109,14 @@ fn default_visual_preset() -> String {
     "neutral".to_string()
 }
 
+fn default_floating_ball_display_mode() -> String {
+    "active".to_string()
+}
+
+fn default_floating_ball_max_items() -> u32 {
+    4
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -1116,10 +1129,87 @@ impl Default for AppSettings {
             release_keep_versions: 3,
             stealth_shortcut_enabled: true,
             floating_ball_enabled: true,
+            floating_ball_display_mode: default_floating_ball_display_mode(),
+            floating_ball_max_items: default_floating_ball_max_items(),
             visual_preset: default_visual_preset(),
             extra_skill_dirs: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotConfig {
+    #[serde(default)]
+    pub feishu_enabled: bool,
+    #[serde(default)]
+    pub feishu_app_id: String,
+    #[serde(default)]
+    pub feishu_app_secret: String,
+    /// `"feishu"` (open.feishu.cn) or `"lark"` (open.larksuite.com)
+    #[serde(default = "default_feishu_domain")]
+    pub feishu_domain: String,
+    #[serde(default)]
+    pub feishu_bound_open_id: String,
+    #[serde(default)]
+    pub feishu_bound_chat_id: String,
+    #[serde(default)]
+    pub webhook_enabled: bool,
+    #[serde(default)]
+    pub webhook_url: String,
+    #[serde(default = "default_true")]
+    pub notify_on_blocked: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_completed: bool,
+}
+
+fn default_feishu_domain() -> String {
+    "feishu".to_string()
+}
+
+impl Default for RemoteBotConfig {
+    fn default() -> Self {
+        Self {
+            feishu_enabled: false,
+            feishu_app_id: String::new(),
+            feishu_app_secret: String::new(),
+            feishu_domain: default_feishu_domain(),
+            feishu_bound_open_id: String::new(),
+            feishu_bound_chat_id: String::new(),
+            webhook_enabled: false,
+            webhook_url: String::new(),
+            notify_on_blocked: true,
+            notify_on_completed: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotStatus {
+    pub feishu_connected: bool,
+    /// `"disabled"` | `"connecting"` | `"connected"` | `"reconnecting"` | `"error"`
+    pub feishu_state: String,
+    pub feishu_last_error: Option<String>,
+    pub feishu_bound_open_id: String,
+    pub feishu_bound_chat_id: String,
+    pub last_event_at: Option<String>,
+    pub last_push_at: Option<String>,
+    pub sent_count: u64,
+    pub received_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSummaryExtract {
+    pub session_id: Option<String>,
+    pub job_id: Option<String>,
+    pub project_path: Option<String>,
+    pub session_name: Option<String>,
+    pub summary: String,
+    pub suggested_focus: String,
+    pub assistant_message_at: Option<String>,
+    pub transcript_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

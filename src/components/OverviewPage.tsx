@@ -1640,7 +1640,7 @@ export function OverviewPage({
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
                         (count ?? 0) > 0
-                          ? "animate-pulse bg-emerald-500"
+                          ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
                           : "bg-[var(--text-muted)]/40"
                       }`}
                     />
@@ -2763,7 +2763,7 @@ export function OverviewPage({
                                       }
                                       className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
                                     >
-                                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
                                       {stealthStats.liveCount}
                                     </span>
                                   )}
@@ -2820,7 +2820,7 @@ export function OverviewPage({
                                       <span
                                         className={`h-1.5 w-1.5 rounded-full ${
                                           stealthStats.workingLiveCount > 0
-                                            ? "animate-pulse bg-emerald-500"
+                                            ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
                                             : "bg-sky-500"
                                         }`}
                                       />
@@ -4257,7 +4257,7 @@ export function OverviewPage({
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             kind === "blocked"
-                              ? "animate-pulse bg-amber-500"
+                              ? "bg-amber-500 shadow-[0_0_5px_rgba(245,158,11,0.8)]"
                               : "bg-rose-500"
                           }`}
                         />

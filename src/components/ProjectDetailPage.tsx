@@ -63,6 +63,7 @@ import {
   type RunbookCommand,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import type { SessionProgressTarget } from "./SessionToProgressModal";
 import {
   ChangeStatusBadge,
   HealthIconStrip,
@@ -105,6 +106,7 @@ export function ProjectDetailPage({
   onBack,
   onProjectUpdated,
   onProjectRemoved,
+  onRecordSessionProgress,
   onConfirm,
   onToast,
 }: {
@@ -116,6 +118,7 @@ export function ProjectDetailPage({
   onBack: () => void;
   onProjectUpdated: () => void;
   onProjectRemoved: () => void;
+  onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (
     msg: string,
@@ -1684,6 +1687,7 @@ export function ProjectDetailPage({
             planningArtifacts={view.health.planningArtifacts}
             stealthOverview={stealthOverview}
             onStealthChanged={onStealthChanged}
+            onRecordSessionProgress={onRecordSessionProgress}
             onToast={onToast}
           />
         ) : (

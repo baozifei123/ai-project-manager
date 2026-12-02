@@ -6,6 +6,7 @@ mod commands;
 pub mod db;
 pub mod git_ops;
 pub mod models;
+pub mod remote_bot;
 pub mod scanner;
 pub mod session_search;
 pub mod skill_security;
@@ -139,9 +140,9 @@ const FB_COLLAPSED_H_W: f64 = 64.0;
 const FB_COLLAPSED_H_H: f64 = 16.0;
 const FB_COLLAPSED_FREE_W: f64 = 60.0;
 const FB_COLLAPSED_FREE_H: f64 = 64.0;
-const FB_EXPANDED_W: f64 = 152.0;
+const FB_EXPANDED_W: f64 = 186.0;
 const FB_EXPANDED_H: f64 = 64.0;
-const FB_EXPANDED_LIST_W: f64 = 276.0;
+const FB_EXPANDED_LIST_W: f64 = 286.0;
 const FB_EXPANDED_ROW_H: f64 = 34.0;
 
 fn normalize_edge(raw: &str) -> &'static str {
@@ -151,6 +152,50 @@ fn normalize_edge(raw: &str) -> &'static str {
         "free" => "free",
         _ => "right",
     }
+}
+
+pub fn current_floating_ball_display_mode(app: &tauri::AppHandle) -> String {
+    app.try_state::<Database>()
+        .map(|db| db.get_floating_ball_display_mode())
+        .unwrap_or_else(|| "active".to_string())
+}
+
+pub fn set_floating_ball_display_mode_persisted(
+    app: &tauri::AppHandle,
+    mode: &str,
+) -> Result<String, String> {
+    let normalized = if let Some(db) = app.try_state::<Database>() {
+        db.set_floating_ball_display_mode(mode)?
+    } else {
+        match mode.trim() {
+            "hover" => "hover".to_string(),
+            "always" => "always".to_string(),
+            _ => "active".to_string(),
+        }
+    };
+    let _ = app.emit("floating-ball-mode-changed", &normalized);
+    Ok(normalized)
+}
+
+pub fn current_floating_ball_max_items(app: &tauri::AppHandle) -> u32 {
+    app.try_state::<Database>()
+        .map(|db| db.get_floating_ball_max_items())
+        .unwrap_or(4)
+}
+
+pub fn set_floating_ball_max_items_persisted(
+    app: &tauri::AppHandle,
+    max_items: u32,
+) -> Result<u32, String> {
+    let normalized = if let Some(db) = app.try_state::<Database>() {
+        db.set_floating_ball_max_items(max_items)?
+    } else if max_items == 0 {
+        0
+    } else {
+        max_items.clamp(1, 20)
+    };
+    let _ = app.emit("floating-ball-max-items-changed", normalized);
+    Ok(normalized)
 }
 
 pub fn current_floating_ball_edge(app: &tauri::AppHandle) -> String {
@@ -188,11 +233,15 @@ fn dock_floating_ball_geometry(
     let scale = mon.scale_factor();
     let edge = normalize_edge(edge);
 
-    let clamped_rows = extra_rows.min(4);
+    let mon_logical_h = (msize.height as f64) / scale.max(0.5);
+    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 18.0) / FB_EXPANDED_ROW_H)
+        .floor()
+        .clamp(4.0, 11.0) as u32;
+    let clamped_rows = extra_rows.min(max_fit_rows);
     let expanded_size = if clamped_rows > 0 {
         (
             FB_EXPANDED_LIST_W,
-            FB_EXPANDED_H + 14.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
+            FB_EXPANDED_H + 18.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
         )
     } else {
         (FB_EXPANDED_W, FB_EXPANDED_H)
@@ -346,6 +395,30 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
         "fb-open" => toggle_main_window(&app_for_menu),
         "fb-quick-capture" => trigger_floating_ball_quick_capture(&app_for_menu),
         "fb-stealth" => trigger_stealth_toggle_async(app_for_menu.clone()),
+        "fb-mode-active" => {
+            let _ = set_floating_ball_display_mode_persisted(&app_for_menu, "active");
+        }
+        "fb-mode-always" => {
+            let _ = set_floating_ball_display_mode_persisted(&app_for_menu, "always");
+        }
+        "fb-mode-hover" => {
+            let _ = set_floating_ball_display_mode_persisted(&app_for_menu, "hover");
+        }
+        "fb-limit-4" => {
+            let _ = set_floating_ball_max_items_persisted(&app_for_menu, 4);
+        }
+        "fb-limit-6" => {
+            let _ = set_floating_ball_max_items_persisted(&app_for_menu, 6);
+        }
+        "fb-limit-8" => {
+            let _ = set_floating_ball_max_items_persisted(&app_for_menu, 8);
+        }
+        "fb-limit-10" => {
+            let _ = set_floating_ball_max_items_persisted(&app_for_menu, 10);
+        }
+        "fb-limit-all" => {
+            let _ = set_floating_ball_max_items_persisted(&app_for_menu, 0);
+        }
         "fb-dock-top" => dock_floating_ball_to_edge(&app_for_menu, "top"),
         "fb-dock-right" => dock_floating_ball_to_edge(&app_for_menu, "right"),
         "fb-dock-left" => dock_floating_ball_to_edge(&app_for_menu, "left"),
@@ -431,7 +504,7 @@ pub fn set_floating_ball_expanded_state(
     let cur_pos = win.outer_position().ok();
     let cur_size = win.outer_size().ok();
     let cur_y = cur_pos.map(|p| p.y);
-    let clamped_rows = extra_rows.min(4);
+    let clamped_rows = extra_rows.min(11);
     let expanded_w = if clamped_rows > 0 {
         FB_EXPANDED_LIST_W
     } else {
@@ -560,6 +633,8 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         "开启一键隐身 (Alt+Shift+H)".to_string()
     };
     let cur_edge = current_floating_ball_edge(app);
+    let cur_mode = current_floating_ball_display_mode(app);
+    let cur_limit = current_floating_ball_max_items(app);
 
     let open_item = MenuItem::with_id(app, "fb-open", open_label, true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -573,6 +648,84 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let stealth_item = MenuItem::with_id(app, "fb-stealth", &stealth_label, true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let sep_mode = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let mode_active = MenuItem::with_id(
+        app,
+        "fb-mode-active",
+        if cur_mode == "active" {
+            "✓ 有事常显（有活跃/未读时展开）"
+        } else {
+            "有事常显（有活跃/未读时展开）"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let mode_always = MenuItem::with_id(
+        app,
+        "fb-mode-always",
+        if cur_mode == "always" {
+            "✓ 始终常显（永久展开不收起）"
+        } else {
+            "始终常显（永久展开不收起）"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let mode_hover = MenuItem::with_id(
+        app,
+        "fb-mode-hover",
+        if cur_mode == "hover" {
+            "✓ 仅移入展开（空闲/有事均折叠）"
+        } else {
+            "仅移入展开（空闲/有事均折叠）"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep_limit = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let limit_4 = MenuItem::with_id(
+        app,
+        "fb-limit-4",
+        if cur_limit == 4 { "✓ 默认显示 4 条" } else { "默认显示 4 条" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let limit_6 = MenuItem::with_id(
+        app,
+        "fb-limit-6",
+        if cur_limit == 6 { "✓ 默认显示 6 条" } else { "默认显示 6 条" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let limit_8 = MenuItem::with_id(
+        app,
+        "fb-limit-8",
+        if cur_limit == 8 { "✓ 默认显示 8 条" } else { "默认显示 8 条" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let limit_10 = MenuItem::with_id(
+        app,
+        "fb-limit-10",
+        if cur_limit == 10 { "✓ 默认显示 10 条" } else { "默认显示 10 条" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let limit_all = MenuItem::with_id(
+        app,
+        "fb-limit-all",
+        if cur_limit == 0 { "✓ 默认显示全部" } else { "默认显示全部" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let dock_top = MenuItem::with_id(
         app,
@@ -620,6 +773,16 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &open_item,
             &capture_item,
             &stealth_item,
+            &sep_mode,
+            &mode_active,
+            &mode_always,
+            &mode_hover,
+            &sep_limit,
+            &limit_4,
+            &limit_6,
+            &limit_8,
+            &limit_10,
+            &limit_all,
             &sep1,
             &dock_top,
             &dock_right,
@@ -818,6 +981,17 @@ pub fn run() {
             let _ = app.global_shortcut().register(shortcut);
             sync_stealth_shortcut(app.handle(), initial_settings.stealth_shortcut_enabled);
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
+            if let Some(db_state) = app.try_state::<Database>() {
+                remote_bot::start_background_services(
+                    app.handle().clone(),
+                    db_state.inner().clone(),
+                );
+                agent_stealth::start_native_agent_view_read_watcher(
+                    app.handle().clone(),
+                    db_state.inner().clone(),
+                );
+                agent_stealth::start_auto_hibernate_scheduler(app.handle().clone());
+            }
 
             Ok(())
         })
@@ -1010,6 +1184,8 @@ pub fn run() {
             commands::restore_deleted_agent_sessions,
             commands::inspect_jobs_tmp_cache,
             commands::clean_jobs_tmp_cache,
+            commands::hibernate_idle_agent_sessions,
+            commands::hibernate_agent_session,
             commands::search_claude_sessions,
             commands::rebuild_session_search_index,
             commands::scan_skill_security,
@@ -1031,6 +1207,16 @@ pub fn run() {
             commands::floating_ball_quick_capture,
             commands::floating_ball_toggle_stealth,
             commands::show_floating_ball_menu,
+            commands::get_floating_ball_display_mode,
+            commands::set_floating_ball_display_mode,
+            commands::get_floating_ball_max_items,
+            commands::set_floating_ball_max_items,
+            commands::extract_session_summary,
+            commands::get_remote_bot_config,
+            commands::save_remote_bot_config,
+            commands::get_remote_bot_status,
+            commands::test_remote_bot_notification,
+            commands::clear_feishu_binding,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

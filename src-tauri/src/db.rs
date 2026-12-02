@@ -2,8 +2,8 @@ use crate::models::{
     normalize_display_path, path_key, AiConfigPreset, AiPresetPayload, AppSettings, BackupPayload,
     ChangeItem, ChangeKind, ChangeStatus, CreateChangeItemInput, FloatingBallPosition,
     GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
-    ProjectKind, ProjectRecord, ProjectSkillProvenance, RunbookCommand, SaveAiPresetInput,
-    ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
+    ProjectKind, ProjectRecord, ProjectSkillProvenance, RemoteBotConfig, RunbookCommand,
+    SaveAiPresetInput, ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,6 +12,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+fn normalize_fb_max_items(n: u32) -> u32 {
+    match n {
+        0 => 0,
+        1..=20 => n,
+        _ => 10,
+    }
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -1589,6 +1597,17 @@ impl Database {
                 "floating_ball_enabled" => {
                     settings.floating_ball_enabled = v != "false" && v != "0";
                 }
+                "floating_ball_display_mode" => {
+                    settings.floating_ball_display_mode = match v.as_str() {
+                        "hover" | "active" | "always" => v,
+                        _ => "active".to_string(),
+                    };
+                }
+                "floating_ball_max_items" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        settings.floating_ball_max_items = normalize_fb_max_items(n);
+                    }
+                }
                 "visual_preset" => {
                     settings.visual_preset = match v.as_str() {
                         "paper" | "obsidian" | "neutral" => v,
@@ -1648,6 +1667,17 @@ impl Database {
             (
                 "floating_ball_enabled",
                 settings.floating_ball_enabled.to_string(),
+            ),
+            (
+                "floating_ball_display_mode",
+                match settings.floating_ball_display_mode.as_str() {
+                    "hover" | "active" | "always" => settings.floating_ball_display_mode.clone(),
+                    _ => "active".to_string(),
+                },
+            ),
+            (
+                "floating_ball_max_items",
+                normalize_fb_max_items(settings.floating_ball_max_items).to_string(),
             ),
             (
                 "visual_preset",
@@ -1885,6 +1915,117 @@ impl Database {
             .ok()
             .flatten();
         raw.and_then(|s| serde_json::from_str::<FloatingBallPosition>(&s).ok())
+    }
+
+    pub fn get_floating_ball_display_mode(&self) -> String {
+        let Ok(conn) = self.conn.lock() else {
+            return "active".to_string();
+        };
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_display_mode'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match raw.as_deref() {
+            Some("hover") => "hover".to_string(),
+            Some("always") => "always".to_string(),
+            _ => "active".to_string(),
+        }
+    }
+
+    pub fn set_floating_ball_display_mode(&self, mode: &str) -> Result<String, String> {
+        let normalized = match mode.trim() {
+            "hover" => "hover",
+            "always" => "always",
+            _ => "active",
+        };
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('floating_ball_display_mode', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![normalized],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(normalized.to_string())
+    }
+
+    pub fn get_floating_ball_max_items(&self) -> u32 {
+        let Ok(conn) = self.conn.lock() else {
+            return 4;
+        };
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_max_items'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|s| s.parse::<u32>().ok())
+            .map(normalize_fb_max_items)
+            .unwrap_or(4)
+    }
+
+    pub fn set_floating_ball_max_items(&self, max_items: u32) -> Result<u32, String> {
+        let normalized = normalize_fb_max_items(max_items);
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('floating_ball_max_items', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![normalized.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(normalized)
+    }
+
+    /// Stored separately from `AppSettings` and intentionally excluded from `export_backup`
+    /// so Feishu app secrets & webhook tokens are never leaked into exported JSON backups.
+    pub fn get_remote_bot_config(&self) -> Result<RemoteBotConfig, String> {
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'remote_bot_config_json'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut cfg = raw
+            .and_then(|s| serde_json::from_str::<RemoteBotConfig>(&s).ok())
+            .unwrap_or_default();
+        if cfg.feishu_domain != "lark" {
+            cfg.feishu_domain = "feishu".to_string();
+        }
+        Ok(cfg)
+    }
+
+    pub fn save_remote_bot_config(&self, cfg: &RemoteBotConfig) -> Result<RemoteBotConfig, String> {
+        let mut clean = cfg.clone();
+        clean.feishu_app_id = clean.feishu_app_id.trim().to_string();
+        clean.feishu_app_secret = clean.feishu_app_secret.trim().to_string();
+        clean.feishu_domain = if clean.feishu_domain.trim() == "lark" {
+            "lark".to_string()
+        } else {
+            "feishu".to_string()
+        };
+        clean.feishu_bound_open_id = clean.feishu_bound_open_id.trim().to_string();
+        clean.feishu_bound_chat_id = clean.feishu_bound_chat_id.trim().to_string();
+        clean.webhook_url = clean.webhook_url.trim().to_string();
+
+        let json = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('remote_bot_config_json', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(clean)
     }
 
     /// Return `(baseline_at_iso, job_id_lower -> seen_at_iso)` for unread completed session red-dots.

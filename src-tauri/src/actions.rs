@@ -392,6 +392,144 @@ pub fn launch_claude_background_task(
     }
 }
 
+/// Continue an existing Claude Code session in the background with a follow-up prompt.
+/// If `stop_job_id` is provided (e.g. a live idle/blocked background job), gracefully runs
+/// `claude stop <job_id>` first so `--bg --resume <session_id>` reuses the same job ID
+/// without spawning a duplicate card. Strictly preserves the user's local permission policy.
+pub fn resume_claude_session_in_background(
+    project_path: &str,
+    session_id: &str,
+    prompt: &str,
+    stop_job_id: Option<&str>,
+) -> Result<String, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let clean_sid = session_id.trim();
+    if clean_sid.is_empty()
+        || clean_sid.len() > 80
+        || !clean_sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("无效的 Claude 会话 ID".to_string());
+    }
+    let clean_prompt = prompt.trim();
+    if clean_prompt.is_empty() {
+        return Err("回复内容不能为空".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let claude_exe = resolve_claude_windows_exe();
+        if let Some(jid) = stop_job_id
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 80
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+        {
+            let mut stop_cmd = Command::new(&claude_exe);
+            stop_cmd.args(["stop", jid]).current_dir(project_path);
+            stop_cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = stop_cmd.output();
+            std::thread::sleep(std::time::Duration::from_millis(450));
+        }
+
+        let dir = std::env::temp_dir().join("ai-project-manager-launchers");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let prompt_path = dir.join(format!("claude-bg-resume-{token}.txt"));
+        fs::write(&prompt_path, clean_prompt.as_bytes())
+            .map_err(|e| format!("写入续聊内容失败: {e}"))?;
+
+        let safe_cwd = ps_single_quote(project_path);
+        let safe_sid = ps_single_quote(clean_sid);
+        let safe_prompt = ps_single_quote(&prompt_path.to_string_lossy());
+        let claude_bin = ps_single_quote(&claude_exe);
+
+        let script = format!(
+            "$ErrorActionPreference='Stop'; \
+             Set-Location -LiteralPath '{safe_cwd}'; \
+             $taskPrompt = Get-Content -LiteralPath '{safe_prompt}' -Raw -Encoding UTF8; \
+             Remove-Item -LiteralPath '{safe_prompt}' -ErrorAction SilentlyContinue; \
+             & '{claude_bin}' @('--bg', '--resume', '{safe_sid}', $taskPrompt)"
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("后台续聊启动失败: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!("Claude 后台续聊失败: {detail}"));
+        }
+        Ok(if !stdout.is_empty() {
+            stdout
+        } else {
+            "已在原会话继续执行".to_string()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project_path, clean_sid, clean_prompt, stop_job_id);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+/// Gracefully hibernate a running Claude Agent View background job (`claude stop <id>`).
+/// Releases the Claude worker process and all of its stdio MCP children while preserving
+/// the full conversation history so `claude attach <id>` resumes seamlessly later.
+pub(crate) fn stop_claude_job_quietly(job_id: &str, cwd: Option<&str>) -> Result<(), String> {
+    let jid = job_id.trim();
+    if jid.is_empty()
+        || jid.len() > 80
+        || !jid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("无效的 Claude 任务 ID".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let claude_exe = resolve_claude_windows_exe();
+        let mut cmd = Command::new(&claude_exe);
+        cmd.args(["stop", jid]);
+        if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty() && Path::new(d).is_dir()) {
+            cmd.current_dir(dir);
+        }
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("执行 claude stop {jid} 失败: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!("停止会话 {jid} 失败: {detail}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (jid, cwd);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
 pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<(), String> {
     if !Path::new(project_path).is_dir() {
         return Err("项目目录不存在".to_string());
@@ -477,7 +615,7 @@ fn resolve_claude_exe_in_dirs(dirs: &[std::path::PathBuf]) -> Option<String> {
     None
 }
 
-fn resolve_claude_windows_exe() -> String {
+pub(crate) fn resolve_claude_windows_exe() -> String {
     #[cfg(windows)]
     {
         if let Some(path_os) = std::env::var_os("PATH") {
