@@ -4,8 +4,6 @@ import {
   FileText,
   FolderGit2,
   Gauge,
-  HelpCircle,
-  Plug,
   Plus,
   Search,
   Settings2,
@@ -16,9 +14,9 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { formatEstTokens } from "../lib/aiConfigUtils";
+import { MCP_GROUP_LABELS, formatEstTokens } from "../lib/aiConfigUtils";
 import type {
   BehaviorLayerSnapshot,
   McpServerView,
@@ -28,20 +26,10 @@ import type {
   WorkflowItemView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import { McpWorkspacePane } from "./ai-config/McpWorkspacePane";
 import { PluginsMarketplacePane } from "./ai-config/PluginsMarketplacePane";
 import { PresetManagerModal } from "./ai-config/PresetManagerModal";
 import { SkillsAbilitiesPane } from "./ai-config/SkillsAbilitiesPane";
-
-// Form inputs may contain credentials; keep drafts in memory only, never storage.
-type McpDraft = {
-  show: boolean;
-  name: string;
-  transport: "stdio" | "http" | "sse";
-  command: string;
-  args: string;
-  url: string;
-};
-const mcpDrafts = new Map<string, McpDraft>();
 
 type WriteScope = "local" | "shared";
 type WorkspaceTab = "mcp" | "plugins" | "skills" | "behavior" | "instructions";
@@ -120,21 +108,6 @@ const CREATOR_META: Record<
 
 const TAB_STORAGE_KEY = "ai-pm-project-ai-workspace-tab-v1";
 const SCOPE_STORAGE_KEY = "ai-pm-project-ai-write-scope-v1";
-
-const MCP_GROUP_LABELS: Record<string, { label: string; hint: string }> = {
-  qcc: {
-    label: "企查查商业数据",
-    hint: "纯开发项目关闭后可显著减少工具上下文占用",
-  },
-  finance: {
-    label: "同花顺金融数据",
-    hint: "A股/基金/期货/期权查询工具集",
-  },
-  general: {
-    label: "通用与开发工具",
-    hint: "CodeGraph、GitHub、Tavily、Context7、滴答清单等",
-  },
-};
 
 const ABILITY_KIND_META: Record<
   AbilityKind,
@@ -289,43 +262,6 @@ export function ProjectAiConfigTab({
   const [importKind, setImportKind] = useState<ImportKind | null>(null);
   const [importSearch, setImportSearch] = useState("");
 
-  // Add project .mcp.json form
-  const [showAddMcp, setShowAddMcp] = useState(
-    () => mcpDrafts.get(projectId)?.show ?? false
-  );
-  const [mcpName, setMcpName] = useState(() => mcpDrafts.get(projectId)?.name ?? "");
-  const [mcpTransport, setMcpTransport] = useState<"stdio" | "http" | "sse">(
-    () => mcpDrafts.get(projectId)?.transport ?? "stdio"
-  );
-  const [mcpCommand, setMcpCommand] = useState(
-    () => mcpDrafts.get(projectId)?.command ?? ""
-  );
-  const [mcpArgs, setMcpArgs] = useState(() => mcpDrafts.get(projectId)?.args ?? "");
-  const [mcpUrl, setMcpUrl] = useState(() => mcpDrafts.get(projectId)?.url ?? "");
-  const draftRef = useRef<McpDraft>({
-    show: showAddMcp,
-    name: mcpName,
-    transport: mcpTransport,
-    command: mcpCommand,
-    args: mcpArgs,
-    url: mcpUrl,
-  });
-  draftRef.current = {
-    show: showAddMcp,
-    name: mcpName,
-    transport: mcpTransport,
-    command: mcpCommand,
-    args: mcpArgs,
-    url: mcpUrl,
-  };
-
-  useEffect(
-    () => () => {
-      mcpDrafts.set(projectId, draftRef.current);
-    },
-    [projectId]
-  );
-
   useEffect(() => {
     try {
       window.localStorage.setItem(SCOPE_STORAGE_KEY, writeScope);
@@ -394,7 +330,6 @@ export function ProjectAiConfigTab({
   }
   if (!config) return null;
 
-  const enabledGlobalCount = config.globalMcps.filter((m) => m.enabled).length;
   const enabledPluginCount = config.plugins.filter((p) => p.effectiveEnabled).length;
   const overriddenSkillCount = config.globalSkills.filter(
     (s) => s.effectiveSource === "local" || s.effectiveSource === "shared"
@@ -416,9 +351,10 @@ export function ProjectAiConfigTab({
   };
 
   const toggleSingleGlobalMcp = (server: McpServerView) => {
-    const curDisabled = new Set(
-      config.globalMcps.filter((m) => !m.enabled).map((m) => m.name)
-    );
+    const curDisabled = new Set([
+      ...config.globalMcps.filter((m) => !m.enabled).map((m) => m.name),
+      ...(config.localProjectMcps ?? []).filter((m) => !m.enabled).map((m) => m.name),
+    ]);
     if (server.enabled) curDisabled.add(server.name);
     else curDisabled.delete(server.name);
     updateGlobalDisabled(Array.from(curDisabled));
@@ -427,9 +363,10 @@ export function ProjectAiConfigTab({
   const setGroupGlobalMcp = (groupKey: string, enable: boolean) => {
     const groupServers = groupedGlobalMcps[groupKey] ?? [];
     if (groupServers.length === 0) return;
-    const curDisabled = new Set(
-      config.globalMcps.filter((m) => !m.enabled).map((m) => m.name)
-    );
+    const curDisabled = new Set([
+      ...config.globalMcps.filter((m) => !m.enabled).map((m) => m.name),
+      ...(config.localProjectMcps ?? []).filter((m) => !m.enabled).map((m) => m.name),
+    ]);
     for (const s of groupServers) {
       if (enable) curDisabled.delete(s.name);
       else curDisabled.add(s.name);
@@ -487,30 +424,6 @@ export function ProjectAiConfigTab({
         }
       },
     });
-  };
-
-  const handleAddProjectMcp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const args = mcpArgs.trim().split(/\s+/).filter(Boolean);
-      const msg = await api.upsertProjectMcpServer(projectId, {
-        name: mcpName.trim(),
-        transport: mcpTransport,
-        command: mcpTransport === "stdio" ? mcpCommand.trim() : undefined,
-        args: mcpTransport === "stdio" ? args : undefined,
-        url: mcpTransport !== "stdio" ? mcpUrl.trim() : undefined,
-      });
-      setMcpName("");
-      setMcpCommand("");
-      setMcpArgs("");
-      setMcpUrl("");
-      setShowAddMcp(false);
-      mcpDrafts.delete(projectId);
-      await loadConfig(true);
-      onToast(msg, "success");
-    } catch (err) {
-      onToast(`添加项目 MCP 失败: ${String(err)}`, "error");
-    }
   };
 
   const togglePlugin = async (plugin: PluginItemView) => {
@@ -844,11 +757,23 @@ export function ProjectAiConfigTab({
     }));
   })();
 
+  const activeMcpNames = new Set([
+    ...config.globalMcps.filter((m) => m.enabled).map((m) => m.name),
+    ...(config.localProjectMcps ?? []).filter((m) => m.enabled).map((m) => m.name),
+    ...config.projectMcps.filter((m) => m.enabled).map((m) => m.name),
+  ]);
+  const totalUniqueMcpNames = new Set([
+    ...config.globalMcps.map((m) => m.name),
+    ...(config.localProjectMcps ?? []).map((m) => m.name),
+    ...config.projectMcps.map((m) => m.name),
+    ...(config.dormantMcps ?? []).map((m) => m.name),
+  ]);
+
   const tabs: { key: WorkspaceTab; label: string; count: string }[] = [
     {
       key: "mcp",
       label: "MCP",
-      count: `${enabledGlobalCount}/${config.globalMcps.length}`,
+      count: `${activeMcpNames.size}/${totalUniqueMcpNames.size}`,
     },
     {
       key: "plugins",
@@ -971,344 +896,19 @@ export function ProjectAiConfigTab({
 
       {/* ---------------- Tab: MCP ---------------- */}
       {workspaceTab === "mcp" && (
-        <div className="space-y-4" data-testid="ai-pane-mcp">
-          <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                  <Plug className="h-4 w-4 text-sky-500" />
-                  全局 MCP
-                </h2>
-                <span className="font-mono text-xs text-[var(--text-muted)]">
-                  {enabledGlobalCount}/{config.globalMcps.length} 启用
-                </span>
-                <span
-                  title="脱敏展示，不含密钥；改动仅作用于本项目的 ~/.claude.json disabledMcpServers 并自动备份到 .ai-pm.bak"
-                  className="cursor-help text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  <HelpCircle className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              {savingMcp && (
-                <span className="text-xs text-sky-600 dark:text-sky-400">
-                  正在保存...
-                </span>
-              )}
-            </div>
-
-            {!config.claudeJsonExists || config.globalMcps.length === 0 ? (
-              <p className="py-3 text-xs text-[var(--text-muted)]">
-                未在 ~/.claude.json 中检测到全局 MCP 作用域配置。
-              </p>
-            ) : (
-              <div className="space-y-4">
-                {(["general", "qcc", "finance"] as const).map((groupKey) => {
-                  const list = groupedGlobalMcps[groupKey] ?? [];
-                  if (list.length === 0) return null;
-                  const enabledInGroup = list.filter((m) => m.enabled).length;
-                  const meta = MCP_GROUP_LABELS[groupKey];
-                  return (
-                    <div
-                      key={groupKey}
-                      className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3"
-                    >
-                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="text-xs font-semibold text-[var(--text-primary)]">
-                            {meta.label}
-                          </span>
-                          <span className="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
-                            {enabledInGroup}/{list.length} 启用
-                          </span>
-                          <span className="ml-2 hidden text-[11px] text-[var(--text-muted)] sm:inline">
-                            · {meta.hint}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={savingMcp || enabledInGroup === list.length}
-                            onClick={() => setGroupGlobalMcp(groupKey, true)}
-                            className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/10 disabled:opacity-40 dark:text-emerald-400"
-                          >
-                            整组启用
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingMcp || enabledInGroup === 0}
-                            onClick={() => setGroupGlobalMcp(groupKey, false)}
-                            className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 text-[11px] font-medium text-amber-600 hover:bg-amber-500/10 disabled:opacity-40 dark:text-amber-400"
-                          >
-                            整组禁用
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                        {list.map((srv) => (
-                          <label
-                            key={srv.name}
-                            className={`flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition ${
-                              srv.enabled
-                                ? "border-emerald-500/25 bg-[var(--surface-panel)]"
-                                : "border-[var(--border-hairline)] bg-[var(--surface-subtle)]/50 opacity-65"
-                            }`}
-                            title={`${srv.name} (${srv.transport}) · ${srv.targetSummary}`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={srv.enabled}
-                                disabled={savingMcp}
-                                onChange={() => toggleSingleGlobalMcp(srv)}
-                                className="rounded accent-emerald-600"
-                              />
-                              <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
-                                {srv.name}
-                              </span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {srv.estimatedAlwaysOnTokens ? (
-                                <span
-                                  className="rounded bg-violet-500/10 px-1 py-0.5 font-mono text-[9.5px] text-violet-700 dark:text-violet-300"
-                                  title="预估常驻工具定义上下文"
-                                >
-                                  ~{formatEstTokens(srv.estimatedAlwaysOnTokens)}
-                                </span>
-                              ) : null}
-                              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                                {srv.transport}
-                              </span>
-                            </div>
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                    项目级 MCP（.mcp.json）
-                  </h2>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    仅在打开当前项目时生效的专属 MCP 作用域定义
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAddMcp((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  新增 MCP
-                </button>
-              </div>
-
-              {showAddMcp && (
-                <form
-                  onSubmit={handleAddProjectMcp}
-                  className="mb-3 space-y-2 rounded-lg border border-sky-500/35 bg-[var(--surface-base)] p-3 text-xs"
-                >
-                  <div className="flex gap-2">
-                    <input
-                      required
-                      value={mcpName}
-                      onChange={(e) => setMcpName(e.target.value)}
-                      placeholder="服务名（如 postgres）"
-                      className="flex-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 focus:border-sky-500 focus:outline-none"
-                    />
-                    <select
-                      value={mcpTransport}
-                      onChange={(e) =>
-                        setMcpTransport(e.target.value as "stdio" | "http" | "sse")
-                      }
-                      className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1"
-                    >
-                      <option value="stdio">stdio</option>
-                      <option value="http">http</option>
-                      <option value="sse">sse</option>
-                    </select>
-                  </div>
-                  {mcpTransport === "stdio" ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        required
-                        value={mcpCommand}
-                        onChange={(e) => setMcpCommand(e.target.value)}
-                        placeholder="命令（如 npx / uvx）"
-                        className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono"
-                      />
-                      <input
-                        value={mcpArgs}
-                        onChange={(e) => setMcpArgs(e.target.value)}
-                        placeholder="参数（空格分隔）"
-                        className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono"
-                      />
-                    </div>
-                  ) : (
-                    <input
-                      required
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                      placeholder="服务 URL（如 http://localhost:8080/mcp）"
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono"
-                    />
-                  )}
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAddMcp(false);
-                        setMcpName("");
-                        setMcpCommand("");
-                        setMcpArgs("");
-                        setMcpUrl("");
-                        mcpDrafts.delete(projectId);
-                      }}
-                      className="rounded px-2 py-1 text-[var(--text-muted)]"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="submit"
-                      className="rounded bg-sky-600 px-3 py-1 font-medium text-white hover:bg-sky-700"
-                    >
-                      写入 .mcp.json
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {config.projectMcps.length === 0 ? (
-                <p className="py-5 text-center text-xs text-[var(--text-muted)]">
-                  当前项目尚未配置 .mcp.json
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {config.projectMcps.map((srv) => (
-                    <div
-                      key={srv.name}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs"
-                    >
-                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={srv.enabled}
-                          onChange={() => toggleProjectMcp(srv)}
-                          className="rounded accent-emerald-600"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono font-medium text-[var(--text-primary)]">
-                              {srv.name}
-                            </span>
-                            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                              {srv.transport}
-                            </span>
-                          </div>
-                          <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
-                            {srv.targetSummary}
-                          </div>
-                        </div>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onConfirm({
-                            title: `从 .mcp.json 移除「${srv.name}」`,
-                            description: `将从 ${projectPath}\\.mcp.json 删除该 MCP 定义。`,
-                            confirmLabel: "移除",
-                            danger: true,
-                            onConfirm: async () => {
-                              const msg = await api.removeProjectMcpServer(
-                                projectId,
-                                srv.name
-                              );
-                              await loadConfig(true);
-                              onToast(msg, "info");
-                            },
-                          })
-                        }
-                        className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-              <h2 className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Settings2 className="h-4 w-4 text-[var(--text-muted)]" />
-                项目级 .claude/settings 摘要
-              </h2>
-              <p className="mb-3 text-xs text-[var(--text-muted)]">
-                仅展示顶层键与权限/插件计数；修改入口见「行为与钩子」与「插件与能力」。
-              </p>
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {[config.sharedSettings, config.localSettings].map((sf) => (
-                  <div
-                    key={sf.relativePath}
-                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-medium text-[var(--text-primary)]">
-                        {sf.relativePath}
-                      </span>
-                      {sf.exists ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api
-                              .openInEditor(sf.fullPath)
-                              .catch((e) => onToast(String(e), "error"))
-                          }
-                          className="inline-flex items-center gap-1 text-[11px] text-sky-600 hover:underline dark:text-sky-400"
-                        >
-                          <Code2 className="h-3 w-3" />
-                          打开
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          未创建
-                        </span>
-                      )}
-                    </div>
-                    {sf.exists && (
-                      <div className="mt-2 space-y-1 text-[11px] text-[var(--text-secondary)]">
-                        <div>
-                          配置项：
-                          <span className="font-mono">
-                            {sf.topLevelKeys.join(", ") || "空"}
-                          </span>
-                        </div>
-                        {(sf.allowPermissionCount > 0 ||
-                          sf.denyPermissionCount > 0) && (
-                          <div>
-                            权限规则：允许 {sf.allowPermissionCount} 条 · 拒绝{" "}
-                            {sf.denyPermissionCount} 条
-                          </div>
-                        )}
-                        {sf.enabledPlugins.length > 0 && (
-                          <div>启用插件：{sf.enabledPlugins.join(", ")}</div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        </div>
+        <McpWorkspacePane
+          projectId={projectId}
+          projectPath={projectPath}
+          config={config}
+          writeScope={writeScope}
+          savingMcp={savingMcp}
+          onToggleSingleGlobalMcp={toggleSingleGlobalMcp}
+          onSetGroupGlobalMcp={setGroupGlobalMcp}
+          onToggleProjectMcp={toggleProjectMcp}
+          onReloadProfile={() => loadConfig(true)}
+          onConfirm={onConfirm}
+          onToast={onToast}
+        />
       )}
 
       {/* ---------------- Tab: Plugins & Marketplace ---------------- */}

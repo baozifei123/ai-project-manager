@@ -64,7 +64,12 @@ export function SkillsAbilitiesPane({
   const [subView, setSubView] = useState<SubView>("global");
   const [otherKind, setOtherKind] = useState<"agent" | "command" | "workflow">("agent");
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [drawerTarget, setDrawerTarget] = useState<DetailDrawerTarget>(null);
+  const [drawerKey, setDrawerKey] = useState<
+    | { kind: "global-skill"; id: string }
+    | { kind: "project-skill"; id: string }
+    | { kind: "external-skill"; id: string }
+    | null
+  >(null);
 
   // Global Skills filters
   const [globalSearch, setGlobalSearch] = useState("");
@@ -86,18 +91,24 @@ export function SkillsAbilitiesPane({
 
   const writeScopeLabel = writeScope === "local" ? "仅本机 (.local)" : "项目共享";
 
-  // Keep slide-over drawer synced after refresh
-  useEffect(() => {
-    if (!drawerTarget) return;
-    if (drawerTarget.kind === "global-skill") {
-      const fresh = config.globalSkills.find((s) => s.dirName === drawerTarget.skill.dirName);
-      if (fresh) setDrawerTarget({ kind: "global-skill", skill: fresh });
-    } else if (drawerTarget.kind === "project-skill") {
-      const fresh = config.projectSkills.find((s) => s.dirName === drawerTarget.skill.dirName);
-      if (fresh) setDrawerTarget({ kind: "project-skill", skill: fresh });
-      else setDrawerTarget(null);
+  const globalSkillNameSet = useMemo(
+    () => new Set(config.globalSkills.map((s) => s.name.toLowerCase())),
+    [config.globalSkills]
+  );
+
+  const drawerTarget: DetailDrawerTarget = useMemo(() => {
+    if (!drawerKey) return null;
+    if (drawerKey.kind === "global-skill") {
+      const skill = config.globalSkills.find((s) => s.dirName === drawerKey.id);
+      return skill ? { kind: "global-skill", skill } : null;
     }
-  }, [config.globalSkills, config.projectSkills, drawerTarget]);
+    if (drawerKey.kind === "project-skill") {
+      const skill = config.projectSkills.find((s) => s.dirName === drawerKey.id);
+      return skill ? { kind: "project-skill", skill } : null;
+    }
+    const skill = externalSkills.find((s) => s.sourceDir === drawerKey.id);
+    return skill ? { kind: "external-skill", skill } : null;
+  }, [drawerKey, config.globalSkills, config.projectSkills, externalSkills]);
 
   const activePluginSkillsCount = useMemo(
     () =>
@@ -248,7 +259,7 @@ export function SkillsAbilitiesPane({
         writeScope
       );
       await Promise.all([onReloadProfile(), loadExternalSkills()]);
-      setDrawerTarget(null);
+      setDrawerKey(null);
       onToast(msg, "success");
     } catch (err) {
       onToast(`启用失败: ${String(err)}`, "error");
@@ -559,7 +570,7 @@ export function SkillsAbilitiesPane({
                       key={skill.dirName}
                       data-testid={`ai-global-skill-row-${skill.dirName}`}
                       onClick={() =>
-                        setDrawerTarget({ kind: "global-skill", skill })
+                        setDrawerKey({ kind: "global-skill", id: skill.dirName })
                       }
                       className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2 transition hover:bg-[var(--surface-base)] ${
                         effMode === "off" ? "opacity-60" : ""
@@ -654,7 +665,7 @@ export function SkillsAbilitiesPane({
                 <div
                   key={item.dirName}
                   onClick={() =>
-                    setDrawerTarget({ kind: "project-skill", skill: item })
+                    setDrawerKey({ kind: "project-skill", id: item.dirName })
                   }
                   className="group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-[var(--surface-base)]"
                 >
@@ -663,6 +674,14 @@ export function SkillsAbilitiesPane({
                       <span className="truncate font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
                         {item.dirName}
                       </span>
+                      {globalSkillNameSet.has(item.name.toLowerCase()) && (
+                        <span
+                          title="Claude Code 规则：全局 ~/.claude/skills/ 优先级高于项目 .claude/skills/，同名时会优先加载全局版"
+                          className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-300"
+                        >
+                          与全局同名（全局优先）
+                        </span>
+                      )}
                       {item.localGitExcluded && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                           仅本机 .exclude
@@ -981,7 +1000,7 @@ export function SkillsAbilitiesPane({
                         <div
                           key={item.sourceDir}
                           onClick={() =>
-                            setDrawerTarget({ kind: "external-skill", skill: item })
+                            setDrawerKey({ kind: "external-skill", id: item.sourceDir })
                           }
                           className="flex cursor-pointer items-center justify-between gap-3 bg-[var(--surface-base)] px-3.5 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/60"
                         >
@@ -1126,13 +1145,13 @@ export function SkillsAbilitiesPane({
         target={drawerTarget}
         writeScope={writeScope}
         busy={busyKey}
-        onClose={() => setDrawerTarget(null)}
+        onClose={() => setDrawerKey(null)}
         onSetSkillMode={setSingleSkillMode}
         onRestoreSkillInheritance={restoreSkillInheritance}
         onSaveSkillTags={handleSaveCustomTags}
         onSyncProjectSkill={handleSyncFromSource}
         onRemoveProjectSkill={(skill) => {
-          setDrawerTarget(null);
+          setDrawerKey(null);
           onRemoveProjectItem("skill", skill.dirName, skill.dirName);
         }}
         onEnableExternalSkill={handleEnableExternal}

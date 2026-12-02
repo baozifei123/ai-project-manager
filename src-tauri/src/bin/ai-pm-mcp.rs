@@ -618,7 +618,10 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                     "enabled": enabled_mcps,
                     "disabled": disabled_mcps,
                 },
+                "localProjectMcps": profile.local_project_mcps,
                 "projectMcps": profile.project_mcps,
+                "dormantMcpsCount": profile.dormant_mcps.len(),
+                "dormantMcps": profile.dormant_mcps.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
                 "globalSkills": {
                     "total": profile.global_skills.len(),
                     "byMode": skills_by_mode,

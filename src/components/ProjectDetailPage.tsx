@@ -1617,6 +1617,8 @@ export function ProjectDetailPage({
             projectId={view.id}
             projectPath={view.path}
             planningArtifacts={view.health.planningArtifacts}
+            stealthOverview={stealthOverview}
+            onStealthChanged={onStealthChanged}
             onToast={onToast}
           />
         ) : (

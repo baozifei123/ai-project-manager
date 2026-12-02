@@ -32,14 +32,17 @@ import {
   type AgentStealthOverview,
   type AutoHideRunInfo,
   type HiddenAgentEntry,
+  type JobsTmpStats,
   type Priority,
   type ProjectView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import { DeletedSessionsPane } from "./DeletedSessionsPane";
 
-type StealthViewMode = "projects" | "sessions";
+type StealthStatusTab = "visible" | "hidden" | "deleted";
+type StealthLayoutMode = "projects" | "sessions";
 type VisibleFilter = "active_pinned" | "live" | "protected" | "all";
-type ProjectFilter = "has_agents" | "hidden" | "protected" | "all";
+type VisibleProjectFilter = "all" | "live" | "protected";
 type AgeFilter = "all" | "24h" | "stale_3d" | "stale_7d";
 
 const AUTO_HIDE_PRESETS = [
@@ -197,22 +200,32 @@ export function AgentStealthPage({
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<StealthViewMode>(() => {
+  const [statusTab, setStatusTab] = useState<StealthStatusTab>(() => {
     try {
-      const v = window.localStorage.getItem("ai-pm-stealth-view-mode-v1");
+      const v = window.localStorage.getItem("ai-pm-stealth-status-tab-v1");
+      if (v === "visible" || v === "hidden" || v === "deleted") return v;
+    } catch {}
+    return "visible";
+  });
+  const [layoutMode, setLayoutMode] = useState<StealthLayoutMode>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-stealth-layout-mode-v1");
       if (v === "projects" || v === "sessions") return v;
+      const legacy = window.localStorage.getItem("ai-pm-stealth-view-mode-v1");
+      if (legacy === "projects" || legacy === "sessions") return legacy;
     } catch {}
     return "projects";
   });
-  const [projectFilter, setProjectFilter] = useState<ProjectFilter>(() => {
-    try {
-      const v = window.localStorage.getItem("ai-pm-stealth-project-filter-v1");
-      if (v === "all" || v === "has_agents" || v === "hidden" || v === "protected") {
-        return v;
-      }
-    } catch {}
-    return "has_agents";
-  });
+  const [protectedListOpen, setProtectedListOpen] = useState(false);
+  const [tmpStats, setTmpStats] = useState<JobsTmpStats | null>(null);
+  useEffect(() => {
+    api
+      .inspectJobsTmpCache()
+      .then((stats) => setTmpStats(stats))
+      .catch(() => {});
+  }, [overview?.visibleAgents.length, overview?.hiddenCount]);
+  const [visibleProjectFilter, setVisibleProjectFilter] =
+    useState<VisibleProjectFilter>("all");
   const [visibleFilter, setVisibleFilter] = useState<VisibleFilter>(() => {
     try {
       const v = window.localStorage.getItem("ai-pm-stealth-visible-filter-v1");
@@ -244,28 +257,16 @@ export function AgentStealthPage({
   const [showAllHistoryInProject, setShowAllHistoryInProject] = useState<
     Set<string>
   >(new Set());
-  const [expandedHiddenInProject, setExpandedHiddenInProject] = useState<
-    Set<string>
-  >(new Set());
-  const [hiddenVaultExpanded, setHiddenVaultExpanded] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("ai-pm-stealth-vault-expanded-v1") === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [hiddenOnlyProjectsExpanded, setHiddenOnlyProjectsExpanded] =
-    useState<boolean>(() => {
-      try {
-        return (
-          window.localStorage.getItem("ai-pm-stealth-hidden-only-v1") === "1"
-        );
-      } catch {
-        return false;
-      }
-    });
   const [showOlderHiddenVault, setShowOlderHiddenVault] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
+
+  const switchStatusTab = (next: StealthStatusTab) => {
+    setStatusTab(next);
+    setSelectedSessionIds(new Set());
+    if (next === "deleted") {
+      setBatchMode(false);
+    }
+  };
 
   useEffect(() => {
     if (!batchMode) return;
@@ -281,29 +282,13 @@ export function AgentStealthPage({
 
   useEffect(() => {
     try {
-      window.localStorage.setItem("ai-pm-stealth-view-mode-v1", viewMode);
-      window.localStorage.setItem("ai-pm-stealth-project-filter-v1", projectFilter);
+      window.localStorage.setItem("ai-pm-stealth-status-tab-v1", statusTab);
+      window.localStorage.setItem("ai-pm-stealth-layout-mode-v1", layoutMode);
       window.localStorage.setItem("ai-pm-stealth-visible-filter-v1", visibleFilter);
       window.localStorage.setItem("ai-pm-stealth-age-filter-v1", ageFilter);
-      window.localStorage.setItem(
-        "ai-pm-stealth-vault-expanded-v1",
-        hiddenVaultExpanded ? "1" : "0"
-      );
-      window.localStorage.setItem(
-        "ai-pm-stealth-hidden-only-v1",
-        hiddenOnlyProjectsExpanded ? "1" : "0"
-      );
       window.sessionStorage.setItem("ai-pm-stealth-query-v1", query);
     } catch {}
-  }, [
-    viewMode,
-    projectFilter,
-    visibleFilter,
-    ageFilter,
-    hiddenVaultExpanded,
-    hiddenOnlyProjectsExpanded,
-    query,
-  ]);
+  }, [statusTab, layoutMode, visibleFilter, ageFilter, query]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);
@@ -320,11 +305,14 @@ export function AgentStealthPage({
     });
   };
 
-  const toggleProjectGroupSelection = (group: ProjectGroup) => {
-    const ids = [
-      ...group.visible.map((a) => a.id),
-      ...group.hidden.map((h) => h.id),
-    ];
+  const toggleProjectGroupSelection = (
+    group: ProjectGroup,
+    mode: "visible" | "hidden"
+  ) => {
+    const ids =
+      mode === "visible"
+        ? group.visible.map((a) => a.id)
+        : group.hidden.map((h) => h.id);
     if (ids.length === 0) return;
     const allChecked = ids.every((id) => selectedSessionIds.has(id));
     setSelectedSessionIds((prev) => {
@@ -682,18 +670,12 @@ export function AgentStealthPage({
     });
   }, [projects, overview]);
 
-  const filteredProjectGroups = useMemo(() => {
+  const visibleProjectGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allProjectGroups.filter((g) => {
-      if (projectFilter === "has_agents") {
-        if (g.visible.length === 0 && g.hidden.length === 0 && !g.isProtected) {
-          return false;
-        }
-      } else if (projectFilter === "hidden") {
-        if (g.hidden.length === 0) return false;
-      } else if (projectFilter === "protected") {
-        if (!g.isProtected) return false;
-      }
+      if (g.visible.length === 0) return false;
+      if (visibleProjectFilter === "live" && g.liveCount === 0) return false;
+      if (visibleProjectFilter === "protected" && !g.isProtected) return false;
       if (!q) return true;
       if (
         g.title.toLowerCase().includes(q) ||
@@ -701,36 +683,53 @@ export function AgentStealthPage({
       ) {
         return true;
       }
-      return (
-        g.visible.some(
-          (a) =>
-            (a.name ?? "").toLowerCase().includes(q) ||
-            (a.note ?? "").toLowerCase().includes(q) ||
-            a.id.toLowerCase().includes(q)
-        ) ||
-        g.hidden.some(
-          (h) =>
-            (h.name ?? "").toLowerCase().includes(q) ||
-            (h.note ?? "").toLowerCase().includes(q) ||
-            h.id.toLowerCase().includes(q)
-        )
+      return g.visible.some(
+        (a) =>
+          (a.name ?? "").toLowerCase().includes(q) ||
+          (a.note ?? "").toLowerCase().includes(q) ||
+          a.id.toLowerCase().includes(q)
       );
     });
-  }, [allProjectGroups, projectFilter, query]);
+  }, [allProjectGroups, visibleProjectFilter, query]);
 
-  const projectsWithAgentsCount = useMemo(
+  const hiddenProjectGroups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allProjectGroups.filter((g) => {
+      if (g.hidden.length === 0) return false;
+      if (!q) return true;
+      if (
+        g.title.toLowerCase().includes(q) ||
+        g.path.toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      return g.hidden.some(
+        (h) =>
+          (h.name ?? "").toLowerCase().includes(q) ||
+          (h.note ?? "").toLowerCase().includes(q) ||
+          h.id.toLowerCase().includes(q)
+      );
+    });
+  }, [allProjectGroups, query]);
+
+  const visibleProjectsCount = useMemo(
+    () => allProjectGroups.filter((g) => g.visible.length > 0).length,
+    [allProjectGroups]
+  );
+  const liveVisibleProjectsCount = useMemo(
     () =>
-      allProjectGroups.filter(
-        (g) => g.visible.length > 0 || g.hidden.length > 0 || g.isProtected
-      ).length,
+      allProjectGroups.filter((g) => g.visible.length > 0 && g.liveCount > 0)
+        .length,
     [allProjectGroups]
   );
-  const projectsWithHiddenCount = useMemo(
-    () => allProjectGroups.filter((g) => g.hidden.length > 0).length,
+  const protectedVisibleProjectsCount = useMemo(
+    () =>
+      allProjectGroups.filter((g) => g.visible.length > 0 && g.isProtected)
+        .length,
     [allProjectGroups]
   );
-  const protectedProjectsCount = useMemo(
-    () => allProjectGroups.filter((g) => g.isProtected).length,
+  const protectedOnlyGroups = useMemo(
+    () => allProjectGroups.filter((g) => g.isProtected),
     [allProjectGroups]
   );
 
@@ -980,25 +979,33 @@ export function AgentStealthPage({
 
   const selectAllInCurrentView = () => {
     const next = new Set(selectedSessionIds);
-    if (viewMode === "projects") {
-      const splitHiddenOnly = projectFilter !== "hidden" && query.trim().length === 0;
-      for (const group of filteredProjectGroups) {
-        const hiddenOnly = group.visible.length === 0 && group.hidden.length > 0;
-        if (splitHiddenOnly && hiddenOnly && !hiddenOnlyProjectsExpanded) continue;
-        if (!expandedProjects.has(group.key)) continue;
-        const active = group.visible.filter((a) => a.isLive || a.isPinned || a.state !== "done");
-        const shown = showAllHistoryInProject.has(group.key) || active.length === 0
-          ? group.visible : active;
-        shown.forEach((a) => next.add(a.id));
-        if (group.visible.length === 0 || expandedHiddenInProject.has(group.key)) {
+    if (statusTab === "visible") {
+      if (layoutMode === "projects") {
+        for (const group of visibleProjectGroups) {
+          if (!expandedProjects.has(group.key)) continue;
+          const active = group.visible.filter(
+            (a) => a.isLive || a.isPinned || a.state !== "done"
+          );
+          const shown =
+            showAllHistoryInProject.has(group.key) || active.length === 0
+              ? group.visible
+              : active;
+          shown.forEach((a) => next.add(a.id));
+        }
+      } else {
+        filteredVisibleFlat.forEach((a) => next.add(a.id));
+      }
+    } else if (statusTab === "hidden") {
+      if (layoutMode === "projects") {
+        for (const group of hiddenProjectGroups) {
+          if (!expandedProjects.has(group.key)) continue;
           group.hidden.forEach((h) => next.add(h.id));
         }
-      }
-    } else {
-      filteredVisibleFlat.forEach((a) => next.add(a.id));
-      if (hiddenVaultExpanded) {
+      } else {
         recentHiddenAgents.forEach((h) => next.add(h.id));
-        if (showOlderHiddenVault) olderHiddenAgents.forEach((h) => next.add(h.id));
+        if (showOlderHiddenVault) {
+          olderHiddenAgents.forEach((h) => next.add(h.id));
+        }
       }
     }
     setSelectedSessionIds(next);
@@ -1373,25 +1380,24 @@ export function AgentStealthPage({
                 隐身中
               </span>
               <span>·</span>
-              <span>
+              <button
+                type="button"
+                data-testid="stealth-protected-list-toggle"
+                onClick={() => setProtectedListOpen((v) => !v)}
+                title="查看或管理免被一键隐身/自动隐身的受保护项目名单"
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition ${
+                  protectedListOpen
+                    ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                    : "hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <ShieldCheck className="h-3 w-3 text-violet-500" />
                 <strong className="font-mono text-[var(--text-primary)]">
                   {(overview?.protectedProjectPaths.length ?? 0) +
                     (overview?.protectedSessionIds.length ?? 0)}
                 </strong>{" "}
-                保护
-              </span>
-              {hasHidden && overview && (
-                <button
-                  onClick={() =>
-                    handleRestore(overview.hiddenAgents.map((h) => h.id))
-                  }
-                  disabled={busyId !== null}
-                  className="ml-1 inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  全部恢复
-                </button>
-              )}
+                保护名单
+              </button>
             </div>
           </div>
 
@@ -1436,6 +1442,49 @@ export function AgentStealthPage({
                 </button>
               );
             })()}
+            {tmpStats && tmpStats.totalBytes > 0 && (
+              <button
+                type="button"
+                data-testid="clean-jobs-tmp-btn"
+                disabled={busyId !== null}
+                onClick={() => {
+                  const mb = tmpStats.totalBytes / 1024 / 1024;
+                  const human =
+                    mb >= 1024
+                      ? `${(mb / 1024).toFixed(2)} GB`
+                      : `${mb.toFixed(1)} MB`;
+                  onConfirm({
+                    title: `清理任务 tmp 缓存（约 ${human}）？`,
+                    description: `将仅清理 ${tmpStats.cleanableDirCount} 个已停止任务目录内的 tmp/ 临时缓存（跳过 ${tmpStats.skippedLiveCount} 个运行中会话）。所有 Agent View 卡片与 .jsonl 对话记录 100% 保留。`,
+                    confirmLabel: "安全清理 tmp",
+                    danger: false,
+                    onConfirm: async () => {
+                      setBusyId("clean-tmp");
+                      try {
+                        const rep = await api.cleanJobsTmpCache();
+                        onToast(rep.message, "success");
+                        const fresh = await api.inspectJobsTmpCache();
+                        setTmpStats(fresh);
+                      } catch (err) {
+                        onToast(`清理 tmp 失败: ${String(err)}`, "error");
+                      } finally {
+                        setBusyId(null);
+                      }
+                    },
+                  });
+                }}
+                title="只清理已停止会话的 tmp/ 临时缓存，绝不删除任务卡片和真实对话记录"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5 text-sky-500" />
+                清 tmp (
+                {tmpStats.totalBytes >= 1024 * 1024 * 1024
+                  ? `${(tmpStats.totalBytes / 1024 / 1024 / 1024).toFixed(1)} GB`
+                  : `${Math.max(1, Math.round(tmpStats.totalBytes / 1024 / 1024))} MB`}
+                )
+              </button>
+            )}
+
             <label
               title="恢复隐身会话时，仅自动置顶活跃或等待中的会话；绝不会把已停止（stopped）或已完成的离线会话写入置顶"
               className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1488,130 +1537,286 @@ export function AgentStealthPage({
           </div>
         </div>
 
-        {/* Layer 2: View Switch + Compact Filters + Search */}
+        {/* Layer 2: Primary Status Tabs (Visible | Hidden | Deleted) + Layout + Filters */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Primary 3 mutually-exclusive status tabs */}
             <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
               <button
-                onClick={() => setViewMode("projects")}
+                type="button"
+                data-testid="stealth-tab-visible"
+                onClick={() => switchStatusTab("visible")}
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                  viewMode === "projects"
-                    ? "bg-[var(--surface-panel)] text-violet-700 shadow-xs dark:text-violet-300"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <FolderLock className="h-3.5 w-3.5" />
-                按项目
-              </button>
-              <button
-                onClick={() => setViewMode("sessions")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                  viewMode === "sessions"
+                  statusTab === "visible"
                     ? "bg-[var(--surface-panel)] text-sky-700 shadow-xs dark:text-sky-300"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <Layers className="h-3.5 w-3.5" />
-                会话
+                <Eye className="h-3.5 w-3.5" />
+                当前可见
+                <span className="font-mono text-[10px] opacity-75">
+                  {overview?.visibleAgents.length ?? 0}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="stealth-tab-hidden"
+                onClick={() => switchStatusTab("hidden")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                  statusTab === "hidden"
+                    ? "bg-[var(--surface-panel)] text-violet-700 shadow-xs dark:text-violet-300"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                已隐身
+                <span className="font-mono text-[10px] opacity-75">
+                  {overview?.hiddenCount ?? 0}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="stealth-tab-deleted"
+                onClick={() => switchStatusTab("deleted")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                  statusTab === "deleted"
+                    ? "bg-[var(--surface-panel)] text-amber-700 shadow-xs dark:text-amber-300"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                已删除
               </button>
             </div>
 
-            {viewMode === "projects" ? (
-              <div className="flex items-center gap-1 text-xs">
-                {(
-                  [
-                    ["has_agents", "有会话", projectsWithAgentsCount],
-                    ["hidden", "已隐身", projectsWithHiddenCount],
-                    ["protected", "保护", protectedProjectsCount],
-                    ["all", "全部", allProjectGroups.length],
-                  ] as const
-                ).map(([key, label, cnt]) => (
+            {statusTab !== "deleted" && (
+              <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode("projects")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                    layoutMode === "projects"
+                      ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <FolderLock className="h-3 w-3" />
+                  按项目
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode("sessions")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                    layoutMode === "sessions"
+                      ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Layers className="h-3 w-3" />
+                  按会话
+                </button>
+              </div>
+            )}
+
+            {statusTab === "visible" ? (
+              layoutMode === "projects" ? (
+                <div className="flex items-center gap-1 text-xs">
+                  {(
+                    [
+                      ["all", "全部", visibleProjectsCount],
+                      ["live", "活进程", liveVisibleProjectsCount],
+                      ["protected", "受保护", protectedVisibleProjectsCount],
+                    ] as const
+                  ).map(([key, label, cnt]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setVisibleProjectFilter(key)}
+                      className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                        visibleProjectFilter === key
+                          ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                      }`}
+                    >
+                      {label}
+                      <span className="ml-1 font-mono text-[10px] opacity-65">
+                        {cnt}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 text-xs">
+                  {(
+                    [
+                      ["active_pinned", "活跃", activePinnedCount],
+                      ["live", "活进程", overview?.liveCount ?? 0],
+                      ["protected", "保护", protectedVisibleCount],
+                      ["all", "全部", overview?.visibleAgents.length ?? 0],
+                    ] as const
+                  ).map(([key, label, cnt]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setVisibleFilter(key)}
+                      className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                        visibleFilter === key
+                          ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                      }`}
+                    >
+                      {label}
+                      <span className="ml-1 font-mono text-[10px] opacity-65">
+                        {cnt}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : statusTab === "hidden" ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {hasHidden && overview && (
                   <button
-                    key={key}
-                    onClick={() => setProjectFilter(key)}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition ${
-                      projectFilter === key
-                        ? "bg-violet-500/12 text-violet-700 dark:text-violet-300"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                    }`}
+                    type="button"
+                    data-testid="stealth-restore-all-hidden-btn"
+                    onClick={() =>
+                      handleRestore(overview.hiddenAgents.map((h) => h.id))
+                    }
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                   >
-                    {label}
-                    <span className="ml-1 font-mono text-[10px] opacity-65">
-                      {cnt}
-                    </span>
+                    <Eye className="h-3 w-3" />
+                    全部恢复 ({overview.hiddenCount})
                   </button>
-                ))}
+                )}
+                {prunableVaultCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="prune-vault-btn"
+                    onClick={handlePruneOldVault}
+                    disabled={busyId !== null}
+                    title="仅清理 jobs-stealth 保险箱中超过 30 天的旧卡片，绝不删除真实 .jsonl 对话记录"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/8 px-2 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    清理30天前旧卡片 ({prunableVaultCount})
+                  </button>
+                )}
               </div>
             ) : (
-              <div className="flex items-center gap-1 text-xs">
-                {(
-                  [
-                    ["active_pinned", "活跃", activePinnedCount],
-                    ["live", "活进程", overview?.liveCount ?? 0],
-                    ["protected", "保护", protectedVisibleCount],
-                    ["all", "全部", overview?.visibleAgents.length ?? 0],
-                  ] as const
-                ).map(([key, label, cnt]) => (
-                  <button
-                    key={key}
-                    onClick={() => setVisibleFilter(key)}
-                    className={`rounded-md px-2 py-1 text-xs font-medium transition ${
-                      visibleFilter === key
-                        ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                    }`}
+              <span className="text-[11px] text-[var(--text-muted)]">
+                扫描 ~/.claude/projects 中完整留存但卡片已从 Agent View 删除的历史会话
+              </span>
+            )}
+          </div>
+
+          {statusTab !== "deleted" && (
+            <div className="flex items-center gap-1.5">
+              <div className="relative w-52">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  data-search-input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索项目或会话..."
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="stealth-batch-toggle"
+                onClick={() => {
+                  setBatchMode((prev) => {
+                    if (prev) setSelectedSessionIds(new Set());
+                    return !prev;
+                  });
+                }}
+                title="开启或退出批量选择模式"
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  batchMode
+                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {batchMode ? "退出批量" : "批量"}
+              </button>
+              {batchMode && (
+                <button
+                  type="button"
+                  onClick={selectAllInCurrentView}
+                  title="选择当前筛选下已展开、可见的会话"
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  全选
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Protected Rules Drawer (lightweight, replaces showing 0-session protected shells in main list) */}
+        {protectedListOpen && (
+          <div
+            data-testid="stealth-protected-list-panel"
+            className="rounded-xl border border-violet-500/30 bg-violet-500/[0.04] px-3.5 py-2.5 text-xs"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium text-violet-700 dark:text-violet-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>
+                  保护名单（{protectedOnlyGroups.length} 个项目 ·{" "}
+                  {overview?.protectedSessionIds.length ?? 0} 条单会话保护）
+                </span>
+                <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                  受保护项目不会在一键隐身或后台自动隐身时被隐藏；无可见会话时不再在主列表占空壳
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProtectedListOpen(false)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                收起
+              </button>
+            </div>
+            {protectedOnlyGroups.length === 0 ? (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                暂无项目级保护规则。可在项目卡片右侧点击盾牌图标添加保护。
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {protectedOnlyGroups.map((g) => (
+                  <span
+                    key={g.key}
+                    title={g.path}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/25 bg-[var(--surface-panel)] px-2.5 py-1 text-[11px]"
                   >
-                    {label}
-                    <span className="ml-1 font-mono text-[10px] opacity-65">
-                      {cnt}
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {g.title}
                     </span>
-                  </button>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      可见 {g.visible.length} · 隐 {g.hidden.length}
+                    </span>
+                    {g.path && (
+                      <button
+                        type="button"
+                        disabled={busyId !== null}
+                        onClick={() => handleToggleProtectProject(g.path)}
+                        className="text-[10.5px] text-rose-600 hover:underline disabled:opacity-40 dark:text-rose-400"
+                      >
+                        取消保护
+                      </button>
+                    )}
+                  </span>
                 ))}
               </div>
             )}
           </div>
+        )}
 
-          <div className="relative w-52">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              type="text"
-              data-search-input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索项目或会话..."
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
-            />
-          </div>
-          <button
-            type="button"
-            data-testid="stealth-batch-toggle"
-            onClick={() => {
-              setBatchMode((prev) => {
-                if (prev) setSelectedSessionIds(new Set());
-                return !prev;
-              });
-            }}
-            title="开启或退出批量选择模式"
-            className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-              batchMode
-                ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {batchMode ? "退出批量" : "批量"}
-          </button>
-          {batchMode && (
-            <button
-              onClick={selectAllInCurrentView}
-              title="选择当前筛选下已展开、可见的会话"
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            >
-              全选
-            </button>
-          )}
-        </div>
-
-        {/* Layer 3: Smart Auto-Hide & Age Filter Strip */}
+        {/* Layer 3: Smart Auto-Hide & Age Filter Strip (only on Visible tab) */}
+        {statusTab === "visible" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/65 pt-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1769,7 +1974,7 @@ export function AgentStealthPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {viewMode === "sessions" && (
+            {layoutMode === "sessions" && (
               <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
                 {(
                   [
@@ -1793,24 +1998,14 @@ export function AgentStealthPage({
                 ))}
               </div>
             )}
-
-            {prunableVaultCount > 0 && (
-              <button
-                data-testid="prune-vault-btn"
-                onClick={handlePruneOldVault}
-                disabled={busyId !== null}
-                title="仅清理 jobs-stealth 保险箱中超过 30 天的旧卡片，绝不删除真实 .jsonl 对话记录"
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/8 px-2 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-500/15 disabled:opacity-50 dark:text-rose-300"
-              >
-                <Trash2 className="h-3 w-3" />
-                清理30天前旧卡片 ({prunableVaultCount})
-              </button>
-            )}
           </div>
         </div>
+        )}
 
         {/* Smart Hide Candidate Preview Panel */}
-        {smartHidePreviewOpen && smartHideCandidates.length > 0 && (
+        {statusTab === "visible" &&
+          smartHidePreviewOpen &&
+          smartHideCandidates.length > 0 && (
           <div
             data-testid="smart-hide-preview-panel"
             className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-3 py-2.5 text-xs"
@@ -2007,70 +2202,232 @@ export function AgentStealthPage({
           </div>
         )}
 
-        {viewMode === "projects" ? (
-          filteredProjectGroups.length === 0 ? (
+        {statusTab === "deleted" ? (
+          <DeletedSessionsPane
+            onRestored={async () => {
+              await onReloadOverview(true);
+            }}
+            onToast={onToast}
+          />
+        ) : statusTab === "visible" ? (
+          layoutMode === "projects" ? (
+            visibleProjectGroups.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
+                当前 Agent View 中没有可见会话的项目
+                {hasHidden && (
+                  <button
+                    type="button"
+                    onClick={() => switchStatusTab("hidden")}
+                    className="ml-2 text-violet-600 hover:underline dark:text-violet-400"
+                  >
+                    前往「已隐身 ({overview?.hiddenCount ?? 0})」查看 →
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {visibleProjectGroups.map((group) => {
+                  const expanded = expandedProjects.has(group.key);
+                  const isBusy = busyId === `proj:${group.key}`;
+                  const showAllDone = showAllHistoryInProject.has(group.key);
+                  const activeVisible = group.visible.filter(
+                    (a) => a.isLive || a.isPinned || a.state !== "done"
+                  );
+                  const olderDoneCount =
+                    group.visible.length - activeVisible.length;
+                  const shownVisible =
+                    showAllDone || activeVisible.length === 0
+                      ? group.visible
+                      : activeVisible;
+
+                  return (
+                    <div
+                      key={group.key}
+                      className="pm-card overflow-hidden rounded-xl border border-[var(--border-hairline)] transition"
+                    >
+                      <div className="flex items-center justify-between gap-3 px-4 py-3">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          {batchMode && group.visible.length > 0 && (
+                            <input
+                              type="checkbox"
+                              data-testid={`stealth-project-select-${group.title}`}
+                              checked={group.visible.every((a) =>
+                                selectedSessionIds.has(a.id)
+                              )}
+                              onChange={() =>
+                                toggleProjectGroupSelection(group, "visible")
+                              }
+                              title={`一键全选/取消勾选「${group.title}」的可见会话`}
+                              className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleExpandProject(group.key)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          >
+                            <span className="text-[var(--text-muted)]">
+                              {expanded ? (
+                                <ChevronDown className="h-4 w-4" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4" />
+                              )}
+                            </span>
+                            <span
+                              className="truncate text-sm font-medium text-[var(--text-primary)]"
+                              title={group.path || undefined}
+                            >
+                              {group.title}
+                            </span>
+                            {group.liveCount > 0 && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    group.workingLiveCount > 0
+                                      ? "animate-pulse bg-emerald-500"
+                                      : "bg-sky-500"
+                                  }`}
+                                />
+                                {group.liveCount} 活
+                              </span>
+                            )}
+                            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                              {group.visible.length}
+                            </span>
+                          </button>
+                          {group.hidden.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                switchStatusTab("hidden");
+                                setLayoutMode("projects");
+                                setExpandedProjects((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(group.key);
+                                  return next;
+                                });
+                              }}
+                              title="跳转到「已隐身」页签查看该项目的隐身会话"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700 transition hover:bg-violet-500/20 dark:text-violet-300"
+                            >
+                              另有 {group.hidden.length} 隐身 →
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {group.path && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleToggleProtectProject(group.path)
+                              }
+                              disabled={busyId !== null}
+                              title={
+                                group.isProtected
+                                  ? "已受项目保护（点击取消）"
+                                  : "保护该项目，跳过会话隐身"
+                              }
+                              className={`rounded-md p-1.5 transition ${
+                                group.isProtected
+                                  ? "bg-violet-500/12 text-violet-600 dark:text-violet-400"
+                                  : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {group.isProtected ? (
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              ) : (
+                                <Shield className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          )}
+                          {group.path && (
+                            <button
+                              type="button"
+                              onClick={() => handleHideProject(group)}
+                              disabled={busyId !== null}
+                              className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
+                            >
+                              <EyeOff className="h-3 w-3" />
+                              {isBusy ? "..." : "隐身"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {expanded && (
+                        <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40">
+                          {shownVisible.map((entry) =>
+                            renderVisibleSessionRow(entry, false)
+                          )}
+                          {olderDoneCount > 0 && activeVisible.length > 0 && (
+                            <div className="px-4 py-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShowAllHistoryInProject((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(group.key))
+                                      next.delete(group.key);
+                                    else next.add(group.key);
+                                    return next;
+                                  })
+                                }
+                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                              >
+                                {showAllDone
+                                  ? "收起历史会话"
+                                  : `展开其余 ${olderDoneCount} 条历史会话`}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : filteredVisibleFlat.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
-              当前筛选下没有匹配的项目
+              当前筛选下没有可见会话
             </div>
           ) : (
-            (() => {
-              const splitHiddenOnly =
-                projectFilter !== "hidden" && query.trim().length === 0;
-              const primaryGroups = splitHiddenOnly
-                ? filteredProjectGroups.filter(
-                    (g) => !(g.visible.length === 0 && g.hidden.length > 0)
-                  )
-                : filteredProjectGroups;
-              const hiddenOnlyGroups = splitHiddenOnly
-                ? filteredProjectGroups.filter(
-                    (g) => g.visible.length === 0 && g.hidden.length > 0
-                  )
-                : [];
-
-              const renderProjectGroupCard = (group: ProjectGroup) => {
+            <div className="pm-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+              {filteredVisibleFlat.map((entry) =>
+                renderVisibleSessionRow(entry, true)
+              )}
+            </div>
+          )
+        ) : layoutMode === "projects" ? (
+          hiddenProjectGroups.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
+              隐身保险箱当前为空
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {hiddenProjectGroups.map((group) => {
                 const expanded = expandedProjects.has(group.key);
                 const isBusy = busyId === `proj:${group.key}`;
-                const showAllDone = showAllHistoryInProject.has(group.key);
-                const showHiddenInProj =
-                  group.visible.length === 0 ||
-                  expandedHiddenInProject.has(group.key);
-                const activeVisible = group.visible.filter(
-                  (a) => a.isLive || a.isPinned || a.state !== "done"
-                );
-                const olderDoneCount =
-                  group.visible.length - activeVisible.length;
-                const shownVisible =
-                  showAllDone || activeVisible.length === 0
-                    ? group.visible
-                    : activeVisible;
-
                 return (
                   <div
                     key={group.key}
-                    className={`pm-card overflow-hidden rounded-xl border transition ${
-                      group.hidden.length > 0 && group.visible.length === 0
-                        ? "border-violet-500/30"
-                        : "border-[var(--border-hairline)]"
-                    }`}
+                    className="pm-card overflow-hidden rounded-xl border border-violet-500/30 transition"
                   >
                     <div className="flex items-center justify-between gap-3 px-4 py-3">
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                        {batchMode &&
-                          group.visible.length + group.hidden.length > 0 && (
+                        {batchMode && group.hidden.length > 0 && (
                           <input
                             type="checkbox"
                             data-testid={`stealth-project-select-${group.title}`}
-                            checked={
-                              group.visible.every((a) =>
-                                selectedSessionIds.has(a.id)
-                              ) &&
-                              group.hidden.every((h) =>
-                                selectedSessionIds.has(h.id)
-                              )
+                            checked={group.hidden.every((h) =>
+                              selectedSessionIds.has(h.id)
+                            )}
+                            onChange={() =>
+                              toggleProjectGroupSelection(group, "hidden")
                             }
-                            onChange={() => toggleProjectGroupSelection(group)}
-                            title={`一键全选/取消勾选「${group.title}」的全部会话`}
-                            className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+                            title={`一键全选/取消勾选「${group.title}」的已隐身会话`}
+                            className="shrink-0 rounded border-[var(--border-hairline)] accent-violet-600"
                           />
                         )}
                         <button
@@ -2091,26 +2448,12 @@ export function AgentStealthPage({
                           >
                             {group.title}
                           </span>
-                          {group.hidden.length > 0 && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                              隐 {group.hidden.length}
-                            </span>
-                          )}
-                          {group.liveCount > 0 && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${
-                                  group.workingLiveCount > 0
-                                    ? "animate-pulse bg-emerald-500"
-                                    : "bg-sky-500"
-                                }`}
-                              />
-                              {group.liveCount} 活
-                            </span>
-                          )}
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                            隐 {group.hidden.length}
+                          </span>
                           {group.visible.length > 0 && (
-                            <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                              {group.visible.length}
+                            <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                              （另有 {group.visible.length} 可见）
                             </span>
                           )}
                         </button>
@@ -2119,31 +2462,7 @@ export function AgentStealthPage({
                       <div className="flex shrink-0 items-center gap-1.5">
                         {group.path && (
                           <button
-                            onClick={() =>
-                              handleToggleProtectProject(group.path)
-                            }
-                            disabled={busyId !== null}
-                            title={
-                              group.isProtected
-                                ? "已受项目保护（点击取消）"
-                                : "保护该项目，跳过会话隐身"
-                            }
-                            className={`rounded-md p-1.5 transition ${
-                              group.isProtected
-                                ? "bg-violet-500/12 text-violet-600 dark:text-violet-400"
-                                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            {group.isProtected ? (
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                            ) : (
-                              <Shield className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        )}
-
-                        {group.hidden.length > 0 && group.path && (
-                          <button
+                            type="button"
                             onClick={() => handleRestoreProject(group)}
                             disabled={busyId !== null}
                             className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
@@ -2152,229 +2471,54 @@ export function AgentStealthPage({
                             {isBusy ? "..." : "恢复"}
                           </button>
                         )}
-
-                        {group.visible.length > 0 && group.path && (
-                          <button
-                            onClick={() => handleHideProject(group)}
-                            disabled={busyId !== null}
-                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
-                          >
-                            <EyeOff className="h-3 w-3" />
-                            {isBusy ? "..." : "隐身"}
-                          </button>
-                        )}
                       </div>
                     </div>
 
                     {expanded && (
-                      <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40">
-                        {shownVisible.map((entry) =>
-                          renderVisibleSessionRow(entry, false)
-                        )}
-                        {olderDoneCount > 0 && activeVisible.length > 0 && (
-                          <div className="px-4 py-2 text-center">
-                            <button
-                              onClick={() =>
-                                setShowAllHistoryInProject((prev) => {
-                                  const next = new Set(prev);
-                                  if (next.has(group.key))
-                                    next.delete(group.key);
-                                  else next.add(group.key);
-                                  return next;
-                                })
-                              }
-                              className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
-                            >
-                              {showAllDone
-                                ? "收起历史会话"
-                                : `展开其余 ${olderDoneCount} 条历史会话`}
-                            </button>
-                          </div>
-                        )}
-                        {group.hidden.length > 0 && (
-                          <>
-                            {group.visible.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedHiddenInProject((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(group.key))
-                                      next.delete(group.key);
-                                    else next.add(group.key);
-                                    return next;
-                                  })
-                                }
-                                className="flex w-full items-center justify-between bg-violet-500/[0.04] px-4 py-2 text-[11px] font-medium text-violet-700 transition hover:bg-violet-500/[0.08] dark:text-violet-300"
-                              >
-                                <span className="inline-flex items-center gap-1.5">
-                                  {showHiddenInProj ? (
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <ChevronRight className="h-3.5 w-3.5" />
-                                  )}
-                                  <EyeOff className="h-3 w-3 opacity-80" />
-                                  已隐身会话（{group.hidden.length} 条）
-                                </span>
-                                <span className="text-[10.5px] opacity-75">
-                                  {showHiddenInProj ? "收起" : "展开查看"}
-                                </span>
-                              </button>
-                            )}
-                            {showHiddenInProj &&
-                              group.hidden.map((h) =>
-                                renderHiddenSessionRow(h, false)
-                              )}
-                          </>
+                      <div className="divide-y divide-violet-500/12 border-t border-violet-500/15 bg-[var(--surface-base)]/40">
+                        {group.hidden.map((h) =>
+                          renderHiddenSessionRow(h, false)
                         )}
                       </div>
                     )}
                   </div>
                 );
-              };
-
-              return (
-                <div className="space-y-3">
-                  {primaryGroups.length > 0 && (
-                    <div className="space-y-2">
-                      {primaryGroups.map(renderProjectGroupCard)}
-                    </div>
-                  )}
-
-                  {hiddenOnlyGroups.length > 0 && (
-                    <div className="pm-card overflow-hidden rounded-xl border border-violet-500/25">
-                      <button
-                        type="button"
-                        data-testid="stealth-hidden-projects-toggle"
-                        onClick={() =>
-                          setHiddenOnlyProjectsExpanded((v) => !v)
-                        }
-                        className="flex w-full items-center justify-between bg-violet-500/[0.045] px-4 py-2.5 text-left text-xs transition hover:bg-violet-500/[0.08]"
-                      >
-                        <span className="inline-flex items-center gap-2 font-medium text-violet-700 dark:text-violet-300">
-                          {hiddenOnlyProjectsExpanded ? (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          )}
-                          <EyeOff className="h-3.5 w-3.5 opacity-80" />
-                          仅含已隐身记录的项目
-                          <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px]">
-                            {hiddenOnlyGroups.length}
-                          </span>
-                        </span>
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          {hiddenOnlyProjectsExpanded ? "收起" : "展开查看"}
-                        </span>
-                      </button>
-                      {hiddenOnlyProjectsExpanded && (
-                        <div className="space-y-2 border-t border-violet-500/15 bg-[var(--surface-base)]/40 p-2.5">
-                          {hiddenOnlyGroups.map(renderProjectGroupCard)}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()
+              })}
+            </div>
           )
+        ) : recentHiddenAgents.length === 0 &&
+          olderHiddenAgents.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
+            隐身保险箱当前为空
+          </div>
         ) : (
-          <div className="space-y-3">
-            {/* Active / visible sessions first */}
-            {filteredVisibleFlat.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-hairline)] py-12 text-center text-xs text-[var(--text-muted)]">
-                当前筛选下没有匹配的活跃会话
-              </div>
-            ) : (
-              <div className="pm-card divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
-                {filteredVisibleFlat.map((entry) =>
-                  renderVisibleSessionRow(entry, true)
-                )}
-              </div>
-            )}
-
-            {/* Collapsible Hidden Vault below active sessions (collapsed by default) */}
-            {overview &&
-              (recentHiddenAgents.length > 0 || olderHiddenAgents.length > 0) && (
-                <div
-                  data-testid="stealth-hidden-vault-section"
-                  className="pm-card overflow-hidden rounded-xl border border-violet-500/25"
-                >
-                  <div className="flex items-center justify-between gap-2 bg-violet-500/[0.045] px-4 py-2.5">
-                    <button
-                      type="button"
-                      data-testid="stealth-hidden-vault-toggle"
-                      onClick={() => setHiddenVaultExpanded((v) => !v)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-violet-700 transition hover:opacity-85 dark:text-violet-300"
-                    >
-                      {hiddenVaultExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <EyeOff className="h-3.5 w-3.5 shrink-0 opacity-85" />
-                      <span>已隐身保险箱</span>
-                      <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px]">
-                        {recentHiddenAgents.length + olderHiddenAgents.length}
-                      </span>
-                      {!hiddenVaultExpanded && (
-                        <span className="truncate text-[11px] font-normal text-[var(--text-muted)]">
-                          · 点击展开查看或勾选恢复
-                        </span>
-                      )}
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleRestore(
-                            [...recentHiddenAgents, ...olderHiddenAgents].map(
-                              (h) => h.id
-                            )
-                          )
-                        }
-                        disabled={busyId !== null}
-                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                      >
-                        <Eye className="h-3 w-3" />
-                        全部恢复
-                      </button>
-                    </div>
-                  </div>
-
-                  {hiddenVaultExpanded && (
-                    <div className="divide-y divide-violet-500/12 border-t border-violet-500/15">
-                      {recentHiddenAgents.map((h) =>
-                        renderHiddenSessionRow(h, true)
-                      )}
-                      {olderHiddenAgents.length > 0 && (
-                        <>
-                          <div className="flex items-center justify-between bg-violet-500/[0.03] px-4 py-2 text-[11px] text-violet-700 dark:text-violet-300">
-                            <button
-                              type="button"
-                              onClick={() => setShowOlderHiddenVault((v) => !v)}
-                              className="inline-flex items-center gap-1.5 font-medium hover:underline"
-                            >
-                              {showOlderHiddenVault ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
-                              {showOlderHiddenVault
-                                ? `收起 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`
-                                : `展开 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`}
-                            </button>
-                          </div>
-                          {showOlderHiddenVault &&
-                            olderHiddenAgents.map((h) =>
-                              renderHiddenSessionRow(h, true)
-                            )}
-                        </>
-                      )}
-                    </div>
-                  )}
+          <div
+            data-testid="stealth-hidden-vault-section"
+            className="pm-card divide-y divide-violet-500/12 overflow-hidden rounded-xl border border-violet-500/25"
+          >
+            {recentHiddenAgents.map((h) => renderHiddenSessionRow(h, true))}
+            {olderHiddenAgents.length > 0 && (
+              <>
+                <div className="flex items-center justify-between bg-violet-500/[0.03] px-4 py-2 text-[11px] text-violet-700 dark:text-violet-300">
+                  <button
+                    type="button"
+                    onClick={() => setShowOlderHiddenVault((v) => !v)}
+                    className="inline-flex items-center gap-1.5 font-medium hover:underline"
+                  >
+                    {showOlderHiddenVault ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    {showOlderHiddenVault
+                      ? `收起 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`
+                      : `展开 7 天前更早的隐身记录（${olderHiddenAgents.length} 条）`}
+                  </button>
                 </div>
-              )}
+                {showOlderHiddenVault &&
+                  olderHiddenAgents.map((h) => renderHiddenSessionRow(h, true))}
+              </>
+            )}
           </div>
         )}
 

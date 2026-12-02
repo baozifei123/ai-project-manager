@@ -10,6 +10,7 @@ import type {
   ChangeItem,
   ChangeKind,
   ChangeStatus,
+  CleanTmpReport,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
   GitMergeResult,
@@ -17,6 +18,7 @@ import type {
   GithubRepoVisibilityInfo,
   GlobalChangeItem,
   IgnoredDirectory,
+  JobsTmpStats,
   LifecycleStage,
   MarketplacePluginItem,
   OnlineSkillItem,
@@ -30,6 +32,8 @@ import type {
   ProjectDocsAndMemory,
   ProjectKind,
   ProjectView,
+  RecoverableAgentSession,
+  RestoreDeletedReport,
   RunbookCommand,
   ScanRoot,
   SelfMcpStatus,
@@ -318,6 +322,18 @@ export const api = {
       enabled,
       scope,
     }),
+  enableDormantMcpsForProject: (
+    projectId: string,
+    names: string[],
+    scope: "shared" | "local"
+  ) =>
+    invoke<string>("enable_dormant_mcps_for_project", {
+      projectId,
+      names,
+      scope,
+    }),
+  removeLocalProjectMcps: (projectId: string, names: string[]) =>
+    invoke<string>("remove_local_project_mcps", { projectId, names }),
   setProjectPluginEnabled: (
     projectId: string,
     pluginId: string,
@@ -661,6 +677,8 @@ export const api = {
     invoke<number>("set_agent_session_pins", { ids, pinned }),
   unpinStoppedAgentSessions: () =>
     invoke<number>("unpin_stopped_agent_sessions"),
+  pruneOrphanAgentPins: () =>
+    invoke<number>("prune_orphan_agent_pins"),
   setAgentSessionProtection: (ids: string[], protect: boolean) =>
     invoke<AgentStealthOverview>("set_agent_session_protection", { ids, protect }),
   toggleGlobalAgentStealth: () =>
@@ -695,6 +713,18 @@ export const api = {
     invoke<[number, AgentStealthOverview]>("prune_hidden_agent_vault", {
       olderThanDays,
     }),
+  listDeletedAgentSessions: (days?: number | null, projectPath?: string | null) =>
+    invoke<RecoverableAgentSession[]>("list_deleted_agent_sessions", {
+      days: days ?? null,
+      projectPath: projectPath ?? null,
+    }),
+  restoreDeletedAgentSessions: (jsonlPaths: string[], pin: boolean) =>
+    invoke<RestoreDeletedReport>("restore_deleted_agent_sessions", {
+      jsonlPaths,
+      pin,
+    }),
+  inspectJobsTmpCache: () => invoke<JobsTmpStats>("inspect_jobs_tmp_cache"),
+  cleanJobsTmpCache: () => invoke<CleanTmpReport>("clean_jobs_tmp_cache"),
   openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
     invoke<void>("open_claude_resume_terminal", { projectPath, sessionId }),
   openClaudeResumePickerTerminal: (projectPath: string) =>

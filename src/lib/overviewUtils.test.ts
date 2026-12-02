@@ -5,6 +5,8 @@ import {
   buildKanbanLanes,
   buildProjectGroups,
   hasAnyHealthAttention,
+  isClearedSessionsProject,
+  isDeletedSessionsProject,
   isProjectDormant,
   isStealthHiddenProject,
   matchesSavedView,
@@ -449,5 +451,48 @@ describe("saved views, attention, dormancy & tags", () => {
     expect(isStealthHiddenProject(pHidden, stealth)).toBe(true);
     expect(isStealthHiddenProject(pMixed, stealth)).toBe(false);
     expect(isStealthHiddenProject(pHidden, null)).toBe(false);
+
+    // Plan B: previously chatted project with 0 visible & 0 hidden cards -> deleted sessions project
+    const pDeletedAll = makeProj("deleted-all", {
+      path: "E:\\code\\7+win11",
+      claudeActivity: {
+        lastActiveTs: 1_700_000_000,
+        lastPromptPreview: "old chat",
+        sessionCount: 2,
+        memoryCount: 0,
+      },
+    });
+    const pDeletedPinned = makeProj("deleted-pinned", {
+      path: "E:\\code\\PinnedEmpty",
+      isPinned: true,
+      claudeActivity: {
+        lastActiveTs: 1_700_000_000,
+        lastPromptPreview: "pinned chat",
+        sessionCount: 3,
+        memoryCount: 0,
+      },
+    });
+    const pNeverChatted = makeProj("never-chatted", {
+      path: "E:\\code\\BrandNew",
+      claudeActivity: {
+        lastActiveTs: null,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
+
+    expect(isDeletedSessionsProject(pDeletedAll, stealth)).toBe(true);
+    expect(isDeletedSessionsProject(pDeletedPinned, stealth)).toBe(false);
+    expect(isDeletedSessionsProject(pNeverChatted, stealth)).toBe(false);
+    expect(isDeletedSessionsProject(pHidden, stealth)).toBe(false);
+    expect(isDeletedSessionsProject(pMixed, stealth)).toBe(false);
+    expect(isDeletedSessionsProject(pDeletedAll, null)).toBe(false);
+
+    expect(isClearedSessionsProject(pHidden, stealth)).toBe(true);
+    expect(isClearedSessionsProject(pDeletedAll, stealth)).toBe(true);
+    expect(isClearedSessionsProject(pDeletedPinned, stealth)).toBe(false);
+    expect(isClearedSessionsProject(pNeverChatted, stealth)).toBe(false);
+    expect(isClearedSessionsProject(pMixed, stealth)).toBe(false);
   });
 });

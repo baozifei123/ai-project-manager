@@ -285,7 +285,12 @@ export function PresetManagerModal({
                   return (
                     <div
                       key={pr.id}
-                      onClick={() => setSelectedId(pr.id)}
+                      onClick={() => {
+                        setSelectedId(pr.id);
+                        if (pr.id === "builtin:reset-global") {
+                          setAlignMode("align");
+                        }
+                      }}
                       className={`cursor-pointer rounded-lg border px-3 py-2 text-xs transition ${
                         active
                           ? "border-violet-500/50 bg-violet-500/8"
@@ -326,6 +331,9 @@ export function PresetManagerModal({
                         {pr.payload.includeMcp && (
                           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5">
                             MCP 禁 {pr.payload.disabledGlobalMcps.length}
+                            {(pr.payload.enabledLocalMcps?.length ?? 0) > 0
+                              ? ` · 本机开 ${pr.payload.enabledLocalMcps?.length}`
+                              : ""}
                           </span>
                         )}
                         {pr.payload.includeSkills && (

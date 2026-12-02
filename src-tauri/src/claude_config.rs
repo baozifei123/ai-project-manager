@@ -219,6 +219,7 @@ pub(crate) fn compute_context_budget(
     project_skills: &[SkillItemInfo],
     plugins: &[PluginItemView],
     global_mcps: &[McpServerView],
+    local_project_mcps: &[McpServerView],
     project_mcps: &[McpServerView],
 ) -> ContextBudgetSummary {
     let mut skills_tokens = 0u64;
@@ -260,6 +261,11 @@ pub(crate) fn compute_context_budget(
             mcp_tokens += m.estimated_always_on_tokens;
         } else {
             disabled_global_mcp_count += 1;
+        }
+    }
+    for m in local_project_mcps {
+        if m.enabled {
+            mcp_tokens += m.estimated_always_on_tokens;
         }
     }
     for m in project_mcps {
@@ -701,8 +707,17 @@ pub fn summarize_mcp_entry(name: &str, val: &Value, scope: &str, enabled: bool) 
     } else {
         classify_mcp_group(name).to_string()
     };
-
     let estimated_always_on_tokens = estimate_mcp_always_on_tokens(name, &group);
+    let has_credentials = val
+        .get("headers")
+        .and_then(|v| v.as_object())
+        .map(|o| !o.is_empty())
+        .unwrap_or(false)
+        || val
+            .get("env")
+            .and_then(|v| v.as_object())
+            .map(|o| !o.is_empty())
+            .unwrap_or(false);
 
     McpServerView {
         name: name.to_string(),
@@ -712,6 +727,8 @@ pub fn summarize_mcp_entry(name: &str, val: &Value, scope: &str, enabled: bool) 
         scope: scope.to_string(),
         enabled,
         estimated_always_on_tokens,
+        has_credentials,
+        source_label: None,
     }
 }
 
@@ -1583,6 +1600,7 @@ pub fn inspect_project_ai_profile_with_home(
     let target_key = path_key(project_path);
     let mut claude_json_exists = false;
     let mut global_mcps = Vec::new();
+    let mut local_project_mcps_map: BTreeMap<String, Value> = BTreeMap::new();
     let mut disabled_global: HashSet<String> = HashSet::new();
     let mut disabled_mcpjson_from_cj: HashSet<String> = HashSet::new();
 
@@ -1592,7 +1610,7 @@ pub fn inspect_project_ai_profile_with_home(
             claude_json_exists = true;
             if let Ok(raw) = fs::read_to_string(&cj_path) {
                 if let Ok(root) = serde_json::from_str::<Value>(&raw) {
-                    // Collect disabledMcpServers across case-insensitive matching project entries
+                    // Collect disabledMcpServers and per-project local mcpServers across case-insensitive matching entries
                     if let Some(projects_obj) = root.get("projects").and_then(|v| v.as_object()) {
                         for (k, v) in projects_obj {
                             if path_key(k) == target_key {
@@ -1614,6 +1632,16 @@ pub fn inspect_project_ai_profile_with_home(
                                         }
                                     }
                                 }
+                                if let Some(local_servers) =
+                                    v.get("mcpServers").and_then(|x| x.as_object())
+                                {
+                                    for (sname, scfg) in local_servers {
+                                        if scfg.is_object() {
+                                            local_project_mcps_map
+                                                .insert(sname.clone(), scfg.clone());
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1621,7 +1649,9 @@ pub fn inspect_project_ai_profile_with_home(
                     if let Some(servers) = root.get("mcpServers").and_then(|v| v.as_object()) {
                         for (name, cfg) in servers {
                             let enabled = !disabled_global.contains(name);
-                            global_mcps.push(summarize_mcp_entry(name, cfg, "global", enabled));
+                            let mut item = summarize_mcp_entry(name, cfg, "global", enabled);
+                            item.source_label = Some("~/.claude.json".to_string());
+                            global_mcps.push(item);
                         }
                     }
                 }
@@ -1629,6 +1659,17 @@ pub fn inspect_project_ai_profile_with_home(
         }
     }
     global_mcps.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+
+    let mut local_project_mcps: Vec<McpServerView> = local_project_mcps_map
+        .iter()
+        .map(|(name, cfg)| {
+            let enabled = !disabled_global.contains(name);
+            let mut item = summarize_mcp_entry(name, cfg, "local", enabled);
+            item.source_label = Some("仅本机 ~/.claude.json".to_string());
+            item
+        })
+        .collect();
+    local_project_mcps.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
 
     // Project .mcp.json
     let mut disabled_proj: HashSet<String> = disabled_mcpjson_from_cj;
@@ -1651,7 +1692,9 @@ pub fn inspect_project_ai_profile_with_home(
                 for (name, cfg) in servers {
                     if cfg.is_object() {
                         let enabled = !disabled_proj.contains(name);
-                        project_mcps.push(summarize_mcp_entry(name, cfg, "project", enabled));
+                        let mut item = summarize_mcp_entry(name, cfg, "project", enabled);
+                        item.source_label = Some(".mcp.json".to_string());
+                        project_mcps.push(item);
                     }
                 }
             }
@@ -1659,11 +1702,31 @@ pub fn inspect_project_ai_profile_with_home(
     }
     project_mcps.sort_by(|a, b| a.name.cmp(&b.name));
 
+    // Dormant MCPs from ~/.cc-switch/cc-switch.db (installed in cc-switch, not globally active in ~/.claude.json)
+    let global_name_set: HashSet<String> = global_mcps.iter().map(|m| m.name.clone()).collect();
+    let local_name_set: HashSet<String> = local_project_mcps
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.name.clone())
+        .collect();
+    let project_name_set: HashSet<String> = project_mcps
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.name.clone())
+        .collect();
+    let dormant_mcps = crate::ai_discovery::list_dormant_cc_switch_mcps_with_home(
+        home_buf.as_deref(),
+        &global_name_set,
+        &local_name_set,
+        &project_name_set,
+    );
+
     let context_budget = compute_context_budget(
         &global_skills,
         &project_skills,
         &plugins,
         &global_mcps,
+        &local_project_mcps,
         &project_mcps,
     );
 
@@ -1683,7 +1746,9 @@ pub fn inspect_project_ai_profile_with_home(
         global_rules,
         behavior,
         global_mcps,
+        local_project_mcps,
         project_mcps,
+        dormant_mcps,
         shared_settings,
         local_settings,
         claude_json_exists,
@@ -1930,7 +1995,7 @@ pub fn remove_project_mcp_server(project_path: &str, name: &str) -> Result<Strin
     Ok(format!("已从 .mcp.json 移除 {name}"))
 }
 
-fn remove_server_from_settings_disabled_list(path: &Path, server_name: &str) -> Result<bool, String> {
+pub(crate) fn remove_server_from_settings_disabled_list(path: &Path, server_name: &str) -> Result<bool, String> {
     if !path.is_file() {
         return Ok(false);
     }
@@ -1953,7 +2018,7 @@ fn remove_server_from_settings_disabled_list(path: &Path, server_name: &str) -> 
     Ok(false)
 }
 
-fn remove_server_from_claude_json_mcpjson_disabled(
+pub(crate) fn remove_server_from_claude_json_mcpjson_disabled(
     claude_json: &Path,
     project_path: &str,
     server_name: &str,

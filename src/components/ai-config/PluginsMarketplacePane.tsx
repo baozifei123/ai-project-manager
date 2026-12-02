@@ -44,7 +44,11 @@ export function PluginsMarketplacePane({
   const [onlyUninstalled, setOnlyUninstalled] = useState(true);
   const [showAddMarket, setShowAddMarket] = useState(false);
   const [newMarketSource, setNewMarketSource] = useState("");
-  const [drawerTarget, setDrawerTarget] = useState<DetailDrawerTarget>(null);
+  const [drawerKey, setDrawerKey] = useState<
+    | { kind: "installed-plugin"; id: string }
+    | { kind: "market-plugin"; id: string }
+    | null
+  >(null);
 
   const writeScopeLabel = writeScope === "local" ? "仅本机 (.local)" : "项目共享";
   const enabledPluginCount = plugins.filter((p) => p.effectiveEnabled).length;
@@ -66,14 +70,15 @@ export function PluginsMarketplacePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  // Keep drawer synced with refreshed plugin state
-  useEffect(() => {
-    if (!drawerTarget) return;
-    if (drawerTarget.kind === "installed-plugin") {
-      const fresh = plugins.find((p) => p.id === drawerTarget.plugin.id);
-      if (fresh) setDrawerTarget({ kind: "installed-plugin", plugin: fresh });
+  const drawerTarget: DetailDrawerTarget = useMemo(() => {
+    if (!drawerKey) return null;
+    if (drawerKey.kind === "installed-plugin") {
+      const plugin = plugins.find((p) => p.id === drawerKey.id);
+      return plugin ? { kind: "installed-plugin", plugin } : null;
     }
-  }, [plugins, drawerTarget]);
+    const plugin = catalog.find((p) => p.id === drawerKey.id);
+    return plugin ? { kind: "market-plugin", plugin } : null;
+  }, [drawerKey, plugins, catalog]);
 
   const marketplaces = useMemo(() => {
     const counts = new Map<string, number>();
@@ -133,7 +138,7 @@ export function PluginsMarketplacePane({
         return;
       }
       await Promise.all([onReloadProfile(), loadCatalog()]);
-      setDrawerTarget(null);
+      setDrawerKey(null);
       onToast(res.message, "success");
     } catch (err) {
       onToast(String(err), "error");
@@ -198,7 +203,7 @@ export function PluginsMarketplacePane({
             writeScope
           );
           await Promise.all([onReloadProfile(), loadCatalog()]);
-          setDrawerTarget(null);
+          setDrawerKey(null);
           onToast(msg, "info");
         } catch (err) {
           onToast(String(err), "error");
@@ -360,7 +365,7 @@ export function PluginsMarketplacePane({
                     key={plugin.id}
                     data-testid={`ai-plugin-row-${plugin.id}`}
                     onClick={() =>
-                      setDrawerTarget({ kind: "installed-plugin", plugin })
+                      setDrawerKey({ kind: "installed-plugin", id: plugin.id })
                     }
                     className="group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-[var(--surface-base)]"
                   >
@@ -442,7 +447,7 @@ export function PluginsMarketplacePane({
               <div
                 key={item.id}
                 onClick={() =>
-                  setDrawerTarget({ kind: "market-plugin", plugin: item })
+                  setDrawerKey({ kind: "market-plugin", id: item.id })
                 }
                 className="group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-[var(--surface-base)]"
               >
@@ -510,7 +515,7 @@ export function PluginsMarketplacePane({
         target={drawerTarget}
         writeScope={writeScope}
         busy={opBusy ?? busy}
-        onClose={() => setDrawerTarget(null)}
+        onClose={() => setDrawerKey(null)}
         onTogglePlugin={onTogglePlugin}
         onRestorePluginInheritance={onRestorePluginInheritance}
         onUpdatePlugin={handleUpdatePlugin}

@@ -1,6 +1,7 @@
 use crate::actions;
 use crate::agent_stealth::{
-    self, AgentStealthOverview, DiscoveredAgentDir, StealthActionReport, UpdateStealthConfigInput,
+    self, AgentStealthOverview, CleanTmpReport, DiscoveredAgentDir, JobsTmpStats,
+    RecoverableAgentSession, RestoreDeletedReport, StealthActionReport, UpdateStealthConfigInput,
 };
 use crate::ai_discovery;
 use crate::claude_config;
@@ -949,6 +950,35 @@ pub fn toggle_project_mcpjson_server(
     claude_config::toggle_project_mcpjson_server(&proj.path, &server_name, enabled, &scope)
 }
 
+#[tauri::command]
+pub async fn enable_dormant_mcps_for_project(
+    db: State<'_, Database>,
+    project_id: String,
+    names: Vec<String>,
+    scope: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::enable_dormant_mcps_for_project_with_home(&path, &names, &scope, None)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_local_project_mcps(
+    db: State<'_, Database>,
+    project_id: String,
+    names: Vec<String>,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let path = project_path_for(&db, &project_id)?;
+        ai_discovery::remove_local_project_mcps_with_home(&path, &names, None)
+    })
+    .await
+}
+
 fn project_path_for(db: &Database, project_id: &str) -> Result<String, String> {
     Ok(db
         .get_project(project_id)?
@@ -1834,6 +1864,11 @@ pub async fn unpin_stopped_agent_sessions() -> Result<usize, String> {
 }
 
 #[tauri::command]
+pub async fn prune_orphan_agent_pins() -> Result<usize, String> {
+    run_blocking(agent_stealth::prune_orphan_agent_pins).await
+}
+
+#[tauri::command]
 pub async fn set_agent_session_protection(
     ids: Vec<String>,
     protect: bool,
@@ -1911,6 +1946,35 @@ pub async fn prune_hidden_agent_vault(
         run_blocking(move || agent_stealth::prune_hidden_vault(older_than_days)).await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
     Ok((pruned, ov))
+}
+
+#[tauri::command]
+pub async fn list_deleted_agent_sessions(
+    days: Option<u32>,
+    project_path: Option<String>,
+) -> Result<Vec<RecoverableAgentSession>, String> {
+    run_blocking(move || {
+        agent_stealth::list_deleted_agent_sessions(days, project_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn restore_deleted_agent_sessions(
+    jsonl_paths: Vec<String>,
+    pin: bool,
+) -> Result<RestoreDeletedReport, String> {
+    run_blocking(move || agent_stealth::restore_deleted_agent_sessions(&jsonl_paths, pin)).await
+}
+
+#[tauri::command]
+pub async fn inspect_jobs_tmp_cache() -> Result<JobsTmpStats, String> {
+    run_blocking(agent_stealth::inspect_jobs_tmp_cache).await
+}
+
+#[tauri::command]
+pub async fn clean_jobs_tmp_cache() -> Result<CleanTmpReport, String> {
+    run_blocking(agent_stealth::clean_jobs_tmp_cache).await
 }
 
 #[tauri::command]

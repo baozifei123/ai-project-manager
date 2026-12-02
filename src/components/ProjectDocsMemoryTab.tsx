@@ -3,15 +3,20 @@ import {
   Brain,
   Clock,
   Code2,
+  Eye,
   FileText,
   MessageSquare,
   Play,
+  RotateCcw,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import type {
+  AgentSessionEntry,
+  AgentStealthOverview,
+  HiddenAgentEntry,
   MemoryFileInfo,
   PlanningArtifactInfo,
   ProjectDocsAndMemory,
@@ -22,15 +27,36 @@ export function ProjectDocsMemoryTab({
   projectId,
   projectPath,
   planningArtifacts,
+  stealthOverview,
+  onStealthChanged,
   onToast,
 }: {
   projectId: string;
   projectPath: string;
   planningArtifacts: PlanningArtifactInfo[];
+  stealthOverview: AgentStealthOverview | null;
+  onStealthChanged: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [data, setData] = useState<ProjectDocsAndMemory | null>(null);
   const [loading, setLoading] = useState(true);
+  const [restoringSessionId, setRestoringSessionId] = useState<string | null>(null);
+
+  const stealthLookup = useMemo(() => {
+    const visibleById = new Map<string, AgentSessionEntry>();
+    const visibleBySid = new Map<string, AgentSessionEntry>();
+    const hiddenById = new Map<string, HiddenAgentEntry>();
+    const hiddenBySid = new Map<string, HiddenAgentEntry>();
+    for (const a of stealthOverview?.visibleAgents ?? []) {
+      visibleById.set(a.id.toLowerCase(), a);
+      if (a.sessionId) visibleBySid.set(a.sessionId.toLowerCase(), a);
+    }
+    for (const h of stealthOverview?.hiddenAgents ?? []) {
+      hiddenById.set(h.id.toLowerCase(), h);
+      if (h.sessionId) hiddenBySid.set(h.sessionId.toLowerCase(), h);
+    }
+    return { visibleById, visibleBySid, hiddenById, hiddenBySid };
+  }, [stealthOverview]);
 
   // Preview modal (works for both Planning Artifacts and Memory files)
   const [previewTitle, setPreviewTitle] = useState<string | null>(null);
@@ -153,6 +179,21 @@ export function ProjectDocsMemoryTab({
             {data.recentSessions.slice(0, 15).map((s) => {
               const shortId = s.sessionId.slice(0, 8);
               const label = s.sessionName || s.firstPrompt || shortId;
+              const sidKey = s.sessionId.toLowerCase();
+              const shortKey = shortId.toLowerCase();
+              const visibleMatch = stealthOverview
+                ? stealthLookup.visibleBySid.get(sidKey) ??
+                  stealthLookup.visibleById.get(shortKey) ??
+                  null
+                : null;
+              const hiddenMatch =
+                !visibleMatch && stealthOverview
+                  ? stealthLookup.hiddenBySid.get(sidKey) ??
+                    stealthLookup.hiddenById.get(shortKey) ??
+                    null
+                  : null;
+              const isDeletedCard =
+                Boolean(stealthOverview) && !visibleMatch && !hiddenMatch;
               return (
                 <div
                   key={s.sessionId}
@@ -172,6 +213,27 @@ export function ProjectDocsMemoryTab({
                       <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                         {shortId}
                       </span>
+                      {visibleMatch && (
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            visibleMatch.isLive
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          }`}
+                        >
+                          {visibleMatch.isLive ? "运行中" : "在 Agent View"}
+                        </span>
+                      )}
+                      {hiddenMatch && (
+                        <span className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                          已隐身
+                        </span>
+                      )}
+                      {isDeletedCard && (
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          卡片已删除
+                        </span>
+                      )}
                     </div>
                     {s.sessionName && s.firstPrompt && (
                       <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
@@ -179,11 +241,74 @@ export function ProjectDocsMemoryTab({
                       </div>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
+                  <div className="flex shrink-0 items-center gap-2">
                     <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)]">
                       <Clock className="h-3 w-3" />
                       {formatRelativeTime(s.modifiedTs)}
                     </span>
+                    {hiddenMatch && (
+                      <button
+                        type="button"
+                        disabled={restoringSessionId !== null}
+                        onClick={async () => {
+                          setRestoringSessionId(s.sessionId);
+                          try {
+                            const rep = await api.restoreAgentSessions(
+                              [hiddenMatch.id],
+                              null
+                            );
+                            if (rep.failed.length > 0) {
+                              onToast(rep.failed.join("；"), "error");
+                            } else {
+                              onToast(`已取消隐身：${label}`, "success");
+                              onStealthChanged();
+                            }
+                          } catch (err) {
+                            onToast(`取消隐身失败: ${String(err)}`, "error");
+                          } finally {
+                            setRestoringSessionId(null);
+                          }
+                        }}
+                        title="从隐身保险箱恢复该会话到 Agent View"
+                        className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-300"
+                      >
+                        <Eye className="h-3 w-3" />
+                        {restoringSessionId === s.sessionId ? "恢复中..." : "取消隐身"}
+                      </button>
+                    )}
+                    {isDeletedCard && s.filePath && (
+                      <button
+                        type="button"
+                        disabled={restoringSessionId !== null}
+                        onClick={async () => {
+                          setRestoringSessionId(s.sessionId);
+                          try {
+                            const rep = await api.restoreDeletedAgentSessions(
+                              [s.filePath],
+                              false
+                            );
+                            if (rep.restored.length > 0) {
+                              onToast(`已恢复到 Agent View：${label}`, "success");
+                              onStealthChanged();
+                            } else if (rep.skipped.length > 0) {
+                              onToast(rep.message, "info");
+                              onStealthChanged();
+                            } else {
+                              onToast(rep.message, "error");
+                            }
+                          } catch (err) {
+                            onToast(`恢复卡片失败: ${String(err)}`, "error");
+                          } finally {
+                            setRestoringSessionId(null);
+                          }
+                        }}
+                        title="此会话卡片已从 Agent View 删除，点击按原生格式重建卡片"
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-40 dark:text-amber-300"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {restoringSessionId === s.sessionId ? "恢复中..." : "恢复卡片"}
+                      </button>
+                    )}
                     <button
                       onClick={() => handleResumeSession(s.sessionId, label)}
                       title={`执行 claude --resume ${s.sessionId}`}

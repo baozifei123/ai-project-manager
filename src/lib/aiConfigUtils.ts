@@ -1,10 +1,46 @@
 import type {
   AiPresetPayload,
+  McpServerView,
   ProjectAiProfile,
   SkillAutoCategory,
   SkillItemInfo,
   SkillOverrideMode,
 } from "../types";
+
+export const MCP_GROUP_LABELS: Record<string, { label: string; hint: string }> = {
+  qcc: {
+    label: "企查查商业数据",
+    hint: "企业/风控/知产/法律/标讯工具集",
+  },
+  finance: {
+    label: "同花顺金融数据",
+    hint: "A股/基金/期货/期权查询工具集",
+  },
+  general: {
+    label: "通用与开发工具",
+    hint: "CodeGraph、GitHub、Tavily、Context7 等",
+  },
+};
+
+export function groupAndFilterMcps(
+  items: McpServerView[],
+  query: string
+): Record<string, McpServerView[]> {
+  const q = query.trim().toLowerCase();
+  const groups: Record<string, McpServerView[]> = { qcc: [], finance: [], general: [] };
+  for (const m of items) {
+    if (
+      q &&
+      !m.name.toLowerCase().includes(q) &&
+      !m.targetSummary.toLowerCase().includes(q)
+    ) {
+      continue;
+    }
+    if (!groups[m.group]) groups[m.group] = [];
+    groups[m.group].push(m);
+  }
+  return groups;
+}
 
 export const SKILL_CATEGORY_META: Record<
   SkillAutoCategory,
@@ -144,6 +180,10 @@ export function buildPresetPayloadFromProfile(
     .filter((m) => !m.enabled)
     .map((m) => m.name)
     .sort();
+  const enabledLocalMcps = (profile.localProjectMcps ?? [])
+    .filter((m) => m.enabled)
+    .map((m) => m.name)
+    .sort();
 
   const skillOverrides: Record<string, SkillOverrideMode> = {};
   for (const s of profile.globalSkills) {
@@ -167,6 +207,7 @@ export function buildPresetPayloadFromProfile(
   return {
     includeMcp: include.mcp,
     disabledGlobalMcps: include.mcp ? disabledGlobalMcps : [],
+    enabledLocalMcps: include.mcp ? enabledLocalMcps : [],
     includeSkills: include.skills,
     skillOverrides: include.skills ? skillOverrides : {},
     includePlugins: include.plugins,

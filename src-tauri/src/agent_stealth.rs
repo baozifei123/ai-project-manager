@@ -4,12 +4,13 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -27,6 +28,7 @@ pub struct StealthPaths {
     pub sessions_dir: PathBuf,
     pub vault_dir: PathBuf,
     pub manifest_file: PathBuf,
+    pub projects_dir: PathBuf,
 }
 
 impl StealthPaths {
@@ -37,6 +39,7 @@ impl StealthPaths {
         let sessions_dir = claude_dir.join("sessions");
         let vault_dir = claude_dir.join("jobs-stealth");
         let manifest_file = vault_dir.join("manifest.json");
+        let projects_dir = claude_dir.join("projects");
         Self {
             jobs_dir,
             pins_file,
@@ -44,6 +47,7 @@ impl StealthPaths {
             sessions_dir,
             vault_dir,
             manifest_file,
+            projects_dir,
         }
     }
 
@@ -437,6 +441,34 @@ pub fn unpin_stopped_agent_sessions_at(paths: &StealthPaths) -> Result<usize, St
 
 pub fn unpin_stopped_agent_sessions() -> Result<usize, String> {
     unpin_stopped_agent_sessions_at(&StealthPaths::default_user()?)
+}
+
+/// Remove orphaned pin IDs from `~/.claude/jobs/pins.json` whose job directory no longer exists
+/// in either `~/.claude/jobs/` or `~/.claude/jobs-stealth/` (nor in manifest.hidden).
+pub fn prune_orphan_agent_pins_at(paths: &StealthPaths) -> Result<usize, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let mut pins = load_pins_for_update(paths)?;
+    if pins.is_empty() {
+        return Ok(0);
+    }
+    let manifest = load_manifest(paths);
+    let before = pins.len();
+    pins.retain(|id| {
+        paths.jobs_dir.join(id).is_dir()
+            || paths.vault_dir.join(id).is_dir()
+            || manifest.hidden.contains_key(id)
+    });
+    let removed = before.saturating_sub(pins.len());
+    if removed > 0 {
+        save_pins(paths, &pins)?;
+    }
+    Ok(removed)
+}
+
+pub fn prune_orphan_agent_pins() -> Result<usize, String> {
+    prune_orphan_agent_pins_at(&StealthPaths::default_user()?)
 }
 
 /// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
@@ -1913,6 +1945,826 @@ fn build_hide_message(succeeded: usize, skipped_working: usize, failed: usize) -
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoverableAgentSession {
+    pub short_id: String,
+    pub session_id: String,
+    pub jsonl_path: String,
+    pub cwd: Option<String>,
+    pub name: String,
+    pub first_prompt: Option<String>,
+    pub last_summary: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: String,
+    pub updated_ts: i64,
+    pub file_size: u64,
+    pub was_pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreDeletedReport {
+    pub restored: Vec<String>,
+    pub skipped: Vec<String>,
+    pub failed: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobsTmpStats {
+    pub jobs_tmp_bytes: u64,
+    pub vault_tmp_bytes: u64,
+    pub total_bytes: u64,
+    pub cleanable_dir_count: usize,
+    pub skipped_live_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanTmpReport {
+    pub freed_bytes: u64,
+    pub cleaned_dir_count: usize,
+    pub skipped_live_count: usize,
+    pub message: String,
+}
+
+fn read_head_and_tail_lines(path: &Path, head_limit: usize, tail_limit: usize) -> Option<(Vec<String>, Vec<String>, u64)> {
+    let mut file = File::open(path).ok()?;
+    let file_size = file.metadata().ok()?.len();
+    if file_size == 0 {
+        return None;
+    }
+
+    let head_len = (file_size as usize).min(head_limit);
+    let mut head_buf = vec![0u8; head_len];
+    file.read_exact(&mut head_buf).ok()?;
+    let head_str = String::from_utf8_lossy(&head_buf);
+    let mut head_lines: Vec<String> = head_str.lines().map(|s| s.to_string()).collect();
+    // If file exceeds head_limit, drop potentially truncated final line
+    if (file_size as usize) > head_limit && head_lines.len() > 1 {
+        head_lines.pop();
+    }
+
+    let tail_lines = if (file_size as usize) <= head_limit {
+        Vec::new()
+    } else {
+        let start = file_size.saturating_sub(tail_limit as u64);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail_buf = Vec::with_capacity((file_size - start) as usize);
+        file.read_to_end(&mut tail_buf).ok()?;
+        let tail_str = String::from_utf8_lossy(&tail_buf);
+        let mut lines: Vec<String> = tail_str.lines().map(|s| s.to_string()).collect();
+        // Drop potentially truncated first line when starting mid-file
+        if start > 0 && !lines.is_empty() {
+            lines.remove(0);
+        }
+        lines
+    };
+
+    Some((head_lines, tail_lines, file_size))
+}
+
+fn extract_message_text(val: &Value) -> Option<String> {
+    let content = val
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .or_else(|| val.get("content"))?;
+    if let Some(s) = content.as_str() {
+        let t = s.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    if let Some(arr) = content.as_array() {
+        for item in arr {
+            if item.get("type").and_then(|v| v.as_str()) == Some("text") {
+                if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn clean_snippet(raw: &str, max_chars: usize) -> String {
+    let single_line: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped: String = single_line.chars().take(max_chars).collect();
+    if single_line.chars().count() > max_chars {
+        format!("{clipped}…")
+    } else {
+        clipped
+    }
+}
+
+fn is_useful_user_prompt(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.starts_with("<system-reminder>")
+        || t.starts_with("<local-command-")
+        || t.starts_with("<command-name>")
+        || t.starts_with("[SYSTEM NOTIFICATION")
+        || t.starts_with("Base directory for this skill:")
+    {
+        return false;
+    }
+    true
+}
+
+struct ParsedTranscriptMeta {
+    session_id: String,
+    short_id: String,
+    cwd: Option<String>,
+    custom_title: Option<String>,
+    first_prompt: Option<String>,
+    last_summary: Option<String>,
+    created_at: Option<String>,
+    updated_at: String,
+    updated_ts: i64,
+    file_size: u64,
+    has_meaningful_content: bool,
+}
+
+fn parse_transcript_head_tail(path: &Path) -> Option<ParsedTranscriptMeta> {
+    let stem = path.file_stem()?.to_str()?.trim();
+    if stem.len() < 8 || stem.starts_with("agent-") {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let fallback_iso = chrono::DateTime::<Utc>::from_timestamp(mtime_secs, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+
+    let (head_lines, tail_lines, file_size) = read_head_and_tail_lines(path, 32 * 1024, 64 * 1024)?;
+
+    let mut session_id = stem.to_string();
+    let mut cwd: Option<String> = None;
+    let mut custom_title: Option<String> = None;
+    let mut first_prompt: Option<String> = None;
+    let mut fallback_prompt: Option<String> = None;
+    let mut last_summary: Option<String> = None;
+    let mut created_at: Option<String> = None;
+    let mut updated_at: Option<String> = None;
+
+    let mut process_line = |line: &str, is_tail: bool| {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()).map(str::trim) {
+            if sid.len() >= 8 {
+                session_id = sid.to_string();
+            }
+        }
+        if let Some(c) = val.get("cwd").and_then(|v| v.as_str()).map(str::trim) {
+            if !c.is_empty() {
+                cwd = Some(normalize_display_path(c));
+            }
+        }
+        if let Some(ts) = val.get("timestamp").and_then(|v| v.as_str()).map(str::trim) {
+            if !ts.is_empty() {
+                if created_at.is_none() && !is_tail {
+                    created_at = Some(ts.to_string());
+                }
+                updated_at = Some(ts.to_string());
+            }
+        }
+        let typ = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match typ {
+            "custom-title" => {
+                if let Some(ct) = val.get("customTitle").and_then(|v| v.as_str()).map(str::trim) {
+                    if !ct.is_empty() {
+                        custom_title = Some(clean_snippet(ct, 100));
+                    }
+                }
+            }
+            "user" => {
+                let is_meta = val.get("isMeta").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !is_meta {
+                    if let Some(txt) = extract_message_text(&val) {
+                        if first_prompt.is_none() && is_useful_user_prompt(&txt) {
+                            first_prompt = Some(clean_snippet(&txt, 140));
+                        } else if fallback_prompt.is_none() && !txt.is_empty() {
+                            fallback_prompt = Some(clean_snippet(&txt, 140));
+                        }
+                    }
+                }
+            }
+            "assistant" => {
+                if let Some(txt) = extract_message_text(&val) {
+                    if !txt.is_empty() {
+                        last_summary = Some(clean_snippet(&txt, 160));
+                    }
+                }
+            }
+            "system" => {
+                if val.get("subtype").and_then(|v| v.as_str()) == Some("away_summary") {
+                    if let Some(s) = val
+                        .get("summary")
+                        .or_else(|| val.get("content"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                    {
+                        if !s.is_empty() {
+                            last_summary = Some(clean_snippet(s, 160));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    };
+
+    for l in &head_lines {
+        process_line(l, false);
+    }
+    for l in &tail_lines {
+        process_line(l, true);
+    }
+
+    let final_prompt = first_prompt.or(fallback_prompt);
+    let has_meaningful_content =
+        custom_title.is_some() || final_prompt.is_some() || last_summary.is_some();
+    let short_id = session_id.chars().take(8).collect::<String>();
+    let final_updated_at = updated_at.unwrap_or(fallback_iso);
+    let updated_ts = chrono::DateTime::parse_from_rfc3339(&final_updated_at)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(mtime_secs);
+
+    Some(ParsedTranscriptMeta {
+        session_id,
+        short_id,
+        cwd,
+        custom_title,
+        first_prompt: final_prompt,
+        last_summary,
+        created_at,
+        updated_at: final_updated_at,
+        updated_ts,
+        file_size,
+        has_meaningful_content,
+    })
+}
+
+fn cwd_matches_filter(cwd: Option<&str>, project_filter_key: &str) -> bool {
+    let Some(c) = cwd else {
+        return false;
+    };
+    let ck = path_key(c);
+    if ck == project_filter_key {
+        return true;
+    }
+    let prefix = if project_filter_key.ends_with('\\') {
+        project_filter_key.to_string()
+    } else {
+        format!("{project_filter_key}\\")
+    };
+    ck.starts_with(&prefix)
+}
+
+/// Discover Claude conversations in `~/.claude/projects/*/*.jsonl` that are NOT currently
+/// present in `~/.claude/jobs/` or `~/.claude/jobs-stealth/` (e.g. deleted via Ctrl+X in Agent View
+/// or cleaned up on disk), highlighting orphaned pinned IDs from `pins.json`.
+pub fn list_deleted_agent_sessions_at(
+    paths: &StealthPaths,
+    days: Option<u32>,
+    project_path: Option<&str>,
+) -> Result<Vec<RecoverableAgentSession>, String> {
+    let mut existing_ids: HashSet<String> = HashSet::new();
+
+    // 1. Existing visible jobs
+    if let Ok(entries) = fs::read_dir(&paths.jobs_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                existing_ids.insert(name.to_lowercase());
+            }
+            if let Some(st) = read_job_state_dir(&p) {
+                if let Some(sid) = st.session_id {
+                    existing_ids.insert(sid.to_lowercase());
+                    if sid.len() >= 8 {
+                        existing_ids.insert(sid[..8].to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Hidden vault jobs
+    let manifest = load_manifest(paths);
+    for (id, rec) in &manifest.hidden {
+        existing_ids.insert(id.to_lowercase());
+        if let Some(ref sid) = rec.session_id {
+            existing_ids.insert(sid.to_lowercase());
+            if sid.len() >= 8 {
+                existing_ids.insert(sid[..8].to_lowercase());
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&paths.vault_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    existing_ids.insert(name.to_lowercase());
+                }
+            }
+        }
+    }
+
+    // 3. Orphaned pins from pins.json
+    let pinned_set: HashSet<String> = load_pins(paths)
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+
+    let cutoff_ts = days.map(|d| Utc::now().timestamp() - (d.max(1) as i64) * 86_400);
+    let proj_filter_key = project_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(path_key);
+
+    let Ok(proj_dirs) = fs::read_dir(&paths.projects_dir) else {
+        return Ok(Vec::new());
+    };
+
+    let mut out: Vec<RecoverableAgentSession> = Vec::new();
+    let mut seen_sessions: HashSet<String> = HashSet::new();
+
+    for proj_entry in proj_dirs.flatten() {
+        let pdir = proj_entry.path();
+        if !pdir.is_dir() {
+            continue;
+        }
+        let Ok(files) = fs::read_dir(&pdir) else {
+            continue;
+        };
+        for file_entry in files.flatten() {
+            let fpath = file_entry.path();
+            if !fpath.is_file() {
+                continue;
+            }
+            if fpath.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(stem) = fpath.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if stem.len() < 8 || stem.starts_with("agent-") {
+                continue;
+            }
+            let stem_lower = stem.to_lowercase();
+            let short_lower = stem_lower[..8].to_string();
+            if existing_ids.contains(&stem_lower) || existing_ids.contains(&short_lower) {
+                continue;
+            }
+            let was_pinned = pinned_set.contains(&short_lower) || pinned_set.contains(&stem_lower);
+
+            // Fast mtime cutoff pre-filter BEFORE opening the file (always keep was_pinned)
+            if let Some(cutoff) = cutoff_ts {
+                if !was_pinned {
+                    let mtime = fs::metadata(&fpath)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    if mtime < cutoff {
+                        continue;
+                    }
+                }
+            }
+
+            let Some(parsed) = parse_transcript_head_tail(&fpath) else {
+                continue;
+            };
+            if !parsed.has_meaningful_content && !was_pinned {
+                continue;
+            }
+            if let Some(ref fk) = proj_filter_key {
+                if !cwd_matches_filter(parsed.cwd.as_deref(), fk) {
+                    continue;
+                }
+            }
+            if !seen_sessions.insert(parsed.session_id.to_lowercase()) {
+                continue;
+            }
+
+            let display_name = parsed
+                .custom_title
+                .clone()
+                .or_else(|| parsed.first_prompt.as_deref().map(|s| clean_snippet(s, 48)))
+                .unwrap_or_else(|| parsed.short_id.clone());
+
+            out.push(RecoverableAgentSession {
+                short_id: parsed.short_id,
+                session_id: parsed.session_id,
+                jsonl_path: fpath.to_string_lossy().to_string(),
+                cwd: parsed.cwd,
+                name: display_name,
+                first_prompt: parsed.first_prompt,
+                last_summary: parsed.last_summary,
+                created_at: parsed.created_at,
+                updated_at: parsed.updated_at,
+                updated_ts: parsed.updated_ts,
+                file_size: parsed.file_size,
+                was_pinned,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        b.was_pinned
+            .cmp(&a.was_pinned)
+            .then_with(|| b.updated_ts.cmp(&a.updated_ts))
+            .then_with(|| a.short_id.cmp(&b.short_id))
+    });
+    Ok(out)
+}
+
+pub fn list_deleted_agent_sessions(
+    days: Option<u32>,
+    project_path: Option<&str>,
+) -> Result<Vec<RecoverableAgentSession>, String> {
+    let paths = StealthPaths::default_user()?;
+    list_deleted_agent_sessions_at(&paths, days, project_path)
+}
+
+/// Reconstruct native Claude Code Agent View job card folders under `~/.claude/jobs/<short8>/`
+/// from intact `~/.claude/projects/*/*.jsonl` transcripts. Never modifies the `.jsonl` files
+/// and refuses to overwrite any existing job folder.
+pub fn restore_deleted_agent_sessions_at(
+    paths: &StealthPaths,
+    jsonl_paths: &[String],
+    pin: bool,
+) -> Result<RestoreDeletedReport, String> {
+    if jsonl_paths.is_empty() {
+        return Ok(RestoreDeletedReport {
+            restored: Vec::new(),
+            skipped: Vec::new(),
+            failed: Vec::new(),
+            message: "未选择任何会话".to_string(),
+        });
+    }
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+
+    let canon_projects = fs::canonicalize(&paths.projects_dir)
+        .map_err(|e| format!("无法访问 ~/.claude/projects 目录: {e}"))?;
+    fs::create_dir_all(&paths.jobs_dir).map_err(|e| format!("创建 jobs 目录失败: {e}"))?;
+
+    let mut pins = if pin {
+        load_pins_for_update(paths)?
+    } else {
+        Vec::new()
+    };
+    let mut pins_changed = false;
+    let manifest = load_manifest(paths);
+
+    let mut restored = Vec::new();
+    let mut skipped = Vec::new();
+    let mut skipped_hidden_count = 0usize;
+    let mut failed = Vec::new();
+
+    for raw_path in jsonl_paths {
+        let p = Path::new(raw_path.trim());
+        let canon = match fs::canonicalize(p) {
+            Ok(c) => c,
+            Err(e) => {
+                failed.push(format!("{raw_path}: 文件不可访问 ({e})"));
+                continue;
+            }
+        };
+        if !canon.starts_with(&canon_projects)
+            || canon.extension().and_then(|s| s.to_str()) != Some("jsonl")
+        {
+            failed.push(format!("{raw_path}: 拒绝读取 ~/.claude/projects 之外的文件"));
+            continue;
+        }
+        let Some(parsed) = parse_transcript_head_tail(&canon) else {
+            failed.push(format!("{raw_path}: 无法解析会话元数据"));
+            continue;
+        };
+        if let Err(e) = validate_job_id(&parsed.short_id) {
+            failed.push(format!("{raw_path}: {e}"));
+            continue;
+        }
+
+        let target_dir = paths.jobs_dir.join(&parsed.short_id);
+        let in_vault = paths.vault_dir.join(&parsed.short_id).exists()
+            || manifest.hidden.contains_key(&parsed.short_id);
+        if target_dir.exists() {
+            skipped.push(parsed.short_id.clone());
+            continue;
+        }
+        if in_vault {
+            skipped.push(parsed.short_id.clone());
+            skipped_hidden_count += 1;
+            continue;
+        }
+
+        let name = parsed
+            .custom_title
+            .clone()
+            .or_else(|| parsed.first_prompt.as_deref().map(|s| clean_snippet(s, 48)))
+            .unwrap_or_else(|| parsed.short_id.clone());
+        let detail = parsed
+            .last_summary
+            .clone()
+            .unwrap_or_else(|| "已从完整对话历史恢复到 Agent View".to_string());
+        let intent = parsed.first_prompt.clone().unwrap_or_else(|| name.clone());
+        let created_at = parsed
+            .created_at
+            .clone()
+            .unwrap_or_else(|| parsed.updated_at.clone());
+        let link_scan_path = normalize_display_path(&canon.to_string_lossy());
+        let cwd_val = parsed.cwd.clone().unwrap_or_default();
+
+        let state_obj = json!({
+            "state": "done",
+            "detail": detail,
+            "tempo": "idle",
+            "inFlight": {
+                "tasks": 0,
+                "queued": 0,
+                "kinds": [],
+                "drainableMonitors": 0
+            },
+            "tokens": 0,
+            "output": { "result": detail },
+            "children": null,
+            "linkScanOffset": parsed.file_size,
+            "linkScanPath": link_scan_path,
+            "template": "claude",
+            "respawnFlags": ["--agent", "claude"],
+            "intent": intent,
+            "name": name,
+            "nameSource": if parsed.custom_title.is_some() { "user" } else { "auto" },
+            "sessionId": parsed.session_id,
+            "resumeSessionId": parsed.session_id,
+            "daemonShort": parsed.short_id,
+            "cliVersion": "2.1.322",
+            "cwd": cwd_val,
+            "originCwd": cwd_val,
+            "bgIsolation": "none",
+            "interactiveLineage": true,
+            "backend": "daemon",
+            "createdAt": created_at,
+            "updatedAt": parsed.updated_at,
+            "firstTerminalAt": parsed.updated_at,
+            "lastTerminalAt": parsed.updated_at
+        });
+
+        let timeline_line = format!(
+            "{}\n",
+            json!({
+                "at": parsed.updated_at,
+                "state": "done",
+                "detail": detail,
+                "text": ""
+            })
+        );
+
+        if let Err(e) = fs::create_dir_all(target_dir.join("tmp")) {
+            failed.push(format!("{}: 创建目录失败 ({e})", parsed.short_id));
+            continue;
+        }
+        let state_pretty = match serde_json::to_string_pretty(&state_obj) {
+            Ok(mut s) => {
+                s.push('\n');
+                s
+            }
+            Err(e) => {
+                let _ = fs::remove_dir_all(&target_dir);
+                failed.push(format!("{}: 序列化失败 ({e})", parsed.short_id));
+                continue;
+            }
+        };
+        if let Err(e) = fs::write(target_dir.join("state.json"), state_pretty)
+            .and_then(|_| fs::write(target_dir.join("timeline.jsonl"), timeline_line))
+        {
+            let _ = fs::remove_dir_all(&target_dir);
+            failed.push(format!("{}: 写入卡片文件失败 ({e})", parsed.short_id));
+            continue;
+        }
+
+        if pin && !pins.iter().any(|x| x.eq_ignore_ascii_case(&parsed.short_id)) {
+            pins.push(parsed.short_id.clone());
+            pins_changed = true;
+        }
+        restored.push(parsed.short_id);
+    }
+
+    if pins_changed {
+        let _ = save_pins(paths, &pins);
+    }
+
+    let mut parts = Vec::new();
+    if !restored.is_empty() {
+        parts.push(format!("已恢复 {} 条会话到 Agent View", restored.len()));
+    }
+    let skipped_visible = skipped.len().saturating_sub(skipped_hidden_count);
+    if skipped_visible > 0 {
+        parts.push(format!("跳过已存在 {} 条", skipped_visible));
+    }
+    if skipped_hidden_count > 0 {
+        parts.push(format!(
+            "跳过已在隐身箱中 {} 条（请前往「已隐身」恢复）",
+            skipped_hidden_count
+        ));
+    }
+    if !failed.is_empty() {
+        parts.push(format!("失败 {} 条", failed.len()));
+    }
+    let message = if parts.is_empty() {
+        "未做更改".to_string()
+    } else {
+        parts.join("，")
+    };
+
+    Ok(RestoreDeletedReport {
+        restored,
+        skipped,
+        failed,
+        message,
+    })
+}
+
+pub fn restore_deleted_agent_sessions(
+    jsonl_paths: &[String],
+    pin: bool,
+) -> Result<RestoreDeletedReport, String> {
+    let paths = StealthPaths::default_user()?;
+    restore_deleted_agent_sessions_at(&paths, jsonl_paths, pin)
+}
+
+fn dir_total_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_symlink() {
+            continue;
+        }
+        if p.is_dir() {
+            total = total.saturating_add(dir_total_bytes(&p));
+        } else if let Ok(m) = entry.metadata() {
+            total = total.saturating_add(m.len());
+        }
+    }
+    total
+}
+
+fn scan_tmp_dirs(
+    root: &Path,
+    live_by_job: &HashMap<String, Vec<u32>>,
+    live_by_sid: &HashMap<String, Vec<u32>>,
+    clean: bool,
+) -> (u64, usize, usize) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return (0, 0, 0);
+    };
+    let mut bytes = 0u64;
+    let mut cleanable_dirs = 0usize;
+    let mut skipped_live = 0usize;
+
+    for entry in entries.flatten() {
+        let job_dir = entry.path();
+        if !job_dir.is_dir() {
+            continue;
+        }
+        let Some(job_id) = job_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let tmp_dir = job_dir.join("tmp");
+        if !tmp_dir.is_dir() {
+            continue;
+        }
+        let is_live = live_by_job.contains_key(job_id)
+            || read_job_state_dir(&job_dir)
+                .and_then(|st| st.session_id)
+                .map(|sid| live_by_sid.contains_key(&sid))
+                .unwrap_or(false);
+        if is_live {
+            skipped_live += 1;
+            continue;
+        }
+        let sz = dir_total_bytes(&tmp_dir);
+        if sz == 0 {
+            continue;
+        }
+        if clean {
+            // Only remove children inside `tmp/`, keeping `state.json`, `timeline.jsonl` & `tmp/` folder intact
+            if let Ok(kids) = fs::read_dir(&tmp_dir) {
+                let mut ok_any = false;
+                for kid in kids.flatten() {
+                    let kp = kid.path();
+                    let res = if kp.is_dir() {
+                        fs::remove_dir_all(&kp)
+                    } else {
+                        fs::remove_file(&kp)
+                    };
+                    if res.is_ok() {
+                        ok_any = true;
+                    }
+                }
+                if ok_any {
+                    let after = dir_total_bytes(&tmp_dir);
+                    bytes = bytes.saturating_add(sz.saturating_sub(after));
+                    cleanable_dirs += 1;
+                }
+            }
+        } else {
+            bytes = bytes.saturating_add(sz);
+            cleanable_dirs += 1;
+        }
+    }
+
+    (bytes, cleanable_dirs, skipped_live)
+}
+
+/// Measure reclaimable `tmp/` cache size inside stopped `~/.claude/jobs/*/tmp` and `jobs-stealth/*/tmp`.
+pub fn inspect_jobs_tmp_cache_at(paths: &StealthPaths) -> JobsTmpStats {
+    let (live_by_job, live_by_sid) = collect_live_pid_maps(paths);
+    let (j_bytes, j_cnt, j_live) = scan_tmp_dirs(&paths.jobs_dir, &live_by_job, &live_by_sid, false);
+    let (v_bytes, v_cnt, v_live) =
+        scan_tmp_dirs(&paths.vault_dir, &live_by_job, &live_by_sid, false);
+    JobsTmpStats {
+        jobs_tmp_bytes: j_bytes,
+        vault_tmp_bytes: v_bytes,
+        total_bytes: j_bytes.saturating_add(v_bytes),
+        cleanable_dir_count: j_cnt + v_cnt,
+        skipped_live_count: j_live + v_live,
+    }
+}
+
+pub fn inspect_jobs_tmp_cache() -> Result<JobsTmpStats, String> {
+    let paths = StealthPaths::default_user()?;
+    Ok(inspect_jobs_tmp_cache_at(&paths))
+}
+
+/// Safely clear ONLY the `tmp/` cache inside stopped job folders under `jobs/` and `jobs-stealth/`.
+/// Skips all live sessions and NEVER touches `state.json`, `timeline.jsonl`, `pins.json`, or `.jsonl` chats.
+pub fn clean_jobs_tmp_cache_at(paths: &StealthPaths) -> Result<CleanTmpReport, String> {
+    let _guard = STEALTH_OP_LOCK
+        .lock()
+        .map_err(|_| "获取隐身操作锁失败".to_string())?;
+    let (live_by_job, live_by_sid) = collect_live_pid_maps(paths);
+    let (j_bytes, j_cnt, j_live) = scan_tmp_dirs(&paths.jobs_dir, &live_by_job, &live_by_sid, true);
+    let (v_bytes, v_cnt, v_live) =
+        scan_tmp_dirs(&paths.vault_dir, &live_by_job, &live_by_sid, true);
+    let freed = j_bytes.saturating_add(v_bytes);
+    let cleaned = j_cnt + v_cnt;
+    let skipped = j_live + v_live;
+    let mb = freed as f64 / (1024.0 * 1024.0);
+    let msg = if cleaned == 0 {
+        "没有可清理的已停止任务 tmp 缓存".to_string()
+    } else if mb >= 1024.0 {
+        format!(
+            "已安全清理 {} 个任务的 tmp 缓存，释放 {:.2} GB（所有会话卡片与对话历史完好保留）",
+            cleaned,
+            mb / 1024.0
+        )
+    } else {
+        format!(
+            "已安全清理 {} 个任务的 tmp 缓存，释放 {:.1} MB（所有会话卡片与对话历史完好保留）",
+            cleaned, mb
+        )
+    };
+    Ok(CleanTmpReport {
+        freed_bytes: freed,
+        cleaned_dir_count: cleaned,
+        skipped_live_count: skipped,
+        message: msg,
+    })
+}
+
+pub fn clean_jobs_tmp_cache() -> Result<CleanTmpReport, String> {
+    let paths = StealthPaths::default_user()?;
+    clean_jobs_tmp_cache_at(&paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2399,6 +3251,155 @@ mod tests {
         assert!(paths.jobs_dir.join("a1000003").is_dir());
         assert!(paths.jobs_dir.join("b2000001").is_dir());
         assert!(paths.jobs_dir.join("b2000002").is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleted_sessions_discovery_restore_and_no_overwrite() {
+        let (root, paths) = make_temp_claude_env();
+        let proj_dir = paths.projects_dir.join("E--code-Alpha");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(proj_dir.join("subagents")).unwrap();
+
+        // 1. Existing visible job -> must NOT show up as deleted
+        write_job(&paths, "1111aaaa", "还在列表中", r"E:\code\Alpha", "done");
+        fs::write(
+            proj_dir.join("1111aaaa-0000-4000-8000-000000000001.jsonl"),
+            r#"{"type":"user","sessionId":"1111aaaa-0000-4000-8000-000000000001","cwd":"E:\\code\\Alpha","timestamp":"2026-12-01T10:00:00Z","message":{"content":"hello"}}"#,
+        )
+        .unwrap();
+
+        // 2. Deleted pinned session -> must show up first with was_pinned = true & customTitle
+        let del_pinned_path = proj_dir.join("2222bbbb-0000-4000-8000-000000000002.jsonl");
+        fs::write(
+            &del_pinned_path,
+            concat!(
+                r#"{"type":"custom-title","sessionId":"2222bbbb-0000-4000-8000-000000000002","customTitle":"新租赁台账设计"}"#,
+                "\n",
+                r#"{"type":"user","sessionId":"2222bbbb-0000-4000-8000-000000000002","cwd":"E:\\code\\Alpha","timestamp":"2026-11-30T10:00:00Z","message":{"content":"帮我设计新租赁台账"}}"#,
+                "\n",
+                r#"{"type":"assistant","sessionId":"2222bbbb-0000-4000-8000-000000000002","cwd":"E:\\code\\Alpha","timestamp":"2026-11-30T12:00:00Z","message":{"content":[{"type":"text","text":"已完成台账方案设计。"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        save_pins(&paths, &["2222bbbb".to_string()]).unwrap();
+
+        // 3. Subagent file -> must be ignored
+        fs::write(
+            proj_dir.join("subagents").join("agent-deadbeef.jsonl"),
+            r#"{"type":"user","sessionId":"agent-deadbeef","cwd":"E:\\code\\Alpha","message":{"content":"sub"}}"#,
+        )
+        .unwrap();
+
+        let deleted = list_deleted_agent_sessions_at(&paths, Some(30), None).unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].short_id, "2222bbbb");
+        assert_eq!(deleted[0].name, "新租赁台账设计");
+        assert!(deleted[0].was_pinned);
+        assert_eq!(deleted[0].last_summary.as_deref(), Some("已完成台账方案设计。"));
+
+        // Restore into ~/.claude/jobs/2222bbbb/
+        let rep = restore_deleted_agent_sessions_at(
+            &paths,
+            &[del_pinned_path.to_string_lossy().to_string()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(rep.restored, vec!["2222bbbb"]);
+        assert!(paths.jobs_dir.join("2222bbbb").join("state.json").is_file());
+        assert!(paths.jobs_dir.join("2222bbbb").join("timeline.jsonl").is_file());
+        assert!(paths.jobs_dir.join("2222bbbb").join("tmp").is_dir());
+
+        // Second restore skips existing folder without overwriting
+        let rep2 = restore_deleted_agent_sessions_at(
+            &paths,
+            &[del_pinned_path.to_string_lossy().to_string()],
+            false,
+        )
+        .unwrap();
+        assert!(rep2.restored.is_empty());
+        assert_eq!(rep2.skipped, vec!["2222bbbb"]);
+
+        // Now no longer listed as deleted
+        let deleted_after = list_deleted_agent_sessions_at(&paths, Some(30), None).unwrap();
+        assert!(deleted_after.is_empty());
+
+        // Hidden session in jobs-stealth must NOT be duplicated by restore_deleted_agent_sessions
+        let hidden_jsonl = proj_dir.join("3333cccc-0000-4000-8000-000000000003.jsonl");
+        fs::write(
+            &hidden_jsonl,
+            r#"{"type":"user","sessionId":"3333cccc-0000-4000-8000-000000000003","cwd":"E:\\code\\Alpha","timestamp":"2026-12-01T10:00:00Z","message":{"content":"hidden chat"}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(paths.vault_dir.join("3333cccc")).unwrap();
+        let rep_hidden = restore_deleted_agent_sessions_at(
+            &paths,
+            &[hidden_jsonl.to_string_lossy().to_string()],
+            false,
+        )
+        .unwrap();
+        assert!(rep_hidden.restored.is_empty());
+        assert_eq!(rep_hidden.skipped, vec!["3333cccc"]);
+        assert!(!paths.jobs_dir.join("3333cccc").exists());
+
+        // Orphan pin pruning removes only pins absent from both jobs/ and jobs-stealth/
+        save_pins(
+            &paths,
+            &[
+                "1111aaaa".to_string(),
+                "3333cccc".to_string(),
+                "9999dead".to_string(),
+            ],
+        )
+        .unwrap();
+        let pruned = prune_orphan_agent_pins_at(&paths).unwrap();
+        assert_eq!(pruned, 1);
+        let remaining_pins = load_pins(&paths);
+        assert_eq!(
+            remaining_pins,
+            vec!["1111aaaa".to_string(), "3333cccc".to_string()]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn safe_tmp_cache_inspect_and_clean_preserves_state_and_live() {
+        let (root, paths) = make_temp_claude_env();
+        write_job(&paths, "cccc3333", "已停止任务", r"E:\code\Alpha", "done");
+        let tmp_dir = paths.jobs_dir.join("cccc3333").join("tmp");
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::write(tmp_dir.join("big.bin"), vec![1u8; 4096]).unwrap();
+
+        // Live job whose tmp/ MUST be skipped
+        write_job(&paths, "dddd4444", "运行中任务", r"E:\code\Alpha", "working");
+        let live_tmp = paths.jobs_dir.join("dddd4444").join("tmp");
+        fs::create_dir_all(&live_tmp).unwrap();
+        fs::write(live_tmp.join("active.bin"), vec![2u8; 2048]).unwrap();
+        let my_pid = std::process::id();
+        fs::create_dir_all(paths.roster_file.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.roster_file,
+            json!({ "workers": { "dddd4444": { "pid": my_pid, "sessionId": "dddd4444-full" } } })
+                .to_string(),
+        )
+        .unwrap();
+
+        let stats = inspect_jobs_tmp_cache_at(&paths);
+        assert_eq!(stats.total_bytes, 4096);
+        assert_eq!(stats.cleanable_dir_count, 1);
+        assert_eq!(stats.skipped_live_count, 1);
+
+        let cleaned = clean_jobs_tmp_cache_at(&paths).unwrap();
+        assert_eq!(cleaned.freed_bytes, 4096);
+        assert_eq!(cleaned.cleaned_dir_count, 1);
+        assert_eq!(cleaned.skipped_live_count, 1);
+        assert!(paths.jobs_dir.join("cccc3333").join("state.json").is_file());
+        assert!(tmp_dir.is_dir());
+        assert!(!tmp_dir.join("big.bin").exists());
+        assert!(live_tmp.join("active.bin").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

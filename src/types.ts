@@ -318,6 +318,7 @@ export interface ContextBudgetSummary {
 export interface AiPresetPayload {
   includeMcp: boolean;
   disabledGlobalMcps: string[];
+  enabledLocalMcps?: string[];
   includeSkills: boolean;
   skillOverrides: Record<string, SkillOverrideMode>;
   includePlugins: boolean;
@@ -414,9 +415,11 @@ export interface McpServerView {
   transport: string;
   targetSummary: string;
   group: "qcc" | "finance" | "general" | "project";
-  scope: "global" | "project";
+  scope: "global" | "local" | "project" | "dormant";
   enabled: boolean;
   estimatedAlwaysOnTokens?: number;
+  hasCredentials?: boolean;
+  sourceLabel?: string | null;
 }
 
 export interface SettingsFileSummary {
@@ -446,7 +449,9 @@ export interface ProjectAiProfile {
   globalRules: InstructionFileView[];
   behavior: ProjectBehaviorProfile;
   globalMcps: McpServerView[];
+  localProjectMcps?: McpServerView[];
   projectMcps: McpServerView[];
+  dormantMcps?: McpServerView[];
   sharedSettings: SettingsFileSummary;
   localSettings: SettingsFileSummary;
   claudeJsonExists: boolean;
@@ -818,6 +823,43 @@ export interface StealthActionReport {
   failed: string[];
   stealthActive: boolean;
   hiddenCount: number;
+  message: string;
+}
+
+export interface RecoverableAgentSession {
+  shortId: string;
+  sessionId: string;
+  jsonlPath: string;
+  cwd: string | null;
+  name: string;
+  firstPrompt: string | null;
+  lastSummary: string | null;
+  createdAt: string | null;
+  updatedAt: string;
+  updatedTs: number;
+  fileSize: number;
+  wasPinned: boolean;
+}
+
+export interface RestoreDeletedReport {
+  restored: string[];
+  skipped: string[];
+  failed: string[];
+  message: string;
+}
+
+export interface JobsTmpStats {
+  jobsTmpBytes: number;
+  vaultTmpBytes: number;
+  totalBytes: number;
+  cleanableDirCount: number;
+  skippedLiveCount: number;
+}
+
+export interface CleanTmpReport {
+  freedBytes: number;
+  cleanedDirCount: number;
+  skippedLiveCount: number;
   message: string;
 }
 

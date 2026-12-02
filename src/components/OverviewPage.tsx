@@ -25,6 +25,7 @@ import {
   Pin,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   ShieldCheck,
@@ -62,6 +63,8 @@ import {
   buildProjectGroups,
   effectiveLastActiveTs,
   hasAnyHealthAttention,
+  isClearedSessionsProject,
+  isDeletedSessionsProject,
   isProjectDormant,
   isStealthHiddenProject,
   matchesSavedView,
@@ -200,7 +203,7 @@ function loadSavedGroupBy(): GroupByMode {
 }
 
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
-const HIDE_STEALTH_STORAGE_KEY = "ai-pm-overview-hide-stealth-v1";
+const HIDE_STEALTH_STORAGE_KEY = "ai-pm-overview-hide-stealth-v2";
 const VIEW_MODE_STORAGE_KEY = "ai-pm-overview-view-mode-v1";
 const SAVED_VIEWS_STORAGE_KEY = "ai-pm-overview-saved-views-v1";
 
@@ -246,10 +249,11 @@ function loadSavedViewMode(
 
 function loadSavedHideStealth(): boolean {
   try {
-    return window.localStorage.getItem(HIDE_STEALTH_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
+    const v = window.localStorage.getItem(HIDE_STEALTH_STORAGE_KEY);
+    if (v === "0") return false;
+    if (v === "1") return true;
+  } catch {}
+  return true;
 }
 
 function loadOverviewUi(): Partial<OverviewUiSnapshot> {
@@ -773,24 +777,31 @@ export function OverviewPage({
     for (const s of STAGE_ORDER) counts[s] = 0;
     for (const p of projects) {
       if (p.isHidden) continue;
+      if (
+        hideStealthProjects &&
+        p.stage !== "archived" &&
+        isClearedSessionsProject(p, stealthOverview)
+      ) {
+        continue;
+      }
       counts[p.stage] = (counts[p.stage] ?? 0) + 1;
       if (p.stage !== "archived") counts.all += 1;
     }
     return counts;
-  }, [projects]);
+  }, [projects, hideStealthProjects, stealthOverview]);
 
   const hiddenZoneProjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = projects.filter((p) => {
-      const isStealthFiltered =
+      const isClearedFiltered =
         hideStealthProjects &&
         !p.isHidden &&
         p.stage !== "archived" &&
-        isStealthHiddenProject(p, stealthOverview);
+        isClearedSessionsProject(p, stealthOverview);
       const isInHiddenZone =
         Boolean(p.isHidden) ||
         (stageFilter === "all" && p.stage === "archived") ||
-        isStealthFiltered;
+        isClearedFiltered;
       if (!isInHiddenZone) return false;
       if (!q) return true;
       const hay = [
@@ -821,7 +832,7 @@ export function OverviewPage({
             (p) =>
               !p.isHidden &&
               p.stage !== "archived" &&
-              isStealthHiddenProject(p, stealthOverview)
+              isClearedSessionsProject(p, stealthOverview)
           ).length
         : 0,
     [projects, hideStealthProjects, stealthOverview]
@@ -836,7 +847,7 @@ export function OverviewPage({
           (hideStealthProjects &&
             !p.isHidden &&
             p.stage !== "archived" &&
-            isStealthHiddenProject(p, stealthOverview))
+            isClearedSessionsProject(p, stealthOverview))
       ).length,
     [projects, stageFilter, hideStealthProjects, stealthOverview]
   );
@@ -860,7 +871,10 @@ export function OverviewPage({
 
   const summaryStats = useMemo(() => {
     const visibleMain = projects.filter(
-      (p) => !p.isHidden && p.stage !== "archived"
+      (p) =>
+        !p.isHidden &&
+        p.stage !== "archived" &&
+        !(hideStealthProjects && isClearedSessionsProject(p, stealthOverview))
     );
     const pendingChanges = visibleMain.reduce(
       (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
@@ -876,7 +890,7 @@ export function OverviewPage({
       pendingChanges,
       highChanges,
     };
-  }, [projects, stageCounts]);
+  }, [projects, stageCounts, hideStealthProjects, stealthOverview]);
 
   useEffect(() => {
     try {
@@ -918,7 +932,12 @@ export function OverviewPage({
   }, [projects, includeArchived]);
 
   const builtinViewCounts = useMemo(() => {
-    const main = projects.filter((p) => !p.isHidden && p.stage !== "archived");
+    const main = projects.filter(
+      (p) =>
+        !p.isHidden &&
+        p.stage !== "archived" &&
+        !(hideStealthProjects && isClearedSessionsProject(p, stealthOverview))
+    );
     const nowSec = Math.floor(Date.now() / 1000);
     return {
       "builtin:all": main.length,
@@ -933,7 +952,7 @@ export function OverviewPage({
         isProjectDormant(p, stealthOverview, nowSec, 14)
       ).length,
     } as Record<string, number>;
-  }, [projects, stealthOverview]);
+  }, [projects, stealthOverview, hideStealthProjects]);
 
   const currentViewSnapshot = useMemo(
     () => ({
@@ -1043,8 +1062,8 @@ export function OverviewPage({
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (
         hideStealthProjects &&
-        stats.hidden.length > 0 &&
-        stats.visible.length === 0
+        agentFilter !== "hidden" &&
+        isClearedSessionsProject(p, stealthOverview)
       ) {
         return false;
       }
@@ -1241,8 +1260,8 @@ export function OverviewPage({
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (
         hideStealthProjects &&
-        stats.hidden.length > 0 &&
-        stats.visible.length === 0
+        agentFilter !== "hidden" &&
+        isClearedSessionsProject(p, stealthOverview)
       ) {
         return false;
       }
@@ -2002,7 +2021,7 @@ export function OverviewPage({
                 groupBy !== "none" ||
                 hiddenColCount > 0 ||
                 hasCustomColWidths ||
-                hideStealthProjects ||
+                !hideStealthProjects ||
                 showHiddenSection;
               return (
                 <div className="relative" ref={displayRef}>
@@ -2172,20 +2191,24 @@ export function OverviewPage({
                           type="button"
                           data-testid="overview-hide-stealth-toggle"
                           onClick={() => setHideStealthProjects((v) => !v)}
+                          title="自动将全部会话已隐身或已删除的项目收进底部隐藏区（置顶项目与从未对话的新仓库不受影响）"
                           className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
                             hideStealthProjects
                               ? "bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300"
                               : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <span className="inline-flex items-center gap-1.5">
-                            <EyeOff className="h-3.5 w-3.5" />
-                            {hideStealthProjects
-                              ? "已过滤隐身（折叠至隐藏区）"
-                              : "主列表折叠已隐身项目"}
+                          <span className="inline-flex flex-col items-start text-left">
+                            <span className="inline-flex items-center gap-1.5">
+                              <EyeOff className="h-3.5 w-3.5" />
+                              自动收起已清空会话的项目
+                            </span>
+                            <span className="pl-5 text-[10px] font-normal text-[var(--text-muted)]">
+                              全隐身或已全删，不含新建空仓库与置顶
+                            </span>
                           </span>
                           <span
-                            className={`h-2 w-2 rounded-full ${
+                            className={`h-2 w-2 shrink-0 rounded-full ${
                               hideStealthProjects
                                 ? "bg-amber-500"
                                 : "bg-[var(--border-strong)]"
@@ -2253,7 +2276,6 @@ export function OverviewPage({
         {/* Conditional Active Filter Chips (0px when idle; appears only when secondary filters are active) */}
         {(healthFilter ||
           tagFilter ||
-          hideStealthProjects ||
           (stageFilter !== "all" && stageFilter !== "active") ||
           (agentFilter && agentFilter !== "live")) && (
           <div
@@ -2307,16 +2329,6 @@ export function OverviewPage({
                 <X className="h-2.5 w-2.5" />
               </button>
             )}
-            {hideStealthProjects && (
-              <button
-                type="button"
-                onClick={() => setHideStealthProjects(false)}
-                className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-500/18 dark:text-amber-300"
-              >
-                <span>已过滤隐身</span>
-                <X className="h-2.5 w-2.5" />
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {
@@ -2326,7 +2338,6 @@ export function OverviewPage({
                 setDormantOnly(false);
                 setAgentFilter(null);
                 setTagFilter(null);
-                setHideStealthProjects(false);
               }}
               className="ml-1 text-[var(--text-muted)] hover:text-sky-600 dark:hover:text-sky-400"
             >
@@ -3617,7 +3628,7 @@ export function OverviewPage({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-4 py-2.5">
               <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
                 <EyeOff className="h-3.5 w-3.5 opacity-75" />
-                <span>总览隐藏区（已隐藏、已过滤隐身与已归档）</span>
+                <span>总览隐藏区（已隐藏、已隐身、会话已删与已归档）</span>
                 <span className="rounded-full bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                   {hiddenZoneProjects.length}
                 </span>
@@ -3646,7 +3657,7 @@ export function OverviewPage({
             </div>
             {hiddenZoneProjects.length === 0 ? (
               <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                隐藏区为空 — 可右键项目选「在总览中隐藏」，或在「显示」面板开启「主列表折叠已隐身项目」
+                隐藏区为空 — 可右键项目选「在总览中隐藏」，或在「显示」面板开启「自动收起已清空会话的项目」
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -3656,6 +3667,11 @@ export function OverviewPage({
                     !p.isHidden &&
                     p.stage !== "archived" &&
                     isStealthHiddenProject(p, stealthOverview);
+                  const isDeletedFiltered =
+                    hideStealthProjects &&
+                    !p.isHidden &&
+                    p.stage !== "archived" &&
+                    isDeletedSessionsProject(p, stealthOverview);
                   return (
                     <div
                       key={p.id}
@@ -3677,7 +3693,15 @@ export function OverviewPage({
                             data-testid={`hidden-zone-stealth-badge-${p.id}`}
                             className="shrink-0 rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300"
                           >
-                            Agent 已隐身（已过滤）
+                            Agent 已隐身
+                          </span>
+                        )}
+                        {isDeletedFiltered && (
+                          <span
+                            data-testid={`hidden-zone-deleted-badge-${p.id}`}
+                            className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+                          >
+                            会话已删 ({p.claudeActivity.sessionCount})
                           </span>
                         )}
                         {p.stage === "archived" && (
@@ -3717,6 +3741,61 @@ export function OverviewPage({
                             <Eye className="h-3 w-3" />
                             恢复会话
                           </button>
+                        )}
+                        {isDeletedFiltered && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`new-chat-deleted-project-${p.id}`}
+                              onClick={() => onOpenTerminal(p.path)}
+                              title="在该项目目录打开 Claude 终端开始新对话"
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-sky-600 dark:hover:text-sky-400"
+                            >
+                              <Terminal className="h-3 w-3" />
+                              新对话
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`restore-deleted-project-${p.id}`}
+                              disabled={stealthBusyPath === p.path}
+                              onClick={async () => {
+                                setStealthBusyPath(p.path);
+                                try {
+                                  const list = await api.listDeletedAgentSessions(
+                                    null,
+                                    p.path
+                                  );
+                                  if (list.length === 0) {
+                                    onToast(
+                                      `【${projectTitle(p)}】未找到可恢复的已删会话`,
+                                      "info"
+                                    );
+                                    return;
+                                  }
+                                  const latest = list[0];
+                                  const rep =
+                                    await api.restoreDeletedAgentSessions(
+                                      [latest.jsonlPath],
+                                      latest.wasPinned
+                                    );
+                                  onToast(
+                                    `【${projectTitle(p)}】${rep.message}`,
+                                    rep.failed.length > 0 ? "error" : "success"
+                                  );
+                                  onStealthChanged();
+                                } catch (err) {
+                                  onToast(`恢复会话失败: ${String(err)}`, "error");
+                                } finally {
+                                  setStealthBusyPath(null);
+                                }
+                              }}
+                              title="恢复该项目最近一条已删除的 Agent View 会话卡片，项目将同步回到主列表"
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              恢复会话
+                            </button>
+                          </>
                         )}
                         {p.stage === "archived" && (
                           <button

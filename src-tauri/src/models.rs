@@ -748,6 +748,8 @@ pub struct AiPresetPayload {
     #[serde(default)]
     pub disabled_global_mcps: Vec<String>,
     #[serde(default)]
+    pub enabled_local_mcps: Vec<String>,
+    #[serde(default)]
     pub include_skills: bool,
     #[serde(default)]
     pub skill_overrides: std::collections::BTreeMap<String, String>,
@@ -897,10 +899,14 @@ pub struct McpServerView {
     pub transport: String, // "stdio" | "http" | "sse" | "unknown"
     pub target_summary: String, // sanitized command or URL host only; NEVER secrets
     pub group: String, // "qcc" | "finance" | "general" | "project"
-    pub scope: String, // "global" | "project"
+    pub scope: String, // "global" | "local" | "project" | "dormant"
     pub enabled: bool,
     #[serde(default)]
     pub estimated_always_on_tokens: u64,
+    #[serde(default)]
+    pub has_credentials: bool,
+    #[serde(default)]
+    pub source_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -945,7 +951,11 @@ pub struct ProjectAiProfile {
     #[serde(default)]
     pub behavior: ProjectBehaviorProfile,
     pub global_mcps: Vec<McpServerView>,
+    #[serde(default)]
+    pub local_project_mcps: Vec<McpServerView>,
     pub project_mcps: Vec<McpServerView>,
+    #[serde(default)]
+    pub dormant_mcps: Vec<McpServerView>,
     pub shared_settings: SettingsFileSummary,
     pub local_settings: SettingsFileSummary,
     pub claude_json_exists: bool,

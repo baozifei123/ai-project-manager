@@ -4,20 +4,21 @@ use crate::claude_config::{
     load_plugin_catalog_stats, parse_markdown_frontmatter, prune_empty_map_key,
     read_enabled_plugins_map, read_json_object, read_settings_object_strict,
     read_skill_overrides_map, set_project_disabled_mcp_servers, settings_path_for_scope,
-    write_json_atomically_with_backup,
+    summarize_mcp_entry, write_json_atomically_with_backup,
 };
 use crate::db::Database;
 use crate::models::{
-    ActionJobEvent, AiConfigPreset, AiPresetPayload, BatchActionReport, ExternalLocalSkillItem,
-    MarketplacePluginItem, OnlineSkillItem, PluginInstallResult, PresetApplyPreview,
-    PresetDiffItem, ProjectAiProfile,
+    normalize_display_path, path_key, ActionJobEvent, AiConfigPreset, AiPresetPayload,
+    BatchActionReport, ExternalLocalSkillItem, MarketplacePluginItem, McpServerView,
+    OnlineSkillItem, PluginInstallResult, PresetApplyPreview, PresetDiffItem, ProjectAiProfile,
 };
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
@@ -1348,6 +1349,396 @@ pub fn install_online_skill_to_project(
     result
 }
 
+// --- Dormant MCP Discovery (cc-switch.db read-only) & Per-Project Local MCP Activation ---
+
+fn cc_switch_db_path(home: Option<&Path>) -> Option<PathBuf> {
+    let h = home.map(PathBuf::from).or_else(home_dir)?;
+    Some(h.join(".cc-switch").join("cc-switch.db"))
+}
+
+fn open_cc_switch_readonly(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("只读打开 cc-switch.db 失败: {e}"))?;
+    let _ = conn.busy_timeout(Duration::from_millis(2000));
+    Ok(conn)
+}
+
+/// Whitelist only Claude Code MCP server fields, stripping Codex/other-client-only keys
+/// such as `default_tools_approval_mode`, `env_vars`, `startup_timeout_sec`.
+pub fn sanitize_claude_mcp_config(raw: &Value) -> Result<(Value, bool), String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "MCP server_config 不是 JSON 对象".to_string())?;
+    let mut clean = Map::new();
+
+    let url = obj.get("url").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let cmd = obj
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut has_credentials = false;
+    if let Some(u) = url {
+        let typ = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .filter(|t| t.eq_ignore_ascii_case("sse") || t.eq_ignore_ascii_case("http"))
+            .unwrap_or("http");
+        clean.insert("type".to_string(), Value::String(typ.to_lowercase()));
+        clean.insert("url".to_string(), Value::String(u.to_string()));
+        if let Some(headers) = obj.get("headers").and_then(|v| v.as_object()) {
+            if !headers.is_empty() {
+                has_credentials = true;
+                clean.insert("headers".to_string(), Value::Object(headers.clone()));
+            }
+        }
+    } else if let Some(c) = cmd {
+        clean.insert("type".to_string(), Value::String("stdio".to_string()));
+        clean.insert("command".to_string(), Value::String(c.to_string()));
+        if let Some(args) = obj.get("args").and_then(|v| v.as_array()) {
+            clean.insert("args".to_string(), Value::Array(args.clone()));
+        }
+        if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
+            if !env.is_empty() {
+                has_credentials = true;
+                clean.insert("env".to_string(), Value::Object(env.clone()));
+            }
+        }
+    } else {
+        return Err("MCP 配置缺少有效的 url 或 command 字段".to_string());
+    }
+
+    Ok((Value::Object(clean), has_credentials))
+}
+
+fn load_cc_switch_mcp_configs(home: Option<&Path>) -> HashMap<String, Value> {
+    let mut map = HashMap::new();
+    let Some(db_path) = cc_switch_db_path(home) else {
+        return map;
+    };
+    if !db_path.is_file() {
+        return map;
+    }
+    let Ok(conn) = open_cc_switch_readonly(&db_path) else {
+        return map;
+    };
+    let Ok(mut stmt) = conn.prepare("SELECT id, name, server_config FROM mcp_servers") else {
+        return map;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    }) else {
+        return map;
+    };
+    for row in rows.flatten() {
+        let (id, name_opt, cfg_raw) = row;
+        let key = name_opt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id.trim())
+            .to_string();
+        if key.is_empty() {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(&cfg_raw) {
+            map.insert(key, val);
+        }
+    }
+    map
+}
+
+/// Discover MCP servers stored in `~/.cc-switch/cc-switch.db` that are NOT currently globally
+/// enabled in `~/.claude.json` top-level `mcpServers`. Strictly desensitized: NEVER exposes secrets.
+pub fn list_dormant_cc_switch_mcps_with_home(
+    home: Option<&Path>,
+    global_names: &HashSet<String>,
+    local_enabled_names: &HashSet<String>,
+    project_enabled_names: &HashSet<String>,
+) -> Vec<McpServerView> {
+    let all = load_cc_switch_mcp_configs(home);
+    let mut out = Vec::new();
+    for (name, cfg) in all {
+        if global_names.contains(&name) {
+            continue;
+        }
+        let enabled_here =
+            local_enabled_names.contains(&name) || project_enabled_names.contains(&name);
+        let mut item = summarize_mcp_entry(&name, &cfg, "dormant", enabled_here);
+        item.source_label = Some("cc-switch（全局未启动）".to_string());
+        out.push(item);
+    }
+    out.sort_by(|a, b| a.group.cmp(&b.group).then(a.name.cmp(&b.name)));
+    out
+}
+
+fn to_forward_slash(raw: &str) -> String {
+    normalize_display_path(raw).replace('\\', "/")
+}
+
+/// Enable one or more dormant MCP servers (from `cc-switch.db`) for a single project ONLY.
+/// Security invariant: any MCP with `headers` or `env` credentials is ALWAYS written to
+/// `~/.claude.json` under `projects[path].mcpServers` (local scope) and NEVER into repo `.mcp.json`.
+pub fn enable_dormant_mcps_for_project_with_home(
+    project_path: &str,
+    names: &[String],
+    requested_scope: &str, // "local" | "shared"
+    home_override: Option<&Path>,
+) -> Result<String, String> {
+    if names.is_empty() {
+        return Ok("未选择任何 MCP".to_string());
+    }
+    let proj_dir = Path::new(project_path);
+    if !proj_dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let home_buf = home_override.map(PathBuf::from).or_else(home_dir);
+    let cj_path = home_buf
+        .as_ref()
+        .map(|h| h.join(".claude.json"))
+        .ok_or_else(|| "无法定位 ~/.claude.json".to_string())?;
+
+    let cc_configs = load_cc_switch_mcp_configs(home_buf.as_deref());
+    let mut to_local: Vec<(String, Value)> = Vec::new();
+    let mut to_shared: Vec<(String, Value)> = Vec::new();
+    let mut forced_local_count = 0usize;
+
+    for raw_name in names {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let raw_cfg = cc_configs
+            .get(name)
+            .ok_or_else(|| format!("未在 cc-switch.db 中找到 MCP：{name}"))?;
+        let (clean_cfg, has_creds) = sanitize_claude_mcp_config(raw_cfg)?;
+        if requested_scope == "shared" && !has_creds {
+            to_shared.push((name.to_string(), clean_cfg));
+        } else {
+            if requested_scope == "shared" && has_creds {
+                forced_local_count += 1;
+            }
+            to_local.push((name.to_string(), clean_cfg));
+        }
+    }
+
+    if !to_local.is_empty() {
+        let mut root: Value = if cj_path.exists() {
+            let raw = fs::read_to_string(&cj_path)
+                .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("~/.claude.json 格式无效，已中止写入: {e}"))?
+        } else {
+            Value::Object(Map::new())
+        };
+        let root_obj = root
+            .as_object_mut()
+            .ok_or_else(|| "~/.claude.json 根节点不是 JSON 对象".to_string())?;
+        let projects_obj = root_obj
+            .entry("projects".to_string())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| "~/.claude.json 中的 projects 不是对象".to_string())?;
+
+        let target_key = path_key(project_path);
+        let matching_keys: Vec<String> = projects_obj
+            .keys()
+            .filter(|k| path_key(k) == target_key)
+            .cloned()
+            .collect();
+        let write_keys = if matching_keys.is_empty() {
+            let canonical = to_forward_slash(project_path);
+            projects_obj.insert(canonical.clone(), Value::Object(Map::new()));
+            vec![canonical]
+        } else {
+            matching_keys
+        };
+
+        let enabled_names_set: HashSet<&str> = to_local.iter().map(|(n, _)| n.as_str()).collect();
+        for k in write_keys {
+            if let Some(entry_obj) = projects_obj.get_mut(&k).and_then(|v| v.as_object_mut()) {
+                let servers_obj = entry_obj
+                    .entry("mcpServers".to_string())
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| "项目节点 mcpServers 不是对象".to_string())?;
+                for (n, cfg) in &to_local {
+                    servers_obj.insert(n.clone(), cfg.clone());
+                }
+                // Also remove from disabledMcpServers so it takes effect immediately
+                if let Some(disabled_arr) = entry_obj
+                    .get_mut("disabledMcpServers")
+                    .and_then(|v| v.as_array_mut())
+                {
+                    disabled_arr.retain(|v| {
+                        v.as_str()
+                            .map(|s| !enabled_names_set.contains(s))
+                            .unwrap_or(true)
+                    });
+                }
+            }
+        }
+        write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
+    }
+
+    if !to_shared.is_empty() {
+        let mcp_path = proj_dir.join(".mcp.json");
+        let mut root: Map<String, Value> = if mcp_path.exists() {
+            let raw = fs::read_to_string(&mcp_path).map_err(|e| e.to_string())?;
+            if raw.trim().is_empty() {
+                Map::new()
+            } else {
+                serde_json::from_str::<Value>(&raw)
+                    .map_err(|e| format!(".mcp.json 格式无效，已中止写入: {e}"))?
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| ".mcp.json 根节点不是对象".to_string())?
+            }
+        } else {
+            Map::new()
+        };
+        let servers_obj = root
+            .entry("mcpServers".to_string())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| ".mcp.json 中的 mcpServers 不是对象".to_string())?;
+        for (n, cfg) in &to_shared {
+            servers_obj.insert(n.clone(), cfg.clone());
+        }
+        write_json_atomically_with_backup(&mcp_path, &Value::Object(root), ".ai-pm.bak")?;
+        // Clear any stale disabledMcpjsonServers entries so shared-scope MCPs activate immediately
+        let claude_dir = proj_dir.join(".claude");
+        let shared_settings_p = claude_dir.join("settings.json");
+        let local_settings_p = claude_dir.join("settings.local.json");
+        for (n, _) in &to_shared {
+            let _ = crate::claude_config::remove_server_from_settings_disabled_list(
+                &shared_settings_p,
+                n,
+            );
+            let _ = crate::claude_config::remove_server_from_settings_disabled_list(
+                &local_settings_p,
+                n,
+            );
+            let _ = crate::claude_config::remove_server_from_claude_json_mcpjson_disabled(
+                &cj_path,
+                project_path,
+                n,
+            );
+        }
+    }
+
+    let total = to_local.len() + to_shared.len();
+    if forced_local_count > 0 {
+        Ok(format!(
+            "已为当前项目开启 {total} 个 MCP（其中 {forced_local_count} 个含密钥，已自动安全写入本机 ~/.claude.json 而非项目 .mcp.json）"
+        ))
+    } else if !to_local.is_empty() {
+        Ok(format!(
+            "已为当前项目开启 {total} 个本机 MCP（写入 ~/.claude.json，不影响全局与项目共享配置）"
+        ))
+    } else {
+        Ok(format!("已为当前项目开启 {total} 个共享 MCP（写入项目 .mcp.json）"))
+    }
+}
+
+pub fn remove_local_project_mcps_with_home(
+    project_path: &str,
+    names: &[String],
+    home_override: Option<&Path>,
+) -> Result<String, String> {
+    if names.is_empty() {
+        return Ok("未选择任何 MCP".to_string());
+    }
+    let home_buf = home_override.map(PathBuf::from).or_else(home_dir);
+    let cj_path = home_buf
+        .as_ref()
+        .map(|h| h.join(".claude.json"))
+        .ok_or_else(|| "无法定位 ~/.claude.json".to_string())?;
+    let remove_set: HashSet<&str> = names.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let target_key = path_key(project_path);
+    let mut removed_count = 0usize;
+
+    // 1. Remove from `~/.claude.json` projects[path].mcpServers (local scope)
+    if cj_path.is_file() {
+        let raw = fs::read_to_string(&cj_path)
+            .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
+        let mut root: Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("~/.claude.json 格式无效，已中止写入: {e}"))?;
+        let mut cj_removed = 0usize;
+        if let Some(projects_obj) = root.get_mut("projects").and_then(|v| v.as_object_mut()) {
+            for (k, v) in projects_obj.iter_mut() {
+                if path_key(k) == target_key {
+                    if let Some(entry_obj) = v.as_object_mut() {
+                        if let Some(servers_obj) =
+                            entry_obj.get_mut("mcpServers").and_then(|x| x.as_object_mut())
+                        {
+                            for name in &remove_set {
+                                if servers_obj.remove(*name).is_some() {
+                                    cj_removed += 1;
+                                }
+                            }
+                        }
+                        prune_empty_map_key(entry_obj, "mcpServers");
+                    }
+                }
+            }
+        }
+        if cj_removed > 0 {
+            write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
+            removed_count += cj_removed;
+        }
+    }
+
+    // 2. Also remove from project `.mcp.json` if a non-credential dormant MCP was enabled in shared scope
+    let mcp_json_path = Path::new(project_path).join(".mcp.json");
+    if mcp_json_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&mcp_json_path) {
+            if let Ok(mut root) = serde_json::from_str::<Value>(&raw) {
+                let mut shared_removed = 0usize;
+                if let Some(servers_obj) =
+                    root.get_mut("mcpServers").and_then(|v| v.as_object_mut())
+                {
+                    for name in &remove_set {
+                        if servers_obj.remove(*name).is_some() {
+                            shared_removed += 1;
+                        }
+                    }
+                }
+                if shared_removed > 0 {
+                    write_json_atomically_with_backup(&mcp_json_path, &root, ".ai-pm.bak")?;
+                    removed_count += shared_removed;
+                }
+            }
+        }
+    }
+
+    Ok(format!("已从当前项目移除 {removed_count} 个单项目 MCP"))
+}
+
+fn compute_target_local_mcps(
+    cur_local: &HashSet<String>,
+    desired: &[String],
+    align: bool,
+) -> HashSet<String> {
+    if align {
+        desired.iter().cloned().collect()
+    } else {
+        let mut merged = cur_local.clone();
+        for n in desired {
+            merged.insert(n.clone());
+        }
+        merged
+    }
+}
+
 // --- M4: Project AI Config Presets (Builtin Starters + User Saved + Diff Preview + Apply) ---
 
 fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
@@ -1373,6 +1764,14 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
         }
     }
 
+    let mut audit_local_mcps: Vec<String> = profile
+        .dormant_mcps
+        .iter()
+        .filter(|m| m.group == "qcc")
+        .map(|m| m.name.clone())
+        .collect();
+    audit_local_mcps.sort();
+
     let ts = "2026-01-01T00:00:00Z".to_string();
     vec![
         AiConfigPreset {
@@ -1383,6 +1782,7 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
             payload: AiPresetPayload {
                 include_mcp: true,
                 disabled_global_mcps: dev_disabled_mcps,
+                enabled_local_mcps: Vec::new(),
                 include_skills: true,
                 skill_overrides: dev_skill_overrides,
                 include_plugins: false,
@@ -1398,11 +1798,12 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
         AiConfigPreset {
             id: "builtin:audit-finance".to_string(),
             name: "审计与投研".to_string(),
-            description: "保持企查查/同花顺 MCP 开启，将开发工程与视觉媒体类全局 Skill 切为「仅手动」，聚焦审计/金融任务。".to_string(),
+            description: "开启企查查（含全局未启动的 QCC 本机单项目注入）与同花顺 MCP，将开发工程与视觉媒体类全局 Skill 切为「仅手动」，聚焦审计/金融任务。".to_string(),
             is_builtin: true,
             payload: AiPresetPayload {
                 include_mcp: true,
                 disabled_global_mcps: Vec::new(),
+                enabled_local_mcps: audit_local_mcps,
                 include_skills: true,
                 skill_overrides: audit_skill_overrides,
                 include_plugins: false,
@@ -1418,11 +1819,12 @@ fn build_builtin_presets(profile: &ProjectAiProfile) -> Vec<AiConfigPreset> {
         AiConfigPreset {
             id: "builtin:reset-global".to_string(),
             name: "恢复全部全局默认".to_string(),
-            description: "清空本项目的全局 MCP 禁用与目标层 Skill/插件覆盖（建议配合「完全对齐」使用）。".to_string(),
+            description: "清空本项目的全局 MCP 禁用、单项目额外开启的本机 MCP 与目标层 Skill/插件覆盖（自动采用「完全对齐」）。".to_string(),
             is_builtin: true,
             payload: AiPresetPayload {
                 include_mcp: true,
                 disabled_global_mcps: Vec::new(),
+                enabled_local_mcps: Vec::new(),
                 include_skills: true,
                 skill_overrides: BTreeMap::new(),
                 include_plugins: true,
@@ -1566,6 +1968,48 @@ pub fn preview_apply_ai_preset_with_home(
                     after: if will_disable { "禁用" } else { "启用" }.to_string(),
                     action: if will_disable { "set" } else { "clear" }.to_string(),
                 });
+            }
+        }
+
+        // Local per-project MCPs (from dormant cc-switch library; skip entries not in cc-switch)
+        let dormant_name_set: HashSet<String> =
+            profile.dormant_mcps.iter().map(|m| m.name.clone()).collect();
+        let cur_local: HashSet<String> = profile
+            .local_project_mcps
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let resolvable_desired: Vec<String> = preset
+            .payload
+            .enabled_local_mcps
+            .iter()
+            .filter(|n| cur_local.contains(*n) || dormant_name_set.contains(*n))
+            .cloned()
+            .collect();
+        let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
+        let mut all_local: Vec<String> = cur_local.union(&target_local).cloned().collect();
+        all_local.sort();
+        for n in all_local {
+            let had = cur_local.contains(&n);
+            let want = target_local.contains(&n);
+            if had != want {
+                diffs.push(PresetDiffItem {
+                    section: "mcp".to_string(),
+                    target: format!("{n} (本机单项目)"),
+                    before: if had { "本项目已开" } else { "未开启" }.to_string(),
+                    after: if want { "本项目开启" } else { "移出本项目" }.to_string(),
+                    action: if want { "set" } else { "clear" }.to_string(),
+                });
+            }
+        }
+        // Project budget adjustment for added/removed local MCPs
+        projected_profile.local_project_mcps.retain(|m| target_local.contains(&m.name));
+        for dm in &profile.dormant_mcps {
+            if target_local.contains(&dm.name) && !cur_local.contains(&dm.name) {
+                let mut added = dm.clone();
+                added.enabled = true;
+                added.scope = "local".to_string();
+                projected_profile.local_project_mcps.push(added);
             }
         }
     }
@@ -1712,6 +2156,7 @@ pub fn preview_apply_ai_preset_with_home(
         &projected_profile.project_skills,
         &projected_profile.plugins,
         &projected_profile.global_mcps,
+        &projected_profile.local_project_mcps,
         &projected_profile.project_mcps,
     );
     let current_total = profile.context_budget.total_tokens;
@@ -1768,6 +2213,44 @@ pub fn apply_ai_preset_with_home(
             crate::claude_config::set_project_disabled_mcp_servers_in_file(&cj, project_path, &list)?;
         } else {
             set_project_disabled_mcp_servers(project_path, &list)?;
+        }
+
+        // Apply local per-project MCPs (always local scope; skip entries absent from cc-switch.db without aborting mid-apply)
+        let dormant_name_set: HashSet<String> =
+            profile.dormant_mcps.iter().map(|m| m.name.clone()).collect();
+        let cur_local: HashSet<String> = profile
+            .local_project_mcps
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let resolvable_desired: Vec<String> = preset
+            .payload
+            .enabled_local_mcps
+            .iter()
+            .filter(|n| cur_local.contains(*n) || dormant_name_set.contains(*n))
+            .cloned()
+            .collect();
+        let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
+        let to_enable: Vec<String> = target_local
+            .iter()
+            .filter(|n| !cur_local.contains(*n))
+            .cloned()
+            .collect();
+        let to_remove: Vec<String> = cur_local
+            .iter()
+            .filter(|n| !target_local.contains(*n))
+            .cloned()
+            .collect();
+        if !to_enable.is_empty() {
+            let _ = enable_dormant_mcps_for_project_with_home(
+                project_path,
+                &to_enable,
+                "local",
+                home_override,
+            )?;
+        }
+        if !to_remove.is_empty() {
+            let _ = remove_local_project_mcps_with_home(project_path, &to_remove, home_override)?;
         }
     }
 
@@ -2174,5 +2657,130 @@ mod tests {
             db2.list_skill_custom_tags().unwrap().get("tdd"),
             Some(&vec!["核心".to_string()])
         );
+    }
+
+    #[test]
+    fn test_cc_switch_dormant_mcp_discovery_secret_guard_and_local_scope() {
+        let home = TempDir::new().unwrap();
+        let proj = TempDir::new().unwrap();
+        fs::create_dir_all(home.path().join(".cc-switch")).unwrap();
+        fs::write(
+            home.path().join(".claude.json"),
+            r#"{"mcpServers":{"github":{"command":"npx"}}}"#,
+        )
+        .unwrap();
+
+        let cc_db = home.path().join(".cc-switch").join("cc-switch.db");
+        let conn = Connection::open(&cc_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE mcp_servers (
+                id TEXT PRIMARY KEY,
+                name TEXT,
+                server_config TEXT NOT NULL,
+                enabled_claude INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers VALUES ('qcc-company', 'qcc-company', ?1, 0)",
+            rusqlite::params![r#"{"type":"http","url":"https://mcp.qcc.com/company","headers":{"Authorization":"Bearer secret-token"}}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers VALUES ('rebon', 'rebon', ?1, 0)",
+            rusqlite::params![r#"{"command":"rebon-mcp","args":["--stdio"],"default_tools_approval_mode":"auto","startup_timeout_sec":30}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO mcp_servers VALUES ('github', 'github', ?1, 1)",
+            rusqlite::params![r#"{"command":"npx"}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let prof1 =
+            inspect_project_ai_profile_with_home(proj.path().to_str().unwrap(), Some(home.path()))
+                .unwrap();
+        assert_eq!(prof1.dormant_mcps.len(), 2);
+        let qcc = prof1
+            .dormant_mcps
+            .iter()
+            .find(|m| m.name == "qcc-company")
+            .unwrap();
+        assert!(qcc.has_credentials);
+        assert_eq!(qcc.group, "qcc");
+        assert!(!qcc.target_summary.contains("secret-token"));
+
+        // Requesting "shared" for credentialed qcc-company MUST force local ~/.claude.json, NEVER .mcp.json!
+        let msg = enable_dormant_mcps_for_project_with_home(
+            proj.path().to_str().unwrap(),
+            &["qcc-company".to_string(), "rebon".to_string()],
+            "shared",
+            Some(home.path()),
+        )
+        .unwrap();
+        assert!(msg.contains("含密钥"));
+        // .mcp.json gets ONLY non-credential rebon, with Codex-only fields stripped
+        let mcp_json = fs::read_to_string(proj.path().join(".mcp.json")).unwrap();
+        assert!(mcp_json.contains("rebon"));
+        assert!(!mcp_json.contains("qcc-company"));
+        assert!(!mcp_json.contains("secret-token"));
+        assert!(!mcp_json.contains("default_tools_approval_mode"));
+        assert!(!mcp_json.contains("startup_timeout_sec"));
+
+        // ~/.claude.json projects[path].mcpServers gets qcc-company
+        let prof2 =
+            inspect_project_ai_profile_with_home(proj.path().to_str().unwrap(), Some(home.path()))
+                .unwrap();
+        assert_eq!(prof2.local_project_mcps.len(), 1);
+        assert_eq!(prof2.local_project_mcps[0].name, "qcc-company");
+        assert!(prof2.local_project_mcps[0].enabled);
+
+        // Removing local AND shared-enabled dormant MCP cleans both cleanly
+        remove_local_project_mcps_with_home(
+            proj.path().to_str().unwrap(),
+            &["qcc-company".to_string(), "rebon".to_string()],
+            Some(home.path()),
+        )
+        .unwrap();
+        let prof3 =
+            inspect_project_ai_profile_with_home(proj.path().to_str().unwrap(), Some(home.path()))
+                .unwrap();
+        assert!(prof3.local_project_mcps.is_empty());
+        assert!(prof3.project_mcps.is_empty());
+
+        // Preset with an unknown manual local MCP name must NOT abort mid-apply
+        let db = Database::open_in_memory().unwrap();
+        let custom_preset = db
+            .save_ai_preset(SaveAiPresetInput {
+                id: None,
+                name: "含手动MCP".to_string(),
+                description: String::new(),
+                payload: AiPresetPayload {
+                    include_mcp: true,
+                    enabled_local_mcps: vec![
+                        "qcc-company".to_string(),
+                        "manual-only-mcp".to_string(),
+                    ],
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        apply_ai_preset_with_home(
+            &db,
+            proj.path().to_str().unwrap(),
+            &custom_preset.id,
+            "local",
+            "merge",
+            Some(home.path()),
+        )
+        .unwrap();
+        let prof4 =
+            inspect_project_ai_profile_with_home(proj.path().to_str().unwrap(), Some(home.path()))
+                .unwrap();
+        assert!(prof4
+            .local_project_mcps
+            .iter()
+            .any(|m| m.name == "qcc-company" && m.enabled));
     }
 }

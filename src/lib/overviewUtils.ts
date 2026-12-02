@@ -119,6 +119,37 @@ export function isStealthHiddenProject(
   return stats.hidden.length > 0 && stats.visible.length === 0;
 }
 
+/**
+ * True when a non-pinned project previously had Claude sessions (`.jsonl` history)
+ * but currently has 0 visible AND 0 stealth-hidden Agent View cards (all deleted via Ctrl+X or cleanup).
+ * Never matches brand-new / never-chatted repositories (`sessionCount === 0`) or pinned projects.
+ */
+export function isDeletedSessionsProject(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null
+): boolean {
+  if (!stealthOverview) return false;
+  if (project.isPinned) return false;
+  if ((project.claudeActivity?.sessionCount ?? 0) <= 0) return false;
+  const stats = getProjectStealthStats(stealthOverview, project.path);
+  return stats.visible.length === 0 && stats.hidden.length === 0;
+}
+
+/**
+ * Combined predicate for the Overview auto-collapse switch:
+ * collapses projects whose Agent View sessions are either all hidden in stealth vault
+ * or all deleted (while keeping pinned projects and never-chatted repos visible).
+ */
+export function isClearedSessionsProject(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null
+): boolean {
+  return (
+    isStealthHiddenProject(project, stealthOverview) ||
+    isDeletedSessionsProject(project, stealthOverview)
+  );
+}
+
 export function sortProjects(
   list: ProjectView[],
   sortKey: SortKey,
