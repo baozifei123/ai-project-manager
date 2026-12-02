@@ -1751,19 +1751,78 @@ pub fn write_text_file(file_path: String, content: String) -> Result<String, Str
 
 // --- Agent View Stealth ---
 
+fn apply_db_unread_marks(db: &Database, ov: &mut AgentStealthOverview) {
+    if let Ok((baseline, watermarks)) = db.get_unread_watermarks() {
+        agent_stealth::apply_unread_watermarks(ov, &baseline, &watermarks);
+    }
+}
+
 #[tauri::command]
-pub async fn get_agent_stealth_overview(app: AppHandle) -> Result<AgentStealthOverview, String> {
-    let ov = run_blocking(agent_stealth::inspect_agent_stealth_state).await?;
+pub async fn get_agent_stealth_overview(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<AgentStealthOverview, String> {
+    let db = db.inner().clone();
+    let ov = run_blocking(move || {
+        let mut ov = agent_stealth::inspect_agent_stealth_state()?;
+        apply_db_unread_marks(&db, &mut ov);
+        Ok(ov)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    Ok(ov)
+}
+
+#[tauri::command]
+pub async fn mark_agent_sessions_read(
+    app: AppHandle,
+    db: State<'_, Database>,
+    ids: Vec<String>,
+) -> Result<AgentStealthOverview, String> {
+    let db = db.inner().clone();
+    let ov = run_blocking(move || {
+        let now = chrono::Utc::now().to_rfc3339();
+        db.mark_agent_sessions_read(&ids, &now)?;
+        let mut ov = agent_stealth::inspect_agent_stealth_state()?;
+        apply_db_unread_marks(&db, &mut ov);
+        Ok(ov)
+    })
+    .await?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(ov)
+}
+
+#[tauri::command]
+pub async fn mark_all_agent_sessions_read(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<AgentStealthOverview, String> {
+    let db = db.inner().clone();
+    let ov = run_blocking(move || {
+        let now = chrono::Utc::now().to_rfc3339();
+        db.mark_all_agent_sessions_read(&now)?;
+        let mut ov = agent_stealth::inspect_agent_stealth_state()?;
+        apply_db_unread_marks(&db, &mut ov);
+        Ok(ov)
+    })
+    .await?;
+    let _ = app.emit("agent-stealth-changed", ());
     Ok(ov)
 }
 
 #[tauri::command]
 pub async fn update_agent_stealth_config(
     app: AppHandle,
+    db: State<'_, Database>,
     input: UpdateStealthConfigInput,
 ) -> Result<AgentStealthOverview, String> {
-    let ov = run_blocking(move || agent_stealth::update_stealth_config(input)).await?;
+    let db = db.inner().clone();
+    let ov = run_blocking(move || {
+        let mut ov = agent_stealth::update_stealth_config(input)?;
+        apply_db_unread_marks(&db, &mut ov);
+        Ok(ov)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, ov.hidden_count);
     Ok(ov)
 }
@@ -1771,11 +1830,22 @@ pub async fn update_agent_stealth_config(
 #[tauri::command]
 pub async fn hide_agent_sessions(
     app: AppHandle,
+    db: State<'_, Database>,
     ids: Vec<String>,
     force_working: bool,
 ) -> Result<StealthActionReport, String> {
-    let rep = run_blocking(move || agent_stealth::hide_agent_sessions(&ids, force_working)).await?;
+    let db = db.inner().clone();
+    let rep = run_blocking(move || {
+        let rep = agent_stealth::hide_agent_sessions(&ids, force_working)?;
+        if !rep.succeeded.is_empty() {
+            let now = chrono::Utc::now().to_rfc3339();
+            let _ = db.mark_agent_sessions_read(&rep.succeeded, &now);
+        }
+        Ok(rep)
+    })
+    .await?;
     crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    let _ = app.emit("agent-stealth-changed", ());
     Ok(rep)
 }
 
@@ -2014,29 +2084,61 @@ pub async fn scan_skill_security(target_path: String) -> Result<SkillSecurityRep
 }
 
 #[tauri::command]
-pub fn open_claude_resume_terminal(project_path: String, session_id: String) -> Result<(), String> {
-    actions::open_claude_resume_terminal(&project_path, &session_id)
+pub fn open_claude_resume_terminal(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_path: String,
+    session_id: String,
+) -> Result<(), String> {
+    actions::open_claude_resume_terminal(&project_path, &session_id)?;
+    let short: String = session_id.trim().chars().take(8).collect();
+    if !short.is_empty() {
+        let now = chrono::Utc::now().to_rfc3339();
+        let _ = db.mark_agent_sessions_read(&[short], &now);
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn open_claude_attach_terminal(project_path: String, job_id: String) -> Result<(), String> {
-    actions::open_claude_attach_terminal(&project_path, &job_id)
+pub fn open_claude_attach_terminal(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_path: String,
+    job_id: String,
+) -> Result<(), String> {
+    actions::open_claude_attach_terminal(&project_path, &job_id)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let _ = db.mark_agent_sessions_read(&[job_id], &now);
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn open_claude_session_smart(
     app: AppHandle,
+    db: State<'_, Database>,
     project_path: String,
     session_id: String,
     job_id: Option<String>,
 ) -> Result<String, String> {
+    let short = job_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| session_id.trim().chars().take(8).collect());
+    let db = db.inner().clone();
     let mode = run_blocking(move || {
-        actions::open_claude_session_smart(&project_path, &session_id, job_id.as_deref())
+        let mode = actions::open_claude_session_smart(&project_path, &session_id, job_id.as_deref())?;
+        if !short.is_empty() {
+            let now = chrono::Utc::now().to_rfc3339();
+            let _ = db.mark_agent_sessions_read(&[short], &now);
+        }
+        Ok(mode)
     })
     .await?;
-    if mode == "restored_and_attached" {
-        let _ = app.emit("agent-stealth-changed", ());
-    }
+    let _ = app.emit("agent-stealth-changed", ());
     Ok(mode)
 }
 

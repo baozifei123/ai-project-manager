@@ -151,6 +151,10 @@ pub struct AgentSessionEntry {
     pub detail: Option<String>,
     pub updated_at: Option<String>,
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub is_unread: bool,
     pub is_live: bool,
     pub live_pids: Vec<u32>,
     pub is_pinned: bool,
@@ -189,6 +193,8 @@ pub struct AgentStealthOverview {
     pub live_count: usize,
     pub working_live_count: usize,
     pub hidden_count: usize,
+    #[serde(default)]
+    pub unread_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -471,6 +477,99 @@ pub fn prune_orphan_agent_pins() -> Result<usize, String> {
     prune_orphan_agent_pins_at(&StealthPaths::default_user()?)
 }
 
+/// Collect alive session status (`"busy"` / `"idle"`) keyed by short job ID and full session ID
+/// from `~/.claude/sessions/<pid>.json`.
+fn collect_live_session_statuses(paths: &StealthPaths) -> (HashMap<String, String>, HashMap<String, String>) {
+    let mut by_job: HashMap<String, String> = HashMap::new();
+    let mut by_sid: HashMap<String, String> = HashMap::new();
+    let Ok(entries) = fs::read_dir(&paths.sessions_dir) else {
+        return (by_job, by_sid);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(pid) = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) else {
+            continue;
+        };
+        if !is_pid_alive(pid) {
+            continue;
+        }
+        let Some(status) = val
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let prefer_busy = |slot: &mut Option<&mut String>, next: &str| {
+            if let Some(cur) = slot {
+                if next == "busy" {
+                    **cur = "busy".to_string();
+                }
+            }
+        };
+        if let Some(jid) = val.get("jobId").and_then(|v| v.as_str()) {
+            let key = jid.trim().to_lowercase();
+            if let Some(existing) = by_job.get_mut(&key) {
+                prefer_busy(&mut Some(existing), &status);
+            } else {
+                by_job.insert(key, status.clone());
+            }
+        }
+        if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
+            let sid_l = sid.trim().to_lowercase();
+            if let Some(existing) = by_sid.get_mut(&sid_l) {
+                prefer_busy(&mut Some(existing), &status);
+            } else {
+                by_sid.insert(sid_l.clone(), status.clone());
+            }
+            if sid_l.len() >= 8 {
+                let short = sid_l[..8].to_string();
+                if let Some(existing) = by_job.get_mut(&short) {
+                    prefer_busy(&mut Some(existing), &status);
+                } else {
+                    by_job.insert(short, status);
+                }
+            }
+        }
+    }
+    (by_job, by_sid)
+}
+
+/// Resolve accurate real-time session state combining `state.json`, `tempo`, PID liveness,
+/// and `~/.claude/sessions/<pid>.json` `status` (`busy`/`idle`).
+fn resolve_effective_job_state(
+    raw_state: &str,
+    tempo: Option<&str>,
+    is_live: bool,
+    live_session_status: Option<&str>,
+) -> String {
+    if is_live {
+        let is_busy = live_session_status.is_some_and(|s| s.eq_ignore_ascii_case("busy"));
+        let is_active_tempo = tempo.is_some_and(|t| t.eq_ignore_ascii_case("active"));
+        if is_busy || is_active_tempo {
+            return "working".to_string();
+        }
+        if raw_state == "blocked" {
+            return "blocked".to_string();
+        }
+        return raw_state.to_string();
+    }
+    if raw_state == "working" {
+        return "stopped".to_string();
+    }
+    raw_state.to_string()
+}
+
 /// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
 fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, HashMap<String, Vec<u32>>) {
     let mut by_job_id: HashMap<String, Vec<u32>> = HashMap::new();
@@ -548,6 +647,7 @@ struct RawJobState {
     detail: Option<String>,
     created_at: Option<String>,
     updated_at: Option<String>,
+    last_terminal_at: Option<String>,
 }
 
 fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
@@ -592,6 +692,10 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         .get("updatedAt")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let last_terminal_at = val
+        .get("lastTerminalAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     Some(RawJobState {
         session_id,
@@ -602,6 +706,7 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         detail,
         created_at,
         updated_at,
+        last_terminal_at,
     })
 }
 
@@ -727,6 +832,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         .collect();
 
     let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
+    let (status_by_job, status_by_sid) = collect_live_session_statuses(paths);
 
     let mut visible_agents = Vec::new();
     if let Ok(entries) = fs::read_dir(&paths.jobs_dir) {
@@ -756,23 +862,40 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
                 }
             }
             let is_live = !pids.is_empty();
+            let live_status = status_by_job
+                .get(&id.to_lowercase())
+                .or_else(|| {
+                    raw.session_id
+                        .as_deref()
+                        .and_then(|sid| status_by_sid.get(&sid.to_lowercase()))
+                })
+                .map(String::as_str);
+            let effective_state =
+                resolve_effective_job_state(&raw.state, raw.tempo.as_deref(), is_live, live_status);
             let is_pinned = pins_set.contains(&id);
             let is_protected_session = protected_sessions.contains(&id);
             let is_protected_by_project =
                 is_cwd_protected(raw.cwd.as_deref(), &protected_path_keys);
 
             let note = manifest.session_notes.get(&id).cloned();
+            let completed_at = if effective_state == "done" {
+                raw.last_terminal_at.clone().or_else(|| raw.updated_at.clone())
+            } else {
+                raw.last_terminal_at.clone()
+            };
             visible_agents.push(AgentSessionEntry {
                 id,
                 session_id: raw.session_id,
                 name: raw.name,
                 note,
                 cwd: raw.cwd,
-                state: raw.state,
+                state: effective_state,
                 tempo: raw.tempo,
                 detail: raw.detail,
                 updated_at: raw.updated_at,
                 created_at: raw.created_at,
+                completed_at,
+                is_unread: false,
                 is_live,
                 live_pids: pids,
                 is_pinned,
@@ -849,7 +972,56 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         live_count,
         working_live_count,
         hidden_count,
+        unread_count: 0,
     })
+}
+
+fn parse_rfc3339_ms(raw: Option<&str>) -> Option<i64> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+/// Annotate `overview.visible_agents` with `is_unread` and populate `overview.unread_count`.
+/// A visible session in `state == "done"` is unread iff its completion timestamp (`completed_at` / `updated_at`)
+/// is strictly newer than `max(baseline_at, watermarks[job_id])`.
+pub fn apply_unread_watermarks(
+    overview: &mut AgentStealthOverview,
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+) {
+    let baseline_ms = parse_rfc3339_ms(Some(baseline_at)).unwrap_or(i64::MAX);
+    let mut unread = 0usize;
+    for entry in &mut overview.visible_agents {
+        if entry.state != "done" {
+            entry.is_unread = false;
+            continue;
+        }
+        let done_ms = parse_rfc3339_ms(
+            entry
+                .completed_at
+                .as_deref()
+                .or(entry.updated_at.as_deref()),
+        );
+        let Some(done_ms) = done_ms else {
+            entry.is_unread = false;
+            continue;
+        };
+        let seen_ms = watermarks
+            .get(&entry.id.to_lowercase())
+            .and_then(|s| parse_rfc3339_ms(Some(s)))
+            .map(|ms| ms.max(baseline_ms))
+            .unwrap_or(baseline_ms);
+        entry.is_unread = done_ms > seen_ms;
+        if entry.is_unread {
+            unread += 1;
+        }
+    }
+    overview.unread_count = unread;
 }
 
 pub fn inspect_agent_stealth_state() -> Result<AgentStealthOverview, String> {
@@ -3435,6 +3607,78 @@ mod tests {
         .unwrap();
         assert_eq!(after["futureV3Field"]["flag"], true);
         assert_eq!(after["futureV3Field"]["nested"][2], 3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unread_watermarks_respect_baseline_relight_on_rerun_and_mark_all_read() {
+        let (root, paths) = make_temp_claude_env();
+        // Old completed job before baseline -> must NOT be unread
+        let old_dir = paths.jobs_dir.join("1111aaaa");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(
+            old_dir.join("state.json"),
+            json!({
+                "state": "done",
+                "name": "历史已完成",
+                "cwd": r"E:\code\Alpha",
+                "updatedAt": "2026-12-01T10:00:00Z",
+                "lastTerminalAt": "2026-12-01T10:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Newly completed job after baseline -> MUST be unread
+        let new_dir = paths.jobs_dir.join("2222bbbb");
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(
+            new_dir.join("state.json"),
+            json!({
+                "state": "done",
+                "name": "刚刚完成",
+                "cwd": r"E:\code\Alpha",
+                "updatedAt": "2026-12-02T12:00:00Z",
+                "lastTerminalAt": "2026-12-02T12:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let baseline = "2026-12-02T10:00:00Z";
+        let mut watermarks = HashMap::new();
+        let mut ov = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov, baseline, &watermarks);
+        assert_eq!(ov.unread_count, 1);
+        assert!(ov.visible_agents.iter().any(|a| a.id == "2222bbbb" && a.is_unread));
+        assert!(ov.visible_agents.iter().any(|a| a.id == "1111aaaa" && !a.is_unread));
+
+        // Marking 2222bbbb read clears its dot
+        watermarks.insert("2222bbbb".to_string(), "2026-12-02T12:05:00Z".to_string());
+        apply_unread_watermarks(&mut ov, baseline, &watermarks);
+        assert_eq!(ov.unread_count, 0);
+
+        // Re-running 2222bbbb and completing again with newer lastTerminalAt re-lights its dot
+        fs::write(
+            new_dir.join("state.json"),
+            json!({
+                "state": "done",
+                "name": "刚刚完成",
+                "cwd": r"E:\code\Alpha",
+                "updatedAt": "2026-12-02T13:00:00Z",
+                "lastTerminalAt": "2026-12-02T13:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut ov2 = inspect_agent_stealth_state_at(&paths).unwrap();
+        apply_unread_watermarks(&mut ov2, baseline, &watermarks);
+        assert_eq!(ov2.unread_count, 1);
+
+        // Updating baseline ("mark all read") clears everything up to new baseline
+        apply_unread_watermarks(&mut ov2, "2026-12-02T13:05:00Z", &watermarks);
+        assert_eq!(ov2.unread_count, 0);
 
         let _ = fs::remove_dir_all(&root);
     }

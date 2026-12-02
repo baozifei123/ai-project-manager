@@ -365,6 +365,12 @@ export function OverviewPage({
     left: number;
     openUp: boolean;
   } | null>(null);
+  const [claudeMenu, setClaudeMenu] = useState<{
+    project: ProjectView;
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
   const [groupPicker, setGroupPicker] = useState<{
     projectId: string;
     x: number;
@@ -2715,6 +2721,36 @@ export function OverviewPage({
                                       <AlertTriangle className="h-3.5 w-3.5" />
                                     </span>
                                   )}
+                                  {stealthStats.unreadCount > 0 && (
+                                    <button
+                                      type="button"
+                                      data-testid={`project-unread-dot-${p.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const target = stealthStats.unreadSessions[0];
+                                        if (target) {
+                                          api
+                                            .openClaudeAttachTerminal(
+                                              target.cwd ?? p.path,
+                                              target.id
+                                            )
+                                            .then(() => {
+                                              onStealthChanged();
+                                              onToast(
+                                                `已打开刚完成的会话「${target.name || target.id}」`,
+                                                "success"
+                                              );
+                                            })
+                                            .catch((err) => onToast(String(err), "error"));
+                                        }
+                                      }}
+                                      title={`有 ${stealthStats.unreadCount} 条会话刚完成尚未查看，点击立即接入查看并消除红点`}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-rose-600 hover:bg-rose-500/25 dark:text-rose-300"
+                                    >
+                                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                                      {stealthStats.unreadCount} 刚完成
+                                    </button>
+                                  )}
                                   {stealthStats.liveCount > 0 && (
                                     <span
                                       data-testid={`project-live-dot-${p.id}`}
@@ -3110,15 +3146,43 @@ export function OverviewPage({
                                         <button
                                           type="button"
                                           data-testid={`quick-continue-claude-${p.id}`}
-                                          onClick={() => onContinueClaude(p.path)}
-                                          title="一键续聊 Claude (--continue)"
-                                          className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
-                                            menuOpen
-                                              ? "opacity-100"
-                                              : "opacity-55 group-hover:opacity-100"
+                                          onClick={(e) => {
+                                            if (claudeMenu?.project.id === p.id) {
+                                              setClaudeMenu(null);
+                                              return;
+                                            }
+                                            setRowMenu(null);
+                                            const rect =
+                                              e.currentTarget.getBoundingClientRect();
+                                            const openUp =
+                                              window.innerHeight - rect.bottom < 250;
+                                            setClaudeMenu({
+                                              project: p,
+                                              top: openUp
+                                                ? rect.top - 4
+                                                : rect.bottom + 4,
+                                              left: Math.min(
+                                                window.innerWidth - 244,
+                                                Math.max(8, rect.right - 236)
+                                              ),
+                                              openUp,
+                                            });
+                                          }}
+                                          title="Claude 会话快捷菜单（打开新对话 / 续聊 / 选会话 / 查看刚完成）"
+                                          className={`relative shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
+                                            stealthStats.unreadCount > 0 ||
+                                            stealthStats.blockedSessions.length > 0
+                                              ? "text-rose-500 opacity-100"
+                                              : menuOpen ||
+                                                claudeMenu?.project.id === p.id
+                                              ? "text-emerald-600 opacity-100"
+                                              : "text-[var(--text-muted)] opacity-55 group-hover:opacity-100"
                                           }`}
                                         >
                                           <Play className="h-3.5 w-3.5" />
+                                          {stealthStats.unreadCount > 0 && (
+                                            <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-rose-500" />
+                                          )}
                                         </button>
                                       )}
                                       <button
@@ -4139,6 +4203,169 @@ export function OverviewPage({
         </div>
       )}
 
+      {/* Claude Quick Session Popover (Overview row Play button) */}
+      {claudeMenu && (() => {
+        const p = claudeMenu.project;
+        const st = getProjectStealthStats(stealthOverview, p.path);
+        const notable = [
+          ...st.blockedSessions.map((s) => ({ s, kind: "blocked" as const })),
+          ...st.unreadSessions.map((s) => ({ s, kind: "unread" as const })),
+        ].slice(0, 4);
+        const latestVisible = st.visible[0] ?? null;
+        return (
+          <div
+            className="fixed inset-0 z-50"
+            onClick={() => setClaudeMenu(null)}
+          >
+            <div
+              data-testid={`overview-claude-menu-${p.id}`}
+              onClick={(e) => e.stopPropagation()}
+              style={
+                claudeMenu.openUp
+                  ? {
+                      left: claudeMenu.left,
+                      bottom: Math.max(8, window.innerHeight - claudeMenu.top),
+                    }
+                  : {
+                      left: claudeMenu.left,
+                      top: claudeMenu.top,
+                    }
+              }
+              className="pm-popover fixed z-50 w-[236px] overflow-hidden rounded-xl p-1.5 text-left text-xs shadow-xl"
+            >
+              <div className="truncate border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
+                {projectTitle(p)} · Claude
+              </div>
+
+              {notable.length > 0 && (
+                <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
+                  {notable.map(({ s, kind }) => (
+                    <div
+                      key={s.id}
+                      className="flex items-center justify-between gap-1 rounded-lg px-2 py-1 hover:bg-[var(--surface-subtle)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaudeMenu(null);
+                          api
+                            .openClaudeAttachTerminal(s.cwd ?? p.path, s.id)
+                            .then(() => {
+                              onStealthChanged();
+                              onToast(`已接入「${s.name || s.id}」`, "success");
+                            })
+                            .catch((err) => onToast(String(err), "error"));
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            kind === "blocked"
+                              ? "animate-pulse bg-amber-500"
+                              : "bg-rose-500"
+                          }`}
+                        />
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {s.name || s.id}
+                        </span>
+                      </button>
+                      {kind === "unread" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.markAgentSessionsRead([s.id]);
+                              onStealthChanged();
+                            } catch {}
+                          }}
+                          title="标为已读"
+                          className="shrink-0 rounded px-1 py-0.5 text-[10px] text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
+                        >
+                          已读
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setClaudeMenu(null);
+                  api
+                    .openClaudeInitTerminal(p.path)
+                    .then(() =>
+                      onToast(`已打开「${projectTitle(p)}」新对话`, "success")
+                    )
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Plus className="h-3.5 w-3.5" />
+                  打开新对话
+                </span>
+                <span className="font-mono text-[10px] opacity-70">claude</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setClaudeMenu(null);
+                  if (latestVisible) {
+                    api
+                      .openClaudeAttachTerminal(
+                        latestVisible.cwd ?? p.path,
+                        latestVisible.id
+                      )
+                      .then(() => {
+                        onStealthChanged();
+                        onToast(
+                          `已接入最新会话「${latestVisible.name || latestVisible.id}」`,
+                          "success"
+                        );
+                      })
+                      .catch((err) => onToast(String(err), "error"));
+                  } else if (onContinueClaude) {
+                    onContinueClaude(p.path);
+                  }
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Play className="h-3.5 w-3.5" />
+                  续聊最新会话
+                </span>
+                <span className="font-mono text-[10px] opacity-70">
+                  {latestVisible ? "attach" : "--continue"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setClaudeMenu(null);
+                  api
+                    .openClaudeResumePickerTerminal(p.path)
+                    .then(() =>
+                      onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
+                    )
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Layers className="h-3.5 w-3.5" />
+                  选择历史会话
+                </span>
+                <span className="font-mono text-[10px] opacity-70">--resume</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Viewport-Fixed Row Action ("...") Menu — immune to sticky-cell stacking & overflow clipping */}
       {rowMenu &&
         (() => {
@@ -4168,17 +4395,51 @@ export function OverviewPage({
               className="pm-popover fixed z-50 max-h-[75vh] w-[188px] overflow-y-auto rounded-xl p-1 text-left text-xs shadow-xl"
             >
               {!p.isMissing && onContinueClaude && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRowMenu(null);
-                    onContinueClaude(p.path);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  续聊 Claude
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRowMenu(null);
+                      api
+                        .openClaudeInitTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    打开新对话 (claude)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRowMenu(null);
+                      onContinueClaude(p.path);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    续聊最新会话
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRowMenu(null);
+                      api
+                        .openClaudeResumePickerTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    选择历史会话 (--resume)
+                  </button>
+                </>
               )}
               {!p.isMissing && (
                 <button
@@ -4353,18 +4614,54 @@ export function OverviewPage({
             {projectTitle(contextMenu.project)}
           </div>
           {!contextMenu.project.isMissing && onContinueClaude && (
-            <button
-              type="button"
-              onClick={() => {
-                const p = contextMenu.project;
-                setContextMenu(null);
-                onContinueClaude(p.path);
-              }}
-              className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-            >
-              <Play className="h-3.5 w-3.5" />
-              续聊 Claude (--continue)
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  api
+                    .openClaudeInitTerminal(p.path)
+                    .then(() =>
+                      onToast(`已打开「${projectTitle(p)}」新对话`, "success")
+                    )
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                打开新对话 (claude)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onContinueClaude(p.path);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+              >
+                <Play className="h-3.5 w-3.5" />
+                续聊最新 (--continue)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  api
+                    .openClaudeResumePickerTerminal(p.path)
+                    .then(() =>
+                      onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
+                    )
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                选择历史会话 (--resume)
+              </button>
+            </>
           )}
           {!contextMenu.project.isMissing && (
             <>

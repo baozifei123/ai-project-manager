@@ -32,6 +32,7 @@ export function Sidebar({
   onOpenShortcuts,
   projects,
   stealthHiddenCount,
+  stealthUnreadCount = 0,
   scanning,
   lastScannedAt,
   onRefreshAll,
@@ -45,6 +46,7 @@ export function Sidebar({
   onOpenShortcuts?: () => void;
   projects: ProjectView[];
   stealthHiddenCount: number;
+  stealthUnreadCount?: number;
   scanning: boolean;
   lastScannedAt: string | null;
   onRefreshAll: () => void;
@@ -97,8 +99,16 @@ export function Sidebar({
       id: "stealth",
       label: "Agent 隐身",
       icon: EyeOff,
-      badge: stealthHiddenCount > 0 ? stealthHiddenCount : undefined,
-      badgeTone: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+      badge:
+        stealthUnreadCount > 0
+          ? stealthUnreadCount
+          : stealthHiddenCount > 0
+          ? stealthHiddenCount
+          : undefined,
+      badgeTone:
+        stealthUnreadCount > 0
+          ? "bg-rose-500 text-white font-semibold"
+          : "bg-violet-500/15 text-violet-700 dark:text-violet-300",
     },
     {
       id: "report",

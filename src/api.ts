@@ -626,6 +626,10 @@ export const api = {
   // Agent View Stealth
   getAgentStealthOverview: () =>
     invoke<AgentStealthOverview>("get_agent_stealth_overview"),
+  markAgentSessionsRead: (ids: string[]) =>
+    invoke<AgentStealthOverview>("mark_agent_sessions_read", { ids }),
+  markAllAgentSessionsRead: () =>
+    invoke<AgentStealthOverview>("mark_all_agent_sessions_read"),
   updateAgentStealthConfig: (input: {
     pinOnRestore?: boolean;
     autoHideEnabled?: boolean;

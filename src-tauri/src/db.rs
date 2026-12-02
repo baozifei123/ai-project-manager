@@ -153,6 +153,11 @@ impl Database {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS session_read_watermarks (
+                job_id TEXT PRIMARY KEY,
+                seen_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS jsonl_token_cache (
                 file_path TEXT PRIMARY KEY,
                 mtime_secs INTEGER NOT NULL,
@@ -1880,6 +1885,78 @@ impl Database {
             .ok()
             .flatten();
         raw.and_then(|s| serde_json::from_str::<FloatingBallPosition>(&s).ok())
+    }
+
+    /// Return `(baseline_at_iso, job_id_lower -> seen_at_iso)` for unread completed session red-dots.
+    /// On first run, initializes `unread_baseline_at` to `Utc::now()` so historic completed sessions
+    /// don't flood the user with unread dots.
+    pub fn get_unread_watermarks(&self) -> Result<(String, HashMap<String, String>), String> {
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        let baseline: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'unread_baseline_at'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let baseline_at = match baseline {
+            Some(v) if !v.trim().is_empty() => v,
+            _ => {
+                let now = Utc::now().to_rfc3339();
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES ('unread_baseline_at', ?1)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![now],
+                )
+                .map_err(|e| e.to_string())?;
+                now
+            }
+        };
+
+        let mut stmt = conn
+            .prepare("SELECT job_id, seen_at FROM session_read_watermarks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0.to_lowercase(), row.1);
+        }
+        Ok((baseline_at, map))
+    }
+
+    pub fn mark_agent_sessions_read(&self, job_ids: &[String], seen_at: &str) -> Result<(), String> {
+        if job_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for raw in job_ids {
+            let id = raw.trim().to_lowercase();
+            if id.is_empty() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO session_read_watermarks (job_id, seen_at) VALUES (?1, ?2)
+                 ON CONFLICT(job_id) DO UPDATE SET seen_at = CASE WHEN excluded.seen_at > session_read_watermarks.seen_at THEN excluded.seen_at ELSE session_read_watermarks.seen_at END",
+                params![id, seen_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn mark_all_agent_sessions_read(&self, now_iso: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('unread_baseline_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![now_iso],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn save_floating_ball_position(&self, pos: &FloatingBallPosition) {

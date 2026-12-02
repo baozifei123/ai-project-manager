@@ -42,6 +42,9 @@ export interface ProjectStealthStats {
   liveCount: number;
   activeInViewCount: number;
   workingLiveCount: number;
+  unreadCount: number;
+  unreadSessions: AgentSessionEntry[];
+  blockedSessions: AgentSessionEntry[];
   latestActivityTs: number | null;
   isProtected: boolean;
   presenceKind: AgentPresenceKind;
@@ -65,6 +68,9 @@ export function getProjectStealthStats(
       liveCount: 0,
       activeInViewCount: 0,
       workingLiveCount: 0,
+      unreadCount: 0,
+      unreadSessions: [],
+      blockedSessions: [],
       latestActivityTs: null,
       isProtected: false,
       presenceKind: "none",
@@ -84,6 +90,9 @@ export function getProjectStealthStats(
   const workingLiveCount = visible.filter(
     (a) => a.isLive && a.state === "working"
   ).length;
+  const unreadSessions = visible.filter((a) => Boolean(a.isUnread));
+  const blockedSessions = visible.filter((a) => a.isLive && a.state === "blocked");
+  const unreadCount = unreadSessions.length;
   let latestActivityTs: number | null = null;
   for (const a of visible) {
     const ts = parseIsoSeconds(a.updatedAt) ?? parseIsoSeconds(a.createdAt);
@@ -112,6 +121,9 @@ export function getProjectStealthStats(
     liveCount,
     activeInViewCount,
     workingLiveCount,
+    unreadCount,
+    unreadSessions,
+    blockedSessions,
     latestActivityTs,
     isProtected,
     presenceKind,

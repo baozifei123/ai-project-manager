@@ -957,6 +957,7 @@ export function App() {
         onOpenShortcuts={() => setShortcutHelpOpen(true)}
         projects={projects}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
+        stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
         scanning={scanning}
         lastScannedAt={lastScannedAt}
         onRefreshAll={() => {

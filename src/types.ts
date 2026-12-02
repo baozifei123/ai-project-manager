@@ -764,6 +764,8 @@ export interface AgentSessionEntry {
   detail: string | null;
   updatedAt: string | null;
   createdAt: string | null;
+  completedAt?: string | null;
+  isUnread?: boolean;
   isLive: boolean;
   livePids: number[];
   isPinned: boolean;
@@ -805,6 +807,7 @@ export interface AgentStealthOverview {
   liveCount: number;
   workingLiveCount: number;
   hiddenCount: number;
+  unreadCount?: number;
 }
 
 export interface AutoHideRunInfo {

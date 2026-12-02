@@ -104,33 +104,37 @@ export function FloatingBallPage() {
           setWorkingCount(ov.workingLiveCount);
           setHiddenCount(ov.hiddenCount);
 
-          // Collect live blocked + working sessions for quick-attach list (blocked first)
+          // Collect live blocked > unread completed > live working sessions (priority order)
           const notable = ov.visibleAgents
             .filter(
               (a) =>
-                a.state === "blocked" || (a.isLive && a.state === "working")
+                (a.isLive && a.state === "blocked") ||
+                Boolean(a.isUnread) ||
+                (a.isLive && a.state === "working")
             )
             .sort((a, b) => {
-              const aBlk = a.state === "blocked" ? 0 : 1;
-              const bBlk = b.state === "blocked" ? 0 : 1;
-              if (aBlk !== bBlk) return aBlk - bBlk;
+              const rank = (x: AgentSessionEntry) =>
+                x.isLive && x.state === "blocked" ? 0 : x.isUnread ? 1 : 2;
+              const diff = rank(a) - rank(b);
+              if (diff !== 0) return diff;
               return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
             })
             .slice(0, 4);
           setActiveSessions(notable);
 
-          // Detect transitions into `blocked` or `working -> done` for gentle pulse & Windows toast
+          // Detect transitions into live `blocked` or `working -> done` for gentle pulse & Windows toast
           const prevMap = prevStateByIdRef.current;
           const nextMap = new Map<string, string>();
           let anyJustDone = false;
           const notifyOn = isDesktopNotifyEnabled();
 
           for (const a of ov.visibleAgents) {
-            nextMap.set(a.id, a.state);
+            const eff = a.isLive && a.state === "blocked" ? "live_blocked" : a.state;
+            nextMap.set(a.id, eff);
             if (!initializedPollRef.current) continue;
             const prev = prevMap.get(a.id);
             const title = a.name || a.id;
-            if (a.state === "blocked" && prev !== "blocked") {
+            if (eff === "live_blocked" && prev !== "live_blocked") {
               if (notifyOn) {
                 api
                   .sendDesktopNotification(
@@ -139,7 +143,7 @@ export function FloatingBallPage() {
                   )
                   .catch(() => {});
               }
-            } else if (prev === "working" && a.state === "done") {
+            } else if (prev === "working" && eff === "done") {
               anyJustDone = true;
               if (notifyOn) {
                 api
@@ -181,7 +185,10 @@ export function FloatingBallPage() {
     };
   }, []);
 
-  const blockedCount = activeSessions.filter((a) => a.state === "blocked").length;
+  const blockedCount = activeSessions.filter(
+    (a) => a.isLive && a.state === "blocked"
+  ).length;
+  const unreadDoneCount = activeSessions.filter((a) => Boolean(a.isUnread)).length;
 
   // Keep expanded window height synchronized when activeSessions count changes while hovered
   useEffect(() => {
@@ -337,6 +344,10 @@ export function FloatingBallPage() {
       ? isHorizontal
         ? "bg-gradient-to-r from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
         : "bg-gradient-to-b from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
+      : unreadDoneCount > 0
+      ? isHorizontal
+        ? "bg-gradient-to-r from-rose-400 to-pink-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]"
+        : "bg-gradient-to-b from-rose-400 to-pink-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]"
       : recentCompletedPulse
       ? isHorizontal
         ? "bg-gradient-to-r from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
@@ -374,6 +385,13 @@ export function FloatingBallPage() {
         className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-0.5 font-mono text-[9px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
       >
         {blockedCount}
+      </span>
+    ) : unreadDoneCount > 0 ? (
+      <span
+        data-testid="floating-ball-unread-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-rose-500 px-0.5 font-mono text-[9px] font-bold text-white shadow-[0_0_8px_#f43f5e]"
+      >
+        {unreadDoneCount}
       </span>
     ) : recentCompletedPulse ? (
       <span
@@ -425,6 +443,8 @@ export function FloatingBallPage() {
           className={`relative ml-2 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
             blockedCount > 0
               ? "border-amber-400/75 ring-2 ring-amber-400/40 opacity-100"
+              : unreadDoneCount > 0
+              ? "border-rose-400/75 ring-2 ring-rose-400/40 opacity-100"
               : recentCompletedPulse
               ? "border-emerald-400/70 ring-2 ring-emerald-400/35 opacity-100"
               : mainVisible
@@ -439,6 +459,13 @@ export function FloatingBallPage() {
               className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
             >
               {blockedCount}
+            </span>
+          ) : unreadDoneCount > 0 ? (
+            <span
+              data-testid="floating-ball-unread-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9.5px] font-bold text-white shadow-[0_0_8px_#f43f5e]"
+            >
+              {unreadDoneCount}
             </span>
           ) : liveCount > 0 ? (
             <span
@@ -568,6 +595,11 @@ export function FloatingBallPage() {
                     <Bell className="h-2.5 w-2.5 text-amber-400" />
                     <span className="text-amber-300">{blockedCount} 待确认</span>
                   </>
+                ) : unreadDoneCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                    <span className="text-rose-300">{unreadDoneCount} 刚完成</span>
+                  </>
                 ) : (
                   <span>{workingCount} 运行中</span>
                 )}
@@ -578,7 +610,8 @@ export function FloatingBallPage() {
           {activeSessions.length > 0 && (
             <div className="mt-1.5 space-y-1 border-t border-white/10 pt-1.5">
               {activeSessions.map((s) => {
-                const isBlocked = s.state === "blocked";
+                const isBlocked = s.isLive && s.state === "blocked";
+                const isUnread = Boolean(s.isUnread);
                 return (
                   <button
                     key={s.id}
@@ -588,7 +621,11 @@ export function FloatingBallPage() {
                         .openClaudeAttachTerminal(s.cwd ?? "", s.id)
                         .catch(() => {});
                     }}
-                    title={`点击执行 claude attach ${s.id} 接管会话`}
+                    title={
+                      isUnread
+                        ? `点击查看刚完成的会话（自动消红点）`
+                        : `点击执行 claude attach ${s.id} 接管会话`
+                    }
                     className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-white/[0.05] px-2 py-1 text-left text-[11px] text-slate-200 transition hover:bg-white/[0.12]"
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
@@ -596,6 +633,8 @@ export function FloatingBallPage() {
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                           isBlocked
                             ? "animate-pulse bg-amber-400"
+                            : isUnread
+                            ? "bg-rose-400"
                             : "animate-pulse bg-sky-400"
                         }`}
                       />
@@ -605,11 +644,15 @@ export function FloatingBallPage() {
                     </span>
                     <span
                       className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${
-                        isBlocked ? "text-amber-300" : "text-sky-300"
+                        isBlocked
+                          ? "text-amber-300"
+                          : isUnread
+                          ? "text-rose-300"
+                          : "text-sky-300"
                       }`}
                     >
                       <Terminal className="h-2.5 w-2.5" />
-                      {isBlocked ? "去确认" : "接入"}
+                      {isBlocked ? "去确认" : isUnread ? "去查看" : "接入"}
                     </span>
                   </button>
                 );

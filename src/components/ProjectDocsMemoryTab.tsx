@@ -248,10 +248,16 @@ export function ProjectDocsMemoryTab({
                           className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
                             visibleMatch.isLive
                               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : visibleMatch.isUnread
+                              ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
                               : "bg-sky-500/12 text-sky-700 dark:text-sky-300"
                           }`}
                         >
-                          {visibleMatch.isLive ? "运行中" : "在 Agent View"}
+                          {visibleMatch.isLive
+                            ? "运行中"
+                            : visibleMatch.isUnread
+                            ? "● 刚完成"
+                            : "在 Agent View"}
                         </span>
                       )}
                       {hiddenMatch && (

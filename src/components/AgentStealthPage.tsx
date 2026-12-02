@@ -1183,6 +1183,16 @@ export function AgentStealthPage({
               {entry.note}
             </button>
           ) : null}
+          {entry.isUnread && (
+            <span
+              data-testid={`session-unread-dot-${entry.id}`}
+              title="刚刚完成尚未查看（点开接入或点已读自动消除）"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-600 dark:text-rose-300"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+              刚完成
+            </span>
+          )}
           {entry.isPinned && (
             <Pin className="h-3 w-3 shrink-0 text-amber-500/80" />
           )}
@@ -1199,6 +1209,29 @@ export function AgentStealthPage({
         </div>
 
         <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100">
+          {entry.isUnread && (
+            <button
+              type="button"
+              data-testid={`session-mark-read-${entry.id}`}
+              disabled={busyId !== null}
+              onClick={async () => {
+                setBusyId(`read:${entry.id}`);
+                try {
+                  await api.markAgentSessionsRead([entry.id]);
+                  await onReloadOverview(true);
+                } catch (err) {
+                  onToast(`标记已读失败: ${String(err)}`, "error");
+                } finally {
+                  setBusyId(null);
+                }
+              }}
+              title="标记为已读并消除红点"
+              className="inline-flex items-center gap-0.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-1.5 py-1 text-[10.5px] font-medium text-rose-600 hover:bg-rose-500/20 disabled:opacity-40 dark:text-rose-300"
+            >
+              <Check className="h-3 w-3" />
+              已读
+            </button>
+          )}
           <button
             data-testid={`session-note-btn-${entry.id}`}
             onClick={() => {
@@ -1377,6 +1410,36 @@ export function AgentStealthPage({
                 </strong>{" "}
                 活进程
               </span>
+              {(overview?.unreadCount ?? 0) > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                    <strong className="font-mono">{overview?.unreadCount}</strong>{" "}
+                    未读完成
+                    <button
+                      type="button"
+                      data-testid="stealth-mark-all-read-btn"
+                      disabled={busyId !== null}
+                      onClick={async () => {
+                        setBusyId("__mark_all_read__");
+                        try {
+                          await api.markAllAgentSessionsRead();
+                          await onReloadOverview(true);
+                          onToast("已将全部已完成会话标为已读", "success");
+                        } catch (err) {
+                          onToast(`操作失败: ${String(err)}`, "error");
+                        } finally {
+                          setBusyId(null);
+                        }
+                      }}
+                      className="ml-0.5 rounded bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium hover:bg-rose-500/20 disabled:opacity-40"
+                    >
+                      全部已读
+                    </button>
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span>
                 <strong
@@ -2290,6 +2353,18 @@ export function AgentStealthPage({
                             >
                               {group.title}
                             </span>
+                            {(() => {
+                              const unreadInGroup = group.visible.filter(
+                                (a) => a.isUnread
+                              ).length;
+                              if (unreadInGroup === 0) return null;
+                              return (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-medium text-rose-600 dark:text-rose-300">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                                  {unreadInGroup} 刚完成
+                                </span>
+                              );
+                            })()}
                             {group.liveCount > 0 && (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
                                 <span

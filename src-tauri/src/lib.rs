@@ -987,6 +987,8 @@ pub fn run() {
             commands::open_app_data_dir,
             commands::write_text_file,
             commands::get_agent_stealth_overview,
+            commands::mark_agent_sessions_read,
+            commands::mark_all_agent_sessions_read,
             commands::update_agent_stealth_config,
             commands::hide_agent_sessions,
             commands::restore_agent_sessions,
