@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:installer": "node -e \"const cp=require('child_process'); cp.execSync('pnpm build', {stdio:'inherit'}); cp.execSync('cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-project-manager', {stdio:'inherit'}); cp.execSync('cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-pm-mcp', {stdio:'inherit', env:{...process.env, AI_PM_AS_INVOKER:'1'}}); cp.execSync('pnpm tauri bundle --bundles nsis', {stdio:'inherit'});\"",
+    "build:installer": "node -e \"const cp=require('child_process'); cp.execSync('pnpm tauri build --no-bundle', {stdio:'inherit'}); cp.execSync('cargo build --release --manifest-path src-tauri/Cargo.toml --bin ai-pm-mcp', {stdio:'inherit', env:{...process.env, AI_PM_AS_INVOKER:'1'}}); cp.execSync('pnpm tauri bundle --bundles nsis', {stdio:'inherit'});\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri"
