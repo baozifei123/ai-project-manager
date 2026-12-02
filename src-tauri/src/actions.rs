@@ -296,8 +296,9 @@ pub fn open_claude_with_prompt_terminal(project_path: &str, prompt: &str) -> Res
         fs::write(&prompt_path, clean.as_bytes())
             .map_err(|e| format!("写入临时任务清单失败: {e}"))?;
         let safe_prompt_path = ps_single_quote(&prompt_path.to_string_lossy());
+        let claude_bin = ps_single_quote(&resolve_claude_windows_exe());
         let cmd_block = format!(
-            "$taskPrompt = Get-Content -LiteralPath '{safe_prompt_path}' -Raw -Encoding UTF8\r\n& claude $taskPrompt"
+            "$taskPrompt = Get-Content -LiteralPath '{safe_prompt_path}' -Raw -Encoding UTF8\r\n& '{claude_bin}' $taskPrompt"
         );
         let script_path = write_ps_launcher_script("claude-task.ps1", project_path, &cmd_block)?;
         launch_powershell_script(project_path, &script_path)
@@ -350,12 +351,13 @@ pub fn launch_claude_background_task(
             extra_args.push_str(&format!(", '--name', '{safe_name}'"));
         }
 
+        let claude_bin = ps_single_quote(&resolve_claude_windows_exe());
         let script = format!(
             "$ErrorActionPreference='Stop'; \
              Set-Location -LiteralPath '{safe_cwd}'; \
              $taskPrompt = Get-Content -LiteralPath '{safe_prompt}' -Raw -Encoding UTF8; \
              Remove-Item -LiteralPath '{safe_prompt}' -ErrorAction SilentlyContinue; \
-             & claude @({extra_args}, $taskPrompt)"
+             & '{claude_bin}' @({extra_args}, $taskPrompt)"
         );
 
         let mut cmd = Command::new("powershell");
@@ -443,6 +445,55 @@ Set-Location -LiteralPath '{safe_dir}'\r\n\
     Ok(script_path)
 }
 
+/// Resolve the real runnable Windows Claude CLI binary from PATH directories,
+/// intentionally skipping extensionless Unix shell shims (e.g. `~/.local/bin/claude`)
+/// which cause PowerShell/ShellExecute to pop up Windows' "How do you want to open this file?" dialog.
+fn resolve_claude_exe_in_dirs(dirs: &[std::path::PathBuf]) -> Option<String> {
+    // Pass 1: native claude.exe directly on PATH or alongside npm's claude.cmd shim
+    for dir in dirs {
+        let exe = dir.join("claude.exe");
+        if exe.is_file() {
+            return Some(exe.to_string_lossy().to_string());
+        }
+        let npm_native = dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join("claude.exe");
+        if npm_native.is_file() {
+            return Some(npm_native.to_string_lossy().to_string());
+        }
+    }
+    // Pass 2: claude.cmd / claude.ps1
+    for ext in ["claude.cmd", "claude.ps1"] {
+        for dir in dirs {
+            let candidate = dir.join(ext);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_claude_windows_exe() -> String {
+    #[cfg(windows)]
+    {
+        if let Some(path_os) = std::env::var_os("PATH") {
+            let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_os).collect();
+            if let Some(found) = resolve_claude_exe_in_dirs(&dirs) {
+                return found;
+            }
+        }
+        "claude.cmd".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "claude".to_string()
+    }
+}
+
 fn write_claude_ps_launcher(
     project_path: &str,
     claude_args: &[&str],
@@ -454,7 +505,8 @@ fn write_claude_ps_launcher(
     } else {
         "claude-custom.ps1"
     };
-    let mut cmd_line = String::from("claude");
+    let claude_bin = ps_single_quote(&resolve_claude_windows_exe());
+    let mut cmd_line = format!("& '{claude_bin}'");
     for a in claude_args {
         cmd_line.push(' ');
         cmd_line.push_str(a);
@@ -480,10 +532,52 @@ fn powershell_exe_path() -> &'static str {
 }
 
 #[cfg(windows)]
+fn find_windows_terminal_exe() -> Option<std::path::PathBuf> {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let p = Path::new(&local_app_data)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("wt.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let p = dir.join("wt.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
 fn launch_powershell_script(project_path: &str, script_path: &Path) -> Result<(), String> {
-    // Launch powershell.exe directly via ShellExecuteW (never wrapping through wt.exe).
-    // On Windows 11 with Windows Terminal set as Default Terminal, Windows automatically
-    // hosts powershell.exe inside Windows Terminal without wt.exe's CLI11 arg re-quoting bug (0x80070002).
+    // Prefer Windows Terminal (`wt.exe -w 0 new-tab`) so sessions open cleanly as a new tab
+    // inside the existing Windows Terminal window. Because the .ps1 script itself performs
+    // `Set-Location -LiteralPath '<project_path>'` with UTF-8 BOM and `script_path` is pure ASCII,
+    // we avoid wt.exe's CLI11 argument re-quoting bugs entirely.
+    if let Some(wt_exe) = find_windows_terminal_exe() {
+        let mut cmd = Command::new(&wt_exe);
+        cmd.args([
+            "-w",
+            "0",
+            "new-tab",
+            "--",
+            powershell_exe_path(),
+            "-NoExit",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script_path);
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
     let ps_params = build_powershell_file_params(script_path);
     shell_execute_open(powershell_exe_path(), &ps_params, Some(project_path))
 }
@@ -1703,7 +1797,26 @@ mod tests {
         assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "must include UTF-8 BOM for PS 5.1");
         let body = String::from_utf8(bytes[3..].to_vec()).unwrap();
         assert!(body.contains("Set-Location -LiteralPath 'E:\\code\\AI项目管理器'"));
-        assert!(body.contains("claude --continue"));
+        assert!(body.contains("--continue"));
+        assert!(body.contains("& '"));
+
+        // Verify extensionless Unix shim is skipped in favor of real Windows binary
+        let tmp = tempdir().unwrap();
+        let shim_dir = tmp.path().join("local_bin");
+        let npm_dir = tmp.path().join("npm_global");
+        let native_bin = npm_dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin");
+        fs::create_dir_all(&shim_dir).unwrap();
+        fs::create_dir_all(&native_bin).unwrap();
+        fs::write(shim_dir.join("claude"), "#!/bin/sh\nexec claude\n").unwrap();
+        fs::write(npm_dir.join("claude.cmd"), "@echo off\n").unwrap();
+        fs::write(native_bin.join("claude.exe"), b"MZ").unwrap();
+
+        let resolved = resolve_claude_exe_in_dirs(&[shim_dir, npm_dir]).unwrap();
+        assert!(resolved.ends_with("claude.exe"));
 
         let params = build_powershell_file_params(&script);
         assert!(params.starts_with("-NoExit -NoProfile -ExecutionPolicy Bypass -File \""));

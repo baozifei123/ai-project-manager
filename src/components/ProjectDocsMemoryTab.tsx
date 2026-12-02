@@ -170,6 +170,21 @@ export function ProjectDocsMemoryTab({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
+              onClick={() =>
+                api
+                  .openClaudeInitTerminal(projectPath)
+                  .then(() =>
+                    onToast("已在 Windows Terminal 打开新 Claude 对话", "success")
+                  )
+                  .catch((e) => onToast(`打开新对话失败: ${String(e)}`, "error"))
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+            >
+              <Play className="h-3.5 w-3.5" />
+              打开新对话
+            </button>
+            <button
               onClick={handleResumePicker}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >

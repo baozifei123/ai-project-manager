@@ -1388,6 +1388,24 @@ export function ProjectDetailPage({
                     <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openClaudeInitTerminal(view.path)
+                              .then(() =>
+                                onToast("已在 Windows Terminal 打开新 Claude 对话", "success")
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                        >
+                          <span>打开新对话</span>
+                          <span className="font-mono text-[10px] opacity-75">
+                            claude
+                          </span>
+                        </button>
+                        <button
                           onClick={() => {
                             setResumeMenuOpen(false);
                             api
