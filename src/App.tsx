@@ -293,14 +293,16 @@ export function App() {
     scanAll(true);
   }, [scanAll, syncFastSnapshot, loadStealthOverview]);
 
-  // Auto silent refresh when returning to the app window (15s throttle)
+  // Auto silent refresh when returning to the app window:
+  // Always refresh Agent Stealth / unread red-dots immediately on focus (no 15s throttle);
+  // keep the 15s throttle only for heavier full project scans.
   const lastFocusRefreshRef = useRef<number>(0);
   useEffect(() => {
     const triggerRefresh = () => {
+      loadStealthOverview(true);
       const now = Date.now();
       if (now - lastFocusRefreshRef.current < 15_000) return;
       lastFocusRefreshRef.current = now;
-      loadStealthOverview(true);
       if (now - lastScanTimeRef.current > 15_000) {
         scanAll(true);
         setRefreshNonce((n) => n + 1);
@@ -318,6 +320,16 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [loadStealthOverview, scanAll, syncFastSnapshot]);
+
+  // Lightweight 8s polling of Agent Stealth & unread red-dots while main window is visible
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        loadStealthOverview(true);
+      }
+    }, 8_000);
+    return () => window.clearInterval(timer);
+  }, [loadStealthOverview]);
 
   // Apply theme & visual preset
   useEffect(() => {
@@ -525,10 +537,15 @@ export function App() {
   useEffect(() => {
     let unlistenChanged: (() => void) | null = null;
     let unlistenErr: (() => void) | null = null;
-    listen<StealthActionReport>("agent-stealth-changed", (event) => {
+    listen<StealthActionReport | null>("agent-stealth-changed", (event) => {
       const rep = event.payload;
       loadStealthOverview(true);
-      pushToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+      if (rep && typeof rep === "object" && typeof rep.message === "string" && rep.message) {
+        pushToast(
+          rep.message,
+          Array.isArray(rep.failed) && rep.failed.length > 0 ? "error" : "success"
+        );
+      }
     }).then((fn) => {
       unlistenChanged = fn;
     });

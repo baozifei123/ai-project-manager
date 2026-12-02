@@ -2744,11 +2744,13 @@ export function OverviewPage({
                                             .catch((err) => onToast(String(err), "error"));
                                         }
                                       }}
-                                      title={`有 ${stealthStats.unreadCount} 条会话刚完成尚未查看，点击立即接入查看并消除红点`}
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-rose-600 hover:bg-rose-500/25 dark:text-rose-300"
+                                      title={`有 ${stealthStats.unreadCount} 条刚完成未查看：${stealthStats.unreadSessions
+                                        .map((s) => s.name || s.id)
+                                        .join("、")}（点击查看并消红点）`}
+                                      aria-label={`查看 ${stealthStats.unreadCount} 条刚完成的会话`}
+                                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-rose-500/15"
                                     >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                                      {stealthStats.unreadCount} 刚完成
+                                      <span className="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.7)]" />
                                     </button>
                                   )}
                                   {stealthStats.liveCount > 0 && (
@@ -3169,20 +3171,14 @@ export function OverviewPage({
                                             });
                                           }}
                                           title="Claude 会话快捷菜单（打开新对话 / 续聊 / 选会话 / 查看刚完成）"
-                                          className={`relative shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
-                                            stealthStats.unreadCount > 0 ||
-                                            stealthStats.blockedSessions.length > 0
-                                              ? "text-rose-500 opacity-100"
-                                              : menuOpen ||
-                                                claudeMenu?.project.id === p.id
+                                          className={`shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
+                                            menuOpen ||
+                                            claudeMenu?.project.id === p.id
                                               ? "text-emerald-600 opacity-100"
                                               : "text-[var(--text-muted)] opacity-55 group-hover:opacity-100"
                                           }`}
                                         >
                                           <Play className="h-3.5 w-3.5" />
-                                          {stealthStats.unreadCount > 0 && (
-                                            <span className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-rose-500" />
-                                          )}
                                         </button>
                                       )}
                                       <button
