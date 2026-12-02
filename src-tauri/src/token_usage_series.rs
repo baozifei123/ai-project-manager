@@ -242,6 +242,18 @@ fn open_cc_switch_readonly(path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+fn cc_switch_table_has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table})");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    let found = rows.flatten().any(|c| c.eq_ignore_ascii_case(column));
+    found
+}
+
 fn query_cc_switch_series(
     db: &Database,
     cc_switch_db: &Path,
@@ -364,15 +376,24 @@ fn query_cc_switch_series(
         let mut cur_agg: BTreeMap<(String, String, String), TokenSeriesRow> = BTreeMap::new();
         let mut prev_agg: BTreeMap<(String, String, String), TokenSeriesRow> = BTreeMap::new();
 
+        let has_cost = cc_switch_table_has_column(&conn, "proxy_request_logs", "total_cost_usd");
+        let sql = if has_cost {
+            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens, COALESCE(total_cost_usd, 0.0)
+             FROM proxy_request_logs
+             WHERE created_at >= ?1 AND created_at <= ?2
+               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                    OR (status_code >= 200 AND status_code < 300))"
+        } else {
+            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens, 0.0
+             FROM proxy_request_logs
+             WHERE created_at >= ?1 AND created_at <= ?2
+               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                    OR (status_code >= 200 AND status_code < 300))"
+        };
         let mut stmt = conn
-            .prepare(
-                "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
-                        cache_creation_tokens, cache_read_tokens
-                 FROM proxy_request_logs
-                 WHERE created_at >= ?1 AND created_at <= ?2
-                   AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-                        OR (status_code >= 200 AND status_code < 300))",
-            )
+            .prepare(sql)
             .map_err(|e| format!("查询 cc-switch 请求日志失败: {e}"))?;
 
         let mut rows = stmt
@@ -386,6 +407,7 @@ fn query_cc_switch_series(
             let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
             let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
             let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+            let cost_usd = row.get::<_, f64>(7).unwrap_or(0.0).max(0.0);
 
             let app_bucket = normalize_app_bucket(&raw_app);
             available_apps_set.insert(app_bucket.to_string());
@@ -402,6 +424,7 @@ fn query_cc_switch_series(
                 cache_creation_tokens: cc,
                 cache_read_tokens: cr,
                 messages: 1,
+                cost_usd,
             };
 
             let cwd = sid.as_deref().and_then(|s| session_cwds.get(s)).map(|s| s.as_str());
@@ -520,15 +543,24 @@ fn query_cc_switch_series(
     let fetch_start_ts = local_day_start_ts(fetch_start);
     let fetch_end_ts = local_day_end_ts(end_date);
     {
+        let has_cost = cc_switch_table_has_column(&conn, "proxy_request_logs", "total_cost_usd");
+        let sql = if has_cost {
+            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens, COALESCE(total_cost_usd, 0.0)
+             FROM proxy_request_logs
+             WHERE created_at >= ?1 AND created_at <= ?2
+               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                    OR (status_code >= 200 AND status_code < 300))"
+        } else {
+            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens, 0.0
+             FROM proxy_request_logs
+             WHERE created_at >= ?1 AND created_at <= ?2
+               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+                    OR (status_code >= 200 AND status_code < 300))"
+        };
         let mut stmt = conn
-            .prepare(
-                "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
-                        cache_creation_tokens, cache_read_tokens
-                 FROM proxy_request_logs
-                 WHERE created_at >= ?1 AND created_at <= ?2
-                   AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-                        OR (status_code >= 200 AND status_code < 300))",
-            )
+            .prepare(sql)
             .map_err(|e| format!("查询 cc-switch 请求日志失败: {e}"))?;
         let mut rows = stmt
             .query(rusqlite::params![fetch_start_ts, fetch_end_ts])
@@ -541,6 +573,7 @@ fn query_cc_switch_series(
             let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
             let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
             let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+            let cost_usd = row.get::<_, f64>(7).unwrap_or(0.0).max(0.0);
 
             let app_bucket = normalize_app_bucket(&raw_app);
             available_apps_set.insert(app_bucket.to_string());
@@ -592,6 +625,7 @@ fn query_cc_switch_series(
                 cache_creation_tokens: cc,
                 cache_read_tokens: cr,
                 messages: 1,
+                cost_usd,
             });
         }
     }
@@ -601,12 +635,20 @@ fn query_cc_switch_series(
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "9999-12-31".to_string());
     if fetch_start_str < rollup_cutoff {
-        if let Ok(mut stmt) = conn.prepare(
+        let has_rollup_cost =
+            cc_switch_table_has_column(&conn, "usage_daily_rollups", "total_cost_usd");
+        let rollup_sql = if has_rollup_cost {
             "SELECT date, app_type, request_count, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens
+                    cache_creation_tokens, cache_read_tokens, COALESCE(total_cost_usd, 0.0)
              FROM usage_daily_rollups
-             WHERE date >= ?1 AND date <= ?2 AND date < ?3",
-        ) {
+             WHERE date >= ?1 AND date <= ?2 AND date < ?3"
+        } else {
+            "SELECT date, app_type, request_count, input_tokens, output_tokens,
+                    cache_creation_tokens, cache_read_tokens, 0.0
+             FROM usage_daily_rollups
+             WHERE date >= ?1 AND date <= ?2 AND date < ?3"
+        };
+        if let Ok(mut stmt) = conn.prepare(rollup_sql) {
             if let Ok(mut rows) =
                 stmt.query(rusqlite::params![fetch_start_str, end_str, rollup_cutoff])
             {
@@ -618,6 +660,7 @@ fn query_cc_switch_series(
                     let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
                     let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
                     let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
+                    let cost_usd = row.get::<_, f64>(7).unwrap_or(0.0).max(0.0);
 
                     let app_bucket = normalize_app_bucket(&raw_app);
                     available_apps_set.insert(app_bucket.to_string());
@@ -654,6 +697,7 @@ fn query_cc_switch_series(
                         cache_creation_tokens: cc,
                         cache_read_tokens: cr,
                         messages: reqs,
+                        cost_usd,
                     });
                 }
             }

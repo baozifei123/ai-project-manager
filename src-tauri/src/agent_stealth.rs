@@ -3403,4 +3403,39 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn stealth_roundtrip_preserves_unknown_future_state_json_fields() {
+        let (root, paths) = make_temp_claude_env();
+        let job_dir = paths.jobs_dir.join("f001cafe");
+        fs::create_dir_all(&job_dir).unwrap();
+        let future_state = json!({
+            "state": "done",
+            "name": "协议兼容测试",
+            "cwd": r"E:\code\Future",
+            "sessionId": "f001cafe-0000-4000-8000-000000000099",
+            "futureV3Field": { "nested": [1, 2, 3], "flag": true }
+        });
+        fs::write(
+            job_dir.join("state.json"),
+            serde_json::to_string_pretty(&future_state).unwrap(),
+        )
+        .unwrap();
+
+        let hide_rep =
+            hide_agent_sessions_at(&paths, &["f001cafe".to_string()], false, false).unwrap();
+        assert_eq!(hide_rep.succeeded, vec!["f001cafe"]);
+        let restore_rep =
+            restore_agent_sessions_at(&paths, &["f001cafe".to_string()], Some(false)).unwrap();
+        assert_eq!(restore_rep.succeeded, vec!["f001cafe"]);
+
+        let after: Value = serde_json::from_str(
+            &fs::read_to_string(paths.jobs_dir.join("f001cafe").join("state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after["futureV3Field"]["flag"], true);
+        assert_eq!(after["futureV3Field"]["nested"][2], 3);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

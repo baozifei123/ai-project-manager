@@ -160,6 +160,8 @@ export function ProjectDetailPage({
 
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [useBgWorktree, setUseBgWorktree] = useState(false);
+  const [bgLaunchBusy, setBgLaunchBusy] = useState(false);
 
   // Press Escape (when no modal/dropdown/input is focused) to exit batch mode or go back
   useEffect(() => {
@@ -757,6 +759,38 @@ export function ProjectDetailPage({
       onToast(`已带上「${item.title}」直启 Claude`, "success");
     } catch (err) {
       onToast(`启动 Claude 失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleLaunchBackgroundItems = async (itemsToRun: ChangeItem[]) => {
+    if (itemsToRun.length === 0 || bgLaunchBusy) return;
+    setBgLaunchBusy(true);
+    try {
+      const text = buildPromptBundle(view, itemsToRun);
+      const wantWt = useBgWorktree && view.health.git.initialized;
+      const taskName =
+        itemsToRun.length === 1
+          ? itemsToRun[0].title
+          : `${projectTitle(view)} (${itemsToRun.length} 项待改)`;
+      const out = await api.launchClaudeBackgroundTask(
+        view.path,
+        text,
+        wantWt,
+        taskName
+      );
+      await api.batchMarkInProgress(itemsToRun.map((i) => i.id));
+      setSelectedIds(new Set());
+      await loadDetail(true);
+      onProjectUpdated();
+      onStealthChanged();
+      onToast(
+        `已后台派发「${taskName}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`后台派发失败: ${String(err)}`, "error");
+    } finally {
+      setBgLaunchBusy(false);
     }
   };
 
@@ -1419,13 +1453,26 @@ export function ProjectDetailPage({
                                 onClick={() => {
                                   setResumeMenuOpen(false);
                                   api
-                                    .openClaudeResumeTerminal(
+                                    .openClaudeSessionSmart(
                                       view.path,
                                       s.sessionId
                                     )
-                                    .then(() =>
-                                      onToast(`已续聊「${label}」`, "success")
-                                    )
+                                    .then((mode) => {
+                                      if (mode === "restored_and_attached") {
+                                        onStealthChanged();
+                                        onToast(
+                                          `已还原隐身并接入「${label}」`,
+                                          "success"
+                                        );
+                                      } else if (mode === "attached") {
+                                        onToast(
+                                          `已接入原会话「${label}」`,
+                                          "success"
+                                        );
+                                      } else {
+                                        onToast(`已续聊「${label}」`, "success");
+                                      }
+                                    })
                                     .catch((e) => onToast(String(e), "error"));
                                 }}
                                 className="flex w-full flex-col gap-0.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--surface-subtle)]"
@@ -2315,6 +2362,30 @@ export function ProjectDetailPage({
                         </button>
                         <button
                           type="button"
+                          data-testid="launch-claude-bg-with-bundle"
+                          disabled={bgLaunchBusy}
+                          onClick={() => handleLaunchBackgroundItems(selectedItems)}
+                          title={`无黑窗后台执行（claude --bg${useBgWorktree && view.health.git.initialized ? " --worktree" : ""}），悬浮球实时提醒进度`}
+                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/40 bg-violet-500/15 px-2.5 py-1 font-medium text-violet-700 hover:bg-violet-500/25 disabled:opacity-40 dark:text-violet-300"
+                        >
+                          {bgLaunchBusy ? "派发中..." : "后台派发"}
+                        </button>
+                        {view.health.git.initialized && (
+                          <label
+                            title="后台派发时创建独立 Git Worktree 分支 (-w)，允许同项目多任务并行互不覆盖"
+                            className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={useBgWorktree}
+                              onChange={(e) => setUseBgWorktree(e.target.checked)}
+                              className="rounded accent-violet-600"
+                            />
+                            -w 隔离
+                          </label>
+                        )}
+                        <button
+                          type="button"
                           data-testid="detail-batch-done"
                           onClick={handleBatchMarkDone}
                           className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/12 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
@@ -2660,15 +2731,27 @@ export function ProjectDetailPage({
                                   </button>
                                 )}
                               {isUnfinished && !view.isMissing && (
-                                <button
-                                  type="button"
-                                  data-testid={`quick-claude-${item.id}`}
-                                  onClick={() => handleQuickLaunchSingleClaude(item)}
-                                  title="直接带上此条需求启动 Claude 执行"
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400"
-                                >
-                                  <Play className="h-3.5 w-3.5" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    data-testid={`quick-claude-bg-${item.id}`}
+                                    disabled={bgLaunchBusy}
+                                    onClick={() => handleLaunchBackgroundItems([item])}
+                                    title={`后台静默派发（claude --bg${useBgWorktree && view.health.git.initialized ? " --worktree" : ""}）`}
+                                    className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-violet-600 hover:bg-violet-500/12 disabled:opacity-40 dark:text-violet-300"
+                                  >
+                                    后台
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`quick-claude-${item.id}`}
+                                    onClick={() => handleQuickLaunchSingleClaude(item)}
+                                    title="直接带上此条需求启动 Claude 终端执行"
+                                    className="rounded p-1 text-[var(--text-muted)] hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400"
+                                  >
+                                    <Play className="h-3.5 w-3.5" />
+                                  </button>
+                                </>
                               )}
                               <button
                                 type="button"

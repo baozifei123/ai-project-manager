@@ -249,7 +249,7 @@ export function SkillsAbilitiesPane({
     onToast(`已更新「${skill.name}」的自定义标签`, "success");
   };
 
-  const handleEnableExternal = async (item: ExternalLocalSkillItem) => {
+  const executeEnableExternal = async (item: ExternalLocalSkillItem) => {
     setBusyKey(`ext:${item.sourceDir}`);
     try {
       const msg = await api.enableExternalSkillForProject(
@@ -266,6 +266,30 @@ export function SkillsAbilitiesPane({
     } finally {
       setBusyKey(null);
     }
+  };
+
+  const handleEnableExternal = async (item: ExternalLocalSkillItem) => {
+    try {
+      const rep = await api.scanSkillSecurity(item.sourceDir);
+      if (rep.level === "high") {
+        const preview = rep.findings
+          .filter((f) => f.severity === "high")
+          .slice(0, 4)
+          .map((f) => `• [${f.file}:${f.line}] ${f.title}`)
+          .join("\n");
+        onConfirm({
+          title: `高风险 Skill 安全警示：${item.name}`,
+          description: `静态安全快检发现 ${rep.highCount} 项高危特征（另 ${rep.mediumCount} 项留意）：\n${preview}\n\n如果确认这是你信任的自有脚本，仍可继续引入到当前项目。`,
+          confirmLabel: "我已核实，继续引入",
+          danger: true,
+          onConfirm: () => executeEnableExternal(item),
+        });
+        return;
+      }
+    } catch {
+      // Non-blocking fallback if scan fails
+    }
+    await executeEnableExternal(item);
   };
 
   const handleSyncFromSource = async (skill: SkillItemInfo) => {

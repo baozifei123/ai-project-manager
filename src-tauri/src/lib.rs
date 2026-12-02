@@ -7,6 +7,8 @@ pub mod db;
 pub mod git_ops;
 pub mod models;
 pub mod scanner;
+pub mod session_search;
+pub mod skill_security;
 pub mod token_usage;
 pub mod token_usage_range;
 pub mod token_usage_series;
@@ -139,6 +141,8 @@ const FB_COLLAPSED_FREE_W: f64 = 60.0;
 const FB_COLLAPSED_FREE_H: f64 = 64.0;
 const FB_EXPANDED_W: f64 = 152.0;
 const FB_EXPANDED_H: f64 = 64.0;
+const FB_EXPANDED_LIST_W: f64 = 276.0;
+const FB_EXPANDED_ROW_H: f64 = 34.0;
 
 fn normalize_edge(raw: &str) -> &'static str {
     match raw {
@@ -170,6 +174,7 @@ fn dock_floating_ball_geometry(
     win: &tauri::WebviewWindow,
     edge: &str,
     expanded: bool,
+    extra_rows: u32,
     preferred_x: Option<i32>,
     preferred_y: Option<i32>,
 ) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
@@ -183,13 +188,22 @@ fn dock_floating_ball_geometry(
     let scale = mon.scale_factor();
     let edge = normalize_edge(edge);
 
+    let clamped_rows = extra_rows.min(4);
+    let expanded_size = if clamped_rows > 0 {
+        (
+            FB_EXPANDED_LIST_W,
+            FB_EXPANDED_H + 14.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
+        )
+    } else {
+        (FB_EXPANDED_W, FB_EXPANDED_H)
+    };
     let (w_log, h_log) = match (edge, expanded) {
         ("free", false) => (FB_COLLAPSED_FREE_W, FB_COLLAPSED_FREE_H),
-        ("free", true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+        ("free", true) => expanded_size,
         ("top", false) => (FB_COLLAPSED_H_W, FB_COLLAPSED_H_H),
-        ("top", true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+        ("top", true) => expanded_size,
         (_, false) => (FB_COLLAPSED_V_W, FB_COLLAPSED_V_H),
-        (_, true) => (FB_EXPANDED_W, FB_EXPANDED_H),
+        (_, true) => expanded_size,
     };
     let target_w = (w_log * scale).round() as u32;
     let target_h = (h_log * scale).round() as u32;
@@ -270,7 +284,7 @@ fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
     };
     let expanded = target_edge == "free";
     if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &w, target_edge, expanded, cur_x, cur_y)
+        dock_floating_ball_geometry(app, &w, target_edge, expanded, 0, cur_x, cur_y)
     {
         apply_dock_geometry(&w, pos, size, false);
         if let Some(db) = app.try_state::<Database>() {
@@ -322,7 +336,7 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
     let pref_x = saved.as_ref().map(|p| p.x);
     let pref_y = saved.as_ref().map(|p| p.y);
     if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &fb_win, edge, false, pref_x, pref_y)
+        dock_floating_ball_geometry(app, &fb_win, edge, false, 0, pref_x, pref_y)
     {
         apply_dock_geometry(&fb_win, pos, size, false);
     }
@@ -404,6 +418,7 @@ pub fn end_floating_ball_drag_op(app: &tauri::AppHandle) -> Result<String, Strin
 pub fn set_floating_ball_expanded_state(
     app: &tauri::AppHandle,
     expanded: bool,
+    extra_rows: u32,
 ) -> Result<String, String> {
     // Never collapse/reposition while an active manual drag is in progress
     if FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g).is_some() {
@@ -416,6 +431,12 @@ pub fn set_floating_ball_expanded_state(
     let cur_pos = win.outer_position().ok();
     let cur_size = win.outer_size().ok();
     let cur_y = cur_pos.map(|p| p.y);
+    let clamped_rows = extra_rows.min(4);
+    let expanded_w = if clamped_rows > 0 {
+        FB_EXPANDED_LIST_W
+    } else {
+        FB_EXPANDED_W
+    };
     // Keep horizontal anchor stable:
     // - "top": keep horizontal center anchored
     // - "free": keep saved anchor x (left orb position) when expanding/collapsing so the orb never jumps under cursor
@@ -429,7 +450,7 @@ pub fn set_floating_ball_expanded_state(
                     .map(|m| m.scale_factor())
                     .unwrap_or(1.0);
                 let next_w = ((if expanded {
-                    FB_EXPANDED_W
+                    expanded_w
                 } else {
                     FB_COLLAPSED_H_W
                 }) * scale)
@@ -448,7 +469,7 @@ pub fn set_floating_ball_expanded_state(
     };
 
     if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &win, &edge, expanded, pref_x, cur_y)
+        dock_floating_ball_geometry(app, &win, &edge, expanded, clamped_rows, pref_x, cur_y)
     {
         apply_dock_geometry(&win, pos, size, expanded && (edge == "right" || edge == "top"));
     }
@@ -506,7 +527,7 @@ pub fn snap_and_save_floating_ball_position(app: &tauri::AppHandle) -> Result<St
 
     let expanded = size.width > 80;
     if let Some((snap_pos, snap_size)) =
-        dock_floating_ball_geometry(app, &win, edge, expanded, Some(pos.x), Some(pos.y))
+        dock_floating_ball_geometry(app, &win, edge, expanded, 0, Some(pos.x), Some(pos.y))
     {
         apply_dock_geometry(&win, snap_pos, snap_size, false);
         if let Some(db) = app.try_state::<Database>() {
@@ -986,9 +1007,15 @@ pub fn run() {
             commands::restore_deleted_agent_sessions,
             commands::inspect_jobs_tmp_cache,
             commands::clean_jobs_tmp_cache,
+            commands::search_claude_sessions,
+            commands::rebuild_session_search_index,
+            commands::scan_skill_security,
             commands::open_claude_resume_terminal,
+            commands::open_claude_attach_terminal,
+            commands::open_claude_session_smart,
             commands::open_claude_resume_picker_terminal,
             commands::open_claude_with_prompt_terminal,
+            commands::launch_claude_background_task,
             commands::toggle_main_window_cmd,
             commands::is_main_window_visible,
             commands::snap_and_save_floating_ball_pos,
@@ -996,6 +1023,7 @@ pub fn run() {
             commands::move_floating_ball_by,
             commands::end_floating_ball_drag,
             commands::set_floating_ball_expanded,
+            commands::send_desktop_notification,
             commands::get_floating_ball_edge,
             commands::floating_ball_quick_capture,
             commands::floating_ball_toggle_stealth,

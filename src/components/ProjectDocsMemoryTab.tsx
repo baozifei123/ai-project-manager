@@ -120,12 +120,27 @@ export function ProjectDocsMemoryTab({
     }
   };
 
-  const handleResumeSession = async (sessionId: string, label: string) => {
+  const handleSmartOpenSession = async (
+    sessionId: string,
+    label: string,
+    jobId?: string
+  ) => {
     try {
-      await api.openClaudeResumeTerminal(projectPath, sessionId);
-      onToast(`已打开终端续聊「${label}」`, "success");
+      const mode = await api.openClaudeSessionSmart(
+        projectPath,
+        sessionId,
+        jobId
+      );
+      if (mode === "attached") {
+        onToast(`已接入原会话「${label}」（与 Agent View 实时同步）`, "success");
+      } else if (mode === "restored_and_attached") {
+        onToast(`已从隐身箱还原并接入「${label}」`, "success");
+        onStealthChanged();
+      } else {
+        onToast(`已打开终端续聊「${label}」`, "success");
+      }
     } catch (err) {
-      onToast(`启动续聊失败: ${String(err)}`, "error");
+      onToast(`启动会话失败: ${String(err)}`, "error");
     }
   };
 
@@ -310,12 +325,31 @@ export function ProjectDocsMemoryTab({
                       </button>
                     )}
                     <button
-                      onClick={() => handleResumeSession(s.sessionId, label)}
-                      title={`执行 claude --resume ${s.sessionId}`}
+                      type="button"
+                      onClick={() =>
+                        handleSmartOpenSession(
+                          s.sessionId,
+                          label,
+                          visibleMatch?.id ?? hiddenMatch?.id
+                        )
+                      }
+                      title={
+                        visibleMatch
+                          ? `执行 claude attach ${visibleMatch.id}（实时同步原 Agent View 卡片，不重复启动）`
+                          : hiddenMatch
+                          ? `自动还原隐身并执行 claude attach ${hiddenMatch.id}`
+                          : `执行 claude --resume ${s.sessionId}`
+                      }
                       className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                     >
                       <Play className="h-3 w-3" />
-                      续聊
+                      {visibleMatch?.isLive
+                        ? "接入会话"
+                        : visibleMatch
+                        ? "唤醒卡片"
+                        : hiddenMatch
+                        ? "还原并接入"
+                        : "终端续聊"}
                     </button>
                   </div>
                 </div>

@@ -59,6 +59,17 @@ impl Database {
         Ok(db)
     }
 
+    pub(crate) fn with_conn<T, F>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, String>,
+    {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "获取数据库锁失败".to_string())?;
+        f(&mut conn)
+    }
+
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -209,6 +220,7 @@ impl Database {
             let _ = conn.execute(sql, []);
         }
         Self::backfill_change_item_sort_order(&mut conn)?;
+        crate::session_search::init_session_search_schema(&conn)?;
         Ok(())
     }
 

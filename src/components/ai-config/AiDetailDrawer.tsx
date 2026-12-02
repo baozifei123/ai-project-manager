@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Code2,
   Download,
   FileText,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Tag,
   Trash2,
@@ -23,6 +25,7 @@ import type {
   SkillAutoCategory,
   SkillItemInfo,
   SkillOverrideMode,
+  SkillSecurityReport,
 } from "../../types";
 import { MarkdownPreview } from "../MarkdownPreview";
 
@@ -84,6 +87,8 @@ export function AiDetailDrawer({
   const [mdError, setMdError] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState("");
   const [savingTags, setSavingTags] = useState(false);
+  const [securityReport, setSecurityReport] = useState<SkillSecurityReport | null>(null);
+  const [securityExpanded, setSecurityExpanded] = useState(false);
 
   const mdPath =
     target?.kind === "global-skill" || target?.kind === "project-skill"
@@ -113,11 +118,15 @@ export function AiDetailDrawer({
     if (!mdPath) {
       setMarkdown(null);
       setMdError(null);
+      setSecurityReport(null);
+      setSecurityExpanded(false);
       return;
     }
     let cancelled = false;
     setLoadingMd(true);
     setMdError(null);
+    setSecurityReport(null);
+    setSecurityExpanded(false);
     api
       .readAiMarkdownPreview(mdPath)
       .then((raw) => {
@@ -132,6 +141,15 @@ export function AiDetailDrawer({
       .finally(() => {
         if (!cancelled) setLoadingMd(false);
       });
+    api
+      .scanSkillSecurity(mdPath)
+      .then((rep) => {
+        if (!cancelled) {
+          setSecurityReport(rep);
+          if (rep.level === "high") setSecurityExpanded(true);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -191,6 +209,74 @@ export function AiDetailDrawer({
       </div>
 
       <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+        {securityReport && (
+          <div
+            data-testid="ai-skill-security-banner"
+            className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+              securityReport.level === "high"
+                ? "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+                : securityReport.level === "caution"
+                ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+                : "border-emerald-500/30 bg-emerald-500/8 text-emerald-800 dark:text-emerald-200"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-medium">
+                {securityReport.level === "high" ? (
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                ) : securityReport.level === "caution" ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                )}
+                <span>
+                  {securityReport.level === "high"
+                    ? `静态安全快检：高风险（${securityReport.highCount} 高危 · ${securityReport.mediumCount} 留意）`
+                    : securityReport.level === "caution"
+                    ? `静态安全快检：需留意（${securityReport.mediumCount} 项提示）`
+                    : `静态安全快检：未见异常（已扫 ${securityReport.scannedFiles} 个文件）`}
+                </span>
+              </div>
+              {securityReport.findings.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSecurityExpanded((v) => !v)}
+                  className="text-[11px] underline-offset-2 hover:underline"
+                >
+                  {securityExpanded ? "收起明细" : "查看命中行"}
+                </button>
+              )}
+            </div>
+            {securityExpanded && securityReport.findings.length > 0 && (
+              <div className="mt-2 space-y-1.5 border-t border-current/15 pt-2 text-[11px]">
+                {securityReport.findings.map((f, idx) => (
+                  <div
+                    key={`${f.file}:${f.line}:${idx}`}
+                    className="rounded-lg bg-[var(--surface-panel)]/85 px-2.5 py-1.5 text-[var(--text-primary)]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`font-medium ${
+                          f.severity === "high"
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-amber-600 dark:text-amber-400"
+                        }`}
+                      >
+                        [{f.severity === "high" ? "高危" : "留意"}] {f.title}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                        {f.file}:{f.line}
+                      </span>
+                    </div>
+                    <code className="mt-0.5 block truncate font-mono text-[10.5px] text-[var(--text-secondary)]">
+                      {f.snippet}
+                    </code>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {extraControls}
 
         <div>

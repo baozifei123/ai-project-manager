@@ -34,6 +34,9 @@ import type {
   ProjectView,
   RecoverableAgentSession,
   RestoreDeletedReport,
+  SessionIndexStats,
+  SessionSearchResponse,
+  SkillSecurityReport,
   RunbookCommand,
   ScanRoot,
   SelfMcpStatus,
@@ -725,12 +728,53 @@ export const api = {
     }),
   inspectJobsTmpCache: () => invoke<JobsTmpStats>("inspect_jobs_tmp_cache"),
   cleanJobsTmpCache: () => invoke<CleanTmpReport>("clean_jobs_tmp_cache"),
+  searchClaudeSessions: (
+    query: string,
+    limit?: number,
+    fullHistory?: boolean
+  ) =>
+    invoke<SessionSearchResponse>("search_claude_sessions", {
+      query,
+      limit: limit ?? 18,
+      fullHistory: fullHistory ?? false,
+    }),
+  rebuildSessionSearchIndex: (fullHistory: boolean) =>
+    invoke<SessionIndexStats>("rebuild_session_search_index", { fullHistory }),
+  scanSkillSecurity: (targetPath: string) =>
+    invoke<SkillSecurityReport>("scan_skill_security", { targetPath }),
   openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
     invoke<void>("open_claude_resume_terminal", { projectPath, sessionId }),
+  openClaudeAttachTerminal: (projectPath: string, jobId: string) =>
+    invoke<void>("open_claude_attach_terminal", { projectPath, jobId }),
+  openClaudeSessionSmart: (
+    projectPath: string,
+    sessionId: string,
+    jobId?: string | null
+  ) =>
+    invoke<"attached" | "restored_and_attached" | "resumed">(
+      "open_claude_session_smart",
+      {
+        projectPath,
+        sessionId,
+        jobId: jobId ?? null,
+      }
+    ),
   openClaudeResumePickerTerminal: (projectPath: string) =>
     invoke<void>("open_claude_resume_picker_terminal", { projectPath }),
   openClaudeWithPromptTerminal: (projectPath: string, prompt: string) =>
     invoke<void>("open_claude_with_prompt_terminal", { projectPath, prompt }),
+  launchClaudeBackgroundTask: (
+    projectPath: string,
+    prompt: string,
+    useWorktree: boolean,
+    name?: string | null
+  ) =>
+    invoke<string>("launch_claude_background_task", {
+      projectPath,
+      prompt,
+      useWorktree,
+      name: name ?? null,
+    }),
   toggleMainWindow: () => invoke<void>("toggle_main_window_cmd"),
   isMainWindowVisible: () => invoke<boolean>("is_main_window_visible"),
   snapAndSaveFloatingBallPos: () =>
@@ -739,8 +783,13 @@ export const api = {
   moveFloatingBallBy: (dxPx: number, dyPx: number) =>
     invoke<void>("move_floating_ball_by", { dxPx, dyPx }),
   endFloatingBallDrag: () => invoke<string>("end_floating_ball_drag"),
-  setFloatingBallExpanded: (expanded: boolean) =>
-    invoke<string>("set_floating_ball_expanded", { expanded }),
+  setFloatingBallExpanded: (expanded: boolean, extraRows?: number) =>
+    invoke<string>("set_floating_ball_expanded", {
+      expanded,
+      extraRows: extraRows ?? 0,
+    }),
+  sendDesktopNotification: (title: string, body: string) =>
+    invoke<void>("send_desktop_notification", { title, body }),
   getFloatingBallEdge: () => invoke<string>("get_floating_ball_edge"),
   floatingBallQuickCapture: () => invoke<void>("floating_ball_quick_capture"),
   floatingBallToggleStealth: () => invoke<void>("floating_ball_toggle_stealth"),

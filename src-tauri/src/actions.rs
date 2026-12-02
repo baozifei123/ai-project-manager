@@ -143,8 +143,103 @@ pub fn open_claude_resume_terminal(project_path: &str, session_id: &str) -> Resu
     open_claude_terminal(project_path, &["--resume", sid])
 }
 
+/// Attach directly to a live or stopped Claude Agent View background job (`claude attach <job_id>`).
+/// Never spawns a duplicate process; live output & state stay 100% synced with the original card.
+pub fn open_claude_attach_terminal(project_path: &str, job_id: &str) -> Result<(), String> {
+    let jid = job_id.trim();
+    if jid.is_empty()
+        || jid.len() > 80
+        || !jid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("无效的 Claude 任务 ID".to_string());
+    }
+    let work_dir = if !project_path.trim().is_empty() && Path::new(project_path).is_dir() {
+        project_path.to_string()
+    } else {
+        dirs::home_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .ok_or_else(|| "无法定位工作目录".to_string())?
+    };
+    open_claude_terminal(&work_dir, &["attach", jid])
+}
+
+/// Smart session launcher:
+/// 1. If `~/.claude/jobs/<short_id>` exists (live OR stopped card in Agent View) -> `claude attach <short_id>`
+/// 2. Else if `~/.claude/jobs-stealth/<short_id>` exists -> restore from vault first, then `claude attach <short_id>`
+/// 3. Else (card deleted, only `.jsonl` remains) -> `claude --resume <session_id>`
+pub fn open_claude_session_smart(
+    project_path: &str,
+    session_id: &str,
+    job_id: Option<&str>,
+) -> Result<String, String> {
+    let sid = session_id.trim();
+    let short = job_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| sid.chars().take(8).collect());
+
+    if let Ok(paths) = crate::agent_stealth::StealthPaths::default_user() {
+        if !short.is_empty() && paths.jobs_dir.join(&short).is_dir() {
+            open_claude_attach_terminal(project_path, &short)?;
+            return Ok("attached".to_string());
+        }
+        if !short.is_empty() && paths.vault_dir.join(&short).is_dir() {
+            let rep = crate::agent_stealth::restore_agent_sessions(std::slice::from_ref(&short), None)?;
+            if !rep.failed.is_empty() && !paths.jobs_dir.join(&short).is_dir() {
+                return Err(rep.failed.join("；"));
+            }
+            open_claude_attach_terminal(project_path, &short)?;
+            return Ok("restored_and_attached".to_string());
+        }
+    }
+
+    open_claude_resume_terminal(project_path, sid)?;
+    Ok("resumed".to_string())
+}
+
 pub fn open_claude_resume_picker_terminal(project_path: &str) -> Result<(), String> {
     open_claude_terminal(project_path, &["--resume"])
+}
+
+/// Send a non-blocking Windows toast notification without flashing any console window.
+pub fn send_desktop_notification(title: &str, body: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let clean_title = title.replace(['\r', '\n'], " ");
+        let clean_body = body.replace(['\r', '\n'], " ");
+        let safe_title = ps_single_quote(&clean_title);
+        let safe_body = ps_single_quote(&clean_body);
+        let script = format!(
+            "$ErrorActionPreference='SilentlyContinue'; \
+             [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+             $t = [System.Security.SecurityElement]::Escape('{safe_title}'); \
+             $b = [System.Security.SecurityElement]::Escape('{safe_body}'); \
+             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+             $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">' + $t + '</text><text id=\"2\">' + $b + '</text></binding></visual></toast>'); \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('com.local.ai-project-manager').Show($toast)"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, body);
+    }
+    Ok(())
 }
 
 pub fn open_claude_with_prompt_terminal(project_path: &str, prompt: &str) -> Result<(), String> {
@@ -172,6 +267,87 @@ pub fn open_claude_with_prompt_terminal(project_path: &str, prompt: &str) -> Res
     #[cfg(not(windows))]
     {
         let _ = (project_path, clean);
+        Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+/// Launch a Claude Code task silently in the background (`claude --bg [--worktree] [--name ...] <prompt>`).
+/// Uses a unique UTF-8 temp file per invocation so concurrent dispatches never clobber each other,
+/// and sets `CREATE_NO_WINDOW` so no console window flashes.
+pub fn launch_claude_background_task(
+    project_path: &str,
+    prompt: &str,
+    use_worktree: bool,
+    name: Option<&str>,
+) -> Result<String, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return Err("任务指令不能为空".to_string());
+    }
+    if use_worktree && !Path::new(project_path).join(".git").exists() {
+        return Err("当前目录不是 Git 仓库，无法启用独立 Worktree (-w)".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        let dir = std::env::temp_dir().join("ai-project-manager-launchers");
+        fs::create_dir_all(&dir).map_err(|e| format!("创建临时启动目录失败: {e}"))?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let prompt_path = dir.join(format!("claude-bg-prompt-{token}.txt"));
+        fs::write(&prompt_path, clean.as_bytes())
+            .map_err(|e| format!("写入后台任务指令失败: {e}"))?;
+
+        let safe_cwd = ps_single_quote(project_path);
+        let safe_prompt = ps_single_quote(&prompt_path.to_string_lossy());
+        let mut extra_args = String::from("'--bg'");
+        if use_worktree {
+            extra_args.push_str(", '--worktree'");
+        }
+        if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+            let short_name: String = n.chars().take(48).collect();
+            let safe_name = ps_single_quote(&short_name.replace(['\r', '\n'], " "));
+            extra_args.push_str(&format!(", '--name', '{safe_name}'"));
+        }
+
+        let script = format!(
+            "$ErrorActionPreference='Stop'; \
+             Set-Location -LiteralPath '{safe_cwd}'; \
+             $taskPrompt = Get-Content -LiteralPath '{safe_prompt}' -Raw -Encoding UTF8; \
+             Remove-Item -LiteralPath '{safe_prompt}' -ErrorAction SilentlyContinue; \
+             & claude @({extra_args}, $taskPrompt)"
+        );
+
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("启动 Claude 后台任务失败: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !output.status.success() {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!("Claude 后台派发失败: {detail}"));
+        }
+        Ok(if !stdout.is_empty() {
+            stdout
+        } else {
+            "后台任务已启动".to_string()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (project_path, clean, use_worktree, name);
         Err("当前仅支持 Windows 平台".to_string())
     }
 }

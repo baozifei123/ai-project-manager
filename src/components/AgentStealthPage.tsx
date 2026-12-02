@@ -470,15 +470,10 @@ export function AgentStealthPage({
         onToast(rep.message, "success");
       }
       await onReloadOverview(true);
-      if (
-        resumeEntry &&
-        rep.succeeded.includes(resumeEntry.id) &&
-        resumeEntry.cwd &&
-        resumeEntry.sessionId
-      ) {
+      if (resumeEntry && rep.succeeded.includes(resumeEntry.id)) {
         await api
-          .openClaudeResumeTerminal(resumeEntry.cwd, resumeEntry.sessionId)
-          .catch((e) => onToast(`打开续聊失败: ${String(e)}`, "error"));
+          .openClaudeAttachTerminal(resumeEntry.cwd ?? "", resumeEntry.id)
+          .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
       }
     } catch (err) {
       onToast(`恢复失败: ${String(err)}`, "error");
@@ -1271,19 +1266,35 @@ export function AgentStealthPage({
             {isBusy ? "..." : "隐身"}
           </button>
 
-          {entry.cwd && entry.sessionId && (
-            <button
-              onClick={() =>
-                api
-                  .openClaudeResumeTerminal(entry.cwd!, entry.sessionId!)
-                  .catch((e) => onToast(`打开续聊失败: ${String(e)}`, "error"))
-              }
-              title="在终端续聊该会话"
-              className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() =>
+              api
+                .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+                .then(() =>
+                  onToast(
+                    entry.isLive
+                      ? `已接入运行中会话：${entry.name || entry.id}`
+                      : `已唤醒原卡片会话：${entry.name || entry.id}`,
+                    "success"
+                  )
+                )
+                .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"))
+            }
+            title={
+              entry.isLive
+                ? "直接接入运行中的原会话（claude attach，实时查看进度、绝不重复启动）"
+                : "通过 claude attach 唤醒该 Agent View 卡片继续对话"
+            }
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
+              entry.isLive
+                ? "bg-sky-500/12 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            {entry.isLive ? "接入" : ""}
+          </button>
         </div>
       </div>
     );

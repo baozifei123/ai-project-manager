@@ -100,6 +100,33 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [tmpWarnStats, setTmpWarnStats] = useState<{
+    totalBytes: number;
+    cleanableDirCount: number;
+    skippedLiveCount: number;
+  } | null>(null);
+  const [tmpCleaning, setTmpCleaning] = useState(false);
+
+  // Quietly inspect stopped jobs' tmp/ cache after startup; gently warn only when >= 2 GiB and not snoozed
+  useEffect(() => {
+    const TWO_GIB = 2 * 1024 * 1024 * 1024;
+    const SNOOZE_KEY = "ai-pm-tmp-alert-snooze-until-v1";
+    const timer = window.setTimeout(() => {
+      try {
+        const until = Number(window.localStorage.getItem(SNOOZE_KEY) ?? "0");
+        if (until > Date.now()) return;
+      } catch {}
+      api
+        .inspectJobsTmpCache()
+        .then((stats) => {
+          if (stats.totalBytes >= TWO_GIB && stats.cleanableDirCount > 0) {
+            setTmpWarnStats(stats);
+          }
+        })
+        .catch(() => {});
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -940,7 +967,72 @@ export function App() {
         onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
       />
 
-      <main className="pm-workspace-bg min-w-0 flex-1 overflow-hidden">
+      <main className="pm-workspace-bg flex min-w-0 flex-1 flex-col overflow-hidden">
+        {tmpWarnStats && (
+          <div
+            data-testid="tmp-disk-warn-banner"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-900 dark:text-amber-200"
+          >
+            <span>
+              检测到已停止后台任务的 <code className="font-mono">tmp/</code> 临时缓存已占用{" "}
+              <strong className="font-mono">
+                {(tmpWarnStats.totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB
+              </strong>
+              （{tmpWarnStats.cleanableDirCount} 个目录，安全清理绝不删除 Agent View 卡片和对话历史）
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={tmpCleaning}
+                onClick={() => {
+                  const gb = (
+                    tmpWarnStats.totalBytes /
+                    1024 /
+                    1024 /
+                    1024
+                  ).toFixed(2);
+                  setConfirmState({
+                    title: `安全清理任务 tmp 缓存（约 ${gb} GB）？`,
+                    description: `将仅清空 ${tmpWarnStats.cleanableDirCount} 个已停止任务目录内的 tmp/ 临时缓存（跳过 ${tmpWarnStats.skippedLiveCount} 个运行中会话）。所有 Agent View 卡片与 .jsonl 对话记录 100% 保留。`,
+                    confirmLabel: "安全清理 tmp",
+                    danger: false,
+                    onConfirm: async () => {
+                      setTmpCleaning(true);
+                      try {
+                        const rep = await api.cleanJobsTmpCache();
+                        pushToast(rep.message, "success");
+                        setTmpWarnStats(null);
+                      } catch (err) {
+                        pushToast(`清理 tmp 失败: ${String(err)}`, "error");
+                      } finally {
+                        setTmpCleaning(false);
+                      }
+                    },
+                  });
+                }}
+                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+              >
+                {tmpCleaning ? "清理中..." : "一键安全清理"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.localStorage.setItem(
+                      "ai-pm-tmp-alert-snooze-until-v1",
+                      String(Date.now() + 7 * 86400_000)
+                    );
+                  } catch {}
+                  setTmpWarnStats(null);
+                }}
+                className="text-[11px] opacity-80 hover:underline hover:opacity-100"
+              >
+                7 天内不再提醒
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden">
         <PageErrorBoundary
           resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
           onGoOverview={() => {
@@ -1063,6 +1155,7 @@ export function App() {
             )}
           </Suspense>
         </PageErrorBoundary>
+        </div>
       </main>
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
@@ -1129,6 +1222,10 @@ export function App() {
             }}
             onCycleVisualPreset={handleCycleVisualPreset}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
+            onStealthChanged={() => {
+              loadStealthOverview(true);
+            }}
+            onToast={pushToast}
           />
         )}
 

@@ -252,6 +252,7 @@ export function ProjectAiConfigTab({
     );
   });
   const [showPresets, setShowPresets] = useState(false);
+  const [showBudgetBreakdown, setShowBudgetBreakdown] = useState(false);
   const [creator, setCreator] = useState<CreatorState>(null);
   const [ruleDrafts, setRuleDrafts] = useState<{ allow: string; deny: string }>({
     allow: "",
@@ -833,10 +834,16 @@ export function ProjectAiConfigTab({
 
         <div className="flex flex-wrap items-center gap-2">
           {contextBudget && (
-            <div
+            <button
+              type="button"
               data-testid="ai-context-budget-bar"
-              title={`常驻上下文预估明细：\n• MCP: ~${contextBudget.mcpTokens} tokens\n• Skills: ~${contextBudget.skillsTokens} tokens\n• 插件: ~${contextBudget.pluginsTokens} tokens\n• 已通过项目精简节省: ~${contextBudget.savedTokens} tokens`}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] ring-1 ring-[var(--border-hairline)]"
+              onClick={() => setShowBudgetBreakdown((v) => !v)}
+              title={`点击展开常驻上下文 Top 消耗排行：\n• MCP: ~${contextBudget.mcpTokens} tokens\n• Skills: ~${contextBudget.skillsTokens} tokens\n• 插件: ~${contextBudget.pluginsTokens} tokens\n• 已通过项目精简节省: ~${contextBudget.savedTokens} tokens`}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] ring-1 transition ${
+                showBudgetBreakdown
+                  ? "bg-sky-500/12 text-sky-700 ring-sky-500/40 dark:text-sky-300"
+                  : "bg-[var(--surface-panel)] ring-[var(--border-hairline)] hover:ring-sky-500/40"
+              }`}
             >
               <Gauge className="h-3.5 w-3.5 text-sky-500" />
               <span className="font-mono font-medium text-[var(--text-primary)]">
@@ -847,7 +854,7 @@ export function ProjectAiConfigTab({
                   -{formatEstTokens(contextBudget.savedTokens)}
                 </span>
               )}
-            </div>
+            </button>
           )}
 
           <button
@@ -893,6 +900,134 @@ export function ProjectAiConfigTab({
           </div>
         </div>
       </div>
+
+      {/* Expandable Always-On Context Top Consumers Breakdown */}
+      {showBudgetBreakdown && contextBudget && (() => {
+        const activeGlobalMcps = config.globalMcps.filter((m) => m.enabled);
+        const activeLocalMcps = (config.localProjectMcps ?? []).filter((m) => m.enabled);
+        const activeProjectMcps = config.projectMcps.filter((m) => m.enabled);
+        const mcpConsumers = [
+          ...activeGlobalMcps.map((m) => ({
+            key: `g-mcp:${m.name}`,
+            name: m.name,
+            scope: "全局 MCP",
+            tokens: m.estimatedAlwaysOnTokens ?? 550,
+            onQuickReduce: () => toggleSingleGlobalMcp(m),
+            reduceLabel: "该项目禁用",
+          })),
+          ...activeLocalMcps.map((m) => ({
+            key: `l-mcp:${m.name}`,
+            name: m.name,
+            scope: "本机项目 MCP",
+            tokens: m.estimatedAlwaysOnTokens ?? 550,
+            onQuickReduce: () => toggleSingleGlobalMcp(m),
+            reduceLabel: "该项目禁用",
+          })),
+          ...activeProjectMcps.map((m) => ({
+            key: `p-mcp:${m.name}`,
+            name: m.name,
+            scope: "共享 MCP",
+            tokens: m.estimatedAlwaysOnTokens ?? 550,
+            onQuickReduce: () => setWorkspaceTab("mcp"),
+            reduceLabel: "去 MCP 管理",
+          })),
+        ];
+        const skillConsumers = config.globalSkills
+          .filter((s) => s.effectiveMode === "on" || s.effectiveMode === "name-only")
+          .map((s) => ({
+            key: `g-skill:${s.name}`,
+            name: s.name,
+            scope: s.effectiveMode === "name-only" ? "全局 Skill (仅名称)" : "全局 Skill",
+            tokens:
+              s.effectiveMode === "name-only"
+                ? 25
+                : Math.max(40, s.estimatedAlwaysOnTokens ?? 80),
+            onQuickReduce: async () => {
+              try {
+                await api.setProjectSkillOverrides(
+                  projectId,
+                  [{ skillName: s.name, mode: "user-invocable-only" }],
+                  writeScope
+                );
+                await loadConfig(true);
+                onToast(`已将「${s.name}」设为仅手动 /${s.name}（0 常驻消耗）`, "success");
+              } catch (e) {
+                onToast(String(e), "error");
+              }
+            },
+            reduceLabel: "设为 0 消耗",
+          }))
+          .sort((a, b) => b.tokens - a.tokens);
+
+        const topItems = [...mcpConsumers, ...skillConsumers]
+          .sort((a, b) => b.tokens - a.tokens)
+          .slice(0, 8);
+
+        return (
+          <div
+            data-testid="ai-context-breakdown-panel"
+            className="rounded-xl border border-sky-500/30 bg-sky-500/[0.04] p-3.5 text-xs"
+          >
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  常驻上下文 Top 消耗排行
+                </span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  MCP ~{formatEstTokens(contextBudget.mcpTokens)} · Skills ~
+                  {formatEstTokens(contextBudget.skillsTokens)} · 插件 ~
+                  {formatEstTokens(contextBudget.pluginsTokens)}
+                </span>
+                {contextBudget.savedTokens > 0 && (
+                  <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[10.5px] text-emerald-700 dark:text-emerald-300">
+                    已节省 ~{formatEstTokens(contextBudget.savedTokens)} tok
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBudgetBreakdown(false)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                收起
+              </button>
+            </div>
+            {topItems.length === 0 ? (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                当前没有高消耗的常驻 MCP 或全局 Skill。
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {topItems.map((it) => (
+                  <div
+                    key={it.key}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-[var(--text-primary)]">
+                        {it.name}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        {it.scope} ·{" "}
+                        <span className="font-mono text-sky-600 dark:text-sky-400">
+                          ~{it.tokens} tok
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={it.onQuickReduce}
+                      className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-amber-500/40 hover:text-amber-700 dark:hover:text-amber-300"
+                    >
+                      {it.reduceLabel}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ---------------- Tab: MCP ---------------- */}
       {workspaceTab === "mcp" && (

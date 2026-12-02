@@ -393,6 +393,47 @@ export function SettingsPage({
             <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
+                  后台会话桌面通知提醒
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  当后台 Claude 会话进入等待确认（blocked）或执行完成时，弹出 Windows 桌面通知（悬浮球同步亮灯）
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="settings-desktop-notify-toggle"
+                defaultChecked={(() => {
+                  try {
+                    return (
+                      window.localStorage.getItem(
+                        "ai-pm-desktop-session-notify-v1"
+                      ) !== "0"
+                    );
+                  } catch {
+                    return true;
+                  }
+                })()}
+                onChange={(e) => {
+                  try {
+                    window.localStorage.setItem(
+                      "ai-pm-desktop-session-notify-v1",
+                      e.target.checked ? "1" : "0"
+                    );
+                  } catch {}
+                  onToast(
+                    e.target.checked
+                      ? "已开启后台会话桌面通知"
+                      : "已静音后台会话桌面通知",
+                    "info"
+                  );
+                }}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
                   启用全局一键隐身快捷键（Alt + Shift + H）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">

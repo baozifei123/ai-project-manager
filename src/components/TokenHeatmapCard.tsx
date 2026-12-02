@@ -25,8 +25,10 @@ import {
   addTotals,
   buildDayMap,
   buildSeriesBucketMap,
+  calcCacheHitRate,
   dayCount,
   emptyTotals,
+  formatCostUsd,
   formatTokenCount,
   isIsoDate,
   legendLabels,
@@ -35,6 +37,7 @@ import {
   metricOfTotals,
   parseLocalIso,
   presetRange,
+  resolveCostUsd,
   rowTotals,
   todayIso,
   type MetricMode,
@@ -318,8 +321,9 @@ export function TokenHeatmapCard({
   const hasPreviousRecords = visiblePreviousRows.length > 0;
   const recordedBuckets = bucketMap.size;
   const totalBuckets = Math.max(1, buckets.length);
-  const cacheHitRate =
-    totals.totalTokens > 0 ? totals.cacheReadTokens / totals.totalTokens : null;
+  const cacheHitRate = calcCacheHitRate(totals);
+  const hasRealCost = data?.activeSource === "cc_switch";
+  const rangeCost = resolveCostUsd(totals, hasRealCost);
 
   const topProjects = useMemo(() => {
     const map = new Map<string, ProjectAggregate>();
@@ -958,9 +962,17 @@ export function TokenHeatmapCard({
 
                   <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/65 px-3 py-2">
                     <div className="text-[10.5px] text-[var(--text-muted)]">
-                      缓存读取占比
+                      Prompt Cache 命中率
                     </div>
-                    <div className="mt-0.5 font-mono text-base font-semibold tracking-tight text-[var(--text-primary)]">
+                    <div
+                      className={`mt-0.5 font-mono text-base font-semibold tracking-tight ${
+                        cacheHitRate !== null &&
+                        totals.messages >= 5 &&
+                        cacheHitRate < 0.5
+                          ? "text-amber-600 dark:text-amber-400"
+                          : "text-[var(--text-primary)]"
+                      }`}
+                    >
                       {cacheHitRate === null
                         ? "—"
                         : `${(Math.round(cacheHitRate * 1000) / 10).toFixed(
@@ -969,26 +981,30 @@ export function TokenHeatmapCard({
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
                       缓存读 {formatTokenCount(totals.cacheReadTokens)}
+                      {cacheHitRate !== null &&
+                        totals.messages >= 5 &&
+                        cacheHitRate < 0.5 &&
+                        " · 偏低"}
                     </div>
                   </div>
 
                   <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/65 px-3 py-2">
                     <div className="text-[10.5px] text-[var(--text-muted)]">
-                      {data.activeSource === "cc_switch"
-                        ? "API 请求数"
-                        : "助手消息"}
+                      {rangeCost.estimated ? "估算费用" : "区间费用"}
                     </div>
                     <div className="mt-0.5 font-mono text-base font-semibold tracking-tight text-[var(--text-primary)]">
                       {hasRangeRecords
-                        ? totals.messages.toLocaleString("zh-CN")
+                        ? formatCostUsd(rangeCost.usd, rangeCost.estimated)
                         : "—"}
                     </div>
                     <div className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
-                      {projectFilter === ALL_PROJECTS
-                        ? `涉及 ${filterOptions.projects.length} 个项目${
-                            filterOptions.hasUnassigned ? " + 未归属" : ""
+                      {hasRangeRecords
+                        ? `${totals.messages.toLocaleString("zh-CN")} 次 · ${
+                            projectFilter === ALL_PROJECTS
+                              ? `${filterOptions.projects.length} 项目`
+                              : "单项目"
                           }`
-                        : "已按项目筛选"}
+                        : "暂无请求"}
                     </div>
                   </div>
                 </div>
@@ -1115,6 +1131,12 @@ export function TokenHeatmapCard({
                         const clickable = Boolean(project.projectId);
                         const filterTarget = project.projectId ?? UNASSIGNED;
                         const isFiltered = projectFilter === filterTarget;
+                        const projHit = calcCacheHitRate(project);
+                        const lowHit =
+                          projHit !== null &&
+                          project.messages >= 5 &&
+                          projHit < 0.5;
+                        const projCost = resolveCostUsd(project, hasRealCost);
                         return (
                           <div
                             key={project.projectId ?? project.projectName}
@@ -1131,9 +1153,11 @@ export function TokenHeatmapCard({
                                 onOpenProject(project.projectId)
                               }
                               title={
-                                clickable
-                                  ? `点击打开项目详情：${project.projectName}`
-                                  : project.projectName
+                                `${project.projectName} · ${formatTokenCount(value)} · ${formatCostUsd(projCost.usd, projCost.estimated)}${
+                                  projHit !== null
+                                    ? ` · 缓存命中 ${(projHit * 100).toFixed(0)}%`
+                                    : ""
+                                }${clickable ? "（点击打开项目详情）" : ""}`
                               }
                               className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-[11px] transition ${
                                 clickable
@@ -1150,6 +1174,20 @@ export function TokenHeatmapCard({
                                   style={{ width: `${percent}%` }}
                                 />
                               </div>
+                              {projHit !== null && (
+                                <span
+                                  className={`w-10 shrink-0 text-right font-mono text-[10px] ${
+                                    lowHit
+                                      ? "font-medium text-amber-600 dark:text-amber-400"
+                                      : "text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {Math.round(projHit * 100)}%
+                                </span>
+                              )}
+                              <span className="w-12 shrink-0 text-right font-mono text-[10.5px] text-[var(--text-secondary)]">
+                                {formatCostUsd(projCost.usd, projCost.estimated)}
+                              </span>
                               <span className="w-14 shrink-0 text-right font-mono text-[11px] text-[var(--text-muted)]">
                                 {formatTokenCount(value)}
                               </span>

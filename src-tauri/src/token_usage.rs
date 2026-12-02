@@ -17,6 +17,8 @@ pub struct DailyTokenBucket {
     pub cache_creation_tokens: u64,
     pub cache_read_tokens: u64,
     pub messages: u64,
+    #[serde(default)]
+    pub cost_usd: f64,
 }
 
 impl DailyTokenBucket {
@@ -43,6 +45,7 @@ impl DailyTokenBucket {
             .cache_read_tokens
             .saturating_add(other.cache_read_tokens);
         self.messages = self.messages.saturating_add(other.messages);
+        self.cost_usd += other.cost_usd;
     }
 }
 

@@ -5,11 +5,14 @@ import {
   LEVEL_CLASS,
   addTotals,
   buildDayMap,
+  calcCacheHitRate,
   emptyTotals,
   enumerateDays,
+  formatCostUsd,
   formatTokenCount,
   levelFor,
   presetRange,
+  resolveCostUsd,
   rowTotals,
   todayIso,
 } from "../lib/tokenHeatmap";
@@ -119,6 +122,31 @@ export function ProjectTokenStrip({
                 仅新增 {formatTokenCount(stats.current.billedTokens)} ·{" "}
                 {stats.activeDays}d 活跃 · {stats.current.messages} 条消息
               </span>
+              {(() => {
+                const hit = calcCacheHitRate(stats.current);
+                const cost = resolveCostUsd(stats.current, false);
+                const lowHit =
+                  hit !== null && stats.current.messages >= 5 && hit < 0.5;
+                return (
+                  <>
+                    <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                      {formatCostUsd(cost.usd, cost.estimated)}
+                    </span>
+                    {hit !== null && (
+                      <span
+                        title="Prompt Cache 命中率 = 缓存读 / (输入 + 缓存写 + 缓存读)"
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] ${
+                          lowHit
+                            ? "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+                            : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        缓存 {Math.round(hit * 100)}%{lowHit ? " 偏低" : ""}
+                      </span>
+                    )}
+                  </>
+                );
+              })()}
               {pctChange !== null && (
                 <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
                   {pctChange >= 0 ? (

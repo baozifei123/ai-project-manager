@@ -4,34 +4,75 @@ import {
   FolderKanban,
   FolderPlus,
   ListChecks,
+  MessageSquare,
   Palette,
   Pin,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   Sparkles,
+  Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api";
+import { formatRelativeTime } from "../lib/promptBundle";
 import {
   PRIORITY_RANK,
   STAGE_META,
   projectTitle,
   type ProjectView,
+  type SessionSearchHit,
 } from "../types";
 import type { NavTab } from "./Sidebar";
 
 interface PaletteItem {
   id: string;
-  kind: "action" | "project";
+  kind: "action" | "project" | "session";
   title: string;
   subtitle: string;
   badge?: string;
   dotClass?: string;
   pinned?: boolean;
   projectPath?: string;
+  sessionHit?: SessionSearchHit;
   onSelect: () => void;
+}
+
+function sessionStateMeta(state: SessionSearchHit["cardState"]): {
+  label: string;
+  cls: string;
+} {
+  switch (state) {
+    case "blocked":
+      return {
+        label: "待确认",
+        cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      };
+    case "working":
+    case "live":
+      return {
+        label: "运行中",
+        cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      };
+    case "visible":
+      return {
+        label: "在 Agent View",
+        cls: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+      };
+    case "hidden":
+      return {
+        label: "已隐身",
+        cls: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+      };
+    default:
+      return {
+        label: "已删卡片",
+        cls: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300",
+      };
+  }
 }
 
 export function CommandPalette({
@@ -49,6 +90,8 @@ export function CommandPalette({
   onToggleOverviewHidden,
   onCycleVisualPreset,
   onOpenShortcuts,
+  onStealthChanged,
+  onToast,
 }: {
   open: boolean;
   onClose: () => void;
@@ -64,18 +107,60 @@ export function CommandPalette({
   onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
   onOpenShortcuts?: () => void;
+  onStealthChanged?: () => void;
+  onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<"all" | "sessions">("all");
   const [activeIdx, setActiveIdx] = useState(0);
+  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
+  const [sessionSearching, setSessionSearching] = useState(false);
+  const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
+  const [indexingFull, setIndexingFull] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
       setQuery("");
+      setMode("all");
       setActiveIdx(0);
+      setSessionHits([]);
       window.setTimeout(() => inputRef.current?.focus(), 10);
     }
   }, [open]);
+
+  // Debounced cross-project session full-text search when query >= 2 chars (or >= 1 char in sessions mode)
+  useEffect(() => {
+    if (!open) return;
+    const trimmed = query.trim();
+    const minLen = mode === "sessions" ? 1 : 2;
+    if (trimmed.length < minLen) {
+      setSessionHits([]);
+      setSessionSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSessionSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchClaudeSessions(trimmed, mode === "sessions" ? 20 : 6, false)
+        .then((res) => {
+          if (cancelled) return;
+          setSessionHits(res.hits);
+          setTotalIndexed(res.totalIndexed);
+        })
+        .catch(() => {
+          if (!cancelled) setSessionHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSessionSearching(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, query, mode]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -284,10 +369,45 @@ export function CommandPalette({
         a.subtitle.toLowerCase().includes(q)
     );
 
-    return [...projectItems, ...actions];
+    const sessionItems: PaletteItem[] = sessionHits.map((hit) => {
+      const leaf = hit.cwd
+        ? hit.cwd.split(/[\\/]/).filter(Boolean).pop() ?? hit.cwd
+        : "未知目录";
+      return {
+        id: `sess:${hit.sessionId}`,
+        kind: "session",
+        title: hit.name,
+        subtitle: `[${leaf}] ${hit.snippet || hit.shortId}`,
+        badge: formatRelativeTime(hit.updatedTs),
+        sessionHit: hit,
+        onSelect: () => {
+          onClose();
+          api
+            .openClaudeSessionSmart(hit.cwd ?? "", hit.sessionId, hit.shortId)
+            .then((openMode) => {
+              if (openMode === "restored_and_attached") {
+                onStealthChanged?.();
+                onToast?.(`已还原隐身并接入「${hit.name}」`, "success");
+              } else if (openMode === "attached") {
+                onToast?.(`已接入原会话「${hit.name}」`, "success");
+              } else {
+                onToast?.(`已打开终端续聊「${hit.name}」`, "success");
+              }
+            })
+            .catch((e) => onToast?.(`打开会话失败: ${String(e)}`, "error"));
+        },
+      };
+    });
+
+    if (mode === "sessions") {
+      return sessionItems;
+    }
+    return [...projectItems, ...sessionItems, ...actions];
   }, [
     projects,
     query,
+    mode,
+    sessionHits,
     onClose,
     onOpenProject,
     onSelectTab,
@@ -298,6 +418,8 @@ export function CommandPalette({
     onToggleOverviewHidden,
     onCycleVisualPreset,
     onOpenShortcuts,
+    onStealthChanged,
+    onToast,
   ]);
 
   useEffect(() => {
@@ -377,7 +499,11 @@ export function CommandPalette({
             data-testid="command-palette-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索项目或命令（Enter 详情 · Ctrl+Enter 续聊 · Alt+Enter 编辑器）"
+            placeholder={
+              mode === "sessions"
+                ? "输入对话关键词全文检索历史 Claude 会话（Enter 智能接入/续聊）"
+                : "搜索项目、历史会话或命令（Enter 详情/接入 · Ctrl+Enter 续聊）"
+            }
             className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -385,14 +511,81 @@ export function CommandPalette({
           </kbd>
         </div>
 
+        {/* Mode Switcher + Full Index Action */}
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)]/70 bg-[var(--surface-base)]/60 px-4 py-1.5 text-[11px]">
+          <div className="inline-flex rounded-md bg-[var(--surface-panel)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setMode("all")}
+              className={`rounded px-2 py-0.5 font-medium transition ${
+                mode === "all"
+                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              data-testid="palette-mode-sessions"
+              onClick={() => setMode("sessions")}
+              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
+                mode === "sessions"
+                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <MessageSquare className="h-3 w-3" />
+              历史会话全文搜
+            </button>
+          </div>
+          <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+            {sessionSearching && <span>检索中...</span>}
+            {!sessionSearching && totalIndexed !== null && (
+              <span>已索引 {totalIndexed} 条</span>
+            )}
+            <button
+              type="button"
+              disabled={indexingFull}
+              onClick={async () => {
+                setIndexingFull(true);
+                try {
+                  const st = await api.rebuildSessionSearchIndex(true);
+                  setTotalIndexed(st.totalIndexed);
+                  onToast?.(
+                    `已完成全量历史会话索引（共 ${st.totalIndexed} 条，新增 ${st.newlyIndexed} 条）`,
+                    "success"
+                  );
+                } catch (e) {
+                  onToast?.(`建索引失败: ${String(e)}`, "error");
+                } finally {
+                  setIndexingFull(false);
+                }
+              }}
+              title="默认增量索引近 90 天；点击可覆盖全部历史 .jsonl 会话"
+              className="text-sky-600 hover:underline disabled:opacity-40 dark:text-sky-400"
+            >
+              {indexingFull ? "建全量索引中..." : "建全量索引"}
+            </button>
+          </div>
+        </div>
+
         <div className="max-h-80 overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              没有匹配的项目或命令
+              {mode === "sessions"
+                ? query.trim().length === 0
+                  ? "输入任意中文或英文关键词，即可跨项目检索历史 Claude 对话"
+                  : sessionSearching
+                  ? "正在检索历史会话..."
+                  : "没有匹配的历史会话（可点右上角「建全量索引」覆盖 90 天前的记录）"
+                : "没有匹配的项目、会话或命令"}
             </div>
           ) : (
             items.map((item, idx) => {
               const selected = idx === activeIdx;
+              const hit = item.sessionHit;
+              const stateBadge = hit ? sessionStateMeta(hit.cardState) : null;
               return (
                 <div
                   key={item.id}
@@ -415,14 +608,25 @@ export function CommandPalette({
                           }`}
                         />
                       )
+                    ) : item.kind === "session" ? (
+                      <MessageSquare className="h-3.5 w-3.5 shrink-0 text-sky-500" />
                     ) : (
                       <span className="text-[var(--text-muted)]">
                         {renderActionIcon(item.id)}
                       </span>
                     )}
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium">
-                        {item.title}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium">
+                          {item.title}
+                        </span>
+                        {stateBadge && (
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-medium ${stateBadge.cls}`}
+                          >
+                            {stateBadge.label}
+                          </span>
+                        )}
                       </div>
                       <div className="truncate text-[11px] text-[var(--text-muted)]">
                         {item.subtitle}
@@ -430,6 +634,32 @@ export function CommandPalette({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {hit && hit.cardState === "deleted" && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          api
+                            .restoreDeletedAgentSessions([hit.jsonlPath], false)
+                            .then((rep) => {
+                              onToast?.(rep.message, "success");
+                              onStealthChanged?.();
+                            })
+                            .catch((err) => onToast?.(String(err), "error"));
+                        }}
+                        title="重建该会话的原生 Agent View 卡片"
+                        className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" />
+                        恢复卡片
+                      </button>
+                    )}
+                    {hit && (
+                      <span className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                        <Terminal className="h-2.5 w-2.5" />
+                        {hit.cardState === "deleted" ? "续聊" : "接入"}
+                      </span>
+                    )}
                     {item.kind === "project" && item.projectPath && (
                       <div
                         className={`flex items-center gap-1 transition ${

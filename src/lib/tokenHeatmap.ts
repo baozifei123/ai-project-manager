@@ -89,6 +89,7 @@ export interface UsageTotals {
   cacheCreationTokens: number;
   cacheReadTokens: number;
   messages: number;
+  costUsd: number;
 }
 
 export interface ProjectAggregate extends UsageTotals {
@@ -196,6 +197,7 @@ export function emptyTotals(): UsageTotals {
     cacheCreationTokens: 0,
     cacheReadTokens: 0,
     messages: 0,
+    costUsd: 0,
   };
 }
 
@@ -207,6 +209,7 @@ export function addTotals(target: UsageTotals, source: UsageTotals): void {
   target.cacheCreationTokens += source.cacheCreationTokens;
   target.cacheReadTokens += source.cacheReadTokens;
   target.messages += source.messages;
+  target.costUsd += source.costUsd;
 }
 
 export function rowTotals(
@@ -217,6 +220,7 @@ export function rowTotals(
     | "cacheCreationTokens"
     | "cacheReadTokens"
     | "messages"
+    | "costUsd"
   >
 ): UsageTotals {
   const billedTokens =
@@ -229,7 +233,46 @@ export function rowTotals(
     cacheCreationTokens: row.cacheCreationTokens,
     cacheReadTokens: row.cacheReadTokens,
     messages: row.messages,
+    costUsd: row.costUsd ?? 0,
   };
+}
+
+/**
+ * Standard Prompt Cache hit rate: `cache_read / (input + cache_creation + cache_read)`.
+ */
+export function calcCacheHitRate(t: UsageTotals): number | null {
+  const denom = t.inputTokens + t.cacheCreationTokens + t.cacheReadTokens;
+  if (denom <= 0) return null;
+  return t.cacheReadTokens / denom;
+}
+
+/**
+ * Fallback cost estimation (Claude Sonnet-class standard list rates per 1M tokens)
+ * used only when `costUsd` is unavailable (e.g. `.jsonl` fallback source).
+ */
+export function resolveCostUsd(
+  t: UsageTotals,
+  hasRealCost: boolean
+): { usd: number; estimated: boolean } {
+  if (hasRealCost && t.costUsd > 0) {
+    return { usd: t.costUsd, estimated: false };
+  }
+  const est =
+    (t.inputTokens * 3.0 +
+      t.outputTokens * 15.0 +
+      t.cacheCreationTokens * 3.75 +
+      t.cacheReadTokens * 0.3) /
+    1_000_000;
+  return { usd: est, estimated: true };
+}
+
+export function formatCostUsd(usd: number, estimated: boolean): string {
+  const prefix = estimated ? "~$" : "$";
+  if (usd >= 100) return `${prefix}${usd.toFixed(0)}`;
+  if (usd >= 10) return `${prefix}${usd.toFixed(1)}`;
+  if (usd >= 0.01) return `${prefix}${usd.toFixed(2)}`;
+  if (usd > 0) return `${prefix}<0.01`;
+  return "$0.00";
 }
 
 export function metricOfTotals(totals: UsageTotals, mode: MetricMode): number {

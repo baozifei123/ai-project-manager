@@ -18,10 +18,12 @@ use crate::models::{
     UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::scanner;
+use crate::session_search::{SessionIndexStats, SessionSearchResponse};
+use crate::skill_security::SkillSecurityReport;
 use crate::AppPaths;
 use std::fs;
 use std::path::Path;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 async fn run_blocking<F, T>(f: F) -> Result<T, String>
 where
@@ -1978,8 +1980,64 @@ pub async fn clean_jobs_tmp_cache() -> Result<CleanTmpReport, String> {
 }
 
 #[tauri::command]
+pub async fn search_claude_sessions(
+    db: State<'_, Database>,
+    query: String,
+    limit: Option<usize>,
+    full_history: Option<bool>,
+) -> Result<SessionSearchResponse, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        crate::session_search::search_claude_sessions(
+            &db,
+            &query,
+            limit.unwrap_or(18),
+            full_history.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn rebuild_session_search_index(
+    db: State<'_, Database>,
+    full_history: bool,
+) -> Result<SessionIndexStats, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::session_search::rebuild_session_search_index(&db, full_history))
+        .await
+}
+
+#[tauri::command]
+pub async fn scan_skill_security(target_path: String) -> Result<SkillSecurityReport, String> {
+    run_blocking(move || crate::skill_security::scan_skill_security(&target_path)).await
+}
+
+#[tauri::command]
 pub fn open_claude_resume_terminal(project_path: String, session_id: String) -> Result<(), String> {
     actions::open_claude_resume_terminal(&project_path, &session_id)
+}
+
+#[tauri::command]
+pub fn open_claude_attach_terminal(project_path: String, job_id: String) -> Result<(), String> {
+    actions::open_claude_attach_terminal(&project_path, &job_id)
+}
+
+#[tauri::command]
+pub async fn open_claude_session_smart(
+    app: AppHandle,
+    project_path: String,
+    session_id: String,
+    job_id: Option<String>,
+) -> Result<String, String> {
+    let mode = run_blocking(move || {
+        actions::open_claude_session_smart(&project_path, &session_id, job_id.as_deref())
+    })
+    .await?;
+    if mode == "restored_and_attached" {
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    Ok(mode)
 }
 
 #[tauri::command]
@@ -1990,6 +2048,27 @@ pub fn open_claude_resume_picker_terminal(project_path: String) -> Result<(), St
 #[tauri::command]
 pub fn open_claude_with_prompt_terminal(project_path: String, prompt: String) -> Result<(), String> {
     actions::open_claude_with_prompt_terminal(&project_path, &prompt)
+}
+
+#[tauri::command]
+pub async fn launch_claude_background_task(
+    app: AppHandle,
+    project_path: String,
+    prompt: String,
+    use_worktree: bool,
+    name: Option<String>,
+) -> Result<String, String> {
+    let out = run_blocking(move || {
+        actions::launch_claude_background_task(
+            &project_path,
+            &prompt,
+            use_worktree,
+            name.as_deref(),
+        )
+    })
+    .await?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(out)
 }
 
 #[tauri::command]
@@ -2023,8 +2102,17 @@ pub fn end_floating_ball_drag(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn set_floating_ball_expanded(app: AppHandle, expanded: bool) -> Result<String, String> {
-    crate::set_floating_ball_expanded_state(&app, expanded)
+pub fn set_floating_ball_expanded(
+    app: AppHandle,
+    expanded: bool,
+    extra_rows: Option<u32>,
+) -> Result<String, String> {
+    crate::set_floating_ball_expanded_state(&app, expanded, extra_rows.unwrap_or(0))
+}
+
+#[tauri::command]
+pub fn send_desktop_notification(title: String, body: String) -> Result<(), String> {
+    actions::send_desktop_notification(&title, &body)
 }
 
 #[tauri::command]

@@ -622,6 +622,7 @@ export interface TokenRangeRow {
   cacheCreationTokens: number;
   cacheReadTokens: number;
   messages: number;
+  costUsd?: number;
 }
 
 export interface TokenRangeCoverage {
@@ -680,6 +681,7 @@ export interface TokenSeriesRow {
   cacheCreationTokens: number;
   cacheReadTokens: number;
   messages: number;
+  costUsd?: number;
 }
 
 export interface TokenUsageSeriesOverview {
@@ -861,6 +863,45 @@ export interface CleanTmpReport {
   cleanedDirCount: number;
   skippedLiveCount: number;
   message: string;
+}
+
+export interface SessionSearchHit {
+  sessionId: string;
+  shortId: string;
+  jsonlPath: string;
+  cwd: string | null;
+  name: string;
+  snippet: string;
+  updatedTs: number;
+  cardState: "blocked" | "working" | "live" | "visible" | "hidden" | "deleted";
+}
+
+export interface SessionSearchResponse {
+  hits: SessionSearchHit[];
+  totalIndexed: number;
+  newlyIndexed: number;
+}
+
+export interface SessionIndexStats {
+  totalIndexed: number;
+  newlyIndexed: number;
+}
+
+export interface SkillSecurityFinding {
+  severity: "high" | "medium";
+  ruleId: string;
+  title: string;
+  file: string;
+  line: number;
+  snippet: string;
+}
+
+export interface SkillSecurityReport {
+  level: "safe" | "caution" | "high";
+  scannedFiles: number;
+  highCount: number;
+  mediumCount: number;
+  findings: SkillSecurityFinding[];
 }
 
 export interface DiscoveredAgentDir {

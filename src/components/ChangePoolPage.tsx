@@ -65,6 +65,8 @@ export function ChangePoolPage({
     }
   });
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [useBgWorktree, setUseBgWorktree] = useState(false);
+  const [bgBusyId, setBgBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState(() => {
     try {
       return window.sessionStorage.getItem("ai-pm-pool-search-v1") ?? "";
@@ -346,6 +348,23 @@ export function ChangePoolPage({
             >
               {batchMode ? "退出批量" : "批量"}
             </button>
+            <label
+              title="后台派发 (--bg) 时是否同时启用独立 Git Worktree 分支隔离 (-w)，便于同项目并发跑多条任务"
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                useBgWorktree
+                  ? "border-violet-500/45 bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <input
+                type="checkbox"
+                data-testid="pool-bg-worktree-toggle"
+                checked={useBgWorktree}
+                onChange={(e) => setUseBgWorktree(e.target.checked)}
+                className="rounded accent-violet-600"
+              />
+              独立 Worktree (-w)
+            </label>
             <button
               onClick={() => setCaptureOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
@@ -851,38 +870,79 @@ export function ChangePoolPage({
                       </button>
                     )}
                     {isUnfinished && (
-                      <button
-                        type="button"
-                        data-testid={`pool-launch-claude-${item.id}`}
-                        onClick={async () => {
-                          const proj = projects.find(
-                            (p) => p.id === item.projectId
-                          );
-                          const prompt = proj
-                            ? buildPromptBundle(proj, [item])
-                            : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
-                          try {
-                            await api.openClaudeWithPromptTerminal(
-                              item.projectPath,
-                              prompt
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`pool-launch-bg-${item.id}`}
+                          disabled={bgBusyId !== null}
+                          onClick={async () => {
+                            const proj = projects.find(
+                              (p) => p.id === item.projectId
                             );
-                            await api.batchMarkInProgress([item.id]);
-                            await loadPool(true);
-                            onDataChanged();
-                            onToast(
-                              `已带上「${item.title}」直启 Claude，并标为进行中`,
-                              "success"
+                            const prompt = proj
+                              ? buildPromptBundle(proj, [item])
+                              : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
+                            const wantWt =
+                              useBgWorktree && Boolean(proj?.health.git.initialized);
+                            setBgBusyId(item.id);
+                            try {
+                              const out = await api.launchClaudeBackgroundTask(
+                                item.projectPath,
+                                prompt,
+                                wantWt,
+                                item.title
+                              );
+                              await api.batchMarkInProgress([item.id]);
+                              await loadPool(true);
+                              onDataChanged();
+                              onToast(
+                                `已后台派发「${item.title}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+                                "success"
+                              );
+                            } catch (err) {
+                              onToast(`后台派发失败: ${String(err)}`, "error");
+                            } finally {
+                              setBgBusyId(null);
+                            }
+                          }}
+                          title={`无黑窗静默后台执行（claude --bg${useBgWorktree ? " --worktree" : ""}），进度与审批将由悬浮球实时提醒`}
+                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-700 opacity-75 transition group-hover:opacity-100 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-300"
+                        >
+                          {bgBusyId === item.id ? "派发中..." : "后台"}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`pool-launch-claude-${item.id}`}
+                          onClick={async () => {
+                            const proj = projects.find(
+                              (p) => p.id === item.projectId
                             );
-                          } catch (err) {
-                            onToast(`直启 Claude 失败: ${String(err)}`, "error");
-                          }
-                        }}
-                        title="直接带上这条待改项启动 Claude 执行"
-                        className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 opacity-75 transition group-hover:opacity-100 hover:bg-emerald-500/20 dark:text-emerald-300"
-                      >
-                        <Play className="h-3 w-3" />
-                        执行
-                      </button>
+                            const prompt = proj
+                              ? buildPromptBundle(proj, [item])
+                              : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
+                            try {
+                              await api.openClaudeWithPromptTerminal(
+                                item.projectPath,
+                                prompt
+                              );
+                              await api.batchMarkInProgress([item.id]);
+                              await loadPool(true);
+                              onDataChanged();
+                              onToast(
+                                `已带上「${item.title}」直启 Claude，并标为进行中`,
+                                "success"
+                              );
+                            } catch (err) {
+                              onToast(`直启 Claude 失败: ${String(err)}`, "error");
+                            }
+                          }}
+                          title="直接带上这条待改项启动 Claude 终端执行"
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 opacity-75 transition group-hover:opacity-100 hover:bg-emerald-500/20 dark:text-emerald-300"
+                        >
+                          <Play className="h-3 w-3" />
+                          执行
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"

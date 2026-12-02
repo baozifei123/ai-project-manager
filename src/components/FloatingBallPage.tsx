@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Eye, EyeOff, Plus } from "lucide-react";
+import { Bell, Eye, EyeOff, Plus, Terminal } from "lucide-react";
 import { api } from "../api";
+import type { AgentSessionEntry } from "../types";
 import { BrandGlyph } from "./BrandLogo";
+
+const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
+
+function isDesktopNotifyEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(DESKTOP_NOTIFY_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 type DockEdge = "left" | "right" | "top" | "free";
 
@@ -18,6 +29,10 @@ export function FloatingBallPage() {
   const [liveCount, setLiveCount] = useState(0);
   const [workingCount, setWorkingCount] = useState(0);
   const [hiddenCount, setHiddenCount] = useState(0);
+  const [activeSessions, setActiveSessions] = useState<AgentSessionEntry[]>([]);
+  const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
+  const prevStateByIdRef = useRef<Map<string, string>>(new Map());
+  const initializedPollRef = useRef(false);
   const draggingRef = useRef(false);
   const collapseTimerRef = useRef<number | null>(null);
 
@@ -76,9 +91,10 @@ export function FloatingBallPage() {
     };
   }, []);
 
-  // Poll & listen for live / stealth status indicator
+  // Poll & listen for live / blocked / completion status indicator
   useEffect(() => {
     let active = true;
+    let pulseTimer: number | null = null;
     const refreshStatus = () => {
       api
         .getAgentStealthOverview()
@@ -87,11 +103,69 @@ export function FloatingBallPage() {
           setLiveCount(ov.liveCount);
           setWorkingCount(ov.workingLiveCount);
           setHiddenCount(ov.hiddenCount);
+
+          // Collect live blocked + working sessions for quick-attach list (blocked first)
+          const notable = ov.visibleAgents
+            .filter(
+              (a) =>
+                a.state === "blocked" || (a.isLive && a.state === "working")
+            )
+            .sort((a, b) => {
+              const aBlk = a.state === "blocked" ? 0 : 1;
+              const bBlk = b.state === "blocked" ? 0 : 1;
+              if (aBlk !== bBlk) return aBlk - bBlk;
+              return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+            })
+            .slice(0, 4);
+          setActiveSessions(notable);
+
+          // Detect transitions into `blocked` or `working -> done` for gentle pulse & Windows toast
+          const prevMap = prevStateByIdRef.current;
+          const nextMap = new Map<string, string>();
+          let anyJustDone = false;
+          const notifyOn = isDesktopNotifyEnabled();
+
+          for (const a of ov.visibleAgents) {
+            nextMap.set(a.id, a.state);
+            if (!initializedPollRef.current) continue;
+            const prev = prevMap.get(a.id);
+            const title = a.name || a.id;
+            if (a.state === "blocked" && prev !== "blocked") {
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "Claude 等待你的确认",
+                    `会话「${title}」已暂停等待审批或输入，点击悬浮球可一键接入`
+                  )
+                  .catch(() => {});
+              }
+            } else if (prev === "working" && a.state === "done") {
+              anyJustDone = true;
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "Claude 任务已完成",
+                    `会话「${title}」已完成本轮执行`
+                  )
+                  .catch(() => {});
+              }
+            }
+          }
+          prevStateByIdRef.current = nextMap;
+          initializedPollRef.current = true;
+
+          if (anyJustDone) {
+            setRecentCompletedPulse(true);
+            if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+            pulseTimer = window.setTimeout(() => {
+              if (active) setRecentCompletedPulse(false);
+            }, 12000);
+          }
         })
         .catch(() => {});
     };
     refreshStatus();
-    const timer = window.setInterval(refreshStatus, 15000);
+    const timer = window.setInterval(refreshStatus, 8000);
     let unStealth: (() => void) | null = null;
     listen("agent-stealth-changed", () => refreshStatus())
       .then((fn) => {
@@ -102,9 +176,21 @@ export function FloatingBallPage() {
     return () => {
       active = false;
       window.clearInterval(timer);
+      if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (unStealth) unStealth();
     };
   }, []);
+
+  const blockedCount = activeSessions.filter((a) => a.state === "blocked").length;
+
+  // Keep expanded window height synchronized when activeSessions count changes while hovered
+  useEffect(() => {
+    if (!expanded) return;
+    api
+      .setFloatingBallExpanded(true, activeSessions.length)
+      .then((e) => setEdge(toDockEdge(e)))
+      .catch(() => {});
+  }, [expanded, activeSessions.length]);
 
   const clearCollapseTimer = () => {
     if (collapseTimerRef.current !== null) {
@@ -118,7 +204,7 @@ export function FloatingBallPage() {
     if (expanded) return;
     setExpanded(true);
     api
-      .setFloatingBallExpanded(true)
+      .setFloatingBallExpanded(true, activeSessions.length)
       .then((e) => setEdge(toDockEdge(e)))
       .catch(() => {});
   };
@@ -247,10 +333,18 @@ export function FloatingBallPage() {
 
   const isHorizontal = edge === "top";
   const filamentClass =
-    liveCount > 0
+    blockedCount > 0
       ? isHorizontal
-        ? "bg-gradient-to-r from-emerald-400 to-sky-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
-        : "bg-gradient-to-b from-emerald-400 to-sky-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+        ? "bg-gradient-to-r from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
+        : "bg-gradient-to-b from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
+      : recentCompletedPulse
+      ? isHorizontal
+        ? "bg-gradient-to-r from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
+        : "bg-gradient-to-b from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
+      : liveCount > 0
+      ? isHorizontal
+        ? "bg-gradient-to-r from-sky-400 to-emerald-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]"
+        : "bg-gradient-to-b from-sky-400 to-emerald-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]"
       : hiddenCount > 0
       ? isHorizontal
         ? "bg-gradient-to-r from-violet-400 to-indigo-400 shadow-[0_0_8px_rgba(167,139,250,0.75)]"
@@ -274,15 +368,30 @@ export function FloatingBallPage() {
       : "mt-2";
 
   const statusDot =
-    liveCount > 0 ? (
+    blockedCount > 0 ? (
+      <span
+        data-testid="floating-ball-blocked-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-0.5 font-mono text-[9px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
+      >
+        {blockedCount}
+      </span>
+    ) : recentCompletedPulse ? (
+      <span
+        data-testid="floating-ball-done-dot"
+        className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
+      >
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-85" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#10b981]" />
+      </span>
+    ) : liveCount > 0 ? (
       <span
         data-testid="floating-ball-live-dot"
         className="absolute top-0.5 right-0.5 flex h-2 w-2 items-center justify-center"
       >
         {workingCount > 0 && (
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
         )}
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_5px_#10b981]" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_5px_#38bdf8]" />
       </span>
     ) : hiddenCount > 0 ? (
       <span
@@ -313,20 +422,33 @@ export function FloatingBallPage() {
           }
           title="单击唤起/收起主界面 · 移入展开快捷功能 · 按住拖动可自由定位或贴边收纳"
           aria-label="AI 项目管理器 悬浮球"
-          className={`relative ml-2 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border border-white/18 bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
-            mainVisible ? "opacity-55" : "opacity-95"
+          className={`relative ml-2 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
+            blockedCount > 0
+              ? "border-amber-400/75 ring-2 ring-amber-400/40 opacity-100"
+              : recentCompletedPulse
+              ? "border-emerald-400/70 ring-2 ring-emerald-400/35 opacity-100"
+              : mainVisible
+              ? "border-white/18 opacity-55"
+              : "border-white/18 opacity-95"
           }`}
         >
           <BrandGlyph className="h-5 w-5" />
-          {liveCount > 0 ? (
+          {blockedCount > 0 ? (
+            <span
+              data-testid="floating-ball-blocked-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
+            >
+              {blockedCount}
+            </span>
+          ) : liveCount > 0 ? (
             <span
               data-testid="floating-ball-live-dot"
               className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
             >
               {workingCount > 0 && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
               )}
-              <span className="relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-emerald-400 shadow-[0_0_6px_#10b981]" />
+              <span className="relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-sky-400 shadow-[0_0_6px_#38bdf8]" />
             </span>
           ) : hiddenCount > 0 ? (
             <span
@@ -359,74 +481,141 @@ export function FloatingBallPage() {
             data-testid="floating-edge-filament"
             className={`rounded-full ${
               edge === "top" ? "h-[2.5px] w-5" : "h-5 w-[2.5px]"
-            } ${filamentClass} ${workingCount > 0 ? "animate-pulse" : ""}`}
+            } ${filamentClass} ${
+              blockedCount > 0 || workingCount > 0 || recentCompletedPulse
+                ? "animate-pulse"
+                : ""
+            }`}
           />
         </button>
       ) : (
-        /* Expanded 3-Icon Obsidian Glass Pill (auto-collapses on mouse leave to orb or edge fin) */
+        /* Expanded Obsidian Glass Dock (+ quick-attach list when blocked/working sessions exist) */
         <div
           data-testid="floating-dock-pill"
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest("button")) return;
             startDragOrClick(e);
           }}
-          className={`flex h-[44px] items-center gap-1.5 rounded-full border border-white/16 bg-[#0d111a]/95 px-2 shadow-[0_10px_28px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)] ${pillMargin}`}
+          className={`flex flex-col border border-white/16 bg-[#0d111a]/95 shadow-[0_10px_28px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)] ${
+            activeSessions.length > 0
+              ? "w-[260px] rounded-2xl p-2"
+              : "h-[44px] justify-center rounded-full px-2"
+          } ${pillMargin}`}
         >
-          {/* Primary Emblem Button: click toggles main window; drag moves freely or docks */}
-          <button
-            type="button"
-            data-testid="floating-ball-btn"
-            data-main-visible={mainVisible ? "1" : "0"}
-            onPointerDown={(e) =>
-              startDragOrClick(e, () => {
-                api.toggleMainWindow().catch(() => {});
-              })
-            }
-            title="单击唤起/收起主界面 · 按住拖动可自由定位或贴边收纳"
-            aria-label="唤起或收起 AI 项目管理器主界面"
-            className="relative flex h-8 w-8 cursor-grab items-center justify-center rounded-full bg-white/[0.09] transition hover:bg-white/[0.16] active:scale-95 active:cursor-grabbing focus:outline-none"
-          >
-            <BrandGlyph className="h-[19px] w-[19px]" />
-            {statusDot}
-          </button>
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {/* Primary Emblem Button: click toggles main window; drag moves freely or docks */}
+              <button
+                type="button"
+                data-testid="floating-ball-btn"
+                data-main-visible={mainVisible ? "1" : "0"}
+                onPointerDown={(e) =>
+                  startDragOrClick(e, () => {
+                    api.toggleMainWindow().catch(() => {});
+                  })
+                }
+                title="单击唤起/收起主界面 · 按住拖动可自由定位或贴边收纳"
+                aria-label="唤起或收起 AI 项目管理器主界面"
+                className="relative flex h-8 w-8 cursor-grab items-center justify-center rounded-full bg-white/[0.09] transition hover:bg-white/[0.16] active:scale-95 active:cursor-grabbing focus:outline-none"
+              >
+                <BrandGlyph className="h-[19px] w-[19px]" />
+                {statusDot}
+              </button>
 
-          <span className="h-4 w-px bg-white/12" />
+              <span className="h-4 w-px bg-white/12" />
 
-          {/* Quick Capture (+) */}
-          <button
-            type="button"
-            data-testid="floating-ball-capture-btn"
-            onClick={() => api.floatingBallQuickCapture().catch(() => {})}
-            title="快速记待改 (Ctrl+Shift+N)"
-            aria-label="快速记待改"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white active:scale-95 focus:outline-none"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
+              {/* Quick Capture (+) */}
+              <button
+                type="button"
+                data-testid="floating-ball-capture-btn"
+                onClick={() => api.floatingBallQuickCapture().catch(() => {})}
+                title="快速记待改 (Ctrl+Shift+N)"
+                aria-label="快速记待改"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-slate-300 transition hover:bg-white/10 hover:text-white active:scale-95 focus:outline-none"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
 
-          {/* 1-Click Stealth Toggle */}
-          <button
-            type="button"
-            data-testid="floating-ball-stealth-btn"
-            onClick={() => api.floatingBallToggleStealth().catch(() => {})}
-            title={
-              hiddenCount > 0
-                ? `恢复已隐身会话 (${hiddenCount} 条)`
-                : "开启一键隐身 (Alt+Shift+H)"
-            }
-            aria-label="一键切换 Agent 隐身"
-            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition active:scale-95 focus:outline-none ${
-              hiddenCount > 0
-                ? "bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
-                : "text-slate-300 hover:bg-white/10 hover:text-white"
-            }`}
-          >
-            {hiddenCount > 0 ? (
-              <Eye className="h-3.5 w-3.5" />
-            ) : (
-              <EyeOff className="h-3.5 w-3.5" />
+              {/* 1-Click Stealth Toggle */}
+              <button
+                type="button"
+                data-testid="floating-ball-stealth-btn"
+                onClick={() => api.floatingBallToggleStealth().catch(() => {})}
+                title={
+                  hiddenCount > 0
+                    ? `恢复已隐身会话 (${hiddenCount} 条)`
+                    : "开启一键隐身 (Alt+Shift+H)"
+                }
+                aria-label="一键切换 Agent 隐身"
+                className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition active:scale-95 focus:outline-none ${
+                  hiddenCount > 0
+                    ? "bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
+                    : "text-slate-300 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                {hiddenCount > 0 ? (
+                  <Eye className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {activeSessions.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                {blockedCount > 0 ? (
+                  <>
+                    <Bell className="h-2.5 w-2.5 text-amber-400" />
+                    <span className="text-amber-300">{blockedCount} 待确认</span>
+                  </>
+                ) : (
+                  <span>{workingCount} 运行中</span>
+                )}
+              </span>
             )}
-          </button>
+          </div>
+
+          {activeSessions.length > 0 && (
+            <div className="mt-1.5 space-y-1 border-t border-white/10 pt-1.5">
+              {activeSessions.map((s) => {
+                const isBlocked = s.state === "blocked";
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      api
+                        .openClaudeAttachTerminal(s.cwd ?? "", s.id)
+                        .catch(() => {});
+                    }}
+                    title={`点击执行 claude attach ${s.id} 接管会话`}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg bg-white/[0.05] px-2 py-1 text-left text-[11px] text-slate-200 transition hover:bg-white/[0.12]"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          isBlocked
+                            ? "animate-pulse bg-amber-400"
+                            : "animate-pulse bg-sky-400"
+                        }`}
+                      />
+                      <span className="truncate font-medium">
+                        {s.name || s.id}
+                      </span>
+                    </span>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${
+                        isBlocked ? "text-amber-300" : "text-sky-300"
+                      }`}
+                    >
+                      <Terminal className="h-2.5 w-2.5" />
+                      {isBlocked ? "去确认" : "接入"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

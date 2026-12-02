@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDayMap,
+  calcCacheHitRate,
+  formatCostUsd,
   formatTokenCount,
   legendLabels,
   levelFor,
   presetRange,
+  resolveCostUsd,
 } from "../lib/tokenHeatmap";
 import type { TokenRangeRow } from "../types";
 
@@ -107,5 +110,26 @@ describe("TokenHeatmapCard helpers", () => {
     expect(today!.projects[0].totalTokens).toBe(1165);
     expect(today!.projects[1].projectId).toBeNull();
     expect(formatTokenCount(today!.totalTokens)).toBe("1.2K");
+  });
+
+  it("computes Prompt Cache hit rate and prefers real cc-switch cost over estimate", () => {
+    const t = {
+      totalTokens: 1_100_000,
+      billedTokens: 300_000,
+      inputTokens: 100_000,
+      outputTokens: 100_000,
+      cacheCreationTokens: 100_000,
+      cacheReadTokens: 800_000,
+      messages: 10,
+      costUsd: 2.34,
+    };
+    // 800k / (100k + 100k + 800k) = 0.8 (excludes outputTokens)
+    expect(calcCacheHitRate(t)).toBeCloseTo(0.8, 5);
+    const real = resolveCostUsd(t, true);
+    expect(real.estimated).toBe(false);
+    expect(formatCostUsd(real.usd, real.estimated)).toBe("$2.34");
+    const est = resolveCostUsd({ ...t, costUsd: 0 }, false);
+    expect(est.estimated).toBe(true);
+    expect(formatCostUsd(est.usd, est.estimated)).toBe("~$2.42");
   });
 });
