@@ -1,4 +1,8 @@
 import {
+  Copy,
+  FileText,
+  FolderOpen,
+  MoreHorizontal,
   Pin,
   Play,
   RefreshCw,
@@ -6,9 +10,10 @@ import {
   Search,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import type { RecoverableAgentSession } from "../types";
+import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 const DAY_WINDOWS: { value: number | null; label: string }[] = [
   { value: 1, label: "24 小时" },
@@ -31,9 +36,11 @@ function leafName(cwd: string | null): string {
 
 export function DeletedSessionsPane({
   onRestored,
+  onRecordSessionProgress,
   onToast,
 }: {
   onRestored: () => Promise<void>;
+  onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [days, setDays] = useState<number | null>(30);
@@ -43,6 +50,38 @@ export function DeletedSessionsPane({
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{
+    session: RecoverableAgentSession;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [ctxMenu]);
+
+  const openCtxMenu = (
+    e: React.MouseEvent,
+    session: RecoverableAgentSession
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, window.innerWidth - 220);
+    const y = Math.min(e.clientY, window.innerHeight - 280);
+    setCtxMenu({ session, x: Math.max(8, x), y: Math.max(8, y) });
+  };
 
   const loadSessions = async (windowDays: number | null) => {
     setLoading(true);
@@ -283,6 +322,7 @@ export function DeletedSessionsPane({
               return (
                 <div
                   key={s.sessionId}
+                  onContextMenu={(e) => openCtxMenu(e, s)}
                   className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-base)]"
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -356,6 +396,14 @@ export function DeletedSessionsPane({
                       <RotateCcw className="h-3 w-3" />
                       {isRowBusy ? "恢复中..." : "恢复到 Agent View"}
                     </button>
+                    <button
+                      type="button"
+                      onClick={(e) => openCtxMenu(e, s)}
+                      title="更多操作（或直接右键条目）"
+                      className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -368,6 +416,105 @@ export function DeletedSessionsPane({
           </div>
         )}
       </div>
+
+      {ctxMenu && (
+        <div
+          data-testid="deleted-session-context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-52 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 text-xs shadow-2xl"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const s = ctxMenu.session;
+              setCtxMenu(null);
+              handleRestore([s.jsonlPath], false, s.jsonlPath);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            恢复卡片到 Agent View
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const s = ctxMenu.session;
+              setCtxMenu(null);
+              handleRestore([s.jsonlPath], true, s.jsonlPath);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+          >
+            <Pin className="h-3.5 w-3.5" />
+            恢复卡片并置顶
+          </button>
+          {ctxMenu.session.cwd && (
+            <button
+              type="button"
+              onClick={() => {
+                const s = ctxMenu.session;
+                setCtxMenu(null);
+                api
+                  .openClaudeResumeTerminal(s.cwd!, s.sessionId)
+                  .then(() => onToast(`已启动终端续聊：${s.name}`, "success"))
+                  .catch((e) => onToast(String(e), "error"));
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Play className="h-3.5 w-3.5 text-emerald-500" />
+              直接终端续聊 (--resume)
+            </button>
+          )}
+          {onRecordSessionProgress && (
+            <button
+              type="button"
+              onClick={() => {
+                const s = ctxMenu.session;
+                setCtxMenu(null);
+                onRecordSessionProgress({
+                  sessionId: s.sessionId,
+                  jobId: s.shortId,
+                  sessionName: s.name,
+                  projectPath: s.cwd,
+                });
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-emerald-500" />
+              记入进展日志（0 Token）
+            </button>
+          )}
+          <div className="my-1 border-t border-[var(--border-hairline)]" />
+          {ctxMenu.session.cwd && (
+            <button
+              type="button"
+              onClick={() => {
+                const cwd = ctxMenu.session.cwd!;
+                setCtxMenu(null);
+                api.openInExplorer(cwd).catch((e) => onToast(String(e), "error"));
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              打开项目目录
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const sid = ctxMenu.session.sessionId;
+              setCtxMenu(null);
+              copyTextToClipboard(sid)
+                .then(() => onToast(`已复制会话 ID：${sid.slice(0, 12)}…`, "success"))
+                .catch(() => {});
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            复制会话 ID
+          </button>
+        </div>
+      )}
     </div>
   );
 }

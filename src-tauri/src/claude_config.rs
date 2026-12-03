@@ -1,9 +1,10 @@
 use crate::models::{
-    BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, ContextBudgetSummary,
-    HookRuleView, InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView,
-    ProjectAiProfile, ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput,
-    SelfMcpStatus, SettingsFileSummary, SkillItemInfo, SkillOverrideUpdate,
-    UpdateBehaviorSettingsInput, WorkflowItemView, normalize_display_path, path_key,
+    BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, ClaudeTrustAuditItem,
+    ClaudeTrustFixReport, ClaudeTrustOverview, ContextBudgetSummary, HookRuleView,
+    InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView, ProjectAiProfile,
+    ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput, SelfMcpStatus,
+    SettingsFileSummary, SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput,
+    WorkflowItemView, normalize_display_path, path_key,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -303,6 +304,349 @@ fn file_mtime_secs(path: &Path) -> Option<i64> {
 
 fn to_forward_slash_path(raw: &str) -> String {
     normalize_display_path(raw).replace('\\', "/")
+}
+
+/// Canonical `~/.claude.json` `projects` key format on Windows:
+/// uppercase drive letter + forward slashes + no trailing slash (except drive root `E:/`).
+pub fn canonical_claude_project_key(raw: &str) -> String {
+    let mut s = normalize_display_path(raw).replace('\\', "/");
+    while s.len() > 3 && s.ends_with('/') {
+        s.pop();
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_lowercase() && bytes[1] == b':' {
+        let upper = (bytes[0] as char).to_ascii_uppercase();
+        let rest = &s[1..];
+        return format!("{upper}{rest}");
+    }
+    s
+}
+
+static CLAUDE_JSON_TRUST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn trust_write_lock() -> &'static Mutex<()> {
+    CLAUDE_JSON_TRUST_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn evaluate_path_trust(
+    projects_obj: Option<&Map<String, Value>>,
+    raw_path: &str,
+) -> (bool, bool) {
+    let target_key = path_key(raw_path);
+    if target_key.is_empty() {
+        return (false, false);
+    }
+    let canonical = canonical_claude_project_key(raw_path);
+    let Some(map) = projects_obj else {
+        return (false, false);
+    };
+
+    let mut matched_count = 0usize;
+    let mut any_true = false;
+    let mut any_not_true = false;
+    let mut canonical_is_true = false;
+
+    for (k, v) in map {
+        if path_key(k) == target_key {
+            matched_count += 1;
+            let is_t = v
+                .get("hasTrustDialogAccepted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if is_t {
+                any_true = true;
+                if k == &canonical {
+                    canonical_is_true = true;
+                }
+            } else {
+                any_not_true = true;
+            }
+        }
+    }
+
+    let has_case_conflict = matched_count > 1 && any_not_true;
+    let trusted = canonical_is_true && !any_not_true && any_true;
+    (trusted, has_case_conflict)
+}
+
+/// Inspect trust status across managed projects, configured scan roots, and unmanaged
+/// external directories seen in `~/.claude/jobs/` sessions.
+pub fn inspect_claude_trust_at(
+    claude_json: &Path,
+    managed_projects: &[(String, String)], // (path, label)
+    scan_roots: &[String],
+    agent_cwds: &[(String, usize)], // (cwd, visible_session_count)
+) -> ClaudeTrustOverview {
+    let claude_json_exists = claude_json.is_file();
+    let root_val: Option<Value> = if claude_json_exists {
+        fs::read_to_string(claude_json)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    } else {
+        None
+    };
+    let projects_obj = root_val
+        .as_ref()
+        .and_then(|v| v.get("projects"))
+        .and_then(Value::as_object);
+
+    let mut session_count_by_key: HashMap<String, usize> = HashMap::new();
+    for (cwd, cnt) in agent_cwds {
+        let k = path_key(cwd);
+        if !k.is_empty() {
+            *session_count_by_key.entry(k).or_insert(0) += *cnt;
+        }
+    }
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut untrusted_managed_items: Vec<ClaudeTrustAuditItem> = Vec::new();
+    let mut case_conflict_count = 0usize;
+    let mut total_managed = 0usize;
+
+    // 1. Managed projects
+    for (path, label) in managed_projects {
+        let k = path_key(path);
+        if k.is_empty() || !seen_keys.insert(k.clone()) {
+            continue;
+        }
+        total_managed += 1;
+        let (trusted, has_case_conflict) = evaluate_path_trust(projects_obj, path);
+        if has_case_conflict {
+            case_conflict_count += 1;
+        }
+        if !trusted {
+            untrusted_managed_items.push(ClaudeTrustAuditItem {
+                path: normalize_display_path(path),
+                label: label.clone(),
+                source: "managed_project".to_string(),
+                trusted,
+                has_case_conflict,
+                session_count: session_count_by_key.get(&k).copied().unwrap_or(0),
+            });
+        }
+    }
+
+    // 2. Scan roots
+    for root in scan_roots {
+        let k = path_key(root);
+        if k.is_empty() || !seen_keys.insert(k.clone()) {
+            continue;
+        }
+        total_managed += 1;
+        let (trusted, has_case_conflict) = evaluate_path_trust(projects_obj, root);
+        if has_case_conflict {
+            case_conflict_count += 1;
+        }
+        if !trusted {
+            let label = Path::new(root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| format!("扫描根目录: {s}"))
+                .unwrap_or_else(|| format!("扫描根目录: {root}"));
+            untrusted_managed_items.push(ClaudeTrustAuditItem {
+                path: normalize_display_path(root),
+                label,
+                source: "scan_root".to_string(),
+                trusted,
+                has_case_conflict,
+                session_count: session_count_by_key.get(&k).copied().unwrap_or(0),
+            });
+        }
+    }
+
+    // 3. External unmanaged Agent View directories (never auto-trusted; user must explicitly confirm)
+    let mut untrusted_external_items: Vec<ClaudeTrustAuditItem> = Vec::new();
+    let mut seen_ext: HashSet<String> = HashSet::new();
+    for (cwd, cnt) in agent_cwds {
+        let k = path_key(cwd);
+        if k.is_empty() || seen_keys.contains(&k) || !seen_ext.insert(k.clone()) {
+            continue;
+        }
+        let (trusted, has_case_conflict) = evaluate_path_trust(projects_obj, cwd);
+        if has_case_conflict {
+            case_conflict_count += 1;
+        }
+        if !trusted {
+            let label = Path::new(cwd)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| normalize_display_path(cwd));
+            untrusted_external_items.push(ClaudeTrustAuditItem {
+                path: normalize_display_path(cwd),
+                label,
+                source: "external_agent_dir".to_string(),
+                trusted,
+                has_case_conflict,
+                session_count: *cnt,
+            });
+        }
+    }
+
+    untrusted_managed_items.sort_by(|a, b| {
+        b.session_count
+            .cmp(&a.session_count)
+            .then_with(|| b.has_case_conflict.cmp(&a.has_case_conflict))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    untrusted_external_items.sort_by(|a, b| {
+        b.session_count
+            .cmp(&a.session_count)
+            .then_with(|| a.label.cmp(&b.label))
+    });
+
+    ClaudeTrustOverview {
+        claude_json_exists,
+        total_managed,
+        untrusted_managed_count: untrusted_managed_items.len(),
+        case_conflict_count,
+        untrusted_external_count: untrusted_external_items.len(),
+        untrusted_managed_items,
+        untrusted_external_items,
+    }
+}
+
+/// Atomically mark all given directories as trusted (`hasTrustDialogAccepted: true`) in `~/.claude.json`.
+/// Zero data loss: preserves every existing sibling key/field and syncs all case-variant keys to `true`
+/// while ensuring the canonical uppercase-drive forward-slash key exists.
+pub fn trust_claude_directories_at(
+    claude_json: &Path,
+    paths: &[String],
+) -> Result<ClaudeTrustFixReport, String> {
+    let _lock = trust_write_lock()
+        .lock()
+        .map_err(|_| "获取 ~/.claude.json 写入锁失败".to_string())?;
+
+    let mut clean_paths: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let k = path_key(trimmed);
+        if !k.is_empty() && seen.insert(k) {
+            clean_paths.push(normalize_display_path(trimmed));
+        }
+    }
+    if clean_paths.is_empty() {
+        return Ok(ClaudeTrustFixReport {
+            updated_paths: 0,
+            fixed_case_conflicts: 0,
+            message: "没有需要信任的目录".to_string(),
+        });
+    }
+
+    let mut root: Value = if claude_json.exists() {
+        let raw = fs::read_to_string(claude_json)
+            .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
+        serde_json::from_str(&raw)
+            .map_err(|e| format!("~/.claude.json JSON 格式异常，已中止写入以防损坏: {e}"))?
+    } else {
+        Value::Object(Map::new())
+    };
+
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "~/.claude.json 根节点不是 JSON 对象".to_string())?;
+    let projects_val = root_obj
+        .entry("projects".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let projects_obj = projects_val
+        .as_object_mut()
+        .ok_or_else(|| "~/.claude.json 中的 projects 字段不是对象".to_string())?;
+
+    let mut updated_paths = 0usize;
+    let mut fixed_case_conflicts = 0usize;
+    let mut any_file_change = false;
+
+    for target in &clean_paths {
+        let target_key = path_key(target);
+        let canonical = canonical_claude_project_key(target);
+
+        let matching_keys: Vec<String> = projects_obj
+            .keys()
+            .filter(|k| path_key(k) == target_key)
+            .cloned()
+            .collect();
+
+        let had_conflict = matching_keys.len() > 1
+            && matching_keys.iter().any(|k| {
+                projects_obj
+                    .get(k)
+                    .and_then(|v| v.get("hasTrustDialogAccepted"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            });
+
+        let mut path_changed = false;
+        for k in &matching_keys {
+            if let Some(entry_obj) = projects_obj.get_mut(k).and_then(Value::as_object_mut) {
+                if entry_obj.get("hasTrustDialogAccepted").and_then(Value::as_bool) != Some(true) {
+                    entry_obj.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
+                    path_changed = true;
+                }
+            }
+        }
+
+        if !matching_keys.iter().any(|k| k == &canonical) {
+            let mut entry = Map::new();
+            entry.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
+            projects_obj.insert(canonical, Value::Object(entry));
+            path_changed = true;
+        }
+
+        if path_changed {
+            any_file_change = true;
+            updated_paths += 1;
+            if had_conflict {
+                fixed_case_conflicts += 1;
+            }
+        }
+    }
+
+    if any_file_change {
+        write_json_atomically_with_backup(claude_json, &root, ".ai-pm.bak")?;
+    }
+
+    let message = if updated_paths == 0 {
+        "所选目录均已处于 Claude 信任状态，无需重复修改".to_string()
+    } else if fixed_case_conflicts > 0 {
+        format!(
+            "已将 {updated_paths} 个目录设为 Claude 信任状态（并同步修复 {fixed_case_conflicts} 处盘符大小写冲突）"
+        )
+    } else {
+        format!("已将 {updated_paths} 个目录设为 Claude 信任状态")
+    };
+
+    Ok(ClaudeTrustFixReport {
+        updated_paths,
+        fixed_case_conflicts,
+        message,
+    })
+}
+
+pub fn trust_claude_directories(paths: &[String]) -> Result<ClaudeTrustFixReport, String> {
+    let cj_path = claude_json_path().ok_or_else(|| "无法定位 ~/.claude.json".to_string())?;
+    trust_claude_directories_at(&cj_path, paths)
+}
+
+/// Fast, idempotent helper for auto pre-trusting managed projects on create/import/launch.
+/// Does a read-only check first so already-trusted directories never trigger disk writes.
+pub fn ensure_claude_directory_trusted_quietly(project_path: &str) {
+    let Some(cj_path) = claude_json_path() else {
+        return;
+    };
+    if let Ok(raw) = fs::read_to_string(&cj_path) {
+        if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+            let projects_obj = root.get("projects").and_then(Value::as_object);
+            let (trusted, has_conflict) = evaluate_path_trust(projects_obj, project_path);
+            if trusted && !has_conflict {
+                return;
+            }
+        }
+    }
+    let _ = trust_claude_directories_at(&cj_path, &[project_path.to_string()]);
 }
 
 #[derive(Debug, Default)]
@@ -3721,6 +4065,83 @@ mod tests {
         let local_after =
             fs::read_to_string(dir.path().join(".claude/settings.local.json")).unwrap();
         assert!(!local_after.contains("demo-srv"));
+    }
+
+    #[test]
+    fn test_claude_trust_audit_heals_case_conflicts_and_preserves_fields() {
+        let dir = tempdir().unwrap();
+        let cj = dir.path().join(".claude.json");
+        fs::write(
+            &cj,
+            r#"{
+  "projects": {
+    "E:/code/audit": {
+      "hasTrustDialogAccepted": true,
+      "allowedTools": ["Read"]
+    },
+    "e:/code/audit": {
+      "hasTrustDialogAccepted": false,
+      "disabledMcpServers": ["blender"]
+    },
+    "E:/code/Demo": {
+      "hasTrustDialogAccepted": false
+    }
+  }
+}"#,
+        )
+        .unwrap();
+
+        let managed = vec![
+            (r"E:\code\audit".to_string(), "audit".to_string()),
+            (r"E:\code\Demo".to_string(), "Demo".to_string()),
+            (r"E:\code\BrandNew".to_string(), "BrandNew".to_string()),
+        ];
+        let roots = vec![r"E:\code".to_string()];
+        let agent_cwds = vec![
+            (r"E:\code\Demo".to_string(), 5),
+            (r"E:\temp\UnknownRepo".to_string(), 2),
+        ];
+
+        let ov = inspect_claude_trust_at(&cj, &managed, &roots, &agent_cwds);
+        assert_eq!(ov.total_managed, 4);
+        assert_eq!(ov.untrusted_managed_count, 4);
+        assert_eq!(ov.case_conflict_count, 1);
+        assert_eq!(ov.untrusted_external_count, 1);
+        assert_eq!(ov.untrusted_external_items[0].label, "UnknownRepo");
+
+        // Fix all managed + scan root paths (external repo untouched!)
+        let to_fix: Vec<String> = ov
+            .untrusted_managed_items
+            .iter()
+            .map(|i| i.path.clone())
+            .collect();
+        let rep = trust_claude_directories_at(&cj, &to_fix).unwrap();
+        assert_eq!(rep.updated_paths, 4);
+        assert_eq!(rep.fixed_case_conflicts, 1);
+
+        // Verify zero data loss: both E:/code/audit and e:/code/audit keep their sibling fields & are now true
+        let updated: Value = serde_json::from_str(&fs::read_to_string(&cj).unwrap()).unwrap();
+        assert_eq!(updated["projects"]["E:/code/audit"]["hasTrustDialogAccepted"], true);
+        assert_eq!(updated["projects"]["E:/code/audit"]["allowedTools"][0], "Read");
+        assert_eq!(updated["projects"]["e:/code/audit"]["hasTrustDialogAccepted"], true);
+        assert_eq!(
+            updated["projects"]["e:/code/audit"]["disabledMcpServers"][0],
+            "blender"
+        );
+        assert_eq!(updated["projects"]["E:/code/BrandNew"]["hasTrustDialogAccepted"], true);
+        assert_eq!(updated["projects"]["E:/code"]["hasTrustDialogAccepted"], true);
+        // External repo must NOT have been touched
+        assert!(updated["projects"].get("E:/temp/UnknownRepo").is_none());
+
+        // Re-inspect: 0 untrusted managed, 0 case conflicts, still 1 untrusted external
+        let ov2 = inspect_claude_trust_at(&cj, &managed, &roots, &agent_cwds);
+        assert_eq!(ov2.untrusted_managed_count, 0);
+        assert_eq!(ov2.case_conflict_count, 0);
+        assert_eq!(ov2.untrusted_external_count, 1);
+
+        // Corrupt JSON must be refused safely
+        fs::write(&cj, "{not valid json").unwrap();
+        assert!(trust_claude_directories_at(&cj, &[r"E:\code\Demo".to_string()]).is_err());
     }
 
     #[test]

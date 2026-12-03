@@ -1091,6 +1091,8 @@ pub struct AppSettings {
     /// Max visible rows before inline expand (`0` means show all; default `4`).
     #[serde(default = "default_floating_ball_max_items")]
     pub floating_ball_max_items: u32,
+    #[serde(default = "default_true")]
+    pub auto_trust_managed_projects: bool,
     #[serde(default = "default_visual_preset")]
     pub visual_preset: String,
     #[serde(default)]
@@ -1131,6 +1133,7 @@ impl Default for AppSettings {
             floating_ball_enabled: true,
             floating_ball_display_mode: default_floating_ball_display_mode(),
             floating_ball_max_items: default_floating_ball_max_items(),
+            auto_trust_managed_projects: true,
             visual_preset: default_visual_preset(),
             extra_skill_dirs: Vec::new(),
         }
@@ -1210,6 +1213,38 @@ pub struct SessionSummaryExtract {
     pub suggested_focus: String,
     pub assistant_message_at: Option<String>,
     pub transcript_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeTrustAuditItem {
+    pub path: String,
+    pub label: String,
+    /// `"managed_project"` | `"scan_root"` | `"external_agent_dir"`
+    pub source: String,
+    pub trusted: bool,
+    pub has_case_conflict: bool,
+    pub session_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeTrustOverview {
+    pub claude_json_exists: bool,
+    pub total_managed: usize,
+    pub untrusted_managed_count: usize,
+    pub case_conflict_count: usize,
+    pub untrusted_external_count: usize,
+    pub untrusted_managed_items: Vec<ClaudeTrustAuditItem>,
+    pub untrusted_external_items: Vec<ClaudeTrustAuditItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeTrustFixReport {
+    pub updated_paths: usize,
+    pub fixed_case_conflicts: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

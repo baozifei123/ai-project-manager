@@ -24,6 +24,7 @@ import type {
   SelfMcpStatus,
   TokenCacheStats,
 } from "../types";
+import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { RemoteBotSettingsCard } from "./RemoteBotSettingsCard";
 
@@ -566,6 +567,17 @@ export function SettingsPage({
 
         {/* Remote Mobile Notification & Feishu Bidirectional Bot */}
         <RemoteBotSettingsCard onToast={onToast} />
+
+        {/* Claude Folder Trust Governance */}
+        <ClaudeTrustCard
+          autoTrustEnabled={draft.autoTrustManagedProjects ?? true}
+          onToggleAutoTrust={(enabled) => {
+            const next = { ...draft, autoTrustManagedProjects: enabled };
+            setDraft(next);
+            handleSaveSettings(next);
+          }}
+          onToast={onToast}
+        />
 
         {/* Appearance & Tools */}
         <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">

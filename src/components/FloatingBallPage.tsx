@@ -56,6 +56,7 @@ export function FloatingBallPage() {
   const [liveCount, setLiveCount] = useState(0);
   const [workingCount, setWorkingCount] = useState(0);
   const [hiddenCount, setHiddenCount] = useState(0);
+  const [globalHiddenCount, setGlobalHiddenCount] = useState(0);
   const [notableSessions, setNotableSessions] = useState<AgentSessionEntry[]>([]);
   const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
   const prevStateByIdRef = useRef<Map<string, string>>(new Map());
@@ -176,6 +177,10 @@ export function FloatingBallPage() {
           setLiveCount(ov.liveCount);
           setWorkingCount(ov.workingLiveCount);
           setHiddenCount(ov.hiddenCount);
+          setGlobalHiddenCount(
+            ov.globalHiddenCount ??
+              ov.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length
+          );
 
           // Collect all live blocked > unread completed > live working sessions (priority order)
           const notableAll = ov.visibleAgents
@@ -676,18 +681,18 @@ export function FloatingBallPage() {
                 data-testid="floating-ball-stealth-btn"
                 onClick={() => api.floatingBallToggleStealth().catch(() => {})}
                 title={
-                  hiddenCount > 0
-                    ? `恢复已隐身会话 (${hiddenCount} 条)`
+                  globalHiddenCount > 0
+                    ? `一键恢复会话 (${globalHiddenCount} 条 · Alt+Shift+H)`
                     : "开启一键隐身 (Alt+Shift+H)"
                 }
                 aria-label="一键切换 Agent 隐身"
                 className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition active:scale-95 focus:outline-none ${
-                  hiddenCount > 0
+                  globalHiddenCount > 0
                     ? "bg-violet-500/20 text-violet-300 hover:bg-violet-500/30"
                     : "text-slate-300 hover:bg-white/10 hover:text-white"
                 }`}
               >
-                {hiddenCount > 0 ? (
+                {globalHiddenCount > 0 ? (
                   <Eye className="h-3.5 w-3.5" />
                 ) : (
                   <EyeOff className="h-3.5 w-3.5" />

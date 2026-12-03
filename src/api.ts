@@ -10,6 +10,8 @@ import type {
   ChangeItem,
   ChangeKind,
   ChangeStatus,
+  ClaudeTrustFixReport,
+  ClaudeTrustOverview,
   CleanTmpReport,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
@@ -642,6 +644,8 @@ export const api = {
     autoHideSkipPinned?: boolean;
     autoHideSkipLive?: boolean;
     autoHideKeepPerProject?: number;
+    autoHideProtectedStages?: LifecycleStage[];
+    autoHideStagePolicy?: "keep_recent" | "skip_all";
     autoHibernateEnabled?: boolean;
     autoHibernateMinutes?: number;
     protectedSessionIds?: string[];
@@ -741,6 +745,10 @@ export const api = {
   cleanJobsTmpCache: () => invoke<CleanTmpReport>("clean_jobs_tmp_cache"),
   hibernateIdleAgentSessions: (minIdleMinutes = 0) =>
     invoke<HibernateReport>("hibernate_idle_agent_sessions", { minIdleMinutes }),
+  hibernateProjectIdleAgentSessions: (projectPath: string) =>
+    invoke<HibernateReport>("hibernate_project_idle_agent_sessions", {
+      projectPath,
+    }),
   hibernateAgentSession: (jobId: string) =>
     invoke<HibernateReport>("hibernate_agent_session", { jobId }),
   searchClaudeSessions: (
@@ -829,6 +837,14 @@ export const api = {
   testRemoteBotNotification: (channel: "feishu" | "webhook") =>
     invoke<string>("test_remote_bot_notification", { channel }),
   clearFeishuBinding: () => invoke<RemoteBotConfig>("clear_feishu_binding"),
+  getClaudeTrustOverview: () =>
+    invoke<ClaudeTrustOverview>("get_claude_trust_overview"),
+  trustClaudeDirectories: (paths: string[]) =>
+    invoke<ClaudeTrustFixReport>("trust_claude_directories", { paths }),
+  trustAllManagedClaudeDirectories: (extraExternalPaths?: string[]) =>
+    invoke<ClaudeTrustFixReport>("trust_all_managed_claude_directories", {
+      extraExternalPaths: extraExternalPaths ?? null,
+    }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

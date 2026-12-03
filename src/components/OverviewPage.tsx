@@ -4657,6 +4657,21 @@ export function OverviewPage({
                 <Layers className="h-3.5 w-3.5" />
                 选择历史会话 (--resume)
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  api
+                    .trustClaudeDirectories([p.path])
+                    .then((rep) => onToast(rep.message, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                信任此目录 (Claude)
+              </button>
             </>
           )}
           {!contextMenu.project.isMissing && (

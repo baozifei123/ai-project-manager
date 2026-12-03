@@ -1608,6 +1608,9 @@ impl Database {
                         settings.floating_ball_max_items = normalize_fb_max_items(n);
                     }
                 }
+                "auto_trust_managed_projects" => {
+                    settings.auto_trust_managed_projects = v != "false" && v != "0";
+                }
                 "visual_preset" => {
                     settings.visual_preset = match v.as_str() {
                         "paper" | "obsidian" | "neutral" => v,
@@ -1678,6 +1681,10 @@ impl Database {
             (
                 "floating_ball_max_items",
                 normalize_fb_max_items(settings.floating_ball_max_items).to_string(),
+            ),
+            (
+                "auto_trust_managed_projects",
+                settings.auto_trust_managed_projects.to_string(),
             ),
             (
                 "visual_preset",

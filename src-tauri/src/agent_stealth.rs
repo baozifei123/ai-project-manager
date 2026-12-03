@@ -92,6 +92,12 @@ pub struct StealthManifest {
     pub auto_hide_skip_live: bool,
     #[serde(default = "default_auto_hide_keep_per_project")]
     pub auto_hide_keep_per_project: u32,
+    #[serde(default = "default_auto_hide_protected_stages")]
+    pub auto_hide_protected_stages: Vec<String>,
+    /// `"keep_recent"` (default: protected stages keep newest N sessions while older excess still hides;
+    /// non-protected stages clear to 0) | `"skip_all"` (protected stages skip smart-hide 100%).
+    #[serde(default = "default_auto_hide_stage_policy")]
+    pub auto_hide_stage_policy: String,
     #[serde(default = "default_true")]
     pub auto_hibernate_enabled: bool,
     #[serde(default = "default_auto_hibernate_minutes")]
@@ -122,6 +128,39 @@ fn default_auto_hide_keep_per_project() -> u32 {
     1
 }
 
+fn default_auto_hide_protected_stages() -> Vec<String> {
+    vec![
+        "active".to_string(),
+        "idea".to_string(),
+        "maintained".to_string(),
+    ]
+}
+
+fn default_auto_hide_stage_policy() -> String {
+    "keep_recent".to_string()
+}
+
+fn normalize_stage_list(stages: &[String]) -> Vec<String> {
+    let valid = ["inbox", "idea", "active", "maintained", "paused", "archived"];
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for s in stages {
+        let lower = s.trim().to_lowercase();
+        if valid.contains(&lower.as_str()) && seen.insert(lower.clone()) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+fn normalize_stage_policy(raw: &str) -> String {
+    if raw.trim() == "skip_all" {
+        "skip_all".to_string()
+    } else {
+        "keep_recent".to_string()
+    }
+}
+
 fn default_auto_hibernate_minutes() -> u32 {
     30
 }
@@ -137,6 +176,8 @@ impl Default for StealthManifest {
             auto_hide_skip_pinned: true,
             auto_hide_skip_live: true,
             auto_hide_keep_per_project: default_auto_hide_keep_per_project(),
+            auto_hide_protected_stages: default_auto_hide_protected_stages(),
+            auto_hide_stage_policy: default_auto_hide_stage_policy(),
             auto_hibernate_enabled: true,
             auto_hibernate_minutes: default_auto_hibernate_minutes(),
             protected_session_ids: Vec::new(),
@@ -196,6 +237,10 @@ pub struct AgentStealthOverview {
     pub auto_hide_skip_pinned: bool,
     pub auto_hide_skip_live: bool,
     pub auto_hide_keep_per_project: u32,
+    #[serde(default = "default_auto_hide_protected_stages")]
+    pub auto_hide_protected_stages: Vec<String>,
+    #[serde(default = "default_auto_hide_stage_policy")]
+    pub auto_hide_stage_policy: String,
     #[serde(default = "default_true")]
     pub auto_hibernate_enabled: bool,
     #[serde(default = "default_auto_hibernate_minutes")]
@@ -211,6 +256,8 @@ pub struct AgentStealthOverview {
     #[serde(default)]
     pub idle_live_count: usize,
     pub hidden_count: usize,
+    #[serde(default)]
+    pub global_hidden_count: usize,
     #[serde(default)]
     pub unread_count: usize,
 }
@@ -241,6 +288,8 @@ pub struct StealthActionReport {
     pub failed: Vec<String>,
     pub stealth_active: bool,
     pub hidden_count: usize,
+    #[serde(default)]
+    pub global_hidden_count: usize,
     pub message: String,
 }
 
@@ -258,6 +307,10 @@ pub struct UpdateStealthConfigInput {
     pub auto_hide_skip_live: Option<bool>,
     #[serde(default)]
     pub auto_hide_keep_per_project: Option<u32>,
+    #[serde(default)]
+    pub auto_hide_protected_stages: Option<Vec<String>>,
+    #[serde(default)]
+    pub auto_hide_stage_policy: Option<String>,
     #[serde(default)]
     pub auto_hibernate_enabled: Option<bool>,
     #[serde(default)]
@@ -1059,6 +1112,10 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         .filter(|a| is_hibernate_eligible_entry(a))
         .count();
     let hidden_count = hidden_agents.len();
+    let global_hidden_count = hidden_agents
+        .iter()
+        .filter(|h| h.record.hidden_by_global_toggle)
+        .count();
 
     Ok(AgentStealthOverview {
         stealth_active: manifest.stealth_active,
@@ -1068,6 +1125,8 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         auto_hide_skip_pinned: manifest.auto_hide_skip_pinned,
         auto_hide_skip_live: manifest.auto_hide_skip_live,
         auto_hide_keep_per_project: manifest.auto_hide_keep_per_project.min(10),
+        auto_hide_protected_stages: normalize_stage_list(&manifest.auto_hide_protected_stages),
+        auto_hide_stage_policy: normalize_stage_policy(&manifest.auto_hide_stage_policy),
         auto_hibernate_enabled: manifest.auto_hibernate_enabled,
         auto_hibernate_minutes: manifest.auto_hibernate_minutes.clamp(5, 720),
         vault_dir: paths.vault_dir.to_string_lossy().to_string(),
@@ -1080,6 +1139,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         working_live_count,
         idle_live_count,
         hidden_count,
+        global_hidden_count,
         unread_count: 0,
     })
 }
@@ -1423,6 +1483,12 @@ pub fn update_stealth_config_at(
     if let Some(keep_per_project) = input.auto_hide_keep_per_project {
         manifest.auto_hide_keep_per_project = keep_per_project.min(10);
     }
+    if let Some(stages) = input.auto_hide_protected_stages {
+        manifest.auto_hide_protected_stages = normalize_stage_list(&stages);
+    }
+    if let Some(policy) = input.auto_hide_stage_policy {
+        manifest.auto_hide_stage_policy = normalize_stage_policy(&policy);
+    }
     if let Some(enabled) = input.auto_hibernate_enabled {
         manifest.auto_hibernate_enabled = enabled;
     }
@@ -1459,12 +1525,12 @@ pub fn update_stealth_config_at(
 }
 
 /// Whether a live session is safe to hibernate (`claude stop <id>`):
-/// ONLY live sessions whose effective state is `done`, `stopped`, or `failed`
-/// and NOT protected. NEVER touches `working`, `blocked`, or protected sessions.
+/// ONLY live sessions whose effective state is `done`, `stopped`, or `failed`.
+/// Intentionally decoupled from stealth protection (`is_protected` only prevents hiding from Agent View,
+/// whereas hibernation keeps the card & full history intact and merely frees idle RAM).
+/// NEVER touches `working` (busy/active) or `blocked` (awaiting user approval) sessions.
 pub fn is_hibernate_eligible_entry(entry: &AgentSessionEntry) -> bool {
-    entry.is_live
-        && !entry.is_protected
-        && matches!(entry.state.as_str(), "done" | "stopped" | "failed")
+    entry.is_live && matches!(entry.state.as_str(), "done" | "stopped" | "failed")
 }
 
 /// Select live idle sessions eligible for hibernation given `min_idle_minutes` (0 = immediate).
@@ -1524,6 +1590,60 @@ pub fn hibernate_idle_agent_sessions(min_idle_minutes: u32) -> Result<HibernateR
             "已冬眠 {} 个空闲会话并释放对应进程与 MCP 内存（对话历史完好保留，随时可续聊）",
             stopped.len()
         )
+    } else {
+        format!(
+            "已冬眠 {} 个空闲会话，{} 个失败：{}",
+            stopped.len(),
+            failed.len(),
+            failed.join("；")
+        )
+    };
+    Ok(HibernateReport {
+        stopped,
+        skipped: Vec::new(),
+        failed,
+        message,
+    })
+}
+
+pub fn hibernate_project_idle_sessions(project_path: &str) -> Result<HibernateReport, String> {
+    let target_key = path_key(project_path);
+    if target_key.is_empty() {
+        return Err("无效的项目路径".to_string());
+    }
+    let ov = inspect_agent_stealth_state()?;
+    let targets: Vec<(String, Option<String>)> = ov
+        .visible_agents
+        .iter()
+        .filter(|a| is_hibernate_eligible_entry(a))
+        .filter(|a| {
+            a.cwd
+                .as_deref()
+                .is_some_and(|c| path_key(c) == target_key)
+        })
+        .map(|a| (a.id.clone(), a.cwd.clone()))
+        .collect();
+
+    if targets.is_empty() {
+        return Ok(HibernateReport {
+            stopped: Vec::new(),
+            skipped: Vec::new(),
+            failed: Vec::new(),
+            message: "该项目下没有可冬眠的空闲活进程会话".to_string(),
+        });
+    }
+
+    let mut stopped = Vec::new();
+    let mut failed = Vec::new();
+    for (id, cwd) in targets {
+        match crate::actions::stop_claude_job_quietly(&id, cwd.as_deref()) {
+            Ok(()) => stopped.push(id),
+            Err(err) => failed.push(err),
+        }
+    }
+    invalidate_stealth_cache();
+    let message = if failed.is_empty() {
+        format!("已冬眠该项目 {} 个空闲会话并释放内存", stopped.len())
     } else {
         format!(
             "已冬眠 {} 个空闲会话，{} 个失败：{}",
@@ -1670,6 +1790,7 @@ fn hide_agent_sessions_with_policy(
     reconcile_manifest_with_vault(paths, &mut manifest);
     let mut pins = load_pins_for_update(paths)?;
     let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
+    let (status_by_job, status_by_sid) = collect_live_session_statuses(paths);
     let protected_paths: HashSet<String> = manifest
         .protected_project_paths
         .iter()
@@ -1731,9 +1852,21 @@ fn hide_agent_sessions_with_policy(
             }
         }
         let is_live = !pids.is_empty();
+        let live_status = status_by_job
+            .get(&id.to_lowercase())
+            .or_else(|| {
+                raw.session_id
+                    .as_deref()
+                    .and_then(|sid| status_by_sid.get(&sid.to_lowercase()))
+            })
+            .map(String::as_str);
+        let effective_state =
+            resolve_effective_job_state(&raw.state, raw.tempo.as_deref(), is_live, live_status);
 
-        // Q5 Scheme A: protect actively working live sessions unless explicitly forced
-        if is_live && (skip_all_live || (raw.state == "working" && !force_working)) {
+        // Protect actively working (including live busy/active) AND live blocked sessions unless forced
+        let is_active_or_blocked =
+            effective_state == "working" || effective_state == "blocked";
+        if is_live && (skip_all_live || (is_active_or_blocked && !force_working)) {
             skipped_working.push(SkippedWorkingAgent {
                 id: id.to_string(),
                 name: raw.name.clone(),
@@ -1743,7 +1876,12 @@ fn hide_agent_sessions_with_policy(
         }
 
         if is_live {
-            terminate_pids_and_wait(&pids, Duration::from_millis(2500));
+            // Prefer graceful `claude stop <id>` before falling back to PID termination
+            let _ = crate::actions::stop_claude_job_quietly(id, raw.cwd.as_deref());
+            std::thread::sleep(Duration::from_millis(300));
+            if pids.iter().any(|&pid| is_pid_alive(pid)) {
+                terminate_pids_and_wait(&pids, Duration::from_millis(2500));
+            }
         }
 
         if let Err(e) = rename_dir_with_retry(&src_dir, &dst_dir) {
@@ -1795,6 +1933,11 @@ fn hide_agent_sessions_with_policy(
         failed,
         stealth_active: manifest.stealth_active,
         hidden_count: manifest.hidden.len(),
+        global_hidden_count: manifest
+            .hidden
+            .values()
+            .filter(|r| r.hidden_by_global_toggle)
+            .count(),
         message,
     })
 }
@@ -1915,6 +2058,11 @@ pub fn restore_agent_sessions_at(
         failed,
         stealth_active: manifest.stealth_active,
         hidden_count: manifest.hidden.len(),
+        global_hidden_count: manifest
+            .hidden
+            .values()
+            .filter(|r| r.hidden_by_global_toggle)
+            .count(),
         message,
     })
 }
@@ -1955,6 +2103,7 @@ pub fn hide_project_agent_sessions_at(
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "该项目在 Agent View 中没有可见会话".to_string(),
         });
     }
@@ -1998,6 +2147,7 @@ pub fn restore_project_agent_sessions_at(
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "该项目当前没有已隐身的会话".to_string(),
         });
     }
@@ -2043,6 +2193,7 @@ pub fn batch_hide_project_agent_sessions_at(
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "所选项目在 Agent View 中没有可见会话".to_string(),
         });
     }
@@ -2088,6 +2239,7 @@ pub fn batch_restore_project_agent_sessions_at(
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "所选项目当前没有已隐身的会话".to_string(),
         });
     }
@@ -2117,18 +2269,74 @@ fn entry_activity_unix_secs(paths: &StealthPaths, entry: &AgentSessionEntry) -> 
         .map(|d| d.as_secs() as i64)
 }
 
+pub fn build_project_stage_map(db: &crate::db::Database) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Ok(projects) = db.list_projects() {
+        for p in projects {
+            let key = path_key(&p.path);
+            if !key.is_empty() {
+                map.insert(key, p.stage.as_str().to_string());
+            }
+        }
+    }
+    map
+}
+
+fn resolve_cwd_stage<'a>(
+    cwd: Option<&str>,
+    stage_by_path: &'a HashMap<String, String>,
+) -> Option<&'a str> {
+    let key = path_key(cwd?);
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(st) = stage_by_path.get(&key) {
+        return Some(st.as_str());
+    }
+    // Longest-prefix match for subdirectories / linked worktrees inside a managed project
+    let mut best: Option<(usize, &'a str)> = None;
+    for (pk, st) in stage_by_path {
+        if key.len() > pk.len() && key.starts_with(pk) && key.as_bytes()[pk.len()] == b'/' {
+            if best.map(|(l, _)| pk.len() > l).unwrap_or(true) {
+                best = Some((pk.len(), st.as_str()));
+            }
+        }
+    }
+    best.map(|(_, st)| st)
+}
+
 /// Shared candidate selector used by both Smart Hide preview and execution.
-fn select_smart_hide_candidates(
+/// When `stage_by_path` and `protected_stages` are provided:
+/// - `stage_policy == "skip_all"`: sessions belonging to a protected stage are never smart-hidden,
+///   while non-protected stages/unmanaged paths have 0 keep quota (can clear cleanly to 0).
+/// - `stage_policy == "keep_recent"` (default): protected stages keep at least `keep_per_project.max(1)`
+///   newest sessions so active/idea/maintained projects never vanish while older excess still hides;
+///   non-protected stages (e.g. paused/archived/inbox) & unmanaged dirs get 0 keep quota.
+fn select_smart_hide_candidates_with_stages(
     paths: &StealthPaths,
     visible_agents: &[AgentSessionEntry],
     older_than_hours: u32,
     skip_pinned: bool,
     skip_live: bool,
     keep_per_project: u32,
+    stage_by_path: &HashMap<String, String>,
+    protected_stages: &[String],
+    stage_policy: &str,
 ) -> Vec<AgentSessionEntry> {
     let hours = older_than_hours.clamp(1, 2160) as i64;
     let cutoff_ts = Utc::now().timestamp() - hours * 3600;
     let keep_n = keep_per_project.min(10) as usize;
+    let stage_aware = !protected_stages.is_empty() && !stage_by_path.is_empty();
+    let policy_skip_all = stage_aware && stage_policy == "skip_all";
+    let protected_stage_set: HashSet<&str> = protected_stages.iter().map(String::as_str).collect();
+
+    let is_entry_stage_protected = |a: &AgentSessionEntry| -> bool {
+        if !stage_aware {
+            return false;
+        }
+        resolve_cwd_stage(a.cwd.as_deref(), stage_by_path)
+            .is_some_and(|st| protected_stage_set.contains(st))
+    };
 
     let activity_ts: HashMap<&str, Option<i64>> = visible_agents
         .iter()
@@ -2136,9 +2344,24 @@ fn select_smart_hide_candidates(
         .collect();
 
     let mut kept_by_project_quota: HashSet<String> = HashSet::new();
-    if keep_n > 0 {
+    let effective_keep_for_protected = if stage_aware {
+        if policy_skip_all {
+            0
+        } else {
+            keep_n.max(1)
+        }
+    } else {
+        keep_n
+    };
+
+    if effective_keep_for_protected > 0 {
         let mut by_project: HashMap<String, Vec<(&AgentSessionEntry, i64)>> = HashMap::new();
         for a in visible_agents {
+            // In stage-aware keep_recent mode, ONLY protected-stage projects receive the keep quota;
+            // non-protected stages (paused/archived/inbox/unmanaged) may clear to 0 once stale.
+            if stage_aware && !is_entry_stage_protected(a) {
+                continue;
+            }
             let Some(cwd) = a.cwd.as_deref() else {
                 continue;
             };
@@ -2146,12 +2369,16 @@ fn select_smart_hide_candidates(
             if key.is_empty() {
                 continue;
             }
-            let ts = activity_ts.get(a.id.as_str()).copied().flatten().unwrap_or(i64::MIN);
+            let ts = activity_ts
+                .get(a.id.as_str())
+                .copied()
+                .flatten()
+                .unwrap_or(i64::MIN);
             by_project.entry(key).or_default().push((a, ts));
         }
         for mut group in by_project.into_values() {
             group.sort_by(|(a, ta), (b, tb)| tb.cmp(ta).then_with(|| a.id.cmp(&b.id)));
-            for (entry, _) in group.into_iter().take(keep_n) {
+            for (entry, _) in group.into_iter().take(effective_keep_for_protected) {
                 kept_by_project_quota.insert(entry.id.clone());
             }
         }
@@ -2162,10 +2389,13 @@ fn select_smart_hide_candidates(
         if a.is_protected {
             continue;
         }
+        if policy_skip_all && is_entry_stage_protected(a) {
+            continue;
+        }
         if skip_live && a.is_live {
             continue;
         }
-        if !skip_live && a.is_live && a.state == "working" {
+        if !skip_live && a.is_live && (a.state == "working" || a.state == "blocked") {
             continue;
         }
         if skip_pinned && a.is_pinned {
@@ -2182,6 +2412,28 @@ fn select_smart_hide_candidates(
     }
 
     candidates
+}
+
+fn select_smart_hide_candidates(
+    paths: &StealthPaths,
+    visible_agents: &[AgentSessionEntry],
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
+) -> Vec<AgentSessionEntry> {
+    let empty = HashMap::new();
+    select_smart_hide_candidates_with_stages(
+        paths,
+        visible_agents,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+        &empty,
+        &[],
+        "keep_recent",
+    )
 }
 
 /// Preview stale visible sessions that would be hidden by Smart Hide under the given rules.
@@ -2203,20 +2455,26 @@ pub fn preview_smart_hide_stale_sessions_at(
     ))
 }
 
-pub fn preview_smart_hide_stale_sessions(
+pub fn preview_smart_hide_stale_sessions_with_stages(
     older_than_hours: u32,
     skip_pinned: bool,
     skip_live: bool,
     keep_per_project: u32,
+    stage_by_path: &HashMap<String, String>,
 ) -> Result<Vec<AgentSessionEntry>, String> {
     let paths = StealthPaths::default_user()?;
-    preview_smart_hide_stale_sessions_at(
+    let overview = inspect_agent_stealth_state_at(&paths)?;
+    Ok(select_smart_hide_candidates_with_stages(
         &paths,
+        &overview.visible_agents,
         older_than_hours,
         skip_pinned,
         skip_live,
         keep_per_project,
-    )
+        stage_by_path,
+        &overview.auto_hide_protected_stages,
+        &overview.auto_hide_stage_policy,
+    ))
 }
 
 /// Hide stale non-protected visible sessions matching Smart Hide rules.
@@ -2247,11 +2505,50 @@ pub fn smart_hide_stale_sessions_at(
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "没有符合超时条件的会话需要隐身".to_string(),
         });
     }
 
     hide_agent_sessions_with_policy(paths, &ids, false, false, skip_live)
+}
+
+pub fn smart_hide_stale_sessions_with_stages(
+    older_than_hours: u32,
+    skip_pinned: bool,
+    skip_live: bool,
+    keep_per_project: u32,
+    stage_by_path: &HashMap<String, String>,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    let overview = inspect_agent_stealth_state_at(&paths)?;
+    let candidates = select_smart_hide_candidates_with_stages(
+        &paths,
+        &overview.visible_agents,
+        older_than_hours,
+        skip_pinned,
+        skip_live,
+        keep_per_project,
+        stage_by_path,
+        &overview.auto_hide_protected_stages,
+        &overview.auto_hide_stage_policy,
+    );
+    let ids: Vec<String> = candidates.into_iter().map(|a| a.id).collect();
+
+    if ids.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
+            message: "没有符合超时条件的会话需要隐身".to_string(),
+        });
+    }
+
+    hide_agent_sessions_with_policy(&paths, &ids, false, false, skip_live)
 }
 
 pub fn smart_hide_stale_sessions(
@@ -2603,6 +2900,7 @@ pub fn toggle_global_stealth_at(paths: &StealthPaths) -> Result<StealthActionRep
             failed: Vec::new(),
             stealth_active: overview.stealth_active,
             hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
             message: "没有可隐身的离线会话；受保护和在线会话均已跳过".to_string(),
         });
     }
@@ -3634,6 +3932,8 @@ mod tests {
                 auto_hide_skip_pinned: None,
                 auto_hide_skip_live: None,
                 auto_hide_keep_per_project: None,
+                auto_hide_protected_stages: None,
+                auto_hide_stage_policy: None,
                 auto_hibernate_enabled: None,
                 auto_hibernate_minutes: None,
                 protected_session_ids: Some(vec!["2222bbbb".to_string()]),
@@ -3834,6 +4134,8 @@ mod tests {
                 auto_hide_skip_pinned: Some(true),
                 auto_hide_skip_live: Some(true),
                 auto_hide_keep_per_project: Some(1),
+                auto_hide_protected_stages: None,
+                auto_hide_stage_policy: None,
                 auto_hibernate_enabled: None,
                 auto_hibernate_minutes: None,
                 protected_session_ids: Some(vec!["old33333".to_string()]),
@@ -4295,13 +4597,17 @@ mod tests {
             .into_iter()
             .map(|a| a.id.as_str())
             .collect();
-        assert_eq!(auto_ids, vec!["done_old", "failed_old"]);
+        // Protected completed sessions ARE eligible to hibernate (protection only blocks hiding, not RAM release)
+        assert_eq!(auto_ids, vec!["done_old", "failed_old", "protected_old"]);
 
         let manual_ids: Vec<&str> = select_idle_hibernate_candidates(&agents, 0, now)
             .into_iter()
             .map(|a| a.id.as_str())
             .collect();
-        assert_eq!(manual_ids, vec!["done_old", "failed_old", "done_fresh"]);
+        assert_eq!(
+            manual_ids,
+            vec!["done_old", "failed_old", "done_fresh", "protected_old"]
+        );
     }
 
     #[test]
@@ -4381,6 +4687,87 @@ mod tests {
                 "must survive mid-UTF-8-char seek at pad={pad:?}"
             );
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn smart_hide_respects_project_lifecycle_stage_keep_recent_and_skip_all() {
+        let (root, paths) = make_temp_claude_env();
+        let old_ts1 = "2026-01-01T10:00:00Z";
+        let old_ts2 = "2026-01-02T10:00:00Z";
+        let make = |id: &str, cwd: &str, ts: &str| AgentSessionEntry {
+            id: id.to_string(),
+            session_id: None,
+            name: Some(id.to_string()),
+            note: None,
+            cwd: Some(cwd.to_string()),
+            state: "done".to_string(),
+            tempo: None,
+            detail: None,
+            updated_at: Some(ts.to_string()),
+            created_at: Some(ts.to_string()),
+            completed_at: Some(ts.to_string()),
+            native_recap_at_ms: None,
+            is_unread: false,
+            is_live: false,
+            live_pids: vec![],
+            is_pinned: false,
+            is_protected_session: false,
+            is_protected_by_project: false,
+            is_protected: false,
+        };
+
+        let agents = vec![
+            make("act_old", r"E:\code\ActiveProj", old_ts1),
+            make("act_newer", r"E:\code\ActiveProj", old_ts2),
+            make("paused_only", r"E:\code\PausedProj", old_ts2),
+            make("unmanaged_only", r"E:\code\RandomTmp", old_ts2),
+        ];
+
+        let mut stages = HashMap::new();
+        stages.insert(path_key(r"E:\code\ActiveProj"), "active".to_string());
+        stages.insert(path_key(r"E:\code\PausedProj"), "paused".to_string());
+        let protected = vec![
+            "active".to_string(),
+            "idea".to_string(),
+            "maintained".to_string(),
+        ];
+
+        // Mode A (`keep_recent`, keep=1): active project keeps newest 1 (act_newer) & hides excess (act_old);
+        // non-protected paused & unmanaged projects clear completely to 0!
+        let keep_recent_ids: Vec<String> = select_smart_hide_candidates_with_stages(
+            &paths,
+            &agents,
+            24,
+            true,
+            true,
+            1,
+            &stages,
+            &protected,
+            "keep_recent",
+        )
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+        assert_eq!(keep_recent_ids, vec!["act_old", "paused_only", "unmanaged_only"]);
+
+        // Mode B (`skip_all`): active project skips 100%; paused & unmanaged still clear to 0!
+        let skip_all_ids: Vec<String> = select_smart_hide_candidates_with_stages(
+            &paths,
+            &agents,
+            24,
+            true,
+            true,
+            1,
+            &stages,
+            &protected,
+            "skip_all",
+        )
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+        assert_eq!(skip_all_ids, vec!["paused_only", "unmanaged_only"]);
 
         let _ = fs::remove_dir_all(&root);
     }

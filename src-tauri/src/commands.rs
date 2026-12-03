@@ -9,14 +9,14 @@ use crate::db::Database;
 use crate::git_ops;
 use crate::models::{
     AiConfigPreset, AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport,
-    ChangeItem, CreateChangeItemInput, CreateProjectScaffoldInput, ExternalLocalSkillItem,
-    GitMergeResult, GitWorkflowSnapshot, GithubRepoVisibilityInfo, GlobalChangeItem,
-    IgnoredDirectory, LifecycleStage, MarketplacePluginItem, OnlineSkillItem, PeriodReport,
-    PluginInstallResult, PresetApplyPreview, Priority, ProgressEntry, ProjectAiProfile,
-    ProjectDetail, ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig,
-    RemoteBotStatus, SaveAiPresetInput, ScanRoot, SelfMcpStatus, SessionSummaryExtract,
-    SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput, UpdateChangeItemInput,
-    UpdateProjectInput,
+    ChangeItem, ClaudeTrustFixReport, ClaudeTrustOverview, CreateChangeItemInput,
+    CreateProjectScaffoldInput, ExternalLocalSkillItem, GitMergeResult, GitWorkflowSnapshot,
+    GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
+    MarketplacePluginItem, OnlineSkillItem, PeriodReport, PluginInstallResult, PresetApplyPreview,
+    Priority, ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory,
+    ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus, SaveAiPresetInput,
+    ScanRoot, SelfMcpStatus, SessionSummaryExtract, SkillItemInfo, SkillOverrideUpdate,
+    UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::remote_bot;
 use crate::scanner;
@@ -90,6 +90,9 @@ pub fn create_project_scaffold(
 ) -> Result<ProjectView, String> {
     let settings = db.get_settings()?;
     let created_path = actions::create_project_scaffold(&input, settings.release_keep_versions)?;
+    if settings.auto_trust_managed_projects {
+        claude_config::ensure_claude_directory_trusted_quietly(&created_path);
+    }
     let rec = db.upsert_discovered_project(&created_path, true)?;
     let has_meta = input
         .display_name
@@ -145,6 +148,13 @@ pub fn add_manual_project(db: State<'_, Database>, path: String) -> Result<Proje
     }
     let _ = db.unignore_path(&path);
     let rec = db.upsert_discovered_project(&path, true)?;
+    if db
+        .get_settings()
+        .map(|s| s.auto_trust_managed_projects)
+        .unwrap_or(true)
+    {
+        claude_config::ensure_claude_directory_trusted_quietly(&rec.path);
+    }
     scanner::build_single_project_view(&db, &rec.id)
 }
 
@@ -463,8 +473,49 @@ pub fn open_in_terminal(db: State<'_, Database>, path: String) -> Result<(), Str
     actions::run_command_template(&settings.terminal_command, &path)
 }
 
+fn maybe_auto_trust_managed_path(db: &Database, project_path: &str) {
+    let trimmed = project_path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !db
+        .get_settings()
+        .map(|s| s.auto_trust_managed_projects)
+        .unwrap_or(true)
+    {
+        return;
+    }
+    let target_key = crate::models::path_key(trimmed);
+    if target_key.is_empty() {
+        return;
+    }
+    let is_managed = db
+        .list_projects()
+        .map(|projs| {
+            projs.iter().any(|p| {
+                let pk = crate::models::path_key(&p.path);
+                pk == target_key
+                    || (target_key.len() > pk.len()
+                        && target_key.starts_with(&pk)
+                        && target_key.as_bytes()[pk.len()] == b'/')
+            })
+        })
+        .unwrap_or(false)
+        || db
+            .list_scan_roots()
+            .map(|roots| roots.iter().any(|r| crate::models::path_key(&r.path) == target_key))
+            .unwrap_or(false);
+    if is_managed {
+        claude_config::ensure_claude_directory_trusted_quietly(trimmed);
+    }
+}
+
 #[tauri::command]
-pub fn open_claude_init_terminal(project_path: String) -> Result<(), String> {
+pub fn open_claude_init_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_init_terminal(&project_path)
 }
 
@@ -474,6 +525,7 @@ pub fn open_claude_continue_terminal(
     db: State<'_, Database>,
     project_path: String,
 ) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_continue_terminal(&project_path)?;
     if let Ok(ov) = agent_stealth::inspect_agent_stealth_state() {
         let target_key = crate::models::path_key(&project_path);
@@ -1800,7 +1852,7 @@ pub async fn get_agent_stealth_overview(
         Ok(ov)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    crate::refresh_tray_stealth_label(&app, ov.global_hidden_count);
     Ok(ov)
 }
 
@@ -1856,7 +1908,7 @@ pub async fn update_agent_stealth_config(
         Ok(ov)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    crate::refresh_tray_stealth_label(&app, ov.global_hidden_count);
     Ok(ov)
 }
 
@@ -1878,7 +1930,7 @@ pub async fn hide_agent_sessions(
         Ok(rep)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     let _ = app.emit("agent-stealth-changed", ());
     Ok(rep)
 }
@@ -1895,7 +1947,7 @@ pub async fn restore_agent_sessions(
         Ok(rep)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -1908,7 +1960,7 @@ pub async fn hide_project_agent_sessions(
     let rep =
         run_blocking(move || agent_stealth::hide_project_agent_sessions(&project_path, force_working))
             .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -1921,7 +1973,7 @@ pub async fn restore_project_agent_sessions(
     let rep =
         run_blocking(move || agent_stealth::restore_project_agent_sessions(&project_path, pin_after))
             .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -1935,7 +1987,7 @@ pub async fn batch_hide_project_agent_sessions(
         agent_stealth::batch_hide_project_agent_sessions(&project_paths, force_working)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -1949,7 +2001,7 @@ pub async fn batch_restore_project_agent_sessions(
         agent_stealth::batch_restore_project_agent_sessions(&project_paths, pin_after)
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -1960,7 +2012,7 @@ pub async fn batch_add_protected_projects(
 ) -> Result<(usize, AgentStealthOverview), String> {
     let (added, ov) =
         run_blocking(move || agent_stealth::batch_add_protected_projects(&project_paths)).await?;
-    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    crate::refresh_tray_stealth_label(&app, ov.global_hidden_count);
     Ok((added, ov))
 }
 
@@ -1990,12 +2042,13 @@ pub async fn set_agent_session_protection(
 #[tauri::command]
 pub async fn toggle_global_agent_stealth(app: AppHandle) -> Result<StealthActionReport, String> {
     let rep = run_blocking(agent_stealth::toggle_global_stealth).await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
 #[tauri::command]
 pub async fn preview_smart_hide_stale_sessions(
+    db: State<'_, Database>,
     older_than_hours: u32,
     skip_pinned: bool,
     skip_live: Option<bool>,
@@ -2003,12 +2056,15 @@ pub async fn preview_smart_hide_stale_sessions(
 ) -> Result<Vec<agent_stealth::AgentSessionEntry>, String> {
     let skip_live = skip_live.unwrap_or(true);
     let keep_per_project = keep_per_project.unwrap_or(1);
+    let db = db.inner().clone();
     run_blocking(move || {
-        agent_stealth::preview_smart_hide_stale_sessions(
+        let stage_map = agent_stealth::build_project_stage_map(&db);
+        agent_stealth::preview_smart_hide_stale_sessions_with_stages(
             older_than_hours,
             skip_pinned,
             skip_live,
             keep_per_project,
+            &stage_map,
         )
     })
     .await
@@ -2017,6 +2073,7 @@ pub async fn preview_smart_hide_stale_sessions(
 #[tauri::command]
 pub async fn smart_hide_stale_agent_sessions(
     app: AppHandle,
+    db: State<'_, Database>,
     older_than_hours: u32,
     skip_pinned: bool,
     skip_live: Option<bool>,
@@ -2024,16 +2081,19 @@ pub async fn smart_hide_stale_agent_sessions(
 ) -> Result<StealthActionReport, String> {
     let skip_live = skip_live.unwrap_or(true);
     let keep_per_project = keep_per_project.unwrap_or(1);
+    let db = db.inner().clone();
     let rep = run_blocking(move || {
-        agent_stealth::smart_hide_stale_sessions(
+        let stage_map = agent_stealth::build_project_stage_map(&db);
+        agent_stealth::smart_hide_stale_sessions_with_stages(
             older_than_hours,
             skip_pinned,
             skip_live,
             keep_per_project,
+            &stage_map,
         )
     })
     .await?;
-    crate::refresh_tray_stealth_label(&app, rep.hidden_count);
+    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
     Ok(rep)
 }
 
@@ -2044,7 +2104,7 @@ pub async fn set_agent_session_note(
     note: String,
 ) -> Result<AgentStealthOverview, String> {
     let ov = run_blocking(move || agent_stealth::set_session_note(&id, &note)).await?;
-    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    crate::refresh_tray_stealth_label(&app, ov.global_hidden_count);
     Ok(ov)
 }
 
@@ -2055,7 +2115,7 @@ pub async fn prune_hidden_agent_vault(
 ) -> Result<(usize, AgentStealthOverview), String> {
     let (pruned, ov) =
         run_blocking(move || agent_stealth::prune_hidden_vault(older_than_days)).await?;
-    crate::refresh_tray_stealth_label(&app, ov.hidden_count);
+    crate::refresh_tray_stealth_label(&app, ov.global_hidden_count);
     Ok((pruned, ov))
 }
 
@@ -2095,6 +2155,21 @@ pub async fn hibernate_idle_agent_sessions(
 ) -> Result<HibernateReport, String> {
     let mins = min_idle_minutes.unwrap_or(0);
     let rep = run_blocking(move || agent_stealth::hibernate_idle_agent_sessions(mins)).await?;
+    if !rep.stopped.is_empty() {
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn hibernate_project_idle_agent_sessions(
+    app: AppHandle,
+    project_path: String,
+) -> Result<HibernateReport, String> {
+    let rep = run_blocking(move || {
+        agent_stealth::hibernate_project_idle_sessions(&project_path)
+    })
+    .await?;
     if !rep.stopped.is_empty() {
         let _ = app.emit("agent-stealth-changed", ());
     }
@@ -2154,6 +2229,7 @@ pub fn open_claude_resume_terminal(
     project_path: String,
     session_id: String,
 ) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_resume_terminal(&project_path, &session_id)?;
     let short: String = session_id.trim().chars().take(8).collect();
     if !short.is_empty() {
@@ -2172,6 +2248,7 @@ pub fn open_claude_attach_terminal(
     project_path: String,
     job_id: String,
 ) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_attach_terminal(&project_path, &job_id)?;
     let now = chrono::Utc::now().to_rfc3339();
     let _ = db.mark_agent_sessions_read(&[job_id], &now);
@@ -2196,6 +2273,7 @@ pub async fn open_claude_session_smart(
         .unwrap_or_else(|| session_id.trim().chars().take(8).collect());
     let db = db.inner().clone();
     let mode = run_blocking(move || {
+        maybe_auto_trust_managed_path(&db, &project_path);
         let mode = actions::open_claude_session_smart(&project_path, &session_id, job_id.as_deref())?;
         if !short.is_empty() {
             let now = chrono::Utc::now().to_rfc3339();
@@ -2210,24 +2288,36 @@ pub async fn open_claude_session_smart(
 }
 
 #[tauri::command]
-pub fn open_claude_resume_picker_terminal(project_path: String) -> Result<(), String> {
+pub fn open_claude_resume_picker_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_resume_picker_terminal(&project_path)
 }
 
 #[tauri::command]
-pub fn open_claude_with_prompt_terminal(project_path: String, prompt: String) -> Result<(), String> {
+pub fn open_claude_with_prompt_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+    prompt: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
     actions::open_claude_with_prompt_terminal(&project_path, &prompt)
 }
 
 #[tauri::command]
 pub async fn launch_claude_background_task(
     app: AppHandle,
+    db: State<'_, Database>,
     project_path: String,
     prompt: String,
     use_worktree: bool,
     name: Option<String>,
 ) -> Result<String, String> {
+    let db = db.inner().clone();
     let out = run_blocking(move || {
+        maybe_auto_trust_managed_path(&db, &project_path);
         actions::launch_claude_background_task(
             &project_path,
             &prompt,
@@ -2383,4 +2473,89 @@ pub fn clear_feishu_binding(
     let status = remote_bot::get_status(db.inner());
     let _ = app.emit("remote-bot-status-changed", &status);
     Ok(saved)
+}
+
+// --- Claude Folder Trust Governance ---
+
+#[tauri::command]
+pub async fn get_claude_trust_overview(
+    db: State<'_, Database>,
+) -> Result<ClaudeTrustOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let cj = claude_config::claude_json_path()
+            .ok_or_else(|| "无法定位 ~/.claude.json".to_string())?;
+        let managed: Vec<(String, String)> = db
+            .list_projects()?
+            .into_iter()
+            .map(|p| {
+                let label = p
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or(p.folder_name);
+                (p.path, label)
+            })
+            .collect();
+        let roots: Vec<String> = db
+            .list_scan_roots()?
+            .into_iter()
+            .map(|r| r.path)
+            .collect();
+        let mut cwd_counts: std::collections::HashMap<String, (String, usize)> =
+            std::collections::HashMap::new();
+        if let Ok(ov) = agent_stealth::inspect_agent_stealth_state_cached(
+            std::time::Duration::from_secs(3),
+        ) {
+            for a in ov.visible_agents {
+                if let Some(cwd) = a.cwd {
+                    let k = crate::models::path_key(&cwd);
+                    if !k.is_empty() {
+                        let entry = cwd_counts.entry(k).or_insert((cwd, 0));
+                        entry.1 += 1;
+                    }
+                }
+            }
+        }
+        let agent_cwds: Vec<(String, usize)> = cwd_counts.into_values().collect();
+        Ok(claude_config::inspect_claude_trust_at(
+            &cj,
+            &managed,
+            &roots,
+            &agent_cwds,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn trust_claude_directories(
+    paths: Vec<String>,
+) -> Result<ClaudeTrustFixReport, String> {
+    run_blocking(move || claude_config::trust_claude_directories(&paths)).await
+}
+
+#[tauri::command]
+pub async fn trust_all_managed_claude_directories(
+    db: State<'_, Database>,
+    extra_external_paths: Option<Vec<String>>,
+) -> Result<ClaudeTrustFixReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let mut targets: Vec<String> = db
+            .list_projects()?
+            .into_iter()
+            .map(|p| p.path)
+            .collect();
+        for r in db.list_scan_roots()? {
+            targets.push(r.path);
+        }
+        if let Some(ext) = extra_external_paths {
+            targets.extend(ext);
+        }
+        claude_config::trust_claude_directories(&targets)
+    })
+    .await
 }

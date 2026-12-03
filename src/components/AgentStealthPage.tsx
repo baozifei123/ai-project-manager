@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
@@ -12,11 +13,14 @@ import {
   FolderOpen,
   Layers,
   Moon,
+  MoreHorizontal,
   Pin,
   PinOff,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Settings2,
   Shield,
   ShieldCheck,
   Sparkles,
@@ -24,20 +28,24 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, normalizeWinPathKey } from "../lib/stealthUtils";
 import {
   PRIORITY_RANK,
+  STAGE_META,
   projectTitle,
   type AgentSessionEntry,
   type AgentStealthOverview,
   type AutoHideRunInfo,
+  type ClaudeTrustOverview,
   type HiddenAgentEntry,
   type JobsTmpStats,
+  type LifecycleStage,
   type Priority,
   type ProjectView,
 } from "../types";
+import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
@@ -70,19 +78,66 @@ function formatShortTime(iso: string): string {
   return `${hh}:${mm}`;
 }
 
+const ALL_STAGES: LifecycleStage[] = [
+  "active",
+  "idea",
+  "maintained",
+  "inbox",
+  "paused",
+  "archived",
+];
+
+function resolveCwdStage(
+  cwd: string | null | undefined,
+  stageByPath: Map<string, LifecycleStage>
+): LifecycleStage | null {
+  if (!cwd) return null;
+  const key = normalizeWinPathKey(cwd);
+  if (!key) return null;
+  const exact = stageByPath.get(key);
+  if (exact) return exact;
+  let bestLen = -1;
+  let best: LifecycleStage | null = null;
+  for (const [pk, st] of stageByPath.entries()) {
+    if (key.length > pk.length && key.startsWith(`${pk}/`) && pk.length > bestLen) {
+      bestLen = pk.length;
+      best = st;
+    }
+  }
+  return best;
+}
+
 function computeLocalSmartHideCandidates(
   visibleAgents: AgentSessionEntry[],
   olderThanHours: number,
   skipPinned: boolean,
   skipLive: boolean,
-  keepPerProject: number
+  keepPerProject: number,
+  stageByPath: Map<string, LifecycleStage>,
+  protectedStages: LifecycleStage[],
+  stagePolicy: "keep_recent" | "skip_all"
 ): AgentSessionEntry[] {
   const cutoffMs = Date.now() - olderThanHours * 3600_000;
   const keepN = Math.max(0, Math.min(10, keepPerProject));
+  const stageAware = protectedStages.length > 0 && stageByPath.size > 0;
+  const policySkipAll = stageAware && stagePolicy === "skip_all";
+  const stageSet = new Set(protectedStages);
+  const isStageProtected = (a: AgentSessionEntry) => {
+    if (!stageAware) return false;
+    const st = resolveCwdStage(a.cwd, stageByPath);
+    return st !== null && stageSet.has(st);
+  };
+
   const keptByProject = new Set<string>();
-  if (keepN > 0) {
+  const effectiveKeep = stageAware
+    ? policySkipAll
+      ? 0
+      : Math.max(1, keepN)
+    : keepN;
+  if (effectiveKeep > 0) {
     const groups = new Map<string, Array<{ entry: AgentSessionEntry; ms: number }>>();
     for (const a of visibleAgents) {
+      if (stageAware && !isStageProtected(a)) continue;
       if (!a.cwd) continue;
       const key = normalizeWinPathKey(a.cwd);
       if (!key) continue;
@@ -93,15 +148,18 @@ function computeLocalSmartHideCandidates(
     }
     for (const list of groups.values()) {
       list.sort((x, y) => y.ms - x.ms || x.entry.id.localeCompare(y.entry.id));
-      for (const item of list.slice(0, keepN)) {
+      for (const item of list.slice(0, effectiveKeep)) {
         keptByProject.add(item.entry.id);
       }
     }
   }
   return visibleAgents.filter((a) => {
     if (a.isProtected) return false;
+    if (policySkipAll && isStageProtected(a)) return false;
     if (skipLive && a.isLive) return false;
-    if (!skipLive && a.isLive && a.state === "working") return false;
+    if (!skipLive && a.isLive && (a.state === "working" || a.state === "blocked")) {
+      return false;
+    }
     if (skipPinned && a.isPinned) return false;
     if (keptByProject.has(a.id)) return false;
     const ms = parseIsoMs(a.updatedAt ?? a.createdAt);
@@ -222,6 +280,90 @@ export function AgentStealthPage({
     return "projects";
   });
   const [protectedListOpen, setProtectedListOpen] = useState(false);
+  const [trustDrawerOpen, setTrustDrawerOpen] = useState(false);
+  const [trustOverview, setTrustOverview] = useState<ClaudeTrustOverview | null>(
+    null
+  );
+  const reloadTrustOverview = () => {
+    api
+      .getClaudeTrustOverview()
+      .then((ov) => setTrustOverview(ov))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    reloadTrustOverview();
+  }, [overview?.visibleAgents.length, projects.length]);
+  const untrustedKeySet = useMemo(() => {
+    const s = new Set<string>();
+    if (!trustOverview) return s;
+    for (const item of trustOverview.untrustedManagedItems) {
+      s.add(normalizeWinPathKey(item.path));
+    }
+    for (const item of trustOverview.untrustedExternalItems) {
+      s.add(normalizeWinPathKey(item.path));
+    }
+    return s;
+  }, [trustOverview]);
+  const handleTrustSinglePath = async (dirPath: string) => {
+    try {
+      const rep = await api.trustClaudeDirectories([dirPath]);
+      onToast(rep.message, "success");
+      reloadTrustOverview();
+    } catch (err) {
+      onToast(`信任目录失败: ${String(err)}`, "error");
+    }
+  };
+  const [strategyOpen, setStrategyOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-stealth-strategy-open-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-stealth-strategy-open-v1",
+        strategyOpen ? "1" : "0"
+      );
+    } catch {}
+  }, [strategyOpen]);
+
+  type StealthContextMenu =
+    | { kind: "visibleSession"; entry: AgentSessionEntry; x: number; y: number }
+    | { kind: "hiddenSession"; entry: HiddenAgentEntry; x: number; y: number }
+    | { kind: "projectGroup"; group: ProjectGroup; x: number; y: number };
+  const [contextMenu, setContextMenu] = useState<StealthContextMenu | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [contextMenu]);
+
+  const openContextMenu = (
+    e: React.MouseEvent,
+    menu:
+      | { kind: "visibleSession"; entry: AgentSessionEntry }
+      | { kind: "hiddenSession"; entry: HiddenAgentEntry }
+      | { kind: "projectGroup"; group: ProjectGroup }
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - 230));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - 340));
+    setContextMenu({ ...menu, x, y } as StealthContextMenu);
+  };
   const [tmpStats, setTmpStats] = useState<JobsTmpStats | null>(null);
   useEffect(() => {
     api
@@ -788,14 +930,26 @@ export function AgentStealthPage({
   const autoHideSkipPinned = overview?.autoHideSkipPinned ?? true;
   const autoHideSkipLive = overview?.autoHideSkipLive ?? true;
   const autoHideKeepPerProject = overview?.autoHideKeepPerProject ?? 1;
+  const autoHideProtectedStages: LifecycleStage[] =
+    overview?.autoHideProtectedStages ?? ["active", "idea", "maintained"];
+  const autoHideStagePolicy: "keep_recent" | "skip_all" =
+    overview?.autoHideStagePolicy === "skip_all" ? "skip_all" : "keep_recent";
   const autoHibernateEnabled = overview?.autoHibernateEnabled ?? true;
   const autoHibernateMinutes = overview?.autoHibernateMinutes ?? 30;
+  const stageByPath = useMemo(() => {
+    const m = new Map<string, LifecycleStage>();
+    for (const p of projects) {
+      const k = normalizeWinPathKey(p.path);
+      if (k) m.set(k, p.stage);
+    }
+    return m;
+  }, [projects]);
+  const protectedStagesKey = autoHideProtectedStages.join(",");
   const idleLiveCount =
     overview?.idleLiveCount ??
     (overview?.visibleAgents.filter(
       (a) =>
         a.isLive &&
-        !a.isProtected &&
         (a.state === "done" || a.state === "stopped" || a.state === "failed")
     ).length ?? 0);
 
@@ -811,7 +965,10 @@ export function AgentStealthPage({
       autoHideHours,
       autoHideSkipPinned,
       autoHideSkipLive,
-      autoHideKeepPerProject
+      autoHideKeepPerProject,
+      stageByPath,
+      autoHideProtectedStages,
+      autoHideStagePolicy
     );
   }, [
     overview,
@@ -819,6 +976,9 @@ export function AgentStealthPage({
     autoHideSkipPinned,
     autoHideSkipLive,
     autoHideKeepPerProject,
+    stageByPath,
+    protectedStagesKey,
+    autoHideStagePolicy,
   ]);
 
   useEffect(() => {
@@ -849,6 +1009,8 @@ export function AgentStealthPage({
     autoHideSkipPinned,
     autoHideSkipLive,
     autoHideKeepPerProject,
+    protectedStagesKey,
+    autoHideStagePolicy,
   ]);
 
   const smartHideCandidates =
@@ -921,6 +1083,8 @@ export function AgentStealthPage({
     autoHideSkipPinned?: boolean;
     autoHideSkipLive?: boolean;
     autoHideKeepPerProject?: number;
+    autoHideProtectedStages?: LifecycleStage[];
+    autoHideStagePolicy?: "keep_recent" | "skip_all";
     autoHibernateEnabled?: boolean;
     autoHibernateMinutes?: number;
   }) => {
@@ -957,6 +1121,20 @@ export function AgentStealthPage({
       onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
     } catch (err) {
       onToast(`冬眠会话失败: ${String(err)}`, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleHibernateProject = async (group: ProjectGroup) => {
+    if (!group.path) return;
+    setBusyId(`hibernate:${group.key}`);
+    try {
+      const rep = await api.hibernateProjectIdleAgentSessions(group.path);
+      await onReloadOverview(true);
+      onToast(rep.message, rep.failed.length > 0 ? "error" : "success");
+    } catch (err) {
+      onToast(`冬眠项目空闲会话失败: ${String(err)}`, "error");
     } finally {
       setBusyId(null);
     }
@@ -1150,9 +1328,10 @@ export function AgentStealthPage({
 
   const protectedVisibleCount = overview?.visibleAgents.filter((entry) => entry.isProtected).length ?? 0;
   const hasHidden = (overview?.hiddenCount ?? 0) > 0;
-  const globalWillRestore = Boolean(
-    overview?.hiddenAgents.some((h) => h.hiddenByGlobalToggle)
-  );
+  const globalHiddenCount =
+    overview?.globalHiddenCount ??
+    (overview?.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length ?? 0);
+  const globalWillRestore = globalHiddenCount > 0;
 
   const renderVisibleSessionRow = (
     entry: AgentSessionEntry,
@@ -1163,6 +1342,23 @@ export function AgentStealthPage({
     return (
       <div
         key={entry.id}
+        onContextMenu={(e) =>
+          openContextMenu(e, { kind: "visibleSession", entry })
+        }
+        onDoubleClick={() => {
+          if (editingNoteId === entry.id) return;
+          api
+            .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+            .then(() =>
+              onToast(
+                entry.isLive
+                  ? `已接入运行中会话：${entry.name || entry.id}`
+                  : `已唤醒原卡片会话：${entry.name || entry.id}`,
+                "success"
+              )
+            )
+            .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
+        }}
         className="group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
       >
         {batchMode && (
@@ -1241,6 +1437,18 @@ export function AgentStealthPage({
           {entry.isPinned && (
             <Pin className="h-3 w-3 shrink-0 text-amber-500/80" />
           )}
+          {entry.isProtected && (
+            <span
+              title={
+                entry.isProtectedSession
+                  ? "会话级保护（防隐身）"
+                  : "由所属项目保护（防隐身）"
+              }
+              className="shrink-0 text-violet-500/85"
+            >
+              <ShieldCheck className="h-3 w-3" />
+            </span>
+          )}
           {showCwd && entry.cwd && (
             <span className="hidden truncate font-mono text-[11px] text-[var(--text-muted)] md:inline">
               {entry.cwd.split(/[\\/]/).filter(Boolean).pop()}
@@ -1253,7 +1461,7 @@ export function AgentStealthPage({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 opacity-75 transition group-hover:opacity-100">
+        <div className="flex shrink-0 items-center gap-1 opacity-80 transition group-hover:opacity-100">
           {entry.isUnread && (
             <button
               type="button"
@@ -1277,65 +1485,29 @@ export function AgentStealthPage({
               已读
             </button>
           )}
-          <button
-            data-testid={`session-note-btn-${entry.id}`}
-            onClick={() => {
-              setEditingNoteId(entry.id);
-              setNoteDraft(entry.note ?? "");
-            }}
-            title={entry.note ? "编辑会话备注" : "添加会话备注"}
-            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <Edit3 className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            data-testid={`session-pin-btn-${entry.id}`}
-            aria-label={entry.isPinned ? "取消置顶会话" : "置顶会话"}
-            aria-pressed={entry.isPinned}
-            onClick={() => handleSetSessionPins([entry.id], !entry.isPinned)}
-            disabled={busyId !== null}
-            title={entry.isPinned ? "取消置顶" : "置顶会话"}
-            className={`rounded-md p-1.5 transition disabled:opacity-50 ${
-              entry.isPinned
-                ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
-                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
-            }`}
-          >
-            <Pin className={`h-3.5 w-3.5 ${entry.isPinned ? "fill-current" : ""}`} />
-          </button>
-
-          <button
-            data-testid={`session-protect-btn-${entry.id}`}
-            onClick={() => handleToggleProtectSession(entry)}
-            disabled={busyId !== null}
-            title={
-              entry.isProtectedSession
-                ? "取消会话级保护"
-                : entry.isProtectedByProject
-                ? "已由项目保护；点击可额外添加会话级保护"
-                : "加入会话保护，跳过隐藏"
-            }
-            className={`rounded-md p-1.5 transition ${
-              entry.isProtectedSession
-                ? "text-violet-600 dark:text-violet-400"
-                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {entry.isProtectedSession ? (
-              <ShieldCheck className="h-3.5 w-3.5" />
-            ) : (
-              <Shield className="h-3.5 w-3.5" />
+          {entry.isLive &&
+            (entry.state === "done" ||
+              entry.state === "stopped" ||
+              entry.state === "failed") && (
+              <button
+                type="button"
+                data-testid={`stealth-hibernate-${entry.id}`}
+                disabled={busyId !== null}
+                onClick={() => handleHibernateSingle(entry)}
+                title="冬眠此空闲会话（claude stop）：立即释放进程与 MCP 内存，完整保留历史随时可续聊"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-500/12 disabled:opacity-40 dark:text-indigo-300"
+              >
+                <Moon className="h-3.5 w-3.5" />
+                冬眠
+              </button>
             )}
-          </button>
 
           <button
             onClick={() => handleHideSingle(entry)}
             disabled={busyId !== null}
             title="从 Agent View 隐身此会话"
             className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
-              entry.isLive && entry.state === "working"
+              entry.isLive && (entry.state === "working" || entry.state === "blocked")
                 ? "text-amber-600 hover:bg-amber-500/12 dark:text-amber-400"
                 : "text-violet-700 hover:bg-violet-500/12 dark:text-violet-300"
             }`}
@@ -1361,8 +1533,8 @@ export function AgentStealthPage({
             }
             title={
               entry.isLive
-                ? "直接接入运行中的原会话（claude attach，实时查看进度、绝不重复启动）"
-                : "通过 claude attach 唤醒该 Agent View 卡片继续对话"
+                ? "直接接入运行中的原会话（claude attach，双击本行也可快速接入）"
+                : "通过 claude attach 唤醒该 Agent View 卡片继续对话（双击本行也可快速接入）"
             }
             className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
               entry.isLive
@@ -1373,40 +1545,18 @@ export function AgentStealthPage({
             <Terminal className="h-3.5 w-3.5" />
             {entry.isLive ? "接入" : ""}
           </button>
-          {entry.isLive &&
-            (entry.state === "done" ||
-              entry.state === "stopped" ||
-              entry.state === "failed") && (
-              <button
-                type="button"
-                data-testid={`stealth-hibernate-${entry.id}`}
-                disabled={busyId !== null}
-                onClick={() => handleHibernateSingle(entry)}
-                title="冬眠此空闲会话（claude stop）：立即释放进程与 MCP 内存，完整保留历史随时可续聊"
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-500/12 disabled:opacity-40 dark:text-indigo-300"
-              >
-                <Moon className="h-3.5 w-3.5" />
-                冬眠
-              </button>
-            )}
-          {onRecordSessionProgress && (
-            <button
-              type="button"
-              data-testid={`stealth-record-progress-${entry.id}`}
-              onClick={() =>
-                onRecordSessionProgress({
-                  sessionId: entry.sessionId,
-                  jobId: entry.id,
-                  sessionName: entry.name || entry.id,
-                  projectPath: entry.cwd,
-                })
-              }
-              title="零 Token 本地抽取本会话末条结论，一键记入项目进展日志"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] transition hover:bg-emerald-500/12 hover:text-emerald-700 dark:hover:text-emerald-300"
-            >
-              <FileText className="h-3.5 w-3.5" />
-            </button>
-          )}
+
+          <button
+            type="button"
+            data-testid={`session-more-btn-${entry.id}`}
+            onClick={(e) =>
+              openContextMenu(e, { kind: "visibleSession", entry })
+            }
+            title="更多操作：置顶 / 保护 / 备注 / 记入进展 / 打开目录（也可直接右键本行）"
+            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
     );
@@ -1415,7 +1565,10 @@ export function AgentStealthPage({
   const renderHiddenSessionRow = (h: HiddenAgentEntry, showCwd: boolean) => (
     <div
       key={h.id}
-      className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs"
+      onContextMenu={(e) =>
+        openContextMenu(e, { kind: "hiddenSession", entry: h })
+      }
+      className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs transition hover:bg-violet-500/10"
     >
       {batchMode && (
         <input
@@ -1468,6 +1621,16 @@ export function AgentStealthPage({
             <Terminal className="h-3.5 w-3.5" />
           </button>
         )}
+        <button
+          type="button"
+          onClick={(e) =>
+            openContextMenu(e, { kind: "hiddenSession", entry: h })
+          }
+          title="更多操作（或直接右键本行）"
+          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
       </div>
     </div>
   );
@@ -1551,6 +1714,31 @@ export function AgentStealthPage({
                 </strong>{" "}
                 保护名单
               </button>
+              {trustOverview &&
+                (trustOverview.untrustedManagedCount > 0 ||
+                  trustOverview.untrustedExternalCount > 0) && (
+                  <>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      data-testid="stealth-trust-drawer-toggle"
+                      onClick={() => setTrustDrawerOpen((v) => !v)}
+                      title="查看或一键修复 ~/.claude.json 中未信任目录与盘符大小写冲突"
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition ${
+                        trustDrawerOpen
+                          ? "bg-amber-500/20 text-amber-800 dark:text-amber-200"
+                          : "bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                      }`}
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      <strong className="font-mono">
+                        {trustOverview.untrustedManagedCount +
+                          trustOverview.untrustedExternalCount}
+                      </strong>{" "}
+                      目录待信任
+                    </button>
+                  </>
+                )}
             </div>
           </div>
 
@@ -1653,23 +1841,10 @@ export function AgentStealthPage({
               </button>
             )}
 
-            <label
-              title="恢复隐身会话时，仅自动置顶活跃或等待中的会话；绝不会把已停止（stopped）或已完成的离线会话写入置顶"
-              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <input
-                type="checkbox"
-                checked={overview?.pinOnRestore ?? false}
-                onChange={(e) => handleTogglePinOnRestore(e.target.checked)}
-                className="rounded accent-violet-600"
-              />
-              恢复活跃置顶
-            </label>
-
             <button
               onClick={handleGlobalToggle}
               disabled={busyId !== null}
-              title="快捷键 Alt + Shift + H"
+              title="快捷键 Alt + Shift + H（仅作用于老板键一键隐身/恢复，不影响手动或智能隐身的条目）"
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white shadow-xs transition disabled:opacity-60 ${
                 globalWillRestore
                   ? "bg-emerald-600 hover:bg-emerald-700"
@@ -1679,7 +1854,7 @@ export function AgentStealthPage({
               {globalWillRestore ? (
                 <>
                   <Eye className="h-3.5 w-3.5" />
-                  一键恢复
+                  一键恢复 ({globalHiddenCount})
                 </>
               ) : (
                 <>
@@ -1923,6 +2098,15 @@ export function AgentStealthPage({
           )}
         </div>
 
+        {/* Inline Claude Trust Governance Drawer */}
+        {trustDrawerOpen && (
+          <ClaudeTrustCard
+            compact
+            onChanged={reloadTrustOverview}
+            onToast={onToast}
+          />
+        )}
+
         {/* Protected Rules Drawer (lightweight, replaces showing 0-session protected shells in main list) */}
         {protectedListOpen && (
           <div
@@ -1983,9 +2167,10 @@ export function AgentStealthPage({
           </div>
         )}
 
-        {/* Layer 3: Smart Auto-Hide & Age Filter Strip (only on Visible tab) */}
+        {/* Layer 3: Compact Automation Summary Strip + Expandable Strategy Drawer (only on Visible tab) */}
         {statusTab === "visible" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/65 pt-2 text-xs">
+        <div className="space-y-2 border-t border-[var(--border-hairline)]/65 pt-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               data-testid="smart-hide-now-btn"
@@ -2001,96 +2186,56 @@ export function AgentStealthPage({
               </span>
             </button>
 
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
-              <Clock className="h-3 w-3 text-[var(--text-muted)]" />
-              <select
-                data-testid="smart-hide-hours-select"
-                value={autoHideHours}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHideHours: Number(e.target.value),
-                  })
-                }
-                title="智能隐身时间阈值"
-                className="cursor-pointer bg-transparent text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
-              >
-                {AUTO_HIDE_PRESETS.map((opt) => (
-                  <option
-                    key={opt.hours}
-                    value={opt.hours}
-                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <label
-              title="智能隐身时保留已在 Agent View 置顶的会话"
-              className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                autoHibernateEnabled
+                  ? "bg-indigo-500/12 font-medium text-indigo-700 dark:text-indigo-300"
+                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+              }`}
+              title="空闲自动冬眠：仅停止已完成/失败的挂机进程释放内存，保留历史，不受保护名单阻塞"
             >
-              <input
-                type="checkbox"
-                checked={autoHideSkipPinned}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHideSkipPinned: e.target.checked,
-                  })
-                }
-                className="rounded accent-sky-600"
-              />
-              跳过置顶
-            </label>
+              <Moon className="h-3 w-3" />
+              {autoHibernateEnabled
+                ? `自动冬眠: ${autoHibernateMinutes >= 60 ? `${autoHibernateMinutes / 60}小时` : `${autoHibernateMinutes}分钟`}`
+                : "自动冬眠: 关闭"}
+            </span>
 
-            <label
-              title="跳过所有带存活进程的在线会话（含等待/完成态），避免中断打开中的会话"
-              className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                autoHideEnabled
+                  ? "bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
+                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+              }`}
             >
-              <input
-                data-testid="smart-hide-skip-live"
-                type="checkbox"
-                checked={autoHideSkipLive}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHideSkipLive: e.target.checked,
-                  })
-                }
-                className="rounded accent-sky-600"
-              />
-              跳过在线进程
-            </label>
+              <Clock className="h-3 w-3" />
+              {autoHideEnabled
+                ? `自动隐身: ${AUTO_HIDE_PRESETS.find((o) => o.hours === autoHideHours)?.label ?? `${autoHideHours}h`}`
+                : "自动隐身: 关闭"}
+            </span>
 
-            <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
-              <Layers className="h-3 w-3 text-[var(--text-muted)]" />
-              <select
-                data-testid="smart-hide-keep-select"
-                value={autoHideKeepPerProject}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHideKeepPerProject: Number(e.target.value),
-                  })
-                }
-                title="每个项目至少保留最近活跃的 N 条会话不被智能隐身"
-                className="cursor-pointer bg-transparent text-[11px] font-medium text-[var(--text-primary)] focus:outline-none"
-              >
-                {KEEP_PER_PROJECT_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.value}
-                    value={opt.value}
-                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                autoHideProtectedStages.length > 0
+                  ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+              }`}
+              title={
+                autoHideProtectedStages.length > 0
+                  ? `智能隐身阶段保护（${autoHideStagePolicy === "skip_all" ? "完全不隐身" : `保底留最近 ${Math.max(1, autoHideKeepPerProject)} 条`}）：${autoHideProtectedStages.map((s) => STAGE_META[s].label).join("、")}；其余阶段超时可清零`
+                  : "未启用按阶段区分"
+              }
+            >
+              <Shield className="h-3 w-3" />
+              {autoHideProtectedStages.length > 0
+                ? `阶段保底: ${autoHideProtectedStages.map((s) => STAGE_META[s].label).join("/")}${autoHideStagePolicy === "skip_all" ? " (全免)" : ""}`
+                : "阶段保底: 关闭"}
+            </span>
 
             {smartHideCandidateCount > 0 && (
               <button
                 data-testid="smart-hide-preview-toggle"
                 onClick={() => setSmartHidePreviewOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
                   smartHidePreviewOpen
                     ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2101,88 +2246,28 @@ export function AgentStealthPage({
                 ) : (
                   <ChevronRight className="h-3 w-3" />
                 )}
-                <span>查看即将隐身的 {smartHideCandidateCount} 条会话</span>
+                <span>预览 {smartHideCandidateCount} 条</span>
               </button>
             )}
 
-            <label
-              title="开启后，启动 5 秒后立刻检查一次，随后每 10 分钟自动隐身符合规则的超时会话"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition ${
-                autoHideEnabled
-                  ? "bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            <button
+              type="button"
+              data-testid="stealth-strategy-drawer-toggle"
+              onClick={() => setStrategyOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                strategyOpen
+                  ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <input
-                data-testid="auto-hide-toggle"
-                type="checkbox"
-                checked={autoHideEnabled}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHideEnabled: e.target.checked,
-                  })
-                }
-                className="rounded accent-emerald-600"
-              />
-              后台自动隐身
-            </label>
-
-            <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
-
-            <label
-              title="每 5 分钟自动巡检：只对已完成/已停止/失败且非受保护的挂机活进程执行 claude stop 释放内存，绝不碰运行中(working)和待确认(blocked)会话，不删历史"
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition ${
-                autoHibernateEnabled
-                  ? "bg-indigo-500/12 font-medium text-indigo-700 dark:text-indigo-300"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <input
-                data-testid="auto-hibernate-toggle"
-                type="checkbox"
-                checked={autoHibernateEnabled}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHibernateEnabled: e.target.checked,
-                  })
-                }
-                className="rounded accent-indigo-600"
-              />
-              <Moon className="h-3 w-3" />
-              空闲自动冬眠
-            </label>
-
-            {autoHibernateEnabled && (
-              <select
-                data-testid="auto-hibernate-minutes-select"
-                value={autoHibernateMinutes}
-                onChange={(e) =>
-                  handleUpdateAutoHideConfig({
-                    autoHibernateMinutes: Number(e.target.value),
-                  })
-                }
-                title="完成后闲置超过此时长自动冬眠释放内存"
-                className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-indigo-500"
-              >
-                <option value={15}>闲置 15 分钟</option>
-                <option value={30}>闲置 30 分钟</option>
-                <option value={60}>闲置 1 小时</option>
-                <option value={120}>闲置 2 小时</option>
-              </select>
-            )}
-
-            {lastAutoHideRun && (
-              <span
-                data-testid="auto-hide-last-run"
-                className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]"
-                title={`上次后台自动隐身检查时间：${lastAutoHideRun.at}`}
-              >
-                上次自动检查 {formatShortTime(lastAutoHideRun.at)} ·{" "}
-                {lastAutoHideRun.hiddenCount > 0
-                  ? `隐身 ${lastAutoHideRun.hiddenCount} 条`
-                  : "无新增"}
-              </span>
-            )}
+              <Settings2 className="h-3 w-3" />
+              <span>策略设置</span>
+              {strategyOpen ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -2210,7 +2295,242 @@ export function AgentStealthPage({
                 ))}
               </div>
             )}
+            {statusTab === "visible" && (
+              <span className="hidden text-[10.5px] text-[var(--text-muted)] lg:inline">
+                提示：右键任意项目或会话可呼出完整菜单 · 双击会话快速接入
+              </span>
+            )}
           </div>
+          </div>
+
+          {strategyOpen && (
+            <div
+              data-testid="stealth-strategy-drawer"
+              className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/90 px-3 py-2 text-[11px]"
+            >
+              <div className="inline-flex items-center gap-1.5">
+                <span className="font-medium text-[var(--text-secondary)]">智能隐身：</span>
+                <select
+                  data-testid="smart-hide-hours-select"
+                  value={autoHideHours}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHideHours: Number(e.target.value),
+                    })
+                  }
+                  className="cursor-pointer rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] focus:outline-none"
+                >
+                  {AUTO_HIDE_PRESETS.map((opt) => (
+                    <option key={opt.hours} value={opt.hours}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  data-testid="smart-hide-keep-select"
+                  value={autoHideKeepPerProject}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHideKeepPerProject: Number(e.target.value),
+                    })
+                  }
+                  className="cursor-pointer rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] focus:outline-none"
+                >
+                  {KEEP_PER_PROJECT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={autoHideSkipPinned}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHideSkipPinned: e.target.checked,
+                    })
+                  }
+                  className="rounded accent-sky-600"
+                />
+                跳过置顶
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
+                <input
+                  data-testid="smart-hide-skip-live"
+                  type="checkbox"
+                  checked={autoHideSkipLive}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHideSkipLive: e.target.checked,
+                    })
+                  }
+                  className="rounded accent-sky-600"
+                />
+                跳过在线进程
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
+                <input
+                  data-testid="auto-hide-toggle"
+                  type="checkbox"
+                  checked={autoHideEnabled}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHideEnabled: e.target.checked,
+                    })
+                  }
+                  className="rounded accent-emerald-600"
+                />
+                后台自动隐身
+              </label>
+
+              <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
+
+              <label
+                title="仅停止已完成/失败的挂机进程释放内存，绝不触碰运行中/待确认会话，不删历史，不受保护名单阻塞"
+                className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]"
+              >
+                <input
+                  data-testid="auto-hibernate-toggle"
+                  type="checkbox"
+                  checked={autoHibernateEnabled}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHibernateEnabled: e.target.checked,
+                    })
+                  }
+                  className="rounded accent-indigo-600"
+                />
+                空闲自动冬眠
+              </label>
+
+              {autoHibernateEnabled && (
+                <select
+                  data-testid="auto-hibernate-minutes-select"
+                  value={autoHibernateMinutes}
+                  onChange={(e) =>
+                    handleUpdateAutoHideConfig({
+                      autoHibernateMinutes: Number(e.target.value),
+                    })
+                  }
+                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-indigo-500"
+                >
+                  <option value={15}>闲置 15 分钟</option>
+                  <option value={30}>闲置 30 分钟</option>
+                  <option value={60}>闲置 1 小时</option>
+                  <option value={120}>闲置 2 小时</option>
+                </select>
+              )}
+
+              <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
+
+              <label
+                title="恢复隐身会话时，仅自动置顶活跃或等待中的会话；不会置顶已停止离线会话"
+                className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]"
+              >
+                <input
+                  type="checkbox"
+                  checked={overview?.pinOnRestore ?? false}
+                  onChange={(e) => handleTogglePinOnRestore(e.target.checked)}
+                  className="rounded accent-violet-600"
+                />
+                恢复活跃置顶
+              </label>
+
+              {lastAutoHideRun && (
+                <span
+                  data-testid="auto-hide-last-run"
+                  className="ml-auto text-[10.5px] text-[var(--text-muted)]"
+                >
+                  上次自动隐身检查 {formatShortTime(lastAutoHideRun.at)} ·{" "}
+                  {lastAutoHideRun.hiddenCount > 0
+                    ? `隐身 ${lastAutoHideRun.hiddenCount} 条`
+                    : "无新增"}
+                </span>
+              )}
+
+              {/* Stage-aware smart-hide row */}
+              <div className="flex w-full flex-wrap items-center gap-2 border-t border-[var(--border-hairline)]/70 pt-2">
+                <span className="font-medium text-[var(--text-secondary)]">
+                  项目阶段保护：
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {ALL_STAGES.map((st) => {
+                    const selected = autoHideProtectedStages.includes(st);
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        data-testid={`smart-hide-stage-${st}`}
+                        onClick={() => {
+                          const next = selected
+                            ? autoHideProtectedStages.filter((x) => x !== st)
+                            : [...autoHideProtectedStages, st];
+                          handleUpdateAutoHideConfig({
+                            autoHideProtectedStages: next,
+                          });
+                        }}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                          selected
+                            ? "border-sky-500/45 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {STAGE_META[st].label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {autoHideProtectedStages.length > 0 && (
+                  <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">
+                    <button
+                      type="button"
+                      data-testid="smart-hide-stage-policy-keep-recent"
+                      onClick={() =>
+                        handleUpdateAutoHideConfig({
+                          autoHideStagePolicy: "keep_recent",
+                        })
+                      }
+                      title="推荐：选中阶段每项目至少保留最近 N 条会话不消失，仍清理其内部更早堆积；未选中阶段超时允许彻底清零"
+                      className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition ${
+                        autoHideStagePolicy === "keep_recent"
+                          ? "bg-sky-600 text-white"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      保底留最近 {Math.max(1, autoHideKeepPerProject)} 条（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="smart-hide-stage-policy-skip-all"
+                      onClick={() =>
+                        handleUpdateAutoHideConfig({
+                          autoHideStagePolicy: "skip_all",
+                        })
+                      }
+                      title="选中阶段的项目完全跳过智能隐身；仅清理未选中阶段（如暂停/已归档/待归类）"
+                      className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition ${
+                        autoHideStagePolicy === "skip_all"
+                          ? "bg-sky-600 text-white"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      完全不隐身
+                    </button>
+                  </div>
+                )}
+
+                <span className="text-[10.5px] text-[var(--text-muted)]">
+                  未选中阶段及未纳管目录超时后允许彻底清零隐身（不影响手动隐身与老板键）
+                </span>
+              </div>
+            </div>
+          )}
         </div>
         )}
 
@@ -2419,6 +2739,7 @@ export function AgentStealthPage({
             onRestored={async () => {
               await onReloadOverview(true);
             }}
+            onRecordSessionProgress={onRecordSessionProgress}
             onToast={onToast}
           />
         ) : statusTab === "visible" ? (
@@ -2457,7 +2778,12 @@ export function AgentStealthPage({
                       key={group.key}
                       className="pm-card overflow-hidden rounded-xl border border-[var(--border-hairline)] transition"
                     >
-                      <div className="flex items-center justify-between gap-3 px-4 py-3">
+                      <div
+                        onContextMenu={(e) =>
+                          openContextMenu(e, { kind: "projectGroup", group })
+                        }
+                        className="flex items-center justify-between gap-3 px-4 py-3"
+                      >
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           {batchMode && group.visible.length > 0 && (
                             <input
@@ -2576,6 +2902,16 @@ export function AgentStealthPage({
                               {isBusy ? "..." : "隐身"}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={(e) =>
+                              openContextMenu(e, { kind: "projectGroup", group })
+                            }
+                            title="项目快捷菜单（新开对话 / 冬眠该项目空闲 / 保护 / 打开目录；也可右键项目栏）"
+                            className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
@@ -2638,7 +2974,12 @@ export function AgentStealthPage({
                     key={group.key}
                     className="pm-card overflow-hidden rounded-xl border border-violet-500/30 transition"
                   >
-                    <div className="flex items-center justify-between gap-3 px-4 py-3">
+                    <div
+                      onContextMenu={(e) =>
+                        openContextMenu(e, { kind: "projectGroup", group })
+                      }
+                      className="flex items-center justify-between gap-3 px-4 py-3"
+                    >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         {batchMode && group.hidden.length > 0 && (
                           <input
@@ -2695,6 +3036,16 @@ export function AgentStealthPage({
                             {isBusy ? "..." : "恢复"}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            openContextMenu(e, { kind: "projectGroup", group })
+                          }
+                          title="项目快捷菜单（也可直接右键项目栏）"
+                          className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          <MoreHorizontal className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
 
@@ -2766,6 +3117,387 @@ export function AgentStealthPage({
           </div>
         )}
       </div>
+
+      {/* Unified Right-Click / More Context Menu */}
+      {contextMenu && (
+        <div
+          data-testid="stealth-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-56 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 text-xs shadow-2xl"
+        >
+          {contextMenu.kind === "visibleSession" && (() => {
+            const entry = contextMenu.entry;
+            const canHibernate =
+              entry.isLive &&
+              (entry.state === "done" ||
+                entry.state === "stopped" ||
+                entry.state === "failed");
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    api
+                      .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+                      .then(() =>
+                        onToast(`已接入会话：${entry.name || entry.id}`, "success")
+                      )
+                      .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  接入终端 (claude attach)
+                </button>
+                {entry.isUnread && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setContextMenu(null);
+                      try {
+                        await api.markAgentSessionsRead([entry.id]);
+                        await onReloadOverview(true);
+                      } catch (err) {
+                        onToast(`标记已读失败: ${String(err)}`, "error");
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    标为已读（消红点）
+                  </button>
+                )}
+                {canHibernate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleHibernateSingle(entry);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    冬眠释放内存 (claude stop)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    handleHideSingle(entry);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-violet-700 hover:bg-violet-500/10 dark:text-violet-300"
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  隐身此会话
+                </button>
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    handleSetSessionPins([entry.id], !entry.isPinned);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  <Pin className="h-3.5 w-3.5 text-amber-500" />
+                  {entry.isPinned ? "取消置顶" : "置顶会话"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    handleToggleProtectSession(entry);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  {entry.isProtectedSession ? (
+                    <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                  ) : (
+                    <Shield className="h-3.5 w-3.5 text-violet-500" />
+                  )}
+                  {entry.isProtectedSession
+                    ? "取消会话保护（防隐身）"
+                    : "加入会话保护（防隐身）"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    setEditingNoteId(entry.id);
+                    setNoteDraft(entry.note ?? "");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  <Edit3 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  {entry.note ? "编辑备注" : "添加备注"}
+                </button>
+                {onRecordSessionProgress && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onRecordSessionProgress({
+                        sessionId: entry.sessionId,
+                        jobId: entry.id,
+                        sessionName: entry.name || entry.id,
+                        projectPath: entry.cwd,
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    记入进展日志（0 Token）
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+                {entry.cwd &&
+                  untrustedKeySet.has(normalizeWinPathKey(entry.cwd)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cwd = entry.cwd!;
+                        setContextMenu(null);
+                        handleTrustSinglePath(cwd);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      信任此目录 (Claude)
+                    </button>
+                  )}
+                {entry.cwd && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      api
+                        .openInExplorer(entry.cwd!)
+                        .catch((e) => onToast(String(e), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    打开项目目录
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = entry.sessionId || entry.id;
+                    setContextMenu(null);
+                    copyTextToClipboard(id)
+                      .then(() => onToast(`已复制 ID：${id.slice(0, 12)}…`, "success"))
+                      .catch(() => {});
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制会话 ID
+                </button>
+              </>
+            );
+          })()}
+
+          {contextMenu.kind === "hiddenSession" && (() => {
+            const h = contextMenu.entry;
+            return (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    handleRestore([h.id]);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  恢复到 Agent View
+                </button>
+                {h.cwd && h.sessionId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleRestore([h.id], h);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    恢复并直接续聊
+                  </button>
+                )}
+                {onRecordSessionProgress && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      onRecordSessionProgress({
+                        sessionId: h.sessionId,
+                        jobId: h.id,
+                        sessionName: h.name || h.id,
+                        projectPath: h.cwd,
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-emerald-500" />
+                    记入进展日志（0 Token）
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+                {h.cwd && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      api
+                        .openInExplorer(h.cwd!)
+                        .catch((e) => onToast(String(e), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    打开项目目录
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = h.sessionId || h.id;
+                    setContextMenu(null);
+                    copyTextToClipboard(id)
+                      .then(() => onToast(`已复制 ID：${id.slice(0, 12)}…`, "success"))
+                      .catch(() => {});
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制会话 ID
+                </button>
+              </>
+            );
+          })()}
+
+          {contextMenu.kind === "projectGroup" && (() => {
+            const g = contextMenu.group;
+            const projIdleLive = g.visible.filter(
+              (a) =>
+                a.isLive &&
+                (a.state === "done" || a.state === "stopped" || a.state === "failed")
+            ).length;
+            return (
+              <>
+                {g.path && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      api
+                        .openClaudeInitTerminal(g.path)
+                        .then(() => onToast(`已打开「${g.title}」新对话`, "success"))
+                        .catch((e) => onToast(String(e), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新开 Claude 对话
+                  </button>
+                )}
+                {g.path && projIdleLive > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleHibernateProject(g);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    冬眠该项目空闲会话 ({projIdleLive})
+                  </button>
+                )}
+                {g.path && g.visible.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleHideProject(g);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-violet-700 hover:bg-violet-500/10 dark:text-violet-300"
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                    隐身该项目全部可见会话 ({g.visible.length})
+                  </button>
+                )}
+                {g.path && g.hidden.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContextMenu(null);
+                      handleRestoreProject(g);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    恢复该项目已隐身会话 ({g.hidden.length})
+                  </button>
+                )}
+                {g.path && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border-hairline)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        handleToggleProtectProject(g.path);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                    >
+                      {g.isProtected ? (
+                        <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                      ) : (
+                        <Shield className="h-3.5 w-3.5 text-violet-500" />
+                      )}
+                      {g.isProtected
+                        ? "取消项目保护（防隐身）"
+                        : "加入项目保护（防隐身）"}
+                    </button>
+                    {untrustedKeySet.has(normalizeWinPathKey(g.path)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextMenu(null);
+                          handleTrustSinglePath(g.path);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        信任此目录 (Claude)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContextMenu(null);
+                        api
+                          .openInExplorer(g.path)
+                          .catch((e) => onToast(String(e), "error"));
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      打开项目目录
+                    </button>
+                  </>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
     </div>
   );
 }

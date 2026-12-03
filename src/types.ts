@@ -753,6 +753,7 @@ export interface AppSettings {
   floatingBallEnabled?: boolean;
   floatingBallDisplayMode?: FloatingBallDisplayMode;
   floatingBallMaxItems?: number;
+  autoTrustManagedProjects?: boolean;
   visualPreset?: VisualPreset;
   extraSkillDirs?: string[];
 }
@@ -802,6 +803,8 @@ export interface AgentStealthOverview {
   autoHideSkipPinned?: boolean;
   autoHideSkipLive?: boolean;
   autoHideKeepPerProject?: number;
+  autoHideProtectedStages?: LifecycleStage[];
+  autoHideStagePolicy?: "keep_recent" | "skip_all";
   autoHibernateEnabled?: boolean;
   autoHibernateMinutes?: number;
   vaultDir: string;
@@ -814,6 +817,7 @@ export interface AgentStealthOverview {
   workingLiveCount: number;
   idleLiveCount?: number;
   hiddenCount: number;
+  globalHiddenCount?: number;
   unreadCount?: number;
 }
 
@@ -842,6 +846,7 @@ export interface StealthActionReport {
   failed: string[];
   stealthActive: boolean;
   hiddenCount: number;
+  globalHiddenCount?: number;
   message: string;
 }
 
@@ -955,6 +960,31 @@ export interface SessionSummaryExtract {
   suggestedFocus: string;
   assistantMessageAt: string | null;
   transcriptPath: string | null;
+}
+
+export interface ClaudeTrustAuditItem {
+  path: string;
+  label: string;
+  source: "managed_project" | "scan_root" | "external_agent_dir" | string;
+  trusted: boolean;
+  hasCaseConflict: boolean;
+  sessionCount: number;
+}
+
+export interface ClaudeTrustOverview {
+  claudeJsonExists: boolean;
+  totalManaged: number;
+  untrustedManagedCount: number;
+  caseConflictCount: number;
+  untrustedExternalCount: number;
+  untrustedManagedItems: ClaudeTrustAuditItem[];
+  untrustedExternalItems: ClaudeTrustAuditItem[];
+}
+
+export interface ClaudeTrustFixReport {
+  updatedPaths: number;
+  fixedCaseConflicts: number;
+  message: string;
 }
 
 export interface DiscoveredAgentDir {

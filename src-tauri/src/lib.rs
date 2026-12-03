@@ -55,10 +55,10 @@ pub fn sync_stealth_shortcut(app: &tauri::AppHandle, enabled: bool) {
     }
 }
 
-pub fn refresh_tray_stealth_label(app: &tauri::AppHandle, hidden_count: usize) {
+pub fn refresh_tray_stealth_label(app: &tauri::AppHandle, global_hidden_count: usize) {
     if let Some(state) = app.try_state::<StealthTrayMenuItem>() {
-        let label = if hidden_count > 0 {
-            format!("恢复已隐身会话 ({hidden_count} 条 · Alt+Shift+H)")
+        let label = if global_hidden_count > 0 {
+            format!("一键恢复会话 ({global_hidden_count} 条 · Alt+Shift+H)")
         } else {
             "开启一键隐身 (Alt+Shift+H)".to_string()
         };
@@ -69,7 +69,7 @@ pub fn refresh_tray_stealth_label(app: &tauri::AppHandle, hidden_count: usize) {
 fn trigger_stealth_toggle_async(app: tauri::AppHandle) {
     std::thread::spawn(move || match agent_stealth::toggle_global_stealth() {
         Ok(report) => {
-            refresh_tray_stealth_label(&app, report.hidden_count);
+            refresh_tray_stealth_label(&app, report.global_hidden_count);
             let _ = app.emit("agent-stealth-changed", &report);
         }
         Err(err) => {
@@ -619,16 +619,18 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(win) = app.get_webview_window("floating-ball") else {
         return Err("悬浮窗未就绪".to_string());
     };
-    let hidden_count = agent_stealth::inspect_agent_stealth_state()
-        .map(|ov| ov.hidden_count)
-        .unwrap_or(0);
+    let global_hidden_count = agent_stealth::inspect_agent_stealth_state_cached(
+        std::time::Duration::from_secs(3),
+    )
+    .map(|ov| ov.global_hidden_count)
+    .unwrap_or(0);
     let open_label = if main_window_is_open(app) {
         "收起主界面 (Alt+Shift+P)"
     } else {
         "打开主界面 (Alt+Shift+P)"
     };
-    let stealth_label = if hidden_count > 0 {
-        format!("恢复已隐身会话 ({hidden_count} 条)")
+    let stealth_label = if global_hidden_count > 0 {
+        format!("一键恢复会话 ({global_hidden_count} 条)")
     } else {
         "开启一键隐身 (Alt+Shift+H)".to_string()
     };
@@ -880,11 +882,11 @@ pub fn run() {
             app.manage(database);
 
             // Build system tray
-            let initial_hidden = agent_stealth::inspect_agent_stealth_state()
-                .map(|ov| ov.hidden_count)
+            let initial_global_hidden = agent_stealth::inspect_agent_stealth_state()
+                .map(|ov| ov.global_hidden_count)
                 .unwrap_or(0);
-            let stealth_label = if initial_hidden > 0 {
-                format!("恢复已隐身会话 ({initial_hidden} 条 · Alt+Shift+H)")
+            let stealth_label = if initial_global_hidden > 0 {
+                format!("一键恢复会话 ({initial_global_hidden} 条 · Alt+Shift+H)")
             } else {
                 "开启一键隐身 (Alt+Shift+H)".to_string()
             };
@@ -1185,6 +1187,7 @@ pub fn run() {
             commands::inspect_jobs_tmp_cache,
             commands::clean_jobs_tmp_cache,
             commands::hibernate_idle_agent_sessions,
+            commands::hibernate_project_idle_agent_sessions,
             commands::hibernate_agent_session,
             commands::search_claude_sessions,
             commands::rebuild_session_search_index,
@@ -1217,6 +1220,9 @@ pub fn run() {
             commands::get_remote_bot_status,
             commands::test_remote_bot_notification,
             commands::clear_feishu_binding,
+            commands::get_claude_trust_overview,
+            commands::trust_claude_directories,
+            commands::trust_all_managed_claude_directories,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");
