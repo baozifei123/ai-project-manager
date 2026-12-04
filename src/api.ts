@@ -6,6 +6,7 @@ import type {
   AiConfigPreset,
   AiPresetPayload,
   AppSettings,
+  AutostartStatus,
   BatchActionReport,
   ChangeItem,
   ChangeKind,
@@ -561,6 +562,9 @@ export const api = {
   getSettings: () => invoke<AppSettings>("get_settings"),
   saveSettings: (settings: AppSettings) =>
     invoke<AppSettings>("save_settings", { settings }),
+  getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
+  repairAutostart: (silentLaunch: boolean) =>
+    invoke<AutostartStatus>("repair_autostart", { silentLaunch }),
   exportBackupToFile: (filePath: string) =>
     invoke<string>("export_backup_to_file", { filePath }),
   importBackupFromFile: (filePath: string) =>

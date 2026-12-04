@@ -19,6 +19,7 @@ import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import type {
   AppSettings,
+  AutostartStatus,
   IgnoredDirectory,
   ScanRoot,
   SelfMcpStatus,
@@ -44,21 +45,24 @@ export function SettingsPage({
   const [roots, setRoots] = useState<ScanRoot[]>([]);
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
   const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [draft, setDraft] = useState<AppSettings>(settings);
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt, tokStats] = await Promise.all([
+      const [r, ig, mcpSt, tokStats, autostartSt] = await Promise.all([
         api.listScanRoots(),
         api.listIgnoredDirectories(),
         api.getSelfMcpStatus(),
         api.getTokenCacheStats().catch(() => null),
+        api.getAutostartStatus().catch(() => null),
       ]);
       setRoots(r);
       setIgnored(ig);
       setSelfMcp(mcpSt);
+      setAutostart(autostartSt);
       setCacheStats(tokStats);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
@@ -90,9 +94,23 @@ export function SettingsPage({
     try {
       const saved = await api.saveSettings(next);
       onSettingsSaved(saved);
+      api
+        .getAutostartStatus()
+        .then(setAutostart)
+        .catch(() => {});
       onToast("设置已保存", "success");
     } catch (err) {
       onToast(`保存设置失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleRepairAutostart = async () => {
+    try {
+      const st = await api.repairAutostart(draft.silentLaunchAtLogin ?? true);
+      setAutostart(st);
+      onToast("自启任务已重建（电池供电可用 · 无执行时限）", "success");
+    } catch (err) {
+      onToast(`修复自启失败: ${String(err)}`, "error");
     }
   };
 
@@ -352,7 +370,7 @@ export function SettingsPage({
                   Windows 开机自动启动
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  写入当前用户启动项（HKCU\...\Run），无需管理员权限
+                  任务计划程序 · 登录时启动（电池供电下也可用，无 72 小时执行时限）
                 </div>
               </div>
               <input
@@ -366,6 +384,54 @@ export function SettingsPage({
                 className="h-4 w-4 rounded accent-sky-600"
               />
             </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  开机时静默启动
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  登录后不弹出主窗口，仅保留托盘与桌面悬浮条（手动打开程序仍正常显示主窗口）
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.silentLaunchAtLogin ?? true}
+                onChange={(e) => {
+                  const next = { ...draft, silentLaunchAtLogin: e.target.checked };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-sky-600"
+              />
+            </label>
+
+            {autostart && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3.5 py-2 text-[11px]">
+                {!autostart.enabled ? (
+                  <span className="text-[var(--text-muted)]">自启任务未启用</span>
+                ) : autostart.batterySafe && autostart.pointsToCurrentExe ? (
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    自启任务已就绪 ·{" "}
+                    {autostart.silentLaunch ? "静默启动" : "显示主窗口"} ·
+                    电池策略已放行
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-amber-600 dark:text-amber-400">
+                      自启任务仍是旧策略（可能被电池拦截或指向旧路径）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRepairAutostart}
+                      className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      修复自启
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <label className="flex cursor-pointer items-center justify-between gap-4">

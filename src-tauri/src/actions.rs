@@ -21,8 +21,29 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
 const RUN_REG_VALUE: &str = "AIProjectManager";
-#[cfg(windows)]
 const AUTOSTART_TASK_NAME: &str = "AIProjectManager";
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartStatus {
+    pub enabled: bool,
+    pub silent_launch: bool,
+    pub battery_safe: bool,
+    pub points_to_current_exe: bool,
+    pub task_name: String,
+}
+
+impl Default for AutostartStatus {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            silent_launch: false,
+            battery_safe: false,
+            points_to_current_exe: false,
+            task_name: AUTOSTART_TASK_NAME.to_string(),
+        }
+    }
+}
 
 #[cfg(windows)]
 fn has_legacy_reg_autostart() -> bool {
@@ -42,17 +63,102 @@ fn delete_legacy_reg_autostart() {
         .output();
 }
 
-/// Migrate legacy HKCU\...\Run autostart entry (which Windows ignores for elevated apps)
-/// into a Task Scheduler `ONLOGON /RL HIGHEST` task so login autostart runs elevated with 0 UAC prompts.
-pub fn migrate_legacy_autostart_if_needed() {
-    #[cfg(windows)]
-    {
-        if has_legacy_reg_autostart() {
-            if set_launch_at_login(true).is_ok() {
-                delete_legacy_reg_autostart();
-            }
-        }
+#[cfg(windows)]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(windows)]
+fn current_user_sid() -> Option<String> {
+    let out = Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split(|c: char| c == '"' || c == ',' || c.is_whitespace())
+        .find(|token| token.starts_with("S-1-5-") && token.len() > 10)
+        .map(|token| token.to_string())
+}
+
+/// Task XML is generated explicitly instead of using `schtasks /Create` defaults:
+/// schtasks defaults block startup on battery and kill tasks after 72 hours, which
+/// silently breaks login autostart on laptops and long-running tray apps.
+#[cfg(windows)]
+fn build_autostart_task_xml(exe: &Path, user_sid: &str, silent_launch: bool) -> String {
+    let arguments = if silent_launch {
+        "      <Arguments>--silent</Arguments>\n"
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>AI 项目管理器 · 登录时自动启动（电池供电可用、无执行时限）</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{sid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+{arguments}    </Exec>
+  </Actions>
+</Task>
+"#,
+        sid = xml_escape(user_sid),
+        exe = xml_escape(&exe.to_string_lossy()),
+        arguments = arguments,
+    )
+}
+
+#[cfg(windows)]
+fn query_autostart_task_xml() -> Option<String> {
+    let out = Command::new("schtasks")
+        .args(["/Query", "/TN", AUTOSTART_TASK_NAME, "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 pub fn is_launch_at_login_enabled() -> bool {
@@ -71,50 +177,98 @@ pub fn is_launch_at_login_enabled() -> bool {
     }
 }
 
-pub fn set_launch_at_login(enabled: bool) -> Result<(), String> {
+pub fn autostart_status() -> AutostartStatus {
     #[cfg(windows)]
     {
-        if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
-            let task_cmd = format!("\"{}\"", exe.to_string_lossy());
-            let out = Command::new("schtasks")
-                .args([
-                    "/Create",
-                    "/TN",
-                    AUTOSTART_TASK_NAME,
-                    "/TR",
-                    &task_cmd,
-                    "/SC",
-                    "ONLOGON",
-                    "/RL",
-                    "HIGHEST",
-                    "/F",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| format!("创建高权限开机自启任务失败: {e}"))?;
-            if out.status.success() {
-                delete_legacy_reg_autostart();
-                Ok(())
-            } else {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Err(if !err.is_empty() { err } else { stdout })
-            }
-        } else {
+        let Some(xml) = query_autostart_task_xml() else {
+            return AutostartStatus::default();
+        };
+        let exe_name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+            .unwrap_or_else(|| "ai-project-manager.exe".to_string());
+        AutostartStatus {
+            enabled: true,
+            silent_launch: xml.contains("<Arguments>--silent</Arguments>"),
+            battery_safe: xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>")
+                && xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"),
+            points_to_current_exe: xml.to_lowercase().contains(&exe_name),
+            task_name: AUTOSTART_TASK_NAME.to_string(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        AutostartStatus::default()
+    }
+}
+
+pub fn set_autostart(enabled: bool, silent_launch: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if !enabled {
             let _ = Command::new("schtasks")
                 .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
             delete_legacy_reg_autostart();
+            return Ok(());
+        }
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("无法获取当前程序路径: {e}"))?;
+        let user_sid = current_user_sid().unwrap_or_else(|| {
+            let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+            let user = std::env::var("USERNAME").unwrap_or_default();
+            format!("{domain}\\{user}")
+        });
+        let xml = build_autostart_task_xml(&exe, &user_sid, silent_launch);
+
+        let temp_path =
+            std::env::temp_dir().join(format!("ai-pm-autostart-{}.xml", Uuid::new_v4()));
+        let mut bytes = Vec::with_capacity(xml.len() * 2 + 2);
+        bytes.extend_from_slice(&[0xFF, 0xFE]);
+        for unit in xml.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&temp_path, bytes)
+            .map_err(|e| format!("写入自启任务定义失败: {e}"))?;
+
+        let temp_arg = temp_path.to_string_lossy().to_string();
+        let out = Command::new("schtasks")
+            .args(["/Create", "/TN", AUTOSTART_TASK_NAME, "/XML", &temp_arg, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("创建开机自启任务失败: {e}"))?;
+        let _ = fs::remove_file(&temp_path);
+
+        if out.status.success() {
+            delete_legacy_reg_autostart();
             Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Err(if !err.is_empty() { err } else { stdout })
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = enabled;
+        let _ = (enabled, silent_launch);
         Err("当前仅支持 Windows 平台".to_string())
+    }
+}
+
+/// Idempotently rebuild the scheduled task on every startup when autostart is enabled,
+/// so stale exe paths, legacy battery policies, and missing `--silent` args self-heal.
+pub fn repair_autostart_if_enabled(silent_launch: bool) {
+    #[cfg(windows)]
+    {
+        if has_legacy_reg_autostart() || is_launch_at_login_enabled() {
+            let _ = set_autostart(true, silent_launch);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = silent_launch;
     }
 }
 
@@ -1869,6 +2023,30 @@ pub fn spawn_batch_codegraph_job(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(windows)]
+    #[test]
+    fn test_autostart_task_xml_is_battery_safe_unlimited_and_supports_silent() {
+        let xml = build_autostart_task_xml(
+            Path::new(r"C:\Program Files\AI & Co\ai-project-manager.exe"),
+            "S-1-5-21-1001",
+            true,
+        );
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<Arguments>--silent</Arguments>"));
+        assert!(xml.contains("<Command>C:\\Program Files\\AI &amp; Co\\ai-project-manager.exe</Command>"));
+        assert!(xml.contains("<UserId>S-1-5-21-1001</UserId>"));
+
+        let plain = build_autostart_task_xml(
+            Path::new(r"C:\Tools\ai-project-manager.exe"),
+            "S-1-5-21-1001",
+            false,
+        );
+        assert!(!plain.contains("<Arguments>"));
+    }
 
     #[test]
     fn test_set_worktree_bg_isolation_merges_without_clobbering() {

@@ -1586,6 +1586,9 @@ impl Database {
                 }
                 "close_to_tray" => settings.close_to_tray = v != "false" && v != "0",
                 "launch_at_login" => settings.launch_at_login = v == "true" || v == "1",
+                "silent_launch_at_login" => {
+                    settings.silent_launch_at_login = v != "false" && v != "0";
+                }
                 "release_keep_versions" => {
                     if let Ok(n) = v.parse::<u32>() {
                         settings.release_keep_versions = n.clamp(1, 20);
@@ -1659,6 +1662,10 @@ impl Database {
             ),
             ("close_to_tray", settings.close_to_tray.to_string()),
             ("launch_at_login", settings.launch_at_login.to_string()),
+            (
+                "silent_launch_at_login",
+                settings.silent_launch_at_login.to_string(),
+            ),
             (
                 "release_keep_versions",
                 settings.release_keep_versions.clamp(1, 20).to_string(),
@@ -2463,6 +2470,10 @@ impl Database {
             ),
             ("close_to_tray", payload.settings.close_to_tray.to_string()),
             ("launch_at_login", payload.settings.launch_at_login.to_string()),
+            (
+                "silent_launch_at_login",
+                payload.settings.silent_launch_at_login.to_string(),
+            ),
             (
                 "release_keep_versions",
                 payload.settings.release_keep_versions.clamp(1, 20).to_string(),

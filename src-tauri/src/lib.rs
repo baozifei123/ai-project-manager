@@ -832,8 +832,11 @@ fn persist_window_geometry(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_and_focus_main(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let silent_launch = args.iter().any(|arg| arg == "--silent");
+            if !silent_launch {
+                show_and_focus_main(app);
+            }
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -849,6 +852,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            let silent_launch = std::env::args().any(|arg| arg == "--silent");
             let app_data_dir = app
                 .path()
                 .app_data_dir()
@@ -856,8 +860,8 @@ pub fn run() {
             let db_path = app_data_dir.join("data.db");
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
-            actions::migrate_legacy_autostart_if_needed();
             let initial_settings = database.get_settings().unwrap_or_default();
+            actions::repair_autostart_if_enabled(initial_settings.silent_launch_at_login);
 
             // Restore window geometry if valid
             if let Some(geom) = database.get_window_geometry() {
@@ -877,6 +881,16 @@ pub fn run() {
                     }
                 }
             }
+
+            if let Some(win) = app.get_webview_window("main") {
+                if silent_launch {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+            emit_main_window_visibility(app.handle());
 
             app.manage(AppPaths { db_path });
             app.manage(database);
@@ -1140,6 +1154,8 @@ pub fn run() {
             commands::register_self_mcp_server,
             commands::get_settings,
             commands::save_settings,
+            commands::get_autostart_status,
+            commands::repair_autostart,
             commands::export_backup_to_file,
             commands::import_backup_from_file,
             commands::get_git_workflow,

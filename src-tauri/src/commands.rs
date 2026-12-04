@@ -1529,14 +1529,33 @@ pub fn get_settings(db: State<'_, Database>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
+pub fn get_autostart_status() -> actions::AutostartStatus {
+    actions::autostart_status()
+}
+
+#[tauri::command]
+pub fn repair_autostart(silent_launch: bool) -> Result<actions::AutostartStatus, String> {
+    actions::set_autostart(true, silent_launch)?;
+    Ok(actions::autostart_status())
+}
+
+#[tauri::command]
 pub fn save_settings(
     app: AppHandle,
     db: State<'_, Database>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    let cur_autostart = actions::is_launch_at_login_enabled();
-    if settings.launch_at_login != cur_autostart {
-        actions::set_launch_at_login(settings.launch_at_login)?;
+    let status = actions::autostart_status();
+    if settings.launch_at_login {
+        if !status.enabled
+            || status.silent_launch != settings.silent_launch_at_login
+            || !status.battery_safe
+            || !status.points_to_current_exe
+        {
+            actions::set_autostart(true, settings.silent_launch_at_login)?;
+        }
+    } else if status.enabled {
+        actions::set_autostart(false, false)?;
     }
     let mut saved = db.save_settings(&settings)?;
     saved.launch_at_login = actions::is_launch_at_login_enabled();

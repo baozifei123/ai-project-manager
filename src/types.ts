@@ -741,6 +741,14 @@ export type VisualPreset = "neutral" | "paper" | "obsidian";
 
 export type FloatingBallDisplayMode = "hover" | "active" | "always";
 
+export interface AutostartStatus {
+  enabled: boolean;
+  silentLaunch: boolean;
+  batterySafe: boolean;
+  pointsToCurrentExe: boolean;
+  taskName: string;
+}
+
 export interface AppSettings {
   editorCommand: string;
   terminalCommand: string;
@@ -748,6 +756,7 @@ export interface AppSettings {
   staleThresholdMinutes: number;
   closeToTray: boolean;
   launchAtLogin: boolean;
+  silentLaunchAtLogin?: boolean;
   releaseKeepVersions: number;
   stealthShortcutEnabled: boolean;
   floatingBallEnabled?: boolean;

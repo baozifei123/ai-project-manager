@@ -1080,6 +1080,8 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     #[serde(default)]
     pub launch_at_login: bool,
+    #[serde(default = "default_true")]
+    pub silent_launch_at_login: bool,
     #[serde(default = "default_keep_versions")]
     pub release_keep_versions: u32,
     #[serde(default = "default_true")]
@@ -1128,6 +1130,7 @@ impl Default for AppSettings {
             stale_threshold_minutes: 10,
             close_to_tray: true,
             launch_at_login: false,
+            silent_launch_at_login: true,
             release_keep_versions: 3,
             stealth_shortcut_enabled: true,
             floating_ball_enabled: true,
