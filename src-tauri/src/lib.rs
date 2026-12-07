@@ -11,6 +11,8 @@ pub mod remote_bot;
 pub mod scanner;
 pub mod session_search;
 pub mod skill_security;
+pub mod t3_code;
+pub mod t3code;
 pub mod token_usage;
 pub mod token_usage_range;
 pub mod token_usage_series;
@@ -1268,6 +1270,30 @@ pub fn run() {
             commands::sync_claude_mcps_to_agy,
             commands::run_agy_plugin_action,
             commands::get_agy_usage,
+            commands::get_t3_cli_status,
+            commands::open_t3_project,
+            commands::sync_t3_project_registration,
+            commands::list_t3_project_threads,
+            commands::start_t3_thread,
+            commands::get_t3_environment_status,
+            commands::get_t3_overview,
+            commands::launch_t3_app,
+            commands::cancel_t3_batch_operation,
+            commands::run_t3_thread_batch,
+            commands::run_t3_batch_start_threads,
+            commands::run_t3_project_batch,
+            commands::run_t3_import_projects,
+            commands::scan_t3_worktrees,
+            commands::clean_t3_worktrees,
+            commands::scan_external_sessions_for_t3,
+            commands::plan_t3_session_migration,
+            commands::execute_t3_session_migration,
+            commands::get_t3_thread_preview,
+            commands::scan_t3_native_import_candidates,
+            commands::run_t3_native_project_import,
+            commands::search_t3_messages,
+            commands::export_t3_threads_markdown,
+            commands::extract_t3_thread_summary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

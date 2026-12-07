@@ -1124,7 +1124,7 @@ pub struct AppSettings {
     pub visual_preset: String,
     #[serde(default)]
     pub extra_skill_dirs: Vec<String>,
-    /// Global default AI CLI engine: `"claude"` (default) or `"agy"`.
+    /// Global default AI CLI engine: `"claude"` (default), `"agy"`, or `"t3"`.
     #[serde(default = "default_ai_engine_claude")]
     pub default_ai_engine: String,
     /// Optional Antigravity CLI default `--mode` (`""` | `"auto"` | `"accept-edits"` | `"plan"`).
@@ -1142,6 +1142,15 @@ pub struct AppSettings {
     /// Whether to merge Antigravity Desktop/IDE conversation DB (`~/.gemini/antigravity`) in addition to CLI DB.
     #[serde(default)]
     pub include_agy_desktop_sessions: bool,
+    /// Optional custom `T3CODE_HOME` path (empty = auto-detect env `T3CODE_HOME` or `~/.t3`).
+    #[serde(default)]
+    pub t3code_home_path: String,
+    /// Optional T3 Code default provider instance ID for `t3 thread start` (empty = follow T3 default).
+    #[serde(default)]
+    pub t3_default_provider: String,
+    /// Optional T3 Code default model slug for `t3 thread start` (empty = follow T3 default).
+    #[serde(default)]
+    pub t3_default_model: String,
 }
 
 fn default_ai_engine_claude() -> String {
@@ -1196,6 +1205,9 @@ impl Default for AppSettings {
             agy_default_effort: String::new(),
             agy_bg_permission_mode: default_agy_bg_permission_mode(),
             include_agy_desktop_sessions: false,
+            t3code_home_path: String::new(),
+            t3_default_provider: String::new(),
+            t3_default_model: String::new(),
         }
     }
 }
@@ -1506,6 +1518,39 @@ pub struct AgyUsageReport {
     pub raw_json: Option<serde_json::Value>,
     pub error: Option<String>,
     pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3CliStatus {
+    pub available: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadItem {
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub link: Option<String>,
+    pub updated_at: Option<String>,
+    pub settled: bool,
+    pub pinned: bool,
+    pub item_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadLaunchReport {
+    pub thread_id: String,
+    pub title: String,
+    pub link: Option<String>,
+    pub status: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

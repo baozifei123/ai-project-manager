@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "ai-project-manager"
-version = "2.9.0"
+version = "2.10.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",

@@ -27,6 +27,7 @@ import type {
   IgnoredDirectory,
   ScanRoot,
   SelfMcpStatus,
+  T3CliStatus,
   TokenCacheStats,
 } from "../types";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
@@ -50,6 +51,7 @@ export function SettingsPage({
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
   const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
   const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
+  const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -57,13 +59,14 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt, tokStats, autostartSt, agySt] = await Promise.all([
+      const [r, ig, mcpSt, tokStats, autostartSt, agySt, t3St] = await Promise.all([
         api.listScanRoots(),
         api.listIgnoredDirectories(),
         api.getSelfMcpStatus(),
         api.getTokenCacheStats().catch(() => null),
         api.getAutostartStatus().catch(() => null),
         api.getAgyCliStatus().catch(() => null),
+        api.getT3CliStatus().catch(() => null),
       ]);
       setRoots(r);
       setIgnored(ig);
@@ -71,6 +74,7 @@ export function SettingsPage({
       setAutostart(autostartSt);
       setCacheStats(tokStats);
       setAgyCli(agySt);
+      setT3Cli(t3St);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -176,40 +180,61 @@ export function SettingsPage({
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <Sparkles className="h-4 w-4 text-indigo-500" />
-                双引擎 AI CLI 偏好（Claude Code + 反重力 agy）
+                三引擎 AI 偏好（Claude Code + 反重力 agy + T3 Code）
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                 设置全局默认启动与任务派发引擎；单个项目可在「项目详情」中单独覆盖，快捷菜单与右键菜单随时切换。
               </p>
             </div>
-            {agyCli && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                  agyCli.available
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                }`}
-                title={agyCli.binaryPath ?? "未检测到 agy.exe"}
-              >
-                {agyCli.available
-                  ? `agy v${agyCli.version ?? "已安装"}`
-                  : "未检测到 agy CLI"}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {agyCli && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    agyCli.available
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  }`}
+                  title={agyCli.binaryPath ?? "未检测到 agy.exe"}
+                >
+                  {agyCli.available
+                    ? `agy v${agyCli.version ?? "已安装"}`
+                    : "未检测到 agy"}
+                </span>
+              )}
+              {t3Cli && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    t3Cli.available
+                      ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                      : "bg-zinc-500/15 text-zinc-500"
+                  }`}
+                  title={t3Cli.binaryPath ?? "未检测到 t3.cmd"}
+                >
+                  {t3Cli.available
+                    ? `T3 ${t3Cli.version ?? "CLI 已就绪"}`
+                    : "未检测到 T3 CLI"}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {(
               [
                 {
                   id: "claude" as AiEngine,
                   title: "Claude Code",
-                  desc: "默认使用 claude 启动对话、续聊与后台 Agent View",
+                  desc: "终端 claude 启动、续聊与后台 Agent View",
                 },
                 {
                   id: "agy" as AiEngine,
                   title: "反重力 CLI (agy)",
-                  desc: "默认使用 agy 启动对话、续聊、无头派发与 .agents/ 配置",
+                  desc: "终端 agy 启动、无头派发与 .agents/ 配置",
+                },
+                {
+                  id: "t3" as AiEngine,
+                  title: "T3 Code",
+                  desc: "一键 t3 app 聚焦桌面端 & t3 thread start 派发线程",
                 },
               ] as const
             ).map((opt) => {
@@ -337,6 +362,44 @@ export function SettingsPage({
                     setDraft({ ...draft, agyDefaultModel: e.target.value })
                   }
                   placeholder="留空即跟随 agy 默认模型"
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveSettings(draft)}
+                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                T3 Code 派发默认 Provider（留空跟随 T3 默认）
+              </label>
+              <input
+                type="text"
+                value={draft.t3DefaultProvider ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, t3DefaultProvider: e.target.value })
+                }
+                placeholder="如 antigravity / claudeAgent / codex"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                T3 Code 派发默认模型 (--model，留空跟随 T3 默认)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={draft.t3DefaultModel ?? ""}
+                  onChange={(e) =>
+                    setDraft({ ...draft, t3DefaultModel: e.target.value })
+                  }
+                  placeholder="留空即继承 T3 项目或全局默认模型"
                   className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
                 />
                 <button

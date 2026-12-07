@@ -898,19 +898,35 @@ export function ChangePoolPage({
                               const engine = resolveEffectiveEngine(proj, {
                                 defaultAiEngine,
                               });
+                              const effectiveWt =
+                                (engine === "claude" || engine === "t3") && wantWt;
                               const out = await launchEngineBackground(
                                 engine,
                                 item.projectPath,
                                 prompt,
-                                engine === "claude" ? wantWt : false,
-                                item.title
+                                effectiveWt,
+                                item.title,
+                                proj?.health.git.branch || "HEAD"
                               );
                               await api.batchMarkInProgress([item.id]);
                               await loadPool(true);
                               onDataChanged();
                               onToast(
-                                `已通过 ${engineDisplayName(engine)} 后台派发「${item.title}」${engine === "claude" && wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
-                                "success"
+                                `已通过 ${engineDisplayName(engine)} 派发「${item.title}」${effectiveWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+                                "success",
+                                engine === "t3"
+                                  ? {
+                                      label: "打开 T3 查看",
+                                      onClick: () => {
+                                        api
+                                          .openT3Project(
+                                            item.projectPath,
+                                            item.projectName
+                                          )
+                                          .catch((e) => onToast(String(e), "error"));
+                                      },
+                                    }
+                                  : undefined
                               );
                             } catch (err) {
                               onToast(`后台派发失败: ${String(err)}`, "error");
@@ -940,14 +956,30 @@ export function ChangePoolPage({
                               await launchEngineWithPrompt(
                                 engine,
                                 item.projectPath,
-                                prompt
+                                prompt,
+                                item.title
                               );
                               await api.batchMarkInProgress([item.id]);
                               await loadPool(true);
                               onDataChanged();
                               onToast(
-                                `已带上「${item.title}」直启 ${engineDisplayName(engine)}，并标为进行中`,
-                                "success"
+                                engine === "t3"
+                                  ? `已在 T3 Code 派发线程「${item.title}」，并标为进行中`
+                                  : `已带上「${item.title}」直启 ${engineDisplayName(engine)}，并标为进行中`,
+                                "success",
+                                engine === "t3"
+                                  ? {
+                                      label: "打开 T3 查看",
+                                      onClick: () => {
+                                        api
+                                          .openT3Project(
+                                            item.projectPath,
+                                            item.projectName
+                                          )
+                                          .catch((e) => onToast(String(e), "error"));
+                                      },
+                                    }
+                                  : undefined
                               );
                             } catch (err) {
                               onToast(`直启 Claude 失败: ${String(err)}`, "error");

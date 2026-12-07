@@ -25,6 +25,7 @@ import {
   projectTitle,
   type ProjectView,
   type SessionSearchHit,
+  type T3MessageSearchHit,
 } from "../types";
 import type { NavTab } from "./Sidebar";
 
@@ -91,6 +92,7 @@ export function CommandPalette({
   onCycleVisualPreset,
   onOpenShortcuts,
   onStealthChanged,
+  onOpenT3Thread,
   onToast,
 }: {
   open: boolean;
@@ -108,12 +110,14 @@ export function CommandPalette({
   onCycleVisualPreset?: () => void;
   onOpenShortcuts?: () => void;
   onStealthChanged?: () => void;
+  onOpenT3Thread?: (threadId: string) => void;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<"all" | "sessions">("all");
   const [activeIdx, setActiveIdx] = useState(0);
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
+  const [t3Hits, setT3Hits] = useState<T3MessageSearchHit[]>([]);
   const [sessionSearching, setSessionSearching] = useState(false);
   const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
   const [indexingFull, setIndexingFull] = useState(false);
@@ -125,6 +129,7 @@ export function CommandPalette({
       setMode("all");
       setActiveIdx(0);
       setSessionHits([]);
+      setT3Hits([]);
       window.setTimeout(() => inputRef.current?.focus(), 10);
     }
   }, [open]);
@@ -136,21 +141,30 @@ export function CommandPalette({
     const minLen = mode === "sessions" ? 1 : 2;
     if (trimmed.length < minLen) {
       setSessionHits([]);
+      setT3Hits([]);
       setSessionSearching(false);
       return;
     }
     let cancelled = false;
     setSessionSearching(true);
     const timer = window.setTimeout(() => {
-      api
-        .searchClaudeSessions(trimmed, mode === "sessions" ? 20 : 6, false)
-        .then((res) => {
+      Promise.allSettled([
+        api.searchClaudeSessions(trimmed, mode === "sessions" ? 20 : 6, false),
+        api.searchT3Messages(trimmed, null, mode === "sessions" ? 12 : 4),
+      ])
+        .then(([claudeRes, t3Res]) => {
           if (cancelled) return;
-          setSessionHits(res.hits);
-          setTotalIndexed(res.totalIndexed);
-        })
-        .catch(() => {
-          if (!cancelled) setSessionHits([]);
+          if (claudeRes.status === "fulfilled") {
+            setSessionHits(claudeRes.value.hits);
+            setTotalIndexed(claudeRes.value.totalIndexed);
+          } else {
+            setSessionHits([]);
+          }
+          if (t3Res.status === "fulfilled") {
+            setT3Hits(t3Res.value);
+          } else {
+            setT3Hits([]);
+          }
         })
         .finally(() => {
           if (!cancelled) setSessionSearching(false);
@@ -352,6 +366,16 @@ export function CommandPalette({
         },
       },
       {
+        id: "act:t3code",
+        kind: "action",
+        title: "打开 T3 Code 批量管理中心",
+        subtitle: "批量整理会话/项目、智能大扫除、全文搜正文、Worktree 清理与迁移",
+        onSelect: () => {
+          onClose();
+          onSelectTab("t3code");
+        },
+      },
+      {
         id: "act:settings",
         kind: "action",
         title: "打开扫描与设置",
@@ -410,17 +434,37 @@ export function CommandPalette({
       };
     });
 
+    const t3SessionItems: PaletteItem[] = t3Hits.map((hit) => ({
+      id: `t3:${hit.threadId}`,
+      kind: "session",
+      title: `[T3] ${hit.threadTitle}`,
+      subtitle: `[${hit.projectTitle}] ${hit.snippet}`,
+      badge: `${hit.matchCount} 处命中`,
+      onSelect: () => {
+        onClose();
+        if (onOpenT3Thread) {
+          onOpenT3Thread(hit.threadId);
+        } else {
+          onSelectTab("t3code");
+        }
+      },
+    }));
+
+    const combinedSessions = [...sessionItems, ...t3SessionItems];
+
     if (mode === "sessions") {
-      return sessionItems;
+      return combinedSessions;
     }
-    return [...projectItems, ...sessionItems, ...actions];
+    return [...projectItems, ...combinedSessions, ...actions];
   }, [
     projects,
     query,
     mode,
     sessionHits,
+    t3Hits,
     onClose,
     onOpenProject,
+    onOpenT3Thread,
     onSelectTab,
     onRefreshAll,
     onAddManualProject,

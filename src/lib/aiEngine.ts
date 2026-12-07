@@ -5,24 +5,39 @@ export function resolveEffectiveEngine(
   project?: Pick<ProjectView, "preferredAiEngine"> | null,
   settings?: Pick<AppSettings, "defaultAiEngine"> | null
 ): AiEngine {
-  if (project?.preferredAiEngine === "agy" || project?.preferredAiEngine === "claude") {
+  if (
+    project?.preferredAiEngine === "agy" ||
+    project?.preferredAiEngine === "claude" ||
+    project?.preferredAiEngine === "t3"
+  ) {
     return project.preferredAiEngine;
   }
-  return settings?.defaultAiEngine === "agy" ? "agy" : "claude";
+  if (settings?.defaultAiEngine === "agy") return "agy";
+  if (settings?.defaultAiEngine === "t3") return "t3";
+  return "claude";
 }
 
 export function engineDisplayName(engine: AiEngine): string {
-  return engine === "agy" ? "反重力 CLI" : "Claude Code";
+  if (engine === "agy") return "反重力 CLI";
+  if (engine === "t3") return "T3 Code";
+  return "Claude Code";
 }
 
 export function engineShortTag(engine: AiEngine): string {
-  return engine === "agy" ? "AGY" : "CC";
+  if (engine === "agy") return "AGY";
+  if (engine === "t3") return "T3";
+  return "CC";
 }
 
 export async function launchEngineInit(
   engine: AiEngine,
-  projectPath: string
+  projectPath: string,
+  projectTitle?: string | null
 ): Promise<void> {
+  if (engine === "t3") {
+    await api.openT3Project(projectPath, projectTitle);
+    return;
+  }
   if (engine === "agy") {
     await api.openAgyInitTerminal(projectPath);
   } else {
@@ -32,8 +47,13 @@ export async function launchEngineInit(
 
 export async function launchEngineContinue(
   engine: AiEngine,
-  projectPath: string
+  projectPath: string,
+  projectTitle?: string | null
 ): Promise<void> {
+  if (engine === "t3") {
+    await api.openT3Project(projectPath, projectTitle);
+    return;
+  }
   if (engine === "agy") {
     await api.openAgyContinueTerminal(projectPath);
   } else {
@@ -44,13 +64,20 @@ export async function launchEngineContinue(
 export async function launchEngineWithPrompt(
   engine: AiEngine,
   projectPath: string,
-  prompt: string
-): Promise<void> {
+  prompt: string,
+  title?: string | null,
+  worktreeBase?: string | null
+): Promise<{ t3ThreadId?: string }> {
+  if (engine === "t3") {
+    const rep = await api.startT3Thread(projectPath, prompt, title, worktreeBase);
+    return { t3ThreadId: rep.threadId };
+  }
   if (engine === "agy") {
     await api.openAgyWithPromptTerminal(projectPath, prompt);
   } else {
     await api.openClaudeWithPromptTerminal(projectPath, prompt);
   }
+  return {};
 }
 
 export async function launchEngineBackground(
@@ -58,8 +85,18 @@ export async function launchEngineBackground(
   projectPath: string,
   prompt: string,
   useWorktree = false,
-  name?: string | null
+  name?: string | null,
+  worktreeBase?: string | null
 ): Promise<string> {
+  if (engine === "t3") {
+    const rep = await api.startT3Thread(
+      projectPath,
+      prompt,
+      name,
+      useWorktree ? worktreeBase ?? "HEAD" : null
+    );
+    return `T3 线程已创建 (${rep.threadId.slice(0, 8)})`;
+  }
   if (engine === "agy") {
     return api.launchAgyBackgroundTask(projectPath, prompt, null);
   }

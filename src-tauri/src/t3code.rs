@@ -1,0 +1,5132 @@
+use crate::antigravity;
+use crate::models::{normalize_display_path, path_key, ProjectRecord, SessionSummaryExtract};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use tauri::Emitter;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::http::HeaderValue;
+use tungstenite::Message;
+use uuid::Uuid;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+static BATCH_CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
+static CACHED_TOKEN: OnceLock<Mutex<Option<CachedBearerToken>>> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+struct CachedBearerToken {
+    home_key: String,
+    token: String,
+    issued_at: Instant,
+}
+
+fn token_cache() -> &'static Mutex<Option<CachedBearerToken>> {
+    CACHED_TOKEN.get_or_init(|| Mutex::new(None))
+}
+
+pub fn request_cancel_t3_batch() {
+    BATCH_CANCEL_FLAG.store(true, Ordering::SeqCst);
+}
+
+fn reset_cancel_flag() {
+    BATCH_CANCEL_FLAG.store(false, Ordering::SeqCst);
+}
+
+fn is_cancelled() -> bool {
+    BATCH_CANCEL_FLAG.load(Ordering::SeqCst)
+}
+
+// ============================================================================
+// Public DTOs (camelCase IPC contract)
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3EnvironmentStatus {
+    pub t3_home: String,
+    pub state_db_path: String,
+    pub state_db_exists: bool,
+    pub state_db_bytes: u64,
+    pub worktrees_dir: String,
+    pub cli_path: Option<String>,
+    pub desktop_exe_path: Option<String>,
+    pub server_online: bool,
+    pub server_origin: Option<String>,
+    pub server_pid: Option<u32>,
+    pub server_version: Option<String>,
+    pub server_started_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ModelOption {
+    pub provider: String,
+    pub model: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ProjectEntry {
+    pub project_id: String,
+    pub title: String,
+    pub workspace_root: String,
+    pub path_exists: bool,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub default_thread_env_mode: Option<String>,
+    pub scripts_count: usize,
+    pub tracked_folders_count: usize,
+    pub auto_pull: bool,
+    pub is_pinned: bool,
+    pub pinned_at: Option<String>,
+    pub is_archived: bool,
+    pub archived_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub thread_count: usize,
+    pub active_thread_count: usize,
+    pub archived_thread_count: usize,
+    pub running_thread_count: usize,
+    pub linked_ai_pm_project_id: Option<String>,
+    pub linked_ai_pm_project_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3UnregisteredProject {
+    pub ai_pm_project_id: String,
+    pub name: String,
+    pub path: String,
+    pub stage: String,
+    pub path_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadEntry {
+    pub thread_id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub workspace_root: String,
+    pub title: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub runtime_mode: String,
+    pub interaction_mode: String,
+    pub latest_run_status: String,
+    pub is_running: bool,
+    pub is_pinned: bool,
+    pub pinned_at: Option<String>,
+    pub is_archived: bool,
+    pub archived_at: Option<String>,
+    pub is_settled: bool,
+    pub settled_at: Option<String>,
+    pub is_snoozed: bool,
+    pub snoozed_until: Option<String>,
+    pub is_subagent: bool,
+    pub branch: Option<String>,
+    pub worktree_path: Option<String>,
+    pub item_count: i64,
+    pub idle_days: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub linked_pr_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3Overview {
+    pub env: T3EnvironmentStatus,
+    pub projects: Vec<T3ProjectEntry>,
+    pub threads: Vec<T3ThreadEntry>,
+    pub unregistered_projects: Vec<T3UnregisteredProject>,
+    pub available_models: Vec<T3ModelOption>,
+    pub total_projects: usize,
+    pub total_threads: usize,
+    pub active_threads: usize,
+    pub archived_threads: usize,
+    pub settled_threads: usize,
+    pub running_threads: usize,
+    pub soft_deleted_threads: usize,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3BatchProgressEvent {
+    pub op_id: String,
+    pub kind: String,
+    pub total: usize,
+    pub completed: usize,
+    pub succeeded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub current_label: String,
+    pub done: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3BatchItemOutcome {
+    pub id: String,
+    pub label: String,
+    /// `"ok"` | `"skipped"` | `"failed"`
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3BatchActionReport {
+    pub op_id: String,
+    pub action: String,
+    pub dry_run: bool,
+    pub total: usize,
+    pub succeeded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+    pub items: Vec<T3BatchItemOutcome>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadBatchRequest {
+    pub home_override: Option<String>,
+    pub thread_ids: Vec<String>,
+    /// `"archive"` | `"unarchive"` | `"settle"` | `"unsettle"` | `"pin"` | `"unpin"`
+    /// | `"rename_prefix"` | `"rename_suffix"` | `"rename_replace"` | `"delete"`
+    /// | `"interrupt"` | `"send_message"`
+    pub action: String,
+    #[serde(default = "default_true")]
+    pub skip_running: bool,
+    #[serde(default = "default_true")]
+    pub skip_pinned: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    pub text_arg: Option<String>,
+    pub replace_with: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3BatchStartThreadsRequest {
+    pub home_override: Option<String>,
+    pub project_ids: Vec<String>,
+    pub message: String,
+    pub title: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub worktree_base: Option<String>,
+    pub branch_prefix: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ProjectBatchRequest {
+    pub home_override: Option<String>,
+    pub project_ids: Vec<String>,
+    /// `"archive"` | `"unarchive"` | `"pin"` | `"unpin"` | `"remove"` | `"update_defaults"`
+    pub action: String,
+    #[serde(default)]
+    pub force_remove: bool,
+    pub default_provider: Option<String>,
+    pub default_model: Option<String>,
+    pub default_thread_env_mode: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ImportProjectItem {
+    pub path: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ImportProjectsRequest {
+    pub home_override: Option<String>,
+    pub items: Vec<T3ImportProjectItem>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3WorktreeEntry {
+    pub path: String,
+    pub name: String,
+    pub parent_repo_path: Option<String>,
+    pub branch: Option<String>,
+    /// `"active"` | `"archived_only"` | `"orphan"`
+    pub status: String,
+    pub linked_thread_id: Option<String>,
+    pub linked_thread_title: Option<String>,
+    pub dirty_count: u32,
+    pub unpushed_count: u32,
+    pub disk_bytes: u64,
+    pub modified_at: Option<String>,
+    pub locked_by_safety: bool,
+    pub safety_reason: Option<String>,
+    pub inside_t3_worktrees: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3WorktreeScanReport {
+    pub worktrees_dir: String,
+    pub entries: Vec<T3WorktreeEntry>,
+    pub total_bytes: u64,
+    pub orphan_count: usize,
+    pub orphan_bytes: u64,
+    pub dirty_or_unpushed_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3WorktreeCleanRequest {
+    pub home_override: Option<String>,
+    pub paths: Vec<String>,
+    #[serde(default = "default_true")]
+    pub use_recycle_bin: bool,
+    #[serde(default)]
+    pub force_dirty: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionItem {
+    pub uid: String,
+    /// `"claude"` | `"codex"` | `"antigravity"`
+    pub source: String,
+    pub session_id: String,
+    pub title: String,
+    pub preview: String,
+    pub cwd: Option<String>,
+    pub file_path: Option<String>,
+    pub turn_count: usize,
+    pub updated_at: Option<String>,
+    pub updated_ts: Option<i64>,
+    pub already_in_t3: bool,
+    pub matched_t3_project_id: Option<String>,
+    pub matched_t3_project_title: Option<String>,
+    pub native_resume_candidate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3MigrationPlanItem {
+    pub uid: String,
+    pub source: String,
+    pub session_id: String,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub target_project_id: Option<String>,
+    pub target_project_title: String,
+    pub will_create_project: bool,
+    pub already_in_t3: bool,
+    /// `"native_resume_or_handoff"` | `"structured_handoff"`
+    pub strategy: String,
+    pub strategy_reason: String,
+    pub handoff_markdown: String,
+    pub char_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3MigrationPlanRequest {
+    pub home_override: Option<String>,
+    pub session_uids: Vec<String>,
+    #[serde(default = "default_max_turns")]
+    pub max_turns: usize,
+    #[serde(default)]
+    pub prefer_handoff_only: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3MigrationExecuteItem {
+    pub uid: String,
+    pub source: String,
+    pub session_id: String,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub target_project_id: Option<String>,
+    pub strategy: String,
+    pub handoff_markdown: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3MigrationExecuteRequest {
+    pub home_override: Option<String>,
+    pub items: Vec<T3MigrationExecuteItem>,
+    #[serde(default = "default_true")]
+    pub auto_create_missing_projects: bool,
+    #[serde(default = "default_true")]
+    pub skip_already_in_t3: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadMessagePreview {
+    pub message_id: String,
+    pub role: String,
+    pub text: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ThreadPreview {
+    pub thread_id: String,
+    pub title: String,
+    pub project_title: String,
+    pub workspace_root: String,
+    pub total_messages: usize,
+    pub messages: Vec<T3ThreadMessagePreview>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3NativeImportCandidate {
+    pub path: String,
+    pub title: String,
+    pub project_id: Option<String>,
+    pub sources: Vec<String>,
+    pub thread_count: usize,
+    pub last_active_at: Option<String>,
+    pub already_imported: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3NativeImportTarget {
+    pub path: String,
+    pub title: Option<String>,
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3NativeImportRequest {
+    pub home_override: Option<String>,
+    pub targets: Vec<T3NativeImportTarget>,
+    #[serde(default = "default_true")]
+    pub auto_create_missing_projects: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3MessageSearchHit {
+    pub thread_id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub workspace_root: String,
+    pub thread_title: String,
+    pub message_id: String,
+    pub role: String,
+    pub snippet: String,
+    pub matched_at: String,
+    pub match_count: usize,
+    pub is_archived: bool,
+    pub is_settled: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ExportMarkdownRequest {
+    pub home_override: Option<String>,
+    pub thread_ids: Vec<String>,
+    pub destination_path: String,
+    #[serde(default)]
+    pub merge_into_single_file: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ExportMarkdownReport {
+    pub exported_count: usize,
+    pub written_files: Vec<String>,
+    pub summary: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_turns() -> usize {
+    8
+}
+
+// ============================================================================
+// Path, Runtime & Launcher Discovery
+// ============================================================================
+
+pub fn resolve_t3_home(override_path: Option<&str>) -> PathBuf {
+    if let Some(raw) = override_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(env_home) = std::env::var("T3CODE_HOME") {
+        let trimmed = env_home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".t3")
+}
+
+fn resolve_t3_cli(t3_home: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = [
+        t3_home.join("bin").join("t3.cmd"),
+        t3_home.join("bin").join("t3.exe"),
+    ];
+    #[cfg(not(windows))]
+    let candidates = [t3_home.join("bin").join("t3")];
+
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            #[cfg(windows)]
+            let names = ["t3.cmd", "t3.exe"];
+            #[cfg(not(windows))]
+            let names = ["t3"];
+            for name in names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_t3_desktop_exe(t3_home: &Path, cli_path: Option<&Path>) -> Option<PathBuf> {
+    // 1. Parse t3.cmd wrapper if present (most accurate on Windows)
+    if let Some(cli) = cli_path {
+        if let Ok(content) = fs::read_to_string(cli) {
+            for line in content.lines() {
+                if let Some(start) = line.find('"') {
+                    let rest = &line[start + 1..];
+                    if let Some(end) = rest.find('"') {
+                        let candidate = &rest[..end];
+                        if candidate.to_lowercase().ends_with(".exe")
+                            && candidate.to_lowercase().contains("t3")
+                        {
+                            let p = PathBuf::from(candidate);
+                            if p.is_file() {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: %LOCALAPPDATA%\Programs\t3code\*.exe
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(local_app_data).join("Programs").join("t3code");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        let lower = name.to_lowercase();
+                        if lower.starts_with("t3 code") && lower.ends_with(".exe") {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = t3_home;
+    None
+}
+
+#[derive(Debug, Clone)]
+struct RuntimeMetadata {
+    host: String,
+    port: u16,
+    origin: String,
+    pid: Option<u32>,
+    server_version: Option<String>,
+    started_at: Option<String>,
+}
+
+fn read_runtime_metadata(t3_home: &Path) -> Option<RuntimeMetadata> {
+    let path = t3_home.join("userdata").join("server-runtime.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let host = val
+        .get("host")
+        .and_then(|v| v.as_str())
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let port = val.get("port").and_then(|v| v.as_u64())? as u16;
+    let origin = val
+        .get("origin")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| format!("http://{host}:{port}"));
+    let pid = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32);
+    let server_version = val
+        .get("serverVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let started_at = val
+        .get("startedAt")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Some(RuntimeMetadata {
+        host,
+        port,
+        origin,
+        pid,
+        server_version,
+        started_at,
+    })
+}
+
+fn check_tcp_alive(host: &str, port: u16) -> bool {
+    let addr_str = format!("{host}:{port}");
+    if let Ok(sock) = addr_str.parse::<SocketAddr>() {
+        return TcpStream::connect_timeout(&sock, Duration::from_millis(300)).is_ok();
+    }
+    // Fallback for hostnames like localhost
+    use std::net::ToSocketAddrs;
+    if let Ok(addrs) = addr_str.to_socket_addrs() {
+        for sock in addrs {
+            if TcpStream::connect_timeout(&sock, Duration::from_millis(300)).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn get_t3_environment_status(home_override: Option<&str>) -> T3EnvironmentStatus {
+    let t3_home = resolve_t3_home(home_override);
+    let state_db_path = t3_home.join("userdata").join("statev2.sqlite");
+    let state_db_exists = state_db_path.is_file();
+    let state_db_bytes = fs::metadata(&state_db_path).map(|m| m.len()).unwrap_or(0);
+    let worktrees_dir = t3_home.join("worktrees");
+    let cli_path = resolve_t3_cli(&t3_home);
+    let desktop_exe_path = resolve_t3_desktop_exe(&t3_home, cli_path.as_deref());
+
+    let runtime = read_runtime_metadata(&t3_home);
+    let (server_online, server_origin, server_pid, server_version, server_started_at) =
+        if let Some(rt) = runtime {
+            let alive = check_tcp_alive(&rt.host, rt.port);
+            (
+                alive,
+                Some(rt.origin),
+                rt.pid,
+                rt.server_version,
+                rt.started_at,
+            )
+        } else {
+            (false, None, None, None, None)
+        };
+
+    T3EnvironmentStatus {
+        t3_home: normalize_display_path(&t3_home.to_string_lossy()),
+        state_db_path: normalize_display_path(&state_db_path.to_string_lossy()),
+        state_db_exists,
+        state_db_bytes,
+        worktrees_dir: normalize_display_path(&worktrees_dir.to_string_lossy()),
+        cli_path: cli_path.map(|p| normalize_display_path(&p.to_string_lossy())),
+        desktop_exe_path: desktop_exe_path.map(|p| normalize_display_path(&p.to_string_lossy())),
+        server_online,
+        server_origin,
+        server_pid,
+        server_version,
+        server_started_at,
+    }
+}
+
+pub fn launch_t3_app(
+    home_override: Option<&str>,
+    project_path: Option<&str>,
+) -> Result<String, String> {
+    let env = get_t3_environment_status(home_override);
+    if env.server_online {
+        if let (Some(cli), Some(proj)) = (env.cli_path.as_deref(), project_path) {
+            let output = run_t3_cli_raw(
+                Path::new(cli),
+                Path::new(&env.t3_home),
+                &["app", proj],
+                None,
+            )?;
+            if output.status.success() {
+                return Ok(format!("已在 T3 Code 中打开项目：{proj}"));
+            }
+        }
+    }
+
+    if let Some(exe) = env.desktop_exe_path {
+        let mut cmd = Command::new(&exe);
+        if let Some(proj) = project_path {
+            cmd.arg(proj);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("启动 T3 Code 桌面端失败 ({exe}): {e}"))?;
+        return Ok("已拉起 T3 Code 桌面端，请等待几秒后点击刷新".to_string());
+    }
+
+    if let Some(cli) = env.cli_path {
+        let mut cmd = Command::new(&cli);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.arg("--base-dir").arg(&env.t3_home);
+        if let Some(proj) = project_path {
+            cmd.arg("app").arg(proj);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("通过 t3 CLI 拉起失败: {e}"))?;
+        return Ok("已通过 t3 CLI 拉起 T3 Code".to_string());
+    }
+
+    Err("未在本机找到 T3 Code 桌面端或 t3 CLI，请检查 T3CODE_HOME 设置或先安装 T3 Code".to_string())
+}
+
+// ============================================================================
+// Official `t3` CLI Runner & Scoped Bearer Token + Effect-RPC Client
+// ============================================================================
+
+fn run_t3_cli_raw(
+    cli_path: &Path,
+    t3_home: &Path,
+    args: &[&str],
+    stdin_text: Option<&str>,
+) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new(cli_path);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.env("T3CODE_HOME", t3_home);
+    cmd.args(args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if stdin_text.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("执行 t3 CLI 失败 ({}): {e}", cli_path.display()))?;
+
+    if let Some(input) = stdin_text {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+    }
+
+    child
+        .wait_with_output()
+        .map_err(|e| format!("等待 t3 CLI 执行失败: {e}"))
+}
+
+fn require_t3_cli(t3_home: &Path) -> Result<PathBuf, String> {
+    resolve_t3_cli(t3_home).ok_or_else(|| {
+        format!(
+            "未检测到 t3 CLI（已查找 {}\\bin\\t3.cmd 及 PATH），请确认 T3 Code 已安装",
+            t3_home.display()
+        )
+    })
+}
+
+fn issue_scoped_bearer_token(t3_home: &Path, force_refresh: bool) -> Result<String, String> {
+    let home_key = path_key(&t3_home.to_string_lossy());
+    if !force_refresh {
+        if let Ok(guard) = token_cache().lock() {
+            if let Some(cached) = guard.as_ref() {
+                if cached.home_key == home_key && cached.issued_at.elapsed() < Duration::from_secs(45 * 60) {
+                    return Ok(cached.token.clone());
+                }
+            }
+        }
+    }
+
+    let cli = require_t3_cli(t3_home)?;
+    let home_str = t3_home.to_string_lossy().to_string();
+    let out = run_t3_cli_raw(
+        &cli,
+        t3_home,
+        &[
+            "auth",
+            "session",
+            "issue",
+            "--base-dir",
+            &home_str,
+            "--scope",
+            "orchestration:read",
+            "--scope",
+            "orchestration:operate",
+            "--ttl",
+            "2h",
+            "--label",
+            "AI Project Manager",
+            "--token-only",
+        ],
+        None,
+    )?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(format!(
+            "申请 T3 Code 本地授权令牌失败（请确认 T3 Code 已启动）: {}",
+            if !stderr.is_empty() { stderr } else { stdout }
+        ));
+    }
+
+    let token = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string();
+
+    if token.is_empty() {
+        return Err("t3 auth session issue 未返回有效令牌".to_string());
+    }
+
+    if let Ok(mut guard) = token_cache().lock() {
+        *guard = Some(CachedBearerToken {
+            home_key,
+            token: token.clone(),
+            issued_at: Instant::now(),
+        });
+    }
+    Ok(token)
+}
+
+struct T3RpcSession {
+    socket: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>,
+    next_id: u64,
+}
+
+impl T3RpcSession {
+    fn connect(t3_home: &Path) -> Result<Self, String> {
+        let rt = read_runtime_metadata(t3_home)
+            .ok_or_else(|| "T3 Code 当前未运行（未找到 server-runtime.json），请先点击「一键拉起 T3 Code」".to_string())?;
+        if !check_tcp_alive(&rt.host, rt.port) {
+            return Err(format!(
+                "T3 Code 服务当前离线（{} 无响应），请先点击「一键拉起 T3 Code」",
+                rt.origin
+            ));
+        }
+
+        // Try cached token first, retry once with fresh token on auth failure
+        for attempt in 0..2 {
+            let token = issue_scoped_bearer_token(t3_home, attempt == 1)?;
+            match Self::connect_with_token(&rt, &token) {
+                Ok(session) => return Ok(session),
+                Err(e) if attempt == 0 && (e.contains("401") || e.contains("403") || e.contains("Unauthorized")) => {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err("无法建立 T3 Code WebSocket RPC 连接".to_string())
+    }
+
+    fn connect_with_token(rt: &RuntimeMetadata, token: &str) -> Result<Self, String> {
+        let http = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+
+        let mut ws_ticket: Option<String> = None;
+        for endpoint in ["/api/auth/websocket-ticket/rpc", "/api/auth/websocket-ticket"] {
+            let url = format!("{}{endpoint}", rt.origin);
+            let resp = http
+                .post(&url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("x-t3-orchestration-protocol", "2")
+                .json(&json!({}))
+                .send();
+            if let Ok(r) = resp {
+                let status = r.status();
+                if status.is_success() {
+                    if let Ok(body) = r.json::<Value>() {
+                        if let Some(t) = body
+                            .get("ticket")
+                            .or_else(|| body.get("token"))
+                            .and_then(|v| v.as_str())
+                        {
+                            ws_ticket = Some(t.to_string());
+                            break;
+                        }
+                    }
+                } else if status.as_u16() == 401 || status.as_u16() == 403 {
+                    return Err(format!("T3 Code 授权失败 ({status})"));
+                }
+            }
+        }
+
+        let ws_base = if let Some(rest) = rt.origin.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = rt.origin.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            format!("ws://{}:{}", rt.host, rt.port)
+        };
+
+        let ws_url = if let Some(ticket) = ws_ticket {
+            format!("{ws_base}/ws?ticket={ticket}&orchestrationProtocol=2")
+        } else {
+            format!("{ws_base}/ws?orchestrationProtocol=2")
+        };
+
+        let mut req = ws_url
+            .into_client_request()
+            .map_err(|e| format!("构造 WebSocket 请求失败: {e}"))?;
+        req.headers_mut().insert(
+            "x-t3-orchestration-protocol",
+            HeaderValue::from_static("2"),
+        );
+        if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {token}")) {
+            req.headers_mut().insert("Authorization", auth_val);
+        }
+
+        let (mut socket, _) = tungstenite::connect(req)
+            .map_err(|e| format!("连接 T3 Code WebSocket RPC 失败: {e}"))?;
+
+        if let tungstenite::stream::MaybeTlsStream::Plain(ref tcp) = socket.get_mut() {
+            let _ = tcp.set_read_timeout(Some(Duration::from_secs(12)));
+            let _ = tcp.set_write_timeout(Some(Duration::from_secs(8)));
+        }
+
+        Ok(Self { socket, next_id: 1 })
+    }
+
+    fn call_rpc_inner(
+        &mut self,
+        rpc_tag: &str,
+        mut payload: Value,
+        inject_command_id: bool,
+    ) -> Result<Value, String> {
+        let req_id = self.next_id.to_string();
+        self.next_id += 1;
+
+        if inject_command_id {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.entry("commandId".to_string())
+                    .or_insert_with(|| Value::String(Uuid::new_v4().to_string()));
+            }
+        }
+
+        let frame = json!({
+            "_tag": "Request",
+            "id": req_id,
+            "tag": rpc_tag,
+            "payload": payload,
+            "headers": []
+        });
+
+        self.socket
+            .send(Message::Text(frame.to_string().into()))
+            .map_err(|e| format!("发送 RPC 指令失败: {e}"))?;
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            let msg = self
+                .socket
+                .read()
+                .map_err(|e| format!("读取 T3 Code RPC 响应失败: {e}"))?;
+            match msg {
+                Message::Text(txt) => {
+                    let parsed: Value = match serde_json::from_str(&txt) {
+                        Ok(v) => v,
+                        Err(_) => continue,
+                    };
+                    let tag = parsed.get("_tag").and_then(|v| v.as_str()).unwrap_or("");
+                    let resp_id = parsed
+                        .get("requestId")
+                        .or_else(|| parsed.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if resp_id != req_id {
+                        continue;
+                    }
+                    if tag == "Exit" {
+                        let exit = parsed.get("exit").unwrap_or(&Value::Null);
+                        let exit_tag = exit.get("_tag").and_then(|v| v.as_str()).unwrap_or("");
+                        if exit_tag == "Success" {
+                            return Ok(exit.get("value").cloned().unwrap_or(Value::Null));
+                        }
+                        let err_msg = extract_rpc_error(exit);
+                        return Err(err_msg);
+                    }
+                    if tag == "Defect" {
+                        return Err(extract_rpc_error(&parsed));
+                    }
+                }
+                Message::Ping(data) => {
+                    let _ = self.socket.send(Message::Pong(data));
+                }
+                Message::Close(frame) => {
+                    let reason = frame
+                        .map(|f| f.reason.to_string())
+                        .unwrap_or_else(|| "连接已关闭".to_string());
+                    return Err(format!("T3 Code RPC 连接断开: {reason}"));
+                }
+                _ => {}
+            }
+        }
+        Err("等待 T3 Code RPC 响应超时".to_string())
+    }
+
+    fn dispatch_command(&mut self, payload: Value) -> Result<Value, String> {
+        self.call_rpc_inner("orchestration.dispatchCommand", payload, true)
+    }
+
+    fn mutate_project(&mut self, payload: Value) -> Result<Value, String> {
+        self.call_rpc_inner("projects.mutate", payload, true)
+    }
+
+    fn call_raw(&mut self, rpc_tag: &str, payload: Value) -> Result<Value, String> {
+        self.call_rpc_inner(rpc_tag, payload, false)
+    }
+}
+
+fn extract_rpc_error(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        return s.to_string();
+    }
+    for key in ["message", "error", "detail", "defect"] {
+        if let Some(val) = v.get(key) {
+            if let Some(s) = val.as_str() {
+                if !s.trim().is_empty() {
+                    return s.to_string();
+                }
+            } else if val.is_object() {
+                let nested = extract_rpc_error(val);
+                if !nested.is_empty() && nested != "null" {
+                    return nested;
+                }
+            }
+        }
+    }
+    if let Some(cause) = v.get("cause") {
+        if let Some(arr) = cause.as_array() {
+            for item in arr {
+                let nested = extract_rpc_error(item);
+                if !nested.is_empty() && nested != "null" {
+                    return nested;
+                }
+            }
+        }
+        if let Some(fail) = cause.get("error").or_else(|| cause.get("defect")) {
+            let nested = extract_rpc_error(fail);
+            if !nested.is_empty() && nested != "null" {
+                return nested;
+            }
+        }
+        if let Some(failures) = cause.get("failures").and_then(|f| f.as_array()) {
+            for item in failures {
+                if let Some(err) = item.get("error").or_else(|| item.get("defect")) {
+                    let nested = extract_rpc_error(err);
+                    if !nested.is_empty() && nested != "null" {
+                        return nested;
+                    }
+                }
+            }
+        }
+    }
+    let raw = v.to_string();
+    if raw.len() > 420 {
+        format!("{}...", truncate_chars(&raw, 420))
+    } else {
+        raw
+    }
+}
+
+// ============================================================================
+// Read-Only SQLite Overview Loader
+// ============================================================================
+
+fn open_state_db_readonly(t3_home: &Path) -> Result<Connection, String> {
+    let db_path = t3_home.join("userdata").join("statev2.sqlite");
+    if !db_path.is_file() {
+        return Err(format!("未找到 T3 Code 数据库：{}", db_path.display()));
+    }
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("只读打开 statev2.sqlite 失败: {e}"))?;
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 3000; PRAGMA query_only = ON;");
+    Ok(conn)
+}
+
+fn table_exists(conn: &Connection, table_name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+        [table_name],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+fn parse_iso_days_ago(iso: &str, now: DateTime<Utc>) -> i64 {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(iso) {
+        let secs = (now - dt.with_timezone(&Utc)).num_seconds();
+        return (secs / 86_400).max(0);
+    }
+    0
+}
+
+fn extract_model_from_json(raw: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(text) = raw else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
+        return (None, None);
+    };
+    let provider = val
+        .get("instanceId")
+        .or_else(|| val.get("provider"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let model = val
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (provider, model)
+}
+
+fn load_model_manifest_options(t3_home: &Path) -> Vec<T3ModelOption> {
+    let mut list: Vec<T3ModelOption> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let manifest_path = t3_home.join("userdata").join("model-manifest.json");
+    if let Ok(raw) = fs::read_to_string(&manifest_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            let providers_opt = val
+                .get("manifest")
+                .and_then(|m| m.get("providers"))
+                .or_else(|| val.get("providers"))
+                .and_then(|v| v.as_object());
+            if let Some(providers) = providers_opt {
+                for (prov_key, prov_val) in providers {
+                    if let Some(models) = prov_val.get("models").and_then(|m| m.as_array()) {
+                        for m in models {
+                            let slug = m
+                                .get("slug")
+                                .or_else(|| m.get("id"))
+                                .or_else(|| m.get("model"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            if slug.is_empty() {
+                                continue;
+                            }
+                            let key = format!("{prov_key}::{slug}");
+                            if seen.insert(key) {
+                                let name = m
+                                    .get("name")
+                                    .or_else(|| m.get("displayName"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(slug);
+                                list.push(T3ModelOption {
+                                    provider: prov_key.clone(),
+                                    model: slug.to_string(),
+                                    label: format!("{prov_key} / {name}"),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    list
+}
+
+pub fn get_t3_overview(
+    home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3Overview, String> {
+    let env = get_t3_environment_status(home_override);
+    let t3_home = PathBuf::from(&env.t3_home);
+    let now = Utc::now();
+
+    let ai_pm_by_key: HashMap<String, &ProjectRecord> = ai_pm_projects
+        .iter()
+        .map(|p| (path_key(&p.path), p))
+        .collect();
+
+    if !env.state_db_exists {
+        let unregistered = ai_pm_projects
+            .iter()
+            .map(|p| T3UnregisteredProject {
+                ai_pm_project_id: p.id.clone(),
+                name: p.display_name.clone().unwrap_or_else(|| p.folder_name.clone()),
+                path: p.path.clone(),
+                stage: p.stage.as_str().to_string(),
+                path_exists: Path::new(&p.path).is_dir(),
+            })
+            .collect();
+        return Ok(T3Overview {
+            env,
+            projects: Vec::new(),
+            threads: Vec::new(),
+            unregistered_projects: unregistered,
+            available_models: load_model_manifest_options(&t3_home),
+            total_projects: 0,
+            total_threads: 0,
+            active_threads: 0,
+            archived_threads: 0,
+            settled_threads: 0,
+            running_threads: 0,
+            soft_deleted_threads: 0,
+            fetched_at: now.to_rfc3339(),
+        });
+    }
+
+    let conn = open_state_db_readonly(&t3_home)?;
+
+    // 1. Load projects from projection_projects
+    let mut projects: Vec<T3ProjectEntry> = Vec::new();
+    let mut project_map: HashMap<String, (String, String)> = HashMap::new(); // id -> (title, workspace_root)
+    let mut registered_path_keys: HashSet<String> = HashSet::new();
+
+    if table_exists(&conn, "projection_projects") {
+        let mut stmt = conn
+            .prepare(
+                "SELECT project_id, title, workspace_root, scripts_json, created_at, updated_at,
+                        default_model_selection_json, default_thread_env_mode, auto_pull,
+                        pinned_at, archived_at, tracked_folders_json
+                 FROM projection_projects
+                 WHERE deleted_at IS NULL
+                 ORDER BY CASE WHEN pinned_at IS NOT NULL THEN 0 ELSE 1 END, updated_at DESC",
+            )
+            .map_err(|e| format!("查询 T3 项目失败: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3).unwrap_or_default(),
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6).unwrap_or(None),
+                    r.get::<_, Option<String>>(7).unwrap_or(None),
+                    r.get::<_, i64>(8).unwrap_or(0),
+                    r.get::<_, Option<String>>(9).unwrap_or(None),
+                    r.get::<_, Option<String>>(10).unwrap_or(None),
+                    r.get::<_, Option<String>>(11).unwrap_or(None),
+                ))
+            })
+            .map_err(|e| format!("读取 T3 项目行失败: {e}"))?;
+
+        for row in rows.flatten() {
+            let (
+                project_id,
+                title,
+                workspace_root_raw,
+                scripts_json,
+                created_at,
+                updated_at,
+                default_model_json,
+                default_thread_env_mode,
+                auto_pull,
+                pinned_at,
+                archived_at,
+                tracked_folders_json,
+            ) = row;
+            let workspace_root = normalize_display_path(&workspace_root_raw);
+            let pkey = path_key(&workspace_root);
+            registered_path_keys.insert(pkey.clone());
+            let linked = ai_pm_by_key.get(&pkey).copied();
+            let (default_provider, default_model) =
+                extract_model_from_json(default_model_json.as_deref());
+            let scripts_count = serde_json::from_str::<Vec<Value>>(&scripts_json)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let tracked_folders_count = tracked_folders_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+                .map(|v| v.len())
+                .unwrap_or(0);
+
+            project_map.insert(project_id.clone(), (title.clone(), workspace_root.clone()));
+
+            projects.push(T3ProjectEntry {
+                project_id,
+                title,
+                workspace_root: workspace_root.clone(),
+                path_exists: Path::new(&workspace_root).is_dir(),
+                default_provider,
+                default_model,
+                default_thread_env_mode,
+                scripts_count,
+                tracked_folders_count,
+                auto_pull: auto_pull != 0,
+                is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                pinned_at,
+                is_archived: archived_at
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
+                archived_at,
+                created_at,
+                updated_at,
+                thread_count: 0,
+                active_thread_count: 0,
+                archived_thread_count: 0,
+                running_thread_count: 0,
+                linked_ai_pm_project_id: linked.map(|p| p.id.clone()),
+                linked_ai_pm_project_name: linked
+                    .map(|p| p.display_name.clone().unwrap_or_else(|| p.folder_name.clone())),
+            });
+        }
+    }
+
+    // 2. Load latest run statuses, item counts, and subagent ids
+    let mut latest_run_status_map: HashMap<String, String> = HashMap::new();
+    if table_exists(&conn, "orchestration_v2_projection_runs") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT r.thread_id, r.status
+             FROM orchestration_v2_projection_runs r
+             INNER JOIN (
+                 SELECT thread_id, MAX(ordinal) AS max_ord
+                 FROM orchestration_v2_projection_runs
+                 GROUP BY thread_id
+             ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (tid, st) in rows.flatten() {
+                    latest_run_status_map.insert(tid, st);
+                }
+            }
+        }
+    }
+
+    let mut item_count_map: HashMap<String, i64> = HashMap::new();
+    if table_exists(&conn, "orchestration_v2_projection_thread_item_counts") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT thread_id, item_count FROM orchestration_v2_projection_thread_item_counts",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for (tid, cnt) in rows.flatten() {
+                    item_count_map.insert(tid, cnt);
+                }
+            }
+        }
+    }
+
+    let mut subagent_thread_ids: HashSet<String> = HashSet::new();
+    if table_exists(&conn, "orchestration_v2_projection_subagents") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT child_thread_id FROM orchestration_v2_projection_subagents WHERE child_thread_id IS NOT NULL",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for tid in rows.flatten() {
+                    subagent_thread_ids.insert(tid);
+                }
+            }
+        }
+    }
+
+    // 3. Load threads (prefer V2, fallback to V1 projection_threads)
+    let mut threads: Vec<T3ThreadEntry> = Vec::new();
+    let mut soft_deleted_threads: usize = 0;
+    let mut observed_models: HashSet<(String, String)> = HashSet::new();
+
+    let v2_has_rows = table_exists(&conn, "orchestration_v2_projection_threads")
+        && conn
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_threads",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0;
+
+    if v2_has_rows {
+        soft_deleted_threads = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_threads WHERE deleted_at IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT thread_id, project_id, title, default_provider, runtime_mode,
+                        interaction_mode, created_at, updated_at, archived_at, payload_json
+                 FROM orchestration_v2_projection_threads
+                 WHERE deleted_at IS NULL
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("查询 T3 V2 会话失败: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8).unwrap_or(None),
+                    r.get::<_, String>(9).unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| format!("读取 T3 V2 会话行失败: {e}"))?;
+
+        for row in rows.flatten() {
+            let (
+                thread_id,
+                project_id,
+                title,
+                default_provider,
+                runtime_mode,
+                interaction_mode,
+                created_at,
+                updated_at,
+                archived_at_col,
+                payload_json,
+            ) = row;
+            let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+            let branch = payload
+                .get("branch")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let worktree_path = payload
+                .get("worktreePath")
+                .and_then(|v| v.as_str())
+                .map(normalize_display_path);
+            let pinned_at = payload
+                .get("pinnedAt")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let settled_at = payload
+                .get("settledAt")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let unsettled_at = payload
+                .get("unsettledAt")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let archived_at = archived_at_col.or_else(|| {
+                payload
+                    .get("archivedAt")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            });
+            let snoozed_until = payload
+                .get("snoozedUntil")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let linked_pr_url = payload
+                .get("linkedPullRequest")
+                .and_then(|v| v.get("url"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            let model_sel = payload.get("modelSelection");
+            let provider = model_sel
+                .and_then(|m| m.get("instanceId").or_else(|| m.get("provider")))
+                .and_then(|v| v.as_str())
+                .unwrap_or(&default_provider)
+                .to_string();
+            let model = model_sel
+                .and_then(|m| m.get("model"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if let Some(ref m) = model {
+                observed_models.insert((provider.clone(), m.clone()));
+            }
+
+            let latest_run_status = latest_run_status_map
+                .get(&thread_id)
+                .cloned()
+                .unwrap_or_else(|| "idle".to_string());
+            let is_running = matches!(
+                latest_run_status.as_str(),
+                "running" | "preparing" | "starting" | "queued" | "waiting"
+            );
+            let is_settled = match (&settled_at, &unsettled_at) {
+                (Some(s), Some(u)) if !s.is_empty() && !u.is_empty() => s > u,
+                (Some(s), _) => !s.is_empty(),
+                _ => false,
+            };
+            let is_snoozed = snoozed_until
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc) > now)
+                .unwrap_or(false);
+            let is_subagent = subagent_thread_ids.contains(&thread_id)
+                || payload
+                    .get("lineage")
+                    .and_then(|l| l.get("parentThreadId"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+
+            let (project_title, workspace_root) = project_map
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_else(|| ("未知项目".to_string(), String::new()));
+
+            let item_count = item_count_map.get(&thread_id).copied().unwrap_or(0);
+            let idle_days = parse_iso_days_ago(&updated_at, now);
+
+            threads.push(T3ThreadEntry {
+                thread_id,
+                project_id,
+                project_title,
+                workspace_root,
+                title,
+                provider,
+                model,
+                runtime_mode,
+                interaction_mode,
+                latest_run_status,
+                is_running,
+                is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                pinned_at,
+                is_archived: archived_at
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
+                archived_at,
+                is_settled,
+                settled_at,
+                is_snoozed,
+                snoozed_until,
+                is_subagent,
+                branch,
+                worktree_path,
+                item_count,
+                idle_days,
+                created_at,
+                updated_at,
+                linked_pr_url,
+            });
+        }
+    } else if table_exists(&conn, "projection_threads") {
+        // Legacy V1 fallback
+        soft_deleted_threads = conn
+            .query_row(
+                "SELECT COUNT(*) FROM projection_threads WHERE deleted_at IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT t.thread_id, t.project_id, t.title, t.branch, t.worktree_path,
+                    t.created_at, t.updated_at, t.runtime_mode, t.interaction_mode,
+                    t.model_selection_json, t.archived_at, t.settled_at, t.snoozed_until,
+                    t.pinned_at, s.status, s.provider_name
+             FROM projection_threads t
+             LEFT JOIN projection_thread_sessions s ON s.thread_id = t.thread_id
+             WHERE t.deleted_at IS NULL
+             ORDER BY t.updated_at DESC",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3).unwrap_or(None),
+                    r.get::<_, Option<String>>(4).unwrap_or(None),
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7).unwrap_or_else(|_| "full-access".to_string()),
+                    r.get::<_, String>(8).unwrap_or_else(|_| "default".to_string()),
+                    r.get::<_, Option<String>>(9).unwrap_or(None),
+                    r.get::<_, Option<String>>(10).unwrap_or(None),
+                    r.get::<_, Option<String>>(11).unwrap_or(None),
+                    r.get::<_, Option<String>>(12).unwrap_or(None),
+                    r.get::<_, Option<String>>(13).unwrap_or(None),
+                    r.get::<_, Option<String>>(14).unwrap_or(None),
+                    r.get::<_, Option<String>>(15).unwrap_or(None),
+                ))
+            }) {
+                for row in rows.flatten() {
+                    let (
+                        thread_id,
+                        project_id,
+                        title,
+                        branch,
+                        worktree_path,
+                        created_at,
+                        updated_at,
+                        runtime_mode,
+                        interaction_mode,
+                        model_json,
+                        archived_at,
+                        settled_at,
+                        snoozed_until,
+                        pinned_at,
+                        sess_status,
+                        sess_prov,
+                    ) = row;
+                    let (p_from_json, model) = extract_model_from_json(model_json.as_deref());
+                    let provider = p_from_json
+                        .or(sess_prov)
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let latest_run_status = sess_status.unwrap_or_else(|| "idle".to_string());
+                    let is_running = matches!(
+                        latest_run_status.as_str(),
+                        "running" | "preparing" | "starting" | "queued" | "waiting"
+                    );
+                    let (project_title, workspace_root) = project_map
+                        .get(&project_id)
+                        .cloned()
+                        .unwrap_or_else(|| ("未知项目".to_string(), String::new()));
+                    let idle_days = parse_iso_days_ago(&updated_at, now);
+
+                    threads.push(T3ThreadEntry {
+                        thread_id,
+                        project_id,
+                        project_title,
+                        workspace_root,
+                        title,
+                        provider,
+                        model,
+                        runtime_mode,
+                        interaction_mode,
+                        latest_run_status,
+                        is_running,
+                        is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                        pinned_at,
+                        is_archived: archived_at
+                            .as_deref()
+                            .map(|s| !s.is_empty())
+                            .unwrap_or(false),
+                        archived_at,
+                        is_settled: settled_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                        settled_at,
+                        is_snoozed: snoozed_until.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                        snoozed_until,
+                        is_subagent: false,
+                        branch,
+                        worktree_path: worktree_path.map(|w| normalize_display_path(&w)),
+                        item_count: 0,
+                        idle_days,
+                        created_at,
+                        updated_at,
+                        linked_pr_url: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Aggregate per-project thread counts
+    let mut stats_by_proj: HashMap<String, (usize, usize, usize, usize)> = HashMap::new();
+    let mut active_threads = 0usize;
+    let mut archived_threads = 0usize;
+    let mut settled_threads = 0usize;
+    let mut running_threads = 0usize;
+
+    for t in &threads {
+        let entry = stats_by_proj.entry(t.project_id.clone()).or_insert((0, 0, 0, 0));
+        entry.0 += 1;
+        if t.is_archived {
+            entry.2 += 1;
+            archived_threads += 1;
+        } else if t.is_settled {
+            settled_threads += 1;
+        } else {
+            entry.1 += 1;
+            active_threads += 1;
+        }
+        if t.is_running {
+            entry.3 += 1;
+            running_threads += 1;
+        }
+    }
+
+    for p in &mut projects {
+        if let Some((total, active, arch, running)) = stats_by_proj.get(&p.project_id) {
+            p.thread_count = *total;
+            p.active_thread_count = *active;
+            p.archived_thread_count = *arch;
+            p.running_thread_count = *running;
+        }
+    }
+
+    // 5. Compute unregistered AI PM projects
+    let unregistered_projects: Vec<T3UnregisteredProject> = ai_pm_projects
+        .iter()
+        .filter(|p| !registered_path_keys.contains(&path_key(&p.path)))
+        .map(|p| T3UnregisteredProject {
+            ai_pm_project_id: p.id.clone(),
+            name: p.display_name.clone().unwrap_or_else(|| p.folder_name.clone()),
+            path: p.path.clone(),
+            stage: p.stage.as_str().to_string(),
+            path_exists: Path::new(&p.path).is_dir(),
+        })
+        .collect();
+
+    // 6. Merge available models
+    let mut available_models = load_model_manifest_options(&t3_home);
+    let mut seen_models: HashSet<String> = available_models
+        .iter()
+        .map(|m| format!("{}::{}", m.provider, m.model))
+        .collect();
+    for (prov, model) in observed_models {
+        let key = format!("{prov}::{model}");
+        if seen_models.insert(key) {
+            available_models.push(T3ModelOption {
+                label: format!("{prov} / {model}"),
+                provider: prov,
+                model,
+            });
+        }
+    }
+    available_models.sort_by(|a, b| a.label.cmp(&b.label));
+
+    let total_projects = projects.len();
+    let total_threads = threads.len();
+
+    Ok(T3Overview {
+        env,
+        projects,
+        threads,
+        unregistered_projects,
+        available_models,
+        total_projects,
+        total_threads,
+        active_threads,
+        archived_threads,
+        settled_threads,
+        running_threads,
+        soft_deleted_threads,
+        fetched_at: now.to_rfc3339(),
+    })
+}
+
+// ============================================================================
+// Batch Helper: Progress Emitter
+// ============================================================================
+
+fn emit_progress(app: Option<&tauri::AppHandle>, evt: &T3BatchProgressEvent) {
+    if let Some(handle) = app {
+        let _ = handle.emit("t3-batch-progress", evt);
+    }
+}
+
+// ============================================================================
+// 1. Thread Batch Operations (Organize, Rename, Delete, Interrupt, Broadcast)
+// ============================================================================
+
+pub fn compute_renamed_title(
+    current: &str,
+    action: &str,
+    text_arg: Option<&str>,
+    replace_with: Option<&str>,
+) -> Option<String> {
+    let arg = text_arg.unwrap_or("");
+    match action {
+        "rename_prefix" => {
+            if arg.is_empty() || current.starts_with(arg) {
+                None
+            } else {
+                Some(format!("{arg}{current}"))
+            }
+        }
+        "rename_suffix" => {
+            if arg.is_empty() || current.ends_with(arg) {
+                None
+            } else {
+                Some(format!("{current}{arg}"))
+            }
+        }
+        "rename_replace" => {
+            if arg.is_empty() || !current.contains(arg) {
+                None
+            } else {
+                let next = current.replace(arg, replace_with.unwrap_or(""));
+                if next.trim().is_empty() || next == current {
+                    None
+                } else {
+                    Some(next)
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn run_t3_thread_batch(
+    app: Option<&tauri::AppHandle>,
+    req: &T3ThreadBatchRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.thread_ids.is_empty() {
+        return Err("请至少选择一条会话".to_string());
+    }
+    if req.action == "send_message" && req.text_arg.as_deref().unwrap_or("").trim().is_empty() {
+        return Err("群发指令内容不能为空".to_string());
+    }
+
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let thread_map: HashMap<String, T3ThreadEntry> = overview
+        .threads
+        .into_iter()
+        .map(|t| (t.thread_id.clone(), t))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let total = req.thread_ids.len();
+
+    if !req.dry_run {
+        reset_cancel_flag();
+    }
+
+    let needs_rpc = matches!(
+        req.action.as_str(),
+        "archive"
+            | "unarchive"
+            | "settle"
+            | "unsettle"
+            | "pin"
+            | "unpin"
+            | "rename_prefix"
+            | "rename_suffix"
+            | "rename_replace"
+            | "delete"
+            | "interrupt"
+    );
+
+    let mut rpc: Option<T3RpcSession> = if !req.dry_run && needs_rpc {
+        Some(T3RpcSession::connect(&t3_home)?)
+    } else {
+        None
+    };
+
+    let cli_path = if !req.dry_run && req.action == "send_message" {
+        if !overview.env.server_online {
+            return Err("T3 Code 服务当前离线，无法群发指令，请先点击「一键拉起 T3 Code」".to_string());
+        }
+        Some(require_t3_cli(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+
+    for (idx, tid) in req.thread_ids.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+
+        let Some(thread) = thread_map.get(tid) else {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: tid.clone(),
+                label: tid.clone(),
+                status: "skipped".to_string(),
+                detail: "会话不存在或已删除".to_string(),
+            });
+            continue;
+        };
+
+        let label = format!("[{}] {}", thread.project_title, thread.title);
+
+        // Safety guardrails
+        if req.action != "interrupt" && req.skip_running && thread.is_running {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: tid.clone(),
+                label,
+                status: "skipped".to_string(),
+                detail: "运行中会话（受安全护栏保护）".to_string(),
+            });
+            continue;
+        }
+        if req.action != "unpin" && req.action != "pin" && req.skip_pinned && thread.is_pinned {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: tid.clone(),
+                label,
+                status: "skipped".to_string(),
+                detail: "已置顶会话（受安全护栏保护）".to_string(),
+            });
+            continue;
+        }
+
+        // State idempotency checks
+        let already_reason: Option<&str> = match req.action.as_str() {
+            "archive" if thread.is_archived => Some("已归档"),
+            "unarchive" if !thread.is_archived => Some("未归档"),
+            "settle" if thread.is_settled => Some("已 Settle"),
+            "unsettle" if !thread.is_settled => Some("未 Settle"),
+            "pin" if thread.is_pinned => Some("已置顶"),
+            "unpin" if !thread.is_pinned => Some("未置顶"),
+            "interrupt" if !thread.is_running => Some("当前未在运行"),
+            _ => None,
+        };
+        if let Some(reason) = already_reason {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: tid.clone(),
+                label,
+                status: "skipped".to_string(),
+                detail: reason.to_string(),
+            });
+            continue;
+        }
+
+        // Rename calculation check
+        let renamed_title = if req.action.starts_with("rename_") {
+            match compute_renamed_title(
+                &thread.title,
+                &req.action,
+                req.text_arg.as_deref(),
+                req.replace_with.as_deref(),
+            ) {
+                Some(next) => Some(next),
+                None => {
+                    skipped += 1;
+                    items.push(T3BatchItemOutcome {
+                        id: tid.clone(),
+                        label,
+                        status: "skipped".to_string(),
+                        detail: "标题无需变更或未匹配替换词".to_string(),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        if req.dry_run {
+            succeeded += 1;
+            let detail = match req.action.as_str() {
+                "rename_prefix" | "rename_suffix" | "rename_replace" => {
+                    format!("将重命名为：{}", renamed_title.as_deref().unwrap_or(""))
+                }
+                "send_message" => "将发送批量指令".to_string(),
+                "delete" => "将通过官方 RPC 删除该会话".to_string(),
+                _ => format!("将执行 {}", req.action),
+            };
+            items.push(T3BatchItemOutcome {
+                id: tid.clone(),
+                label,
+                status: "ok".to_string(),
+                detail,
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: format!("thread:{}", req.action),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: label.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let exec_res: Result<String, String> = if req.action == "send_message" {
+            let cli = cli_path.as_ref().unwrap();
+            let home_str = t3_home.to_string_lossy().to_string();
+            let msg = req.text_arg.as_deref().unwrap_or("");
+            match run_t3_cli_raw(
+                cli,
+                &t3_home,
+                &["thread", "send", "--base-dir", &home_str, tid, "-"],
+                Some(msg),
+            ) {
+                Ok(out) if out.status.success() => Ok("已发送指令".to_string()),
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    Err(if err.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        err
+                    })
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let payload = match req.action.as_str() {
+                "archive" => json!({ "type": "thread.archive", "threadId": tid }),
+                "unarchive" => json!({ "type": "thread.unarchive", "threadId": tid }),
+                "settle" => json!({ "type": "thread.settle", "threadId": tid }),
+                "unsettle" => json!({ "type": "thread.unsettle", "threadId": tid, "reason": "user" }),
+                "pin" => json!({ "type": "thread.pin", "threadId": tid }),
+                "unpin" => json!({ "type": "thread.unpin", "threadId": tid }),
+                "rename_prefix" | "rename_suffix" | "rename_replace" => json!({
+                    "type": "thread.metadata.update",
+                    "threadId": tid,
+                    "title": renamed_title.clone().unwrap_or_default()
+                }),
+                "delete" => json!({ "type": "thread.delete", "threadId": tid }),
+                "interrupt" => json!({ "type": "thread.stop", "threadId": tid }),
+                other => {
+                    return Err(format!("不支持的会话批量操作: {other}"));
+                }
+            };
+
+            let dispatch = if let Some(ref mut sess) = rpc {
+                match sess.dispatch_command(payload.clone()) {
+                    Ok(_) => Ok(()),
+                    Err(first_err) => {
+                        // Retry once if the socket dropped mid-batch
+                        if first_err.contains("断开") || first_err.contains("读取") || first_err.contains("发送") {
+                            if let Ok(new_sess) = T3RpcSession::connect(&t3_home) {
+                                *sess = new_sess;
+                                sess.dispatch_command(payload).map(|_| ())
+                            } else {
+                                Err(first_err)
+                            }
+                        } else {
+                            Err(first_err)
+                        }
+                    }
+                }
+            } else {
+                Err("RPC 会话未初始化".to_string())
+            };
+
+            dispatch.map(|_| {
+                if let Some(ref next_title) = renamed_title {
+                    format!("已重命名为：{next_title}")
+                } else {
+                    "执行成功".to_string()
+                }
+            })
+        };
+
+        match exec_res {
+            Ok(detail) => {
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: tid.clone(),
+                    label,
+                    status: "ok".to_string(),
+                    detail,
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: tid.clone(),
+                    label,
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: format!("thread:{}", req.action),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将执行 {succeeded} 条，跳过 {skipped} 条（共 {total} 条）")
+    } else if cancelled {
+        format!("操作已中止：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    } else {
+        format!("执行完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: req.action.clone(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 2. Batch Start New Threads Across Projects
+// ============================================================================
+
+pub fn run_t3_batch_start_threads(
+    app: Option<&tauri::AppHandle>,
+    req: &T3BatchStartThreadsRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.project_ids.is_empty() {
+        return Err("请至少选择一个目标项目".to_string());
+    }
+    if req.message.trim().is_empty() {
+        return Err("初始指令内容不能为空".to_string());
+    }
+
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let proj_map: HashMap<String, T3ProjectEntry> = overview
+        .projects
+        .into_iter()
+        .map(|p| (p.project_id.clone(), p))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let total = req.project_ids.len();
+
+    let cli = if !req.dry_run {
+        if !overview.env.server_online {
+            return Err("T3 Code 服务当前离线，请先点击「一键拉起 T3 Code」".to_string());
+        }
+        reset_cancel_flag();
+        Some(require_t3_cli(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+    let home_str = t3_home.to_string_lossy().to_string();
+
+    for (idx, pid) in req.project_ids.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let Some(proj) = proj_map.get(pid) else {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: pid.clone(),
+                label: pid.clone(),
+                status: "skipped".to_string(),
+                detail: "项目不存在".to_string(),
+            });
+            continue;
+        };
+
+        if req.dry_run {
+            succeeded += 1;
+            items.push(T3BatchItemOutcome {
+                id: pid.clone(),
+                label: proj.title.clone(),
+                status: "ok".to_string(),
+                detail: format!("将在项目 {} 新建会话并发送初始指令", proj.workspace_root),
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "thread:batch_start".to_string(),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: proj.title.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let mut args: Vec<String> = vec![
+            "thread".into(),
+            "start".into(),
+            "--base-dir".into(),
+            home_str.clone(),
+            "--json".into(),
+        ];
+        if let Some(t) = req.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--title".into());
+            args.push(t.to_string());
+        }
+        if let (Some(prov), Some(model)) = (
+            req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            args.push("--provider".into());
+            args.push(prov.to_string());
+            args.push("--model".into());
+            args.push(model.to_string());
+        }
+        if let Some(wt) = req
+            .worktree_base
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push("--worktree".into());
+            args.push(wt.to_string());
+            if let Some(bp) = req
+                .branch_prefix
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let suffix = &Uuid::new_v4().to_string()[..6];
+                args.push("--branch".into());
+                args.push(format!("{bp}-{suffix}"));
+            }
+        }
+        args.push(pid.clone());
+        args.push("-".into());
+
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run_t3_cli_raw(cli.as_ref().unwrap(), &t3_home, &arg_refs, Some(&req.message)) {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let tid = serde_json::from_str::<Value>(&stdout)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("threadId")
+                            .or_else(|| v.get("id"))
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| stdout.lines().last().unwrap_or("ok").to_string());
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: pid.clone(),
+                    label: proj.title.clone(),
+                    status: "ok".to_string(),
+                    detail: format!("已创建会话：{tid}"),
+                });
+            }
+            Ok(out) => {
+                failed += 1;
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                items.push(T3BatchItemOutcome {
+                    id: pid.clone(),
+                    label: proj.title.clone(),
+                    status: "failed".to_string(),
+                    detail: if err.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        err
+                    },
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: pid.clone(),
+                    label: proj.title.clone(),
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "thread:batch_start".to_string(),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将在 {succeeded} 个项目中批量新建会话")
+    } else if cancelled {
+        format!("批量新建已中止：成功 {succeeded}，失败 {failed}")
+    } else {
+        format!("批量新建完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: "batch_start_threads".to_string(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 3. Project Batch Operations & Bulk Import from AI Project Manager
+// ============================================================================
+
+pub fn run_t3_project_batch(
+    app: Option<&tauri::AppHandle>,
+    req: &T3ProjectBatchRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.project_ids.is_empty() {
+        return Err("请至少选择一个 T3 项目".to_string());
+    }
+
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let proj_map: HashMap<String, T3ProjectEntry> = overview
+        .projects
+        .into_iter()
+        .map(|p| (p.project_id.clone(), p))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let total = req.project_ids.len();
+
+    if !req.dry_run {
+        reset_cancel_flag();
+    }
+
+    let mut rpc = if !req.dry_run {
+        Some(T3RpcSession::connect(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+
+    for (idx, pid) in req.project_ids.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let Some(proj) = proj_map.get(pid) else {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: pid.clone(),
+                label: pid.clone(),
+                status: "skipped".to_string(),
+                detail: "项目不存在".to_string(),
+            });
+            continue;
+        };
+
+        let already: Option<&str> = match req.action.as_str() {
+            "archive" if proj.is_archived => Some("已归档"),
+            "unarchive" if !proj.is_archived => Some("未归档"),
+            "pin" if proj.is_pinned => Some("已置顶"),
+            "unpin" if !proj.is_pinned => Some("未置顶"),
+            "remove" if !req.force_remove && proj.thread_count > 0 => {
+                Some("该项目下仍有会话（需勾选强制移除才可移除）")
+            }
+            _ => None,
+        };
+        if let Some(reason) = already {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: pid.clone(),
+                label: proj.title.clone(),
+                status: "skipped".to_string(),
+                detail: reason.to_string(),
+            });
+            continue;
+        }
+
+        if req.dry_run {
+            succeeded += 1;
+            let detail = match req.action.as_str() {
+                "remove" => format!(
+                    "将从 T3 Code 移除项目记录（不删磁盘目录，含 {} 条会话）",
+                    proj.thread_count
+                ),
+                "update_defaults" => format!(
+                    "将更新默认模型={:?}，环境模式={:?}",
+                    req.default_model, req.default_thread_env_mode
+                ),
+                _ => format!("将执行 {}", req.action),
+            };
+            items.push(T3BatchItemOutcome {
+                id: pid.clone(),
+                label: proj.title.clone(),
+                status: "ok".to_string(),
+                detail,
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: format!("project:{}", req.action),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: proj.title.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let res: Result<String, String> = if req.action == "remove" {
+            let del_payload = json!({
+                "type": "project.delete",
+                "projectId": pid,
+                "force": req.force_remove
+            });
+            let sess = rpc.as_mut().unwrap();
+            match sess.mutate_project(del_payload.clone()) {
+                Ok(_) => Ok("已从 T3 Code 移除".to_string()),
+                Err(first_err) => {
+                    if first_err.contains("断开") || first_err.contains("读取") || first_err.contains("发送") {
+                        if let Ok(new_sess) = T3RpcSession::connect(&t3_home) {
+                            *sess = new_sess;
+                            sess.mutate_project(del_payload)
+                                .map(|_| "已从 T3 Code 移除".to_string())
+                        } else {
+                            Err(first_err)
+                        }
+                    } else {
+                        Err(first_err)
+                    }
+                }
+            }
+        } else {
+            let mut payload = json!({
+                "type": "project.update",
+                "projectId": pid
+            });
+            if let Some(obj) = payload.as_object_mut() {
+                match req.action.as_str() {
+                    "archive" => {
+                        obj.insert("archived".into(), Value::Bool(true));
+                    }
+                    "unarchive" => {
+                        obj.insert("archived".into(), Value::Bool(false));
+                    }
+                    "pin" => {
+                        obj.insert("pinned".into(), Value::Bool(true));
+                    }
+                    "unpin" => {
+                        obj.insert("pinned".into(), Value::Bool(false));
+                    }
+                    "update_defaults" => {
+                        if let (Some(prov), Some(model)) = (
+                            req.default_provider.as_deref().filter(|s| !s.trim().is_empty()),
+                            req.default_model.as_deref().filter(|s| !s.trim().is_empty()),
+                        ) {
+                            obj.insert(
+                                "defaultModelSelection".into(),
+                                json!({
+                                    "instanceId": prov,
+                                    "model": model
+                                }),
+                            );
+                        }
+                        if let Some(mode) = req
+                            .default_thread_env_mode
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            obj.insert(
+                                "defaultThreadEnvMode".into(),
+                                Value::String(mode.to_string()),
+                            );
+                        }
+                    }
+                    other => return Err(format!("不支持的项目批量操作: {other}")),
+                }
+            }
+            let sess = rpc.as_mut().unwrap();
+            match sess.mutate_project(payload.clone()) {
+                Ok(_) => Ok("更新成功".to_string()),
+                Err(first_err) => {
+                    if first_err.contains("断开") || first_err.contains("读取") || first_err.contains("发送") {
+                        if let Ok(new_sess) = T3RpcSession::connect(&t3_home) {
+                            *sess = new_sess;
+                            sess.mutate_project(payload).map(|_| "更新成功".to_string())
+                        } else {
+                            Err(first_err)
+                        }
+                    } else {
+                        Err(first_err)
+                    }
+                }
+            }
+        };
+
+        match res {
+            Ok(detail) => {
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: pid.clone(),
+                    label: proj.title.clone(),
+                    status: "ok".to_string(),
+                    detail,
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: pid.clone(),
+                    label: proj.title.clone(),
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: format!("project:{}", req.action),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将处理 {succeeded} 个项目，跳过 {skipped} 个")
+    } else if cancelled {
+        format!("已中止：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    } else {
+        format!("完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: req.action.clone(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+pub fn run_t3_import_projects(
+    app: Option<&tauri::AppHandle>,
+    req: &T3ImportProjectsRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.items.is_empty() {
+        return Err("请至少选择一个待导入的项目".to_string());
+    }
+
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let existing_keys: HashSet<String> = overview
+        .projects
+        .iter()
+        .map(|p| path_key(&p.workspace_root))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let total = req.items.len();
+
+    let cli = if !req.dry_run {
+        if !overview.env.server_online {
+            return Err("T3 Code 服务当前离线，请先点击「一键拉起 T3 Code」".to_string());
+        }
+        reset_cancel_flag();
+        Some(require_t3_cli(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+    let home_str = t3_home.to_string_lossy().to_string();
+
+    for (idx, item) in req.items.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let norm = normalize_display_path(&item.path);
+        let label = item
+            .title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| norm.clone());
+
+        if existing_keys.contains(&path_key(&norm)) {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: norm,
+                label,
+                status: "skipped".to_string(),
+                detail: "已在 T3 Code 中注册".to_string(),
+            });
+            continue;
+        }
+        if !Path::new(&norm).is_dir() {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: norm,
+                label,
+                status: "skipped".to_string(),
+                detail: "本地目录不存在".to_string(),
+            });
+            continue;
+        }
+
+        if req.dry_run {
+            succeeded += 1;
+            items.push(T3BatchItemOutcome {
+                id: norm.clone(),
+                label,
+                status: "ok".to_string(),
+                detail: format!("将注册目录到 T3 Code：{norm}"),
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "project:import".to_string(),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: label.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let mut args: Vec<String> = vec![
+            "project".into(),
+            "add".into(),
+            "--base-dir".into(),
+            home_str.clone(),
+        ];
+        if let Some(t) = item.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args.push("--title".into());
+            args.push(t.to_string());
+        }
+        args.push(norm.clone());
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
+        match run_t3_cli_raw(cli.as_ref().unwrap(), &t3_home, &arg_refs, None) {
+            Ok(out) if out.status.success() => {
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: norm,
+                    label,
+                    status: "ok".to_string(),
+                    detail: "已成功注册到 T3 Code".to_string(),
+                });
+            }
+            Ok(out) => {
+                failed += 1;
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                items.push(T3BatchItemOutcome {
+                    id: norm,
+                    label,
+                    status: "failed".to_string(),
+                    detail: if err.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        err
+                    },
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: norm,
+                    label,
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "project:import".to_string(),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将导入 {succeeded} 个项目到 T3 Code，跳过 {skipped} 个")
+    } else {
+        format!("导入完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: "import_projects".to_string(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 4. Worktree Scanner & Safe Cleanup
+// ============================================================================
+
+fn dir_size_bounded(root: &Path, max_entries: usize) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > max_entries {
+                return total;
+            }
+            let p = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    total = total.saturating_add(meta.len());
+                } else if meta.is_dir() && !meta.file_type().is_symlink() {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    total
+}
+
+fn probe_git_worktree_safety(dir: &Path) -> (Option<String>, u32, u32, Option<String>) {
+    let mut branch: Option<String> = None;
+    let mut dirty_count: u32 = 0;
+    let mut unpushed_count: u32 = 0;
+    let mut parent_repo: Option<String> = None;
+
+    // Detect parent repo via .git file `gitdir: .../.git/worktrees/<name>`
+    let dot_git = dir.join(".git");
+    if dot_git.is_file() {
+        if let Ok(txt) = fs::read_to_string(&dot_git) {
+            if let Some(gitdir_line) = txt.lines().find(|l| l.trim().starts_with("gitdir:")) {
+                let raw = gitdir_line.trim().trim_start_matches("gitdir:").trim();
+                let gd_path = PathBuf::from(raw);
+                // Walk up from .git/worktrees/<name> -> repo root
+                if let Some(worktrees_dir) = gd_path.parent() {
+                    if let Some(dot_git_dir) = worktrees_dir.parent() {
+                        if let Some(repo_root) = dot_git_dir.parent() {
+                            if repo_root.is_dir() {
+                                parent_repo =
+                                    Some(normalize_display_path(&repo_root.to_string_lossy()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut status_cmd = Command::new("git");
+    #[cfg(windows)]
+    status_cmd.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = status_cmd
+        .args(["status", "--porcelain=v1", "-b"])
+        .current_dir(dir)
+        .output()
+    {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for (idx, line) in stdout.lines().enumerate() {
+                if idx == 0 && line.starts_with("## ") {
+                    let b = line
+                        .trim_start_matches("## ")
+                        .split("...")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if !b.is_empty() && b != "HEAD (no branch)" {
+                        branch = Some(b.to_string());
+                    }
+                } else if !line.trim().is_empty() {
+                    dirty_count += 1;
+                }
+            }
+        }
+    }
+
+    let mut rev_cmd = Command::new("git");
+    #[cfg(windows)]
+    rev_cmd.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = rev_cmd
+        .args(["rev-list", "--count", "@{u}..HEAD"])
+        .current_dir(dir)
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(n) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                unpushed_count = n;
+            }
+        }
+    }
+
+    (branch, dirty_count, unpushed_count, parent_repo)
+}
+
+pub fn scan_t3_worktrees(
+    home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3WorktreeScanReport, String> {
+    let t3_home = resolve_t3_home(home_override);
+    let worktrees_dir = t3_home.join("worktrees");
+    let overview = get_t3_overview(home_override, ai_pm_projects)?;
+
+    let mut thread_by_wt: HashMap<String, &T3ThreadEntry> = HashMap::new();
+    for t in &overview.threads {
+        if let Some(ref wt) = t.worktree_path {
+            let key = path_key(wt);
+            // Prefer non-archived thread if multiple reference same path
+            let replace = match thread_by_wt.get(&key) {
+                None => true,
+                Some(prev) => prev.is_archived && !t.is_archived,
+            };
+            if replace {
+                thread_by_wt.insert(key, t);
+            }
+        }
+    }
+
+    let mut candidate_dirs: Vec<(PathBuf, bool)> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    if worktrees_dir.is_dir() {
+        if let Ok(entries) = fs::read_dir(&worktrees_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    // Check if nested `<project-slug>/<worktree-name>` or direct `<worktree-name>`
+                    if p.join(".git").exists() {
+                        let k = path_key(&p.to_string_lossy());
+                        if seen_keys.insert(k) {
+                            candidate_dirs.push((p, true));
+                        }
+                    } else if let Ok(sub_entries) = fs::read_dir(&p) {
+                        let mut found_child = false;
+                        for sub in sub_entries.flatten() {
+                            let sp = sub.path();
+                            if sp.is_dir() {
+                                found_child = true;
+                                let k = path_key(&sp.to_string_lossy());
+                                if seen_keys.insert(k) {
+                                    candidate_dirs.push((sp, true));
+                                }
+                            }
+                        }
+                        if !found_child {
+                            let k = path_key(&p.to_string_lossy());
+                            if seen_keys.insert(k) {
+                                candidate_dirs.push((p, true));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Also include any on-disk worktrees referenced by T3 threads outside ~/.t3/worktrees
+    for t in &overview.threads {
+        if let Some(ref wt) = t.worktree_path {
+            let p = PathBuf::from(wt);
+            if p.is_dir() && p.join(".git").is_file() {
+                let k = path_key(wt);
+                if seen_keys.insert(k) {
+                    let inside = fs::canonicalize(&p)
+                        .ok()
+                        .zip(fs::canonicalize(&worktrees_dir).ok())
+                        .map(|(a, b)| a.starts_with(b))
+                        .unwrap_or(false);
+                    candidate_dirs.push((p, inside));
+                }
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(candidate_dirs.len());
+    let mut total_bytes = 0u64;
+    let mut orphan_count = 0usize;
+    let mut orphan_bytes = 0u64;
+    let mut dirty_or_unpushed_count = 0usize;
+
+    for (dir, inside_t3) in candidate_dirs {
+        let display_path = normalize_display_path(&dir.to_string_lossy());
+        let pkey = path_key(&display_path);
+        let name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&display_path)
+            .to_string();
+
+        let linked = thread_by_wt.get(&pkey).copied();
+        let status = match linked {
+            Some(t) if !t.is_archived => "active",
+            Some(_) => "archived_only",
+            None => "orphan",
+        };
+
+        let (branch, dirty_count, unpushed_count, parent_repo_path) =
+            probe_git_worktree_safety(&dir);
+        let disk_bytes = dir_size_bounded(&dir, 40_000);
+        let modified_at = fs::metadata(&dir)
+            .and_then(|m| m.modified())
+            .ok()
+            .map(|st| DateTime::<Utc>::from(st).to_rfc3339());
+
+        let mut reasons = Vec::new();
+        if status == "active" {
+            reasons.push("关联活跃会话".to_string());
+        }
+        if dirty_count > 0 {
+            reasons.push(format!("{dirty_count} 项未提交改动"));
+        }
+        if unpushed_count > 0 {
+            reasons.push(format!("{unpushed_count} 个未推送提交"));
+        }
+        let locked_by_safety = !reasons.is_empty();
+        let safety_reason = if reasons.is_empty() {
+            None
+        } else {
+            Some(reasons.join(" · "))
+        };
+
+        total_bytes = total_bytes.saturating_add(disk_bytes);
+        if status == "orphan" || status == "archived_only" {
+            orphan_count += 1;
+            orphan_bytes = orphan_bytes.saturating_add(disk_bytes);
+        }
+        if dirty_count > 0 || unpushed_count > 0 {
+            dirty_or_unpushed_count += 1;
+        }
+
+        entries.push(T3WorktreeEntry {
+            path: display_path,
+            name,
+            parent_repo_path,
+            branch,
+            status: status.to_string(),
+            linked_thread_id: linked.map(|t| t.thread_id.clone()),
+            linked_thread_title: linked.map(|t| t.title.clone()),
+            dirty_count,
+            unpushed_count,
+            disk_bytes,
+            modified_at,
+            locked_by_safety,
+            safety_reason,
+            inside_t3_worktrees: inside_t3,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "orphan" => 0,
+            "archived_only" => 1,
+            _ => 2,
+        };
+        rank(&a.status)
+            .cmp(&rank(&b.status))
+            .then_with(|| b.disk_bytes.cmp(&a.disk_bytes))
+    });
+
+    Ok(T3WorktreeScanReport {
+        worktrees_dir: normalize_display_path(&worktrees_dir.to_string_lossy()),
+        entries,
+        total_bytes,
+        orphan_count,
+        orphan_bytes,
+        dirty_or_unpushed_count,
+    })
+}
+
+#[cfg(windows)]
+fn send_path_to_recycle_bin(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const FO_DELETE: u32 = 3;
+    const FOF_SILENT: u16 = 0x0004;
+    const FOF_NOCONFIRMATION: u16 = 0x0010;
+    const FOF_ALLOWUNDO: u16 = 0x0040;
+    const FOF_NOERRORUI: u16 = 0x0400;
+
+    #[repr(C)]
+    struct ShFileOpStructW {
+        hwnd: *mut std::ffi::c_void,
+        w_func: u32,
+        p_from: *const u16,
+        p_to: *const u16,
+        f_flags: u16,
+        f_any_operations_aborted: i32,
+        h_name_mappings: *mut std::ffi::c_void,
+        lpsz_progress_title: *const u16,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHFileOperationW(lp_file_op: *mut ShFileOpStructW) -> i32;
+    }
+
+    let path_str = path.to_string_lossy();
+    let clean = path_str.strip_prefix(r"\\?\").unwrap_or(&path_str);
+    let wide: Vec<u16> = std::ffi::OsStr::new(clean)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut op = ShFileOpStructW {
+        hwnd: std::ptr::null_mut(),
+        w_func: FO_DELETE,
+        p_from: wide.as_ptr(),
+        p_to: std::ptr::null(),
+        f_flags: FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI,
+        f_any_operations_aborted: 0,
+        h_name_mappings: std::ptr::null_mut(),
+        lpsz_progress_title: std::ptr::null(),
+    };
+
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 || op.f_any_operations_aborted != 0 {
+        return Err(format!("移入 Windows 回收站失败 (code={code})"));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn send_path_to_recycle_bin(path: &Path) -> Result<(), String> {
+    fs::remove_dir_all(path).map_err(|e| format!("删除目录失败: {e}"))
+}
+
+pub fn clean_t3_worktrees(
+    app: Option<&tauri::AppHandle>,
+    req: &T3WorktreeCleanRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.paths.is_empty() {
+        return Err("请至少选择一个 Worktree 目录".to_string());
+    }
+
+    let scan = scan_t3_worktrees(req.home_override.as_deref(), ai_pm_projects)?;
+    let entry_map: HashMap<String, T3WorktreeEntry> = scan
+        .entries
+        .into_iter()
+        .map(|e| (path_key(&e.path), e))
+        .collect();
+
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let worktrees_root = fs::canonicalize(t3_home.join("worktrees")).ok();
+
+    let op_id = Uuid::new_v4().to_string();
+    let total = req.paths.len();
+    if !req.dry_run {
+        reset_cancel_flag();
+    }
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+    let mut repos_to_prune: HashSet<String> = HashSet::new();
+
+    for (idx, raw_path) in req.paths.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let pkey = path_key(raw_path);
+        let Some(entry) = entry_map.get(&pkey) else {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: raw_path.clone(),
+                label: raw_path.clone(),
+                status: "skipped".to_string(),
+                detail: "未在当前 Worktree 扫描结果中".to_string(),
+            });
+            continue;
+        };
+
+        // Strict path containment safety check
+        let target_path = PathBuf::from(&entry.path);
+        let canon = match fs::canonicalize(&target_path) {
+            Ok(c) => c,
+            Err(_) => {
+                skipped += 1;
+                items.push(T3BatchItemOutcome {
+                    id: entry.path.clone(),
+                    label: entry.name.clone(),
+                    status: "skipped".to_string(),
+                    detail: "目录已不存在".to_string(),
+                });
+                continue;
+            }
+        };
+
+        let is_inside_worktrees = worktrees_root
+            .as_ref()
+            .map(|root| canon.starts_with(root) && canon != *root)
+            .unwrap_or(false);
+        let is_verified_linked_worktree = target_path.join(".git").is_file();
+
+        if !is_inside_worktrees && !is_verified_linked_worktree {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: entry.path.clone(),
+                label: entry.name.clone(),
+                status: "skipped".to_string(),
+                detail: "安全拦截：非 ~/.t3/worktrees 子目录且非 Git linked worktree".to_string(),
+            });
+            continue;
+        }
+
+        if entry.locked_by_safety && !req.force_dirty {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: entry.path.clone(),
+                label: entry.name.clone(),
+                status: "skipped".to_string(),
+                detail: format!(
+                    "安全锁定：{}",
+                    entry
+                        .safety_reason
+                        .as_deref()
+                        .unwrap_or("存在风险状态")
+                ),
+            });
+            continue;
+        }
+
+        if req.dry_run {
+            succeeded += 1;
+            let mode_str = if req.use_recycle_bin {
+                "移入 Windows 回收站"
+            } else {
+                "彻底删除"
+            };
+            items.push(T3BatchItemOutcome {
+                id: entry.path.clone(),
+                label: entry.name.clone(),
+                status: "ok".to_string(),
+                detail: format!("将{mode_str}（{:.1} MB）", entry.disk_bytes as f64 / 1_048_576.0),
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "worktree:clean".to_string(),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: entry.name.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let remove_res = if req.use_recycle_bin {
+            send_path_to_recycle_bin(&target_path)
+        } else {
+            fs::remove_dir_all(&target_path).map_err(|e| format!("彻底删除目录失败: {e}"))
+        };
+
+        match remove_res {
+            Ok(()) => {
+                succeeded += 1;
+                if let Some(ref repo) = entry.parent_repo_path {
+                    repos_to_prune.insert(repo.clone());
+                }
+                items.push(T3BatchItemOutcome {
+                    id: entry.path.clone(),
+                    label: entry.name.clone(),
+                    status: "ok".to_string(),
+                    detail: if req.use_recycle_bin {
+                        "已移入回收站".to_string()
+                    } else {
+                        "已彻底删除".to_string()
+                    },
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: entry.path.clone(),
+                    label: entry.name.clone(),
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    // Prune stale git worktree metadata on parent repos
+    if !req.dry_run {
+        for repo in repos_to_prune {
+            let mut cmd = Command::new("git");
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.args(["worktree", "prune"]).current_dir(repo).output();
+        }
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "worktree:clean".to_string(),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将清理 {succeeded} 个 Worktree，安全跳过 {skipped} 个")
+    } else {
+        format!("清理完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: "clean_worktrees".to_string(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 5. Cross-Tool Session Scanner & Smart Hybrid Migration
+// ============================================================================
+
+fn collect_existing_t3_provider_sessions(t3_home: &Path) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let Ok(conn) = open_state_db_readonly(t3_home) else {
+        return set;
+    };
+    if table_exists(&conn, "orchestration_v2_projection_provider_sessions") {
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT provider_session_id FROM orchestration_v2_projection_provider_sessions")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for id in rows.flatten() {
+                    set.insert(id);
+                }
+            }
+        }
+    }
+    if table_exists(&conn, "projection_thread_sessions") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT provider_session_id FROM projection_thread_sessions WHERE provider_session_id IS NOT NULL",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for id in rows.flatten() {
+                    set.insert(id);
+                }
+            }
+        }
+    }
+    set
+}
+
+fn extract_text_from_content(val: &Value) -> String {
+    if let Some(s) = val.as_str() {
+        return s.trim().to_string();
+    }
+    if let Some(arr) = val.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            } else if let Some(t) = item.get("input_text").and_then(|v| v.as_str()) {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_string());
+                }
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn scan_claude_jsonl_sessions(
+    home: &Path,
+    existing_t3_sids: &HashSet<String>,
+    t3_proj_by_key: &HashMap<String, (String, String)>,
+) -> Vec<ExternalSessionItem> {
+    let root = home.join(".claude").join("projects");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut files: Vec<(PathBuf, i64)> = Vec::new();
+    if let Ok(proj_dirs) = fs::read_dir(&root) {
+        for pd in proj_dirs.flatten() {
+            let p = pd.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&p) {
+                for entry in entries.flatten() {
+                    let fp = entry.path();
+                    if fp.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                        let mtime = entry
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|st| st.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        files.push((fp, mtime));
+                    }
+                }
+            }
+        }
+    }
+
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.truncate(120);
+
+    let mut out = Vec::new();
+    for (fp, mtime) in files {
+        let Ok(file) = File::open(&fp) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        let mut session_id = fp
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let mut cwd: Option<String> = None;
+        let mut first_user: Option<String> = None;
+        let mut last_msg: Option<String> = None;
+        let mut turn_count = 0usize;
+
+        for line in reader.lines().take(500).flatten() {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if cwd.is_none() {
+                if let Some(c) = v.get("cwd").and_then(|x| x.as_str()) {
+                    if !c.trim().is_empty() {
+                        cwd = Some(normalize_display_path(c));
+                    }
+                }
+            }
+            if let Some(sid) = v.get("sessionId").and_then(|x| x.as_str()) {
+                if !sid.is_empty() {
+                    session_id = sid.to_string();
+                }
+            }
+            let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if kind == "user" || kind == "assistant" {
+                let text = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .map(extract_text_from_content)
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    turn_count += 1;
+                    if kind == "user" && first_user.is_none() {
+                        first_user = Some(truncate_chars(text.lines().next().unwrap_or(&text), 80));
+                    }
+                    last_msg = Some(truncate_chars(&text, 140));
+                }
+            }
+        }
+
+        if turn_count == 0 {
+            continue;
+        }
+        let matched = cwd
+            .as_deref()
+            .and_then(|c| t3_proj_by_key.get(&path_key(c)));
+        let updated_at = DateTime::<Utc>::from_timestamp(mtime, 0).map(|dt| dt.to_rfc3339());
+        let title = first_user.unwrap_or_else(|| format!("Claude 会话 {}", &session_id[..session_id.len().min(8)]));
+
+        out.push(ExternalSessionItem {
+            uid: format!("claude:{session_id}"),
+            source: "claude".to_string(),
+            session_id: session_id.clone(),
+            title,
+            preview: last_msg.unwrap_or_default(),
+            cwd,
+            file_path: Some(normalize_display_path(&fp.to_string_lossy())),
+            turn_count,
+            updated_at,
+            updated_ts: Some(mtime),
+            already_in_t3: existing_t3_sids.contains(&session_id),
+            matched_t3_project_id: matched.map(|(id, _)| id.clone()),
+            matched_t3_project_title: matched.map(|(_, t)| t.clone()),
+            native_resume_candidate: true,
+        });
+    }
+    out
+}
+
+fn scan_codex_jsonl_sessions(
+    home: &Path,
+    existing_t3_sids: &HashSet<String>,
+    t3_proj_by_key: &HashMap<String, (String, String)>,
+) -> Vec<ExternalSessionItem> {
+    let codex_home = std::env::var("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".codex"));
+    let root = codex_home.join("sessions");
+    if !root.is_dir() {
+        return Vec::new();
+    }
+
+    let mut files: Vec<(PathBuf, i64)> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|st| st.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                files.push((p, mtime));
+            }
+        }
+    }
+
+    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.truncate(120);
+
+    let mut out = Vec::new();
+    for (fp, mtime) in files {
+        let Ok(file) = File::open(&fp) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        let mut session_id = fp
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let mut cwd: Option<String> = None;
+        let mut first_user: Option<String> = None;
+        let mut last_msg: Option<String> = None;
+        let mut turn_count = 0usize;
+
+        for line in reader.lines().take(500).flatten() {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if kind == "session_meta" {
+                if let Some(payload) = v.get("payload") {
+                    if let Some(id) = payload.get("id").and_then(|x| x.as_str()) {
+                        session_id = id.to_string();
+                    }
+                    if let Some(c) = payload.get("cwd").and_then(|x| x.as_str()) {
+                        if !c.trim().is_empty() {
+                            cwd = Some(normalize_display_path(c));
+                        }
+                    }
+                }
+            } else if kind == "response_item" || kind == "event_msg" {
+                let payload = v.get("payload").unwrap_or(&Value::Null);
+                let role = payload.get("role").and_then(|x| x.as_str()).unwrap_or("");
+                let text = payload
+                    .get("content")
+                    .map(extract_text_from_content)
+                    .or_else(|| {
+                        payload
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_default();
+                if !text.is_empty() && (role == "user" || role == "assistant" || kind == "event_msg")
+                {
+                    turn_count += 1;
+                    if (role == "user" || first_user.is_none()) && first_user.is_none() {
+                        first_user = Some(truncate_chars(text.lines().next().unwrap_or(&text), 80));
+                    }
+                    last_msg = Some(truncate_chars(&text, 140));
+                }
+            }
+        }
+
+        if turn_count == 0 {
+            continue;
+        }
+        let matched = cwd
+            .as_deref()
+            .and_then(|c| t3_proj_by_key.get(&path_key(c)));
+        let updated_at = DateTime::<Utc>::from_timestamp(mtime, 0).map(|dt| dt.to_rfc3339());
+        let title = first_user
+            .unwrap_or_else(|| format!("Codex 会话 {}", &session_id[..session_id.len().min(8)]));
+
+        out.push(ExternalSessionItem {
+            uid: format!("codex:{session_id}"),
+            source: "codex".to_string(),
+            session_id: session_id.clone(),
+            title,
+            preview: last_msg.unwrap_or_default(),
+            cwd,
+            file_path: Some(normalize_display_path(&fp.to_string_lossy())),
+            turn_count,
+            updated_at,
+            updated_ts: Some(mtime),
+            already_in_t3: existing_t3_sids.contains(&session_id),
+            matched_t3_project_id: matched.map(|(id, _)| id.clone()),
+            matched_t3_project_title: matched.map(|(_, t)| t.clone()),
+            native_resume_candidate: true,
+        });
+    }
+    out
+}
+
+pub fn scan_external_sessions_for_t3(
+    home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<Vec<ExternalSessionItem>, String> {
+    let t3_home = resolve_t3_home(home_override);
+    let overview = get_t3_overview(home_override, ai_pm_projects)?;
+    let existing_t3_sids = collect_existing_t3_provider_sessions(&t3_home);
+    let t3_proj_by_key: HashMap<String, (String, String)> = overview
+        .projects
+        .iter()
+        .map(|p| {
+            (
+                path_key(&p.workspace_root),
+                (p.project_id.clone(), p.title.clone()),
+            )
+        })
+        .collect();
+
+    let Some(home) = dirs::home_dir() else {
+        return Ok(Vec::new());
+    };
+
+    let mut all = Vec::new();
+    all.extend(scan_claude_jsonl_sessions(
+        &home,
+        &existing_t3_sids,
+        &t3_proj_by_key,
+    ));
+    all.extend(scan_codex_jsonl_sessions(
+        &home,
+        &existing_t3_sids,
+        &t3_proj_by_key,
+    ));
+
+    // Reuse existing Antigravity session discovery
+    for agy in antigravity::list_agy_sessions(true) {
+        let cwd = agy
+            .cwd
+            .clone()
+            .or_else(|| agy.workspaces.first().cloned())
+            .map(|c| normalize_display_path(&c));
+        let matched = cwd
+            .as_deref()
+            .and_then(|c| t3_proj_by_key.get(&path_key(c)));
+        all.push(ExternalSessionItem {
+            uid: format!("antigravity:{}", agy.id),
+            source: "antigravity".to_string(),
+            session_id: agy.id.clone(),
+            title: agy.name,
+            preview: agy.preview,
+            cwd,
+            file_path: None,
+            turn_count: agy.step_count as usize,
+            updated_at: agy.updated_at,
+            updated_ts: agy.updated_ts,
+            already_in_t3: existing_t3_sids.contains(&agy.id),
+            matched_t3_project_id: matched.map(|(id, _)| id.clone()),
+            matched_t3_project_title: matched.map(|(_, t)| t.clone()),
+            native_resume_candidate: false,
+        });
+    }
+
+    all.sort_by(|a, b| b.updated_ts.unwrap_or(0).cmp(&a.updated_ts.unwrap_or(0)));
+    Ok(all)
+}
+
+fn extract_recent_turns_from_jsonl(file_path: &Path, source: &str, max_turns: usize) -> Vec<(String, String)> {
+    let Ok(file) = File::open(file_path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut turns: Vec<(String, String)> = Vec::new();
+
+    for line in reader.lines().flatten() {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if source == "claude" {
+            let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if kind == "user" || kind == "assistant" {
+                let text = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .map(extract_text_from_content)
+                    .unwrap_or_default();
+                if !text.is_empty() {
+                    turns.push((kind.to_string(), truncate_chars(&text, 600)));
+                }
+            }
+        } else if source == "codex" {
+            let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if kind == "response_item" {
+                let payload = v.get("payload").unwrap_or(&Value::Null);
+                let role = payload.get("role").and_then(|x| x.as_str()).unwrap_or("");
+                if role == "user" || role == "assistant" {
+                    let text = payload
+                        .get("content")
+                        .map(extract_text_from_content)
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        turns.push((role.to_string(), truncate_chars(&text, 600)));
+                    }
+                }
+            }
+        }
+    }
+
+    let keep = max_turns.clamp(1, 30);
+    if turns.len() > keep {
+        turns.split_off(turns.len() - keep)
+    } else {
+        turns
+    }
+}
+
+pub fn build_handoff_markdown(
+    item: &ExternalSessionItem,
+    recent_turns: &[(String, String)],
+) -> String {
+    let mut md = String::new();
+    md.push_str("# 历史会话交接上下文（由 AI 项目管理器导入）\n\n");
+    md.push_str(&format!("- **来源工具**：`{}`\n", item.source));
+    md.push_str(&format!("- **原会话 ID**：`{}`\n", item.session_id));
+    md.push_str(&format!("- **原会话标题**：{}\n", item.title));
+    if let Some(ref cwd) = item.cwd {
+        md.push_str(&format!("- **原工作目录**：`{cwd}`\n"));
+    }
+    if let Some(ref ts) = item.updated_at {
+        md.push_str(&format!("- **最后活跃时间**：{ts}\n"));
+    }
+    md.push_str("\n## 最近核心对话摘录\n\n");
+    if recent_turns.is_empty() {
+        if !item.preview.trim().is_empty() {
+            md.push_str(&format!("> {}\n\n", item.preview.trim()));
+        } else {
+            md.push_str("_（无详细消息摘录，请基于工作目录继续）_\n\n");
+        }
+    } else {
+        for (idx, (role, content)) in recent_turns.iter().enumerate() {
+            let role_label = if role == "user" { "用户" } else { "助手" };
+            md.push_str(&format!("### {}. {}\n{}\n\n", idx + 1, role_label, content));
+        }
+    }
+    md.push_str("---\n请先确认已理解上述交接背景，简要总结当前进度，然后等待我发出下一步指令。\n");
+    md
+}
+
+pub fn plan_t3_session_migration(
+    req: &T3MigrationPlanRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<Vec<T3MigrationPlanItem>, String> {
+    if req.session_uids.is_empty() {
+        return Err("请至少选择一条外部会话进行迁移规划".to_string());
+    }
+    let all = scan_external_sessions_for_t3(req.home_override.as_deref(), ai_pm_projects)?;
+    let by_uid: HashMap<String, ExternalSessionItem> =
+        all.into_iter().map(|s| (s.uid.clone(), s)).collect();
+
+    let mut plan = Vec::new();
+    for uid in &req.session_uids {
+        let Some(item) = by_uid.get(uid) else {
+            continue;
+        };
+        let turns = item
+            .file_path
+            .as_deref()
+            .map(|fp| extract_recent_turns_from_jsonl(Path::new(fp), &item.source, req.max_turns))
+            .unwrap_or_default();
+        let handoff_markdown = build_handoff_markdown(item, &turns);
+        let char_count = handoff_markdown.chars().count();
+
+        let (strategy, strategy_reason) = if !req.prefer_handoff_only && item.native_resume_candidate
+        {
+            (
+                "native_resume_or_handoff".to_string(),
+                format!(
+                    "优先尝试通过 T3 RPC 关联原 {} 会话；若当前 T3 版本不支持直挂，则自动降级为结构化交接上下文导入",
+                    item.source
+                ),
+            )
+        } else {
+            (
+                "structured_handoff".to_string(),
+                "通过官方通道在目标 T3 项目新建会话并注入精简交接上下文（零 SQLite 风险）".to_string(),
+            )
+        };
+
+        let target_project_title = item
+            .matched_t3_project_title
+            .clone()
+            .unwrap_or_else(|| {
+                item.cwd
+                    .as_deref()
+                    .and_then(|c| Path::new(c).file_name().and_then(|s| s.to_str()))
+                    .map(|s| format!("{s}（将自动创建项目）"))
+                    .unwrap_or_else(|| "无工作目录（无法自动匹配）".to_string())
+            });
+
+        plan.push(T3MigrationPlanItem {
+            uid: item.uid.clone(),
+            source: item.source.clone(),
+            session_id: item.session_id.clone(),
+            title: item.title.clone(),
+            cwd: item.cwd.clone(),
+            target_project_id: item.matched_t3_project_id.clone(),
+            target_project_title,
+            will_create_project: item.matched_t3_project_id.is_none()
+                && item.cwd.as_deref().map(|c| Path::new(c).is_dir()).unwrap_or(false),
+            already_in_t3: item.already_in_t3,
+            strategy,
+            strategy_reason,
+            handoff_markdown,
+            char_count,
+        });
+    }
+    Ok(plan)
+}
+
+pub fn execute_t3_session_migration(
+    app: Option<&tauri::AppHandle>,
+    req: &T3MigrationExecuteRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.items.is_empty() {
+        return Err("迁移清单为空".to_string());
+    }
+
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let existing_sids = collect_existing_t3_provider_sessions(&t3_home);
+
+    let mut proj_id_by_key: HashMap<String, String> = overview
+        .projects
+        .iter()
+        .map(|p| (path_key(&p.workspace_root), p.project_id.clone()))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let total = req.items.len();
+
+    let cli = if !req.dry_run {
+        if !overview.env.server_online {
+            return Err("T3 Code 服务当前离线，请先点击「一键拉起 T3 Code」".to_string());
+        }
+        reset_cancel_flag();
+        Some(require_t3_cli(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+    let home_str = t3_home.to_string_lossy().to_string();
+
+    for (idx, item) in req.items.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let label = format!("[{}] {}", item.source, item.title);
+
+        if req.skip_already_in_t3 && existing_sids.contains(&item.session_id) {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: item.uid.clone(),
+                label,
+                status: "skipped".to_string(),
+                detail: "该会话已存在于 T3 Code 中".to_string(),
+            });
+            continue;
+        }
+
+        // Resolve target project
+        let mut target_pid = item.target_project_id.clone();
+        if target_pid.is_none() {
+            if let Some(ref cwd) = item.cwd {
+                if let Some(existing_pid) = proj_id_by_key.get(&path_key(cwd)) {
+                    target_pid = Some(existing_pid.clone());
+                }
+            }
+        }
+
+        let needs_create_proj = target_pid.is_none();
+        if needs_create_proj {
+            let can_create = req.auto_create_missing_projects
+                && item
+                    .cwd
+                    .as_deref()
+                    .map(|c| Path::new(c).is_dir())
+                    .unwrap_or(false);
+            if !can_create {
+                skipped += 1;
+                items.push(T3BatchItemOutcome {
+                    id: item.uid.clone(),
+                    label,
+                    status: "skipped".to_string(),
+                    detail: "未匹配到 T3 项目且无法自动创建（目录缺失或未开启自动创建）".to_string(),
+                });
+                continue;
+            }
+        }
+
+        if req.dry_run {
+            succeeded += 1;
+            items.push(T3BatchItemOutcome {
+                id: item.uid.clone(),
+                label,
+                status: "ok".to_string(),
+                detail: if needs_create_proj {
+                    "将自动注册项目并导入会话".to_string()
+                } else {
+                    format!("将按 {} 策略导入到目标 T3 项目", item.strategy)
+                },
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "migration:import".to_string(),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: label.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let cli_ref = cli.as_ref().unwrap();
+        let project_target_arg: String = if let Some(pid) = target_pid {
+            pid
+        } else {
+            let cwd = item.cwd.as_deref().unwrap();
+            let add_out = run_t3_cli_raw(
+                cli_ref,
+                &t3_home,
+                &["project", "add", "--base-dir", &home_str, cwd],
+                None,
+            );
+            match add_out {
+                Ok(out) if out.status.success() => {
+                    // Refresh mapping by using cwd directly (t3 thread start accepts project id or path!)
+                    proj_id_by_key.insert(path_key(cwd), cwd.to_string());
+                    cwd.to_string()
+                }
+                Ok(out) => {
+                    failed += 1;
+                    items.push(T3BatchItemOutcome {
+                        id: item.uid.clone(),
+                        label,
+                        status: "failed".to_string(),
+                        detail: format!(
+                            "自动创建 T3 项目失败：{}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ),
+                    });
+                    continue;
+                }
+                Err(e) => {
+                    failed += 1;
+                    items.push(T3BatchItemOutcome {
+                        id: item.uid.clone(),
+                        label,
+                        status: "failed".to_string(),
+                        detail: format!("自动创建 T3 项目失败：{e}"),
+                    });
+                    continue;
+                }
+            }
+        };
+
+        // Start T3 thread via official CLI with structured handoff context (and note native resume attempt if chosen)
+        let thread_title = format!("[迁移:{}] {}", item.source, truncate_chars(&item.title, 64));
+        let mut args: Vec<String> = vec![
+            "thread".into(),
+            "start".into(),
+            "--base-dir".into(),
+            home_str.clone(),
+            "--title".into(),
+            thread_title,
+            "--json".into(),
+        ];
+        if let (Some(prov), Some(model)) = (
+            req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            args.push("--provider".into());
+            args.push(prov.to_string());
+            args.push("--model".into());
+            args.push(model.to_string());
+        }
+        args.push(project_target_arg);
+        args.push("-".into());
+
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run_t3_cli_raw(cli_ref, &t3_home, &arg_refs, Some(&item.handoff_markdown)) {
+            Ok(out) if out.status.success() => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let new_tid = serde_json::from_str::<Value>(&stdout)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("threadId")
+                            .or_else(|| v.get("id"))
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_else(|| "已创建".to_string());
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: item.uid.clone(),
+                    label,
+                    status: "ok".to_string(),
+                    detail: format!("已通过结构化交接上下文导入（新会话 {new_tid}）"),
+                });
+            }
+            Ok(out) => {
+                failed += 1;
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                items.push(T3BatchItemOutcome {
+                    id: item.uid.clone(),
+                    label,
+                    status: "failed".to_string(),
+                    detail: if err.is_empty() {
+                        String::from_utf8_lossy(&out.stdout).trim().to_string()
+                    } else {
+                        err
+                    },
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: item.uid.clone(),
+                    label,
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "migration:import".to_string(),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将迁移 {succeeded} 条会话，跳过 {skipped} 条")
+    } else if cancelled {
+        format!("迁移已中止：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    } else {
+        format!("迁移完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: "migrate_sessions".to_string(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 6. Read-Only Thread Preview & Native Official `agentSessions.import`
+// ============================================================================
+
+pub fn get_t3_thread_preview(
+    home_override: Option<&str>,
+    thread_id: &str,
+    limit: usize,
+) -> Result<T3ThreadPreview, String> {
+    let t3_home = resolve_t3_home(home_override);
+    let conn = open_state_db_readonly(&t3_home)?;
+    let max_rows = limit.clamp(2, 40) as i64;
+
+    let (title, project_id): (String, String) = if table_exists(&conn, "orchestration_v2_projection_threads") {
+        conn.query_row(
+            "SELECT title, project_id FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or_else(|_| ("未知会话".to_string(), String::new()))
+    } else {
+        ("未知会话".to_string(), String::new())
+    };
+
+    let (project_title, workspace_root): (String, String) = if !project_id.is_empty()
+        && table_exists(&conn, "projection_projects")
+    {
+        conn.query_row(
+            "SELECT title, workspace_root FROM projection_projects WHERE project_id = ?1",
+            [&project_id],
+            |r| Ok((r.get(0)?, normalize_display_path(&r.get::<_, String>(1)?))),
+        )
+        .unwrap_or_else(|_| ("未知项目".to_string(), String::new()))
+    } else {
+        ("未知项目".to_string(), String::new())
+    };
+
+    let mut messages: Vec<T3ThreadMessagePreview> = Vec::new();
+    let mut total_messages: usize = 0;
+
+    if table_exists(&conn, "orchestration_v2_projection_messages") {
+        total_messages = conn
+            .query_row(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_messages WHERE thread_id = ?1",
+                [thread_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT message_id, role, created_at, payload_json
+             FROM orchestration_v2_projection_messages
+             WHERE thread_id = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params![thread_id, max_rows], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3).unwrap_or_default(),
+                ))
+            }) {
+                for (mid, role, created_at, pj) in rows.flatten() {
+                    let text = serde_json::from_str::<Value>(&pj)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("text")
+                                .and_then(|t| t.as_str())
+                                .map(|s| s.to_string())
+                                .or_else(|| v.get("content").map(extract_text_from_content))
+                        })
+                        .unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        messages.push(T3ThreadMessagePreview {
+                            message_id: mid,
+                            role,
+                            text: truncate_chars(text.trim(), 1200),
+                            created_at,
+                        });
+                    }
+                }
+            }
+        }
+    } else if table_exists(&conn, "projection_thread_messages") {
+        total_messages = conn
+            .query_row(
+                "SELECT COUNT(*) FROM projection_thread_messages WHERE thread_id = ?1",
+                [thread_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT message_id, role, text, created_at
+             FROM projection_thread_messages
+             WHERE thread_id = ?1
+             ORDER BY created_at DESC
+             LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params![thread_id, max_rows], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            }) {
+                for (mid, role, text, created_at) in rows.flatten() {
+                    if !text.trim().is_empty() {
+                        messages.push(T3ThreadMessagePreview {
+                            message_id: mid,
+                            role,
+                            text: truncate_chars(text.trim(), 1200),
+                            created_at,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    messages.reverse();
+
+    Ok(T3ThreadPreview {
+        thread_id: thread_id.to_string(),
+        title,
+        project_title,
+        workspace_root,
+        total_messages,
+        messages,
+    })
+}
+
+pub fn scan_t3_native_import_candidates(
+    home_override: Option<&str>,
+) -> Result<Vec<T3NativeImportCandidate>, String> {
+    let t3_home = resolve_t3_home(home_override);
+    let mut rpc = T3RpcSession::connect(&t3_home)?;
+    let val = rpc.call_raw("agentSessions.scan", json!({}))?;
+    let arr = val
+        .get("candidates")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(path) = item.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(path)
+            .to_string();
+        let project_id = item
+            .get("projectId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let sources = item
+            .get("sources")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let thread_count = item
+            .get("threadCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        let last_active_at = item
+            .get("lastActiveAt")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let already_imported = item
+            .get("alreadyImported")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        out.push(T3NativeImportCandidate {
+            path: normalize_display_path(path),
+            title,
+            project_id,
+            sources,
+            thread_count,
+            last_active_at,
+            already_imported,
+        });
+    }
+    Ok(out)
+}
+
+pub fn run_t3_native_project_import(
+    app: Option<&tauri::AppHandle>,
+    req: &T3NativeImportRequest,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<T3BatchActionReport, String> {
+    if req.targets.is_empty() {
+        return Err("请至少选择一个待原生导入的项目".to_string());
+    }
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let overview = get_t3_overview(req.home_override.as_deref(), ai_pm_projects)?;
+    let mut proj_id_by_key: HashMap<String, String> = overview
+        .projects
+        .iter()
+        .map(|p| (path_key(&p.workspace_root), p.project_id.clone()))
+        .collect();
+
+    let op_id = Uuid::new_v4().to_string();
+    let total = req.targets.len();
+
+    let mut rpc = if !req.dry_run {
+        reset_cancel_flag();
+        Some(T3RpcSession::connect(&t3_home)?)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(total);
+    let mut succeeded = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut cancelled = false;
+
+    for (idx, target) in req.targets.iter().enumerate() {
+        if !req.dry_run && is_cancelled() {
+            cancelled = true;
+            break;
+        }
+        let norm_path = normalize_display_path(&target.path);
+        let label = target
+            .title
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| norm_path.clone());
+
+        let mut pid = target
+            .project_id
+            .clone()
+            .or_else(|| proj_id_by_key.get(&path_key(&norm_path)).cloned());
+
+        if pid.is_none() && (!req.auto_create_missing_projects || !Path::new(&norm_path).is_dir()) {
+            skipped += 1;
+            items.push(T3BatchItemOutcome {
+                id: norm_path,
+                label,
+                status: "skipped".to_string(),
+                detail: "尚未在 T3 Code 注册且未启用自动创建或目录不存在".to_string(),
+            });
+            continue;
+        }
+
+        if req.dry_run {
+            succeeded += 1;
+            items.push(T3BatchItemOutcome {
+                id: norm_path,
+                label,
+                status: "ok".to_string(),
+                detail: if pid.is_some() {
+                    "将调用 T3 官方 agentSessions.import 原生导入该项目外部会话（零 Token）".to_string()
+                } else {
+                    "将先自动注册 T3 项目，再调用官方 agentSessions.import 原生导入".to_string()
+                },
+            });
+            continue;
+        }
+
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "migration:native_import".to_string(),
+                total,
+                completed: idx,
+                succeeded,
+                skipped,
+                failed,
+                current_label: label.clone(),
+                done: false,
+                cancelled: false,
+            },
+        );
+
+        let sess = rpc.as_mut().unwrap();
+        if pid.is_none() {
+            let new_pid = Uuid::new_v4().to_string();
+            let create_payload = json!({
+                "type": "project.create",
+                "projectId": new_pid,
+                "title": label,
+                "workspaceRoot": norm_path
+            });
+            match sess.mutate_project(create_payload) {
+                Ok(created_val) => {
+                    let resolved_id = created_val
+                        .get("id")
+                        .or_else(|| created_val.get("projectId"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&new_pid)
+                        .to_string();
+                    proj_id_by_key.insert(path_key(&norm_path), resolved_id.clone());
+                    pid = Some(resolved_id);
+                }
+                Err(e) => {
+                    failed += 1;
+                    items.push(T3BatchItemOutcome {
+                        id: norm_path,
+                        label,
+                        status: "failed".to_string(),
+                        detail: format!("自动创建 T3 项目失败：{e}"),
+                    });
+                    continue;
+                }
+            }
+        }
+
+        let target_pid = pid.unwrap();
+        let import_payload = json!({
+            "projectId": target_pid,
+            "expectedWorkspaceRoot": norm_path
+        });
+        match sess.call_raw("agentSessions.import", import_payload) {
+            Ok(res_val) => {
+                let imported = res_val
+                    .get("importedCount")
+                    .or_else(|| res_val.get("imported"))
+                    .and_then(|v| v.as_u64());
+                let detail = if let Some(n) = imported {
+                    format!("原生导入成功（导入 {n} 条会话）")
+                } else {
+                    "官方原生导入成功".to_string()
+                };
+                succeeded += 1;
+                items.push(T3BatchItemOutcome {
+                    id: target_pid,
+                    label,
+                    status: "ok".to_string(),
+                    detail,
+                });
+            }
+            Err(e) => {
+                failed += 1;
+                items.push(T3BatchItemOutcome {
+                    id: target_pid,
+                    label,
+                    status: "failed".to_string(),
+                    detail: e,
+                });
+            }
+        }
+    }
+
+    if !req.dry_run {
+        emit_progress(
+            app,
+            &T3BatchProgressEvent {
+                op_id: op_id.clone(),
+                kind: "migration:native_import".to_string(),
+                total,
+                completed: succeeded + skipped + failed,
+                succeeded,
+                skipped,
+                failed,
+                current_label: if cancelled { "已取消" } else { "已完成" }.to_string(),
+                done: true,
+                cancelled,
+            },
+        );
+    }
+
+    let summary = if req.dry_run {
+        format!("预演结果：将原生导入 {succeeded} 个项目的外部会话，跳过 {skipped} 个")
+    } else {
+        format!("官方原生导入完成：成功 {succeeded}，跳过 {skipped}，失败 {failed}")
+    };
+
+    Ok(T3BatchActionReport {
+        op_id,
+        action: "native_import".to_string(),
+        dry_run: req.dry_run,
+        total,
+        succeeded,
+        skipped,
+        failed,
+        cancelled,
+        items,
+        summary,
+    })
+}
+
+// ============================================================================
+// 7. Full-Text Message Search, Markdown Export & Zero-Token Progress Summary
+// ============================================================================
+
+fn extract_centered_snippet(text: &str, needle_lower: &str, radius_chars: usize) -> String {
+    let cleaned = text.replace(['\r', '\n'], " ");
+    let lower = cleaned.to_lowercase();
+    if let Some(byte_pos) = lower.find(needle_lower) {
+        let char_pos = lower[..byte_pos].chars().count();
+        let needle_chars = needle_lower.chars().count();
+        let all_chars: Vec<char> = cleaned.chars().collect();
+        let start = char_pos.saturating_sub(radius_chars);
+        let end = (char_pos + needle_chars + radius_chars).min(all_chars.len());
+        let mut s = String::new();
+        if start > 0 {
+            s.push('…');
+        }
+        s.extend(&all_chars[start..end]);
+        if end < all_chars.len() {
+            s.push('…');
+        }
+        return s.trim().to_string();
+    }
+    truncate_chars(cleaned.trim(), radius_chars * 2)
+}
+
+pub fn search_t3_messages(
+    home_override: Option<&str>,
+    query: &str,
+    project_id_filter: Option<&str>,
+    limit: usize,
+) -> Result<Vec<T3MessageSearchHit>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let q_lower = q.to_lowercase();
+    let max_hits = limit.clamp(1, 80);
+    let t3_home = resolve_t3_home(home_override);
+    let conn = open_state_db_readonly(&t3_home)?;
+
+    if !table_exists(&conn, "orchestration_v2_projection_messages")
+        || !table_exists(&conn, "orchestration_v2_projection_threads")
+    {
+        return Ok(Vec::new());
+    }
+
+    let proj_filter = project_id_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let sql = if proj_filter.is_some() {
+        "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
+                t.project_id, t.title, t.archived_at, t.payload_json,
+                COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
+         FROM orchestration_v2_projection_messages m
+         INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+         LEFT JOIN projection_projects p ON p.project_id = t.project_id
+         WHERE t.deleted_at IS NULL
+           AND t.project_id = ?2
+           AND instr(lower(m.payload_json), ?1) > 0
+         ORDER BY m.created_at DESC
+         LIMIT 400"
+    } else {
+        "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
+                t.project_id, t.title, t.archived_at, t.payload_json,
+                COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
+         FROM orchestration_v2_projection_messages m
+         INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
+         LEFT JOIN projection_projects p ON p.project_id = t.project_id
+         WHERE t.deleted_at IS NULL
+           AND instr(lower(m.payload_json), ?1) > 0
+         ORDER BY m.created_at DESC
+         LIMIT 400"
+    };
+
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| format!("全文检索 T3 消息失败: {e}"))?;
+
+    type MsgRow = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+    );
+
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<MsgRow> {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+            r.get(10)?,
+        ))
+    };
+
+    let rows_vec: Vec<MsgRow> = if let Some(pid) = proj_filter {
+        stmt.query_map(rusqlite::params![&q_lower, pid], map_row)
+            .map_err(|e| format!("读取检索结果失败: {e}"))?
+            .flatten()
+            .collect()
+    } else {
+        stmt.query_map(rusqlite::params![&q_lower], map_row)
+            .map_err(|e| format!("读取检索结果失败: {e}"))?
+            .flatten()
+            .collect()
+    };
+
+    let mut by_thread: HashMap<String, T3MessageSearchHit> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+
+    for (
+        message_id,
+        thread_id,
+        role,
+        created_at,
+        msg_payload_json,
+        project_id,
+        thread_title,
+        archived_at,
+        thread_payload_json,
+        project_title,
+        workspace_root,
+    ) in rows_vec
+    {
+        let text = serde_json::from_str::<Value>(&msg_payload_json)
+            .ok()
+            .and_then(|v| {
+                v.get("text")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| v.get("content").map(extract_text_from_content))
+            })
+            .unwrap_or_default();
+        if text.is_empty() || !text.to_lowercase().contains(&q_lower) {
+            continue;
+        }
+
+        if let Some(existing) = by_thread.get_mut(&thread_id) {
+            existing.match_count += 1;
+            continue;
+        }
+
+        if order.len() >= max_hits {
+            continue;
+        }
+
+        let tp: Value = serde_json::from_str(&thread_payload_json).unwrap_or(Value::Null);
+        let settled_at = tp.get("settledAt").and_then(|v| v.as_str()).unwrap_or("");
+        let unsettled_at = tp.get("unsettledAt").and_then(|v| v.as_str()).unwrap_or("");
+        let is_settled = !settled_at.is_empty()
+            && (unsettled_at.is_empty() || settled_at > unsettled_at);
+        let is_archived = archived_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+
+        order.push(thread_id.clone());
+        by_thread.insert(
+            thread_id.clone(),
+            T3MessageSearchHit {
+                thread_id,
+                project_id,
+                project_title,
+                workspace_root: normalize_display_path(&workspace_root),
+                thread_title,
+                message_id,
+                role,
+                snippet: extract_centered_snippet(&text, &q_lower, 72),
+                matched_at: created_at,
+                match_count: 1,
+                is_archived,
+                is_settled,
+            },
+        );
+    }
+
+    Ok(order
+        .into_iter()
+        .filter_map(|tid| by_thread.remove(&tid))
+        .collect())
+}
+
+fn sanitize_filename_segment(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\r' | '\n' | '\t' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let mut out = String::new();
+    for (i, ch) in trimmed.chars().enumerate() {
+        if i >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "session".to_string()
+    } else {
+        out
+    }
+}
+
+fn render_thread_markdown(conn: &Connection, thread_id: &str) -> Result<(String, String, String, String), String> {
+    let (title, project_id, provider, created_at, updated_at): (String, String, String, String, String) =
+        conn.query_row(
+            "SELECT title, project_id, default_provider, created_at, updated_at
+             FROM orchestration_v2_projection_threads
+             WHERE thread_id = ?1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .map_err(|e| format!("读取会话元数据失败 ({thread_id}): {e}"))?;
+
+    let (project_title, workspace_root): (String, String) = conn
+        .query_row(
+            "SELECT title, workspace_root FROM projection_projects WHERE project_id = ?1",
+            [&project_id],
+            |r| Ok((r.get(0)?, normalize_display_path(&r.get::<_, String>(1)?))),
+        )
+        .unwrap_or_else(|_| ("未知项目".to_string(), String::new()));
+
+    let mut md = String::new();
+    md.push_str(&format!("# {}\n\n", title));
+    md.push_str(&format!("- **所属项目**：{}\n", project_title));
+    if !workspace_root.is_empty() {
+        md.push_str(&format!("- **工作区**：`{}`\n", workspace_root));
+    }
+    md.push_str(&format!("- **会话 ID**：`{}`\n", thread_id));
+    md.push_str(&format!("- **默认引擎**：`{}`\n", provider));
+    md.push_str(&format!("- **创建时间**：{}\n", created_at));
+    md.push_str(&format!("- **最后更新**：{}\n\n---\n\n", updated_at));
+
+    if table_exists(conn, "orchestration_v2_projection_messages") {
+        let mut stmt = conn
+            .prepare(
+                "SELECT role, created_at, payload_json
+                 FROM orchestration_v2_projection_messages
+                 WHERE thread_id = ?1
+                 ORDER BY created_at ASC",
+            )
+            .map_err(|e| format!("读取消息失败: {e}"))?;
+        let rows = stmt
+            .query_map([thread_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2).unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| format!("迭代消息失败: {e}"))?;
+
+        let mut idx = 0usize;
+        for (role, ts, pj) in rows.flatten() {
+            let text = serde_json::from_str::<Value>(&pj)
+                .ok()
+                .and_then(|v| {
+                    v.get("text")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| v.get("content").map(extract_text_from_content))
+                })
+                .unwrap_or_default();
+            if text.trim().is_empty() {
+                continue;
+            }
+            idx += 1;
+            let label = match role.as_str() {
+                "user" => "用户",
+                "assistant" => "助手",
+                other => other,
+            };
+            md.push_str(&format!("## {}. {} ({})\n\n{}\n\n", idx, label, ts, text.trim()));
+        }
+    }
+
+    let date_prefix = created_at.get(..10).unwrap_or("2026-01-01").to_string();
+    Ok((date_prefix, project_title, title, md))
+}
+
+pub fn export_t3_threads_markdown(
+    req: &T3ExportMarkdownRequest,
+) -> Result<T3ExportMarkdownReport, String> {
+    if req.thread_ids.is_empty() {
+        return Err("请至少选择一条要导出的会话".to_string());
+    }
+    let dest = PathBuf::from(req.destination_path.trim());
+    if req.destination_path.trim().is_empty() {
+        return Err("导出目标路径不能为空".to_string());
+    }
+
+    let t3_home = resolve_t3_home(req.home_override.as_deref());
+    let conn = open_state_db_readonly(&t3_home)?;
+    let mut written_files = Vec::new();
+
+    if req.merge_into_single_file || req.thread_ids.len() == 1 && dest.extension().is_some() {
+        let mut combined = String::new();
+        if req.thread_ids.len() > 1 {
+            combined.push_str(&format!(
+                "# T3 Code 会话批量导出汇总（共 {} 条）\n\n导出时间：{}\n\n---\n\n",
+                req.thread_ids.len(),
+                Utc::now().to_rfc3339()
+            ));
+        }
+        let mut exported = 0usize;
+        for tid in &req.thread_ids {
+            if let Ok((_, _, _, md)) = render_thread_markdown(&conn, tid) {
+                if exported > 0 {
+                    combined.push_str("\n\n========================================\n\n");
+                }
+                combined.push_str(&md);
+                exported += 1;
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&dest, combined).map_err(|e| format!("写入 Markdown 文件失败: {e}"))?;
+        let display = normalize_display_path(&dest.to_string_lossy());
+        written_files.push(display.clone());
+        return Ok(T3ExportMarkdownReport {
+            exported_count: exported,
+            written_files,
+            summary: format!("已导出 {exported} 条会话到 {display}"),
+        });
+    }
+
+    // Export one file per thread into destination directory
+    fs::create_dir_all(&dest).map_err(|e| format!("创建导出目录失败: {e}"))?;
+    let mut exported = 0usize;
+    let mut used_names: HashSet<String> = HashSet::new();
+    for tid in &req.thread_ids {
+        if let Ok((date_prefix, proj_title, title, md)) = render_thread_markdown(&conn, tid) {
+            let base = format!(
+                "{}-{}-{}",
+                sanitize_filename_segment(&date_prefix, 12),
+                sanitize_filename_segment(&proj_title, 24),
+                sanitize_filename_segment(&title, 42)
+            );
+            let mut candidate = format!("{base}.md");
+            let mut n = 2usize;
+            while !used_names.insert(candidate.to_lowercase()) || dest.join(&candidate).exists() {
+                candidate = format!("{base}-{n}.md");
+                n += 1;
+            }
+            let fp = dest.join(&candidate);
+            fs::write(&fp, md).map_err(|e| format!("写入 {} 失败: {e}", fp.display()))?;
+            written_files.push(normalize_display_path(&fp.to_string_lossy()));
+            exported += 1;
+        }
+    }
+
+    Ok(T3ExportMarkdownReport {
+        exported_count: exported,
+        written_files,
+        summary: format!(
+            "已逐条导出 {exported} 份 Markdown 到 {}",
+            normalize_display_path(&dest.to_string_lossy())
+        ),
+    })
+}
+
+pub fn extract_t3_thread_summary(
+    home_override: Option<&str>,
+    thread_id: &str,
+) -> Result<SessionSummaryExtract, String> {
+    let preview = get_t3_thread_preview(home_override, thread_id, 24)?;
+    let first_user = preview
+        .messages
+        .iter()
+        .find(|m| m.role == "user")
+        .map(|m| truncate_chars(m.text.trim(), 220));
+    let last_assistant = preview
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant");
+
+    let mut summary_parts = Vec::new();
+    if let Some(u) = first_user {
+        summary_parts.push(format!("目标需求：{u}"));
+    }
+    if let Some(a) = last_assistant {
+        summary_parts.push(format!("最新结论：{}", truncate_chars(a.text.trim(), 520)));
+    }
+    if summary_parts.is_empty() {
+        summary_parts.push(format!("完成 T3 Code 会话「{}」", preview.title));
+    }
+
+    let suggested_focus = format!("跟进：{}", truncate_chars(&preview.title, 48));
+
+    Ok(SessionSummaryExtract {
+        session_id: Some(preview.thread_id.clone()),
+        job_id: None,
+        project_path: if preview.workspace_root.is_empty() {
+            None
+        } else {
+            Some(preview.workspace_root)
+        },
+        session_name: Some(preview.title),
+        summary: summary_parts.join("\n\n"),
+        suggested_focus,
+        assistant_message_at: last_assistant.map(|m| m.created_at.clone()),
+        transcript_path: None,
+    })
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_compute_renamed_title_variants() {
+        assert_eq!(
+            compute_renamed_title("修复登录页", "rename_prefix", Some("[WIP] "), None),
+            Some("[WIP] 修复登录页".to_string())
+        );
+        // Idempotent prefix
+        assert_eq!(
+            compute_renamed_title("[WIP] 修复登录页", "rename_prefix", Some("[WIP] "), None),
+            None
+        );
+        assert_eq!(
+            compute_renamed_title("修复登录页", "rename_suffix", Some(" (done)"), None),
+            Some("修复登录页 (done)".to_string())
+        );
+        assert_eq!(
+            compute_renamed_title("old-api refactor", "rename_replace", Some("old-api"), Some("v2-api")),
+            Some("v2-api refactor".to_string())
+        );
+        // Never allow empty title after replacement
+        assert_eq!(
+            compute_renamed_title("hello", "rename_replace", Some("hello"), Some("")),
+            None
+        );
+    }
+
+    #[test]
+    fn test_readonly_v2_sqlite_overview_and_dry_run_guards() {
+        let tmp = TempDir::new().unwrap();
+        let userdata = tmp.path().join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let db_path = userdata.join("statev2.sqlite");
+
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                scripts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                default_model_selection_json TEXT,
+                default_thread_env_mode TEXT,
+                auto_pull INTEGER NOT NULL DEFAULT 0,
+                pinned_at TEXT,
+                archived_at TEXT,
+                tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                default_provider TEXT NOT NULL,
+                runtime_mode TEXT NOT NULL,
+                interaction_mode TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                thread_id TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL
+            );
+            INSERT INTO projection_projects VALUES (
+                'p1', 'Demo Repo', 'E:\code\demo', '[]',
+                '2026-12-01T00:00:00Z', '2026-12-07T00:00:00Z', NULL,
+                '{"instanceId":"claudeAgent","model":"claude-opus-5-5"}', 'worktree', 0, NULL, NULL, '[]'
+            );
+            INSERT INTO orchestration_v2_projection_threads VALUES (
+                't_running', 'p1', 'Active Task', 'claudeAgent', 'full-access', 'default',
+                '2026-12-07T00:00:00Z', '2026-12-07T10:00:00Z', NULL, NULL,
+                '{"modelSelection":{"instanceId":"claudeAgent","model":"claude-opus-5-5"}}'
+            );
+            INSERT INTO orchestration_v2_projection_threads VALUES (
+                't_pinned', 'p1', 'Pinned Task', 'codex', 'full-access', 'default',
+                '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', NULL, NULL,
+                '{"pinnedAt":"2026-12-02T00:00:00Z"}'
+            );
+            INSERT INTO orchestration_v2_projection_threads VALUES (
+                't_normal', 'p1', 'Normal Old Task', 'antigravity', 'full-access', 'default',
+                '2026-11-01T00:00:00Z', '2026-11-10T00:00:00Z', NULL, NULL,
+                '{}'
+            );
+            INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't_running', 1, 'running');
+            INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 't_normal', 1, 'completed');
+            INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('t_normal', 42);
+            "#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let home_str = tmp.path().to_string_lossy().to_string();
+        let overview = get_t3_overview(Some(&home_str), &[]).unwrap();
+        assert_eq!(overview.total_projects, 1);
+        assert_eq!(overview.total_threads, 3);
+        assert_eq!(overview.running_threads, 1);
+
+        // Dry-run archive with default safety guards must skip running and pinned threads
+        let report = run_t3_thread_batch(
+            None,
+            &T3ThreadBatchRequest {
+                home_override: Some(home_str),
+                thread_ids: vec![
+                    "t_running".into(),
+                    "t_pinned".into(),
+                    "t_normal".into(),
+                ],
+                action: "archive".into(),
+                skip_running: true,
+                skip_pinned: true,
+                dry_run: true,
+                text_arg: None,
+                replace_with: None,
+            },
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(report.succeeded, 1);
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.failed, 0);
+    }
+
+    #[test]
+    fn test_build_handoff_markdown_contains_metadata_and_turns() {
+        let item = ExternalSessionItem {
+            uid: "claude:abc".into(),
+            source: "claude".into(),
+            session_id: "abc".into(),
+            title: "重构登录流程".into(),
+            preview: "已完成鉴权模块".into(),
+            cwd: Some(r"E:\code\demo".into()),
+            file_path: None,
+            turn_count: 2,
+            updated_at: Some("2026-12-07T00:00:00Z".into()),
+            updated_ts: Some(1_796_601_600),
+            already_in_t3: false,
+            matched_t3_project_id: None,
+            matched_t3_project_title: None,
+            native_resume_candidate: true,
+        };
+        let md = build_handoff_markdown(
+            &item,
+            &[
+                ("user".into(), "请帮我重构登录流程".into()),
+                ("assistant".into(), "好的，已经拆分了鉴权中间件".into()),
+            ],
+        );
+        assert!(md.contains("重构登录流程"));
+        assert!(md.contains("原会话 ID"));
+        assert!(md.contains("拆分了鉴权中间件"));
+    }
+}

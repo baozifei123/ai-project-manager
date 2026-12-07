@@ -4,6 +4,7 @@ import {
   Flame,
   FolderKanban,
   Keyboard,
+  Layers,
   ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,6 +22,7 @@ export type NavTab =
   | "overview"
   | "pool"
   | "stealth"
+  | "t3code"
   | "report"
   | "settings";
 
@@ -109,6 +111,11 @@ export function Sidebar({
         stealthUnreadCount > 0
           ? "bg-rose-500 text-white font-semibold"
           : "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+    },
+    {
+      id: "t3code",
+      label: "T3 Code",
+      icon: Layers,
     },
     {
       id: "report",

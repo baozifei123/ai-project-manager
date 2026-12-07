@@ -508,7 +508,7 @@ impl Database {
             preferred_ai_engine: row
                 .get::<_, Option<String>>(25)
                 .unwrap_or(None)
-                .filter(|s| matches!(s.as_str(), "claude" | "agy")),
+                .filter(|s| matches!(s.as_str(), "claude" | "agy" | "t3")),
             created_at: row.get(16)?,
             updated_at: row.get(17)?,
         })
@@ -719,6 +719,7 @@ impl Database {
             proj.preferred_ai_engine = match trimmed.as_str() {
                 "claude" => Some("claude".to_string()),
                 "agy" => Some("agy".to_string()),
+                "t3" => Some("t3".to_string()),
                 _ => None,
             };
         }
@@ -1655,6 +1656,7 @@ impl Database {
                 "default_ai_engine" => {
                     settings.default_ai_engine = match v.as_str() {
                         "agy" => "agy".to_string(),
+                        "t3" => "t3".to_string(),
                         _ => "claude".to_string(),
                     };
                 }
@@ -1681,6 +1683,15 @@ impl Database {
                 }
                 "include_agy_desktop_sessions" => {
                     settings.include_agy_desktop_sessions = v == "true" || v == "1";
+                }
+                "t3code_home_path" => {
+                    settings.t3code_home_path = v.trim().to_string();
+                }
+                "t3_default_provider" => {
+                    settings.t3_default_provider = v.trim().to_string();
+                }
+                "t3_default_model" => {
+                    settings.t3_default_model = v.trim().to_string();
                 }
                 _ => {}
             }
@@ -1758,6 +1769,7 @@ impl Database {
                 "default_ai_engine",
                 match settings.default_ai_engine.as_str() {
                     "agy" => "agy".to_string(),
+                    "t3" => "t3".to_string(),
                     _ => "claude".to_string(),
                 },
             ),
@@ -1790,6 +1802,15 @@ impl Database {
             (
                 "include_agy_desktop_sessions",
                 settings.include_agy_desktop_sessions.to_string(),
+            ),
+            ("t3code_home_path", settings.t3code_home_path.trim().to_string()),
+            (
+                "t3_default_provider",
+                settings.t3_default_provider.trim().to_string(),
+            ),
+            (
+                "t3_default_model",
+                settings.t3_default_model.trim().to_string(),
             ),
         ];
         for (k, v) in pairs {
@@ -2634,6 +2655,7 @@ impl Database {
                 "default_ai_engine",
                 match payload.settings.default_ai_engine.as_str() {
                     "agy" => "agy".to_string(),
+                    "t3" => "t3".to_string(),
                     _ => "claude".to_string(),
                 },
             ),
@@ -2669,6 +2691,18 @@ impl Database {
             (
                 "include_agy_desktop_sessions",
                 payload.settings.include_agy_desktop_sessions.to_string(),
+            ),
+            (
+                "t3code_home_path",
+                payload.settings.t3code_home_path.trim().to_string(),
+            ),
+            (
+                "t3_default_provider",
+                payload.settings.t3_default_provider.trim().to_string(),
+            ),
+            (
+                "t3_default_model",
+                payload.settings.t3_default_model.trim().to_string(),
             ),
         ];
         for (k, v) in setting_pairs {

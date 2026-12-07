@@ -18,12 +18,14 @@ use crate::models::{
     Priority, ProgressEntry, ProjectAgyProfile, ProjectAiProfile, ProjectDetail,
     ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus,
     SaveAiPresetInput, ScanRoot, SelfMcpStatus, SessionSummaryExtract, SkillItemInfo,
-    SkillOverrideUpdate, UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
+    SkillOverrideUpdate, T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
+    UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::remote_bot;
 use crate::scanner;
 use crate::session_search::{SessionIndexStats, SessionSearchResponse};
 use crate::skill_security::SkillSecurityReport;
+use crate::t3_code;
 use crate::AppPaths;
 use std::fs;
 use std::path::Path;
@@ -2950,4 +2952,345 @@ pub async fn run_agy_plugin_action(
 #[tauri::command]
 pub async fn get_agy_usage() -> Result<AgyUsageReport, String> {
     run_blocking(|| Ok(antigravity::get_agy_usage())).await
+}
+
+// --- T3 Code Third Execution Engine Commands ---
+
+#[tauri::command]
+pub async fn get_t3_cli_status() -> Result<T3CliStatus, String> {
+    run_blocking(|| Ok(t3_code::get_t3_cli_status())).await
+}
+
+#[tauri::command]
+pub async fn open_t3_project(
+    project_path: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    run_blocking(move || t3_code::open_t3_app_project(&project_path, title.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn sync_t3_project_registration(
+    project_path: String,
+    title: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || t3_code::ensure_t3_project_registered(&project_path, title.as_deref()))
+        .await
+}
+
+#[tauri::command]
+pub async fn list_t3_project_threads(project_path: String) -> Result<Vec<T3ThreadItem>, String> {
+    run_blocking(move || t3_code::list_t3_project_threads(&project_path)).await
+}
+
+#[tauri::command]
+pub async fn start_t3_thread(
+    db: State<'_, Database>,
+    project_path: String,
+    prompt: String,
+    title: Option<String>,
+    worktree_base: Option<String>,
+) -> Result<T3ThreadLaunchReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let settings = db.get_settings()?;
+        t3_code::start_t3_thread(
+            &project_path,
+            &prompt,
+            title.as_deref(),
+            worktree_base.as_deref(),
+            &settings,
+        )
+    })
+    .await
+}
+
+// ============================================================================
+// T3 Code Batch Management Commands
+// ============================================================================
+
+fn resolve_effective_t3_home(db: &Database, home_override: Option<String>) -> Option<String> {
+    if let Some(raw) = home_override {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if let Ok(settings) = db.get_settings() {
+        let trimmed = settings.t3code_home_path.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+pub async fn get_t3_environment_status(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::t3code::T3EnvironmentStatus, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        Ok(crate::t3code::get_t3_environment_status(eff.as_deref()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_t3_overview(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::t3code::T3Overview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::get_t3_overview(eff.as_deref(), &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launch_t3_app(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+    project_path: Option<String>,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::launch_t3_app(eff.as_deref(), project_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_t3_batch_operation() -> Result<(), String> {
+    crate::t3code::request_cancel_t3_batch();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_t3_thread_batch(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3ThreadBatchRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::run_t3_thread_batch(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_t3_batch_start_threads(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3BatchStartThreadsRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::run_t3_batch_start_threads(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_t3_project_batch(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3ProjectBatchRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::run_t3_project_batch(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_t3_import_projects(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3ImportProjectsRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::run_t3_import_projects(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_t3_worktrees(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::t3code::T3WorktreeScanReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::scan_t3_worktrees(eff.as_deref(), &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clean_t3_worktrees(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3WorktreeCleanRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::clean_t3_worktrees(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_external_sessions_for_t3(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<Vec<crate::t3code::ExternalSessionItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::scan_external_sessions_for_t3(eff.as_deref(), &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn plan_t3_session_migration(
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3MigrationPlanRequest,
+) -> Result<Vec<crate::t3code::T3MigrationPlanItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::plan_t3_session_migration(&req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn execute_t3_session_migration(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3MigrationExecuteRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::execute_t3_session_migration(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_t3_thread_preview(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+    thread_id: String,
+    limit: Option<usize>,
+) -> Result<crate::t3code::T3ThreadPreview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::get_t3_thread_preview(eff.as_deref(), &thread_id, limit.unwrap_or(14))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_t3_native_import_candidates(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<Vec<crate::t3code::T3NativeImportCandidate>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::scan_t3_native_import_candidates(eff.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_t3_native_project_import(
+    app: AppHandle,
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3NativeImportRequest,
+) -> Result<crate::t3code::T3BatchActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        let projects = db.list_projects()?;
+        crate::t3code::run_t3_native_project_import(Some(&app), &req, &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search_t3_messages(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+    query: String,
+    project_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::t3code::T3MessageSearchHit>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::search_t3_messages(
+            eff.as_deref(),
+            &query,
+            project_id.as_deref(),
+            limit.unwrap_or(30),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn export_t3_threads_markdown(
+    db: State<'_, Database>,
+    mut req: crate::t3code::T3ExportMarkdownRequest,
+) -> Result<crate::t3code::T3ExportMarkdownReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
+        crate::t3code::export_t3_threads_markdown(&req)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extract_t3_thread_summary(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+    thread_id: String,
+) -> Result<SessionSummaryExtract, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::extract_t3_thread_summary(eff.as_deref(), &thread_id)
+    })
+    .await
 }

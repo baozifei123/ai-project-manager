@@ -54,6 +54,11 @@ const ShortcutHelpModal = lazy(() =>
     default: m.ShortcutHelpModal,
   }))
 );
+const T3CodePage = lazy(() =>
+  import("./components/T3CodePage").then((m) => ({
+    default: m.T3CodePage,
+  }))
+);
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
 import {
   projectTitle,
@@ -99,6 +104,7 @@ export function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
+  const [focusT3ThreadId, setFocusT3ThreadId] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
@@ -452,6 +458,7 @@ export function App() {
       "overview",
       "pool",
       "stealth",
+      "t3code",
       "report",
       "settings",
     ];
@@ -480,7 +487,7 @@ export function App() {
         setSidebarCollapsed((v) => !v);
         return;
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-7]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         e.preventDefault();
         handleSelectTab(NAV_ORDER[idx]);
@@ -899,7 +906,18 @@ export function App() {
     );
     const engine =
       matched?.preferredAiEngine ??
-      (settings.defaultAiEngine === "agy" ? "agy" : "claude");
+      (settings.defaultAiEngine === "agy"
+        ? "agy"
+        : settings.defaultAiEngine === "t3"
+        ? "t3"
+        : "claude");
+    if (engine === "t3") {
+      api
+        .openT3Project(path, matched?.displayName || matched?.folderName || null)
+        .then(() => pushToast("已在 T3 Code 打开项目", "success"))
+        .catch((e) => pushToast(`打开 T3 Code 失败: ${String(e)}`, "error"));
+      return;
+    }
     if (engine === "agy") {
       api
         .openAgyContinueTerminal(path)
@@ -1184,6 +1202,16 @@ export function App() {
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
+            ) : activeTab === "t3code" ? (
+              <T3CodePage
+                settings={settings}
+                onSettingsSaved={(s) => setSettings(s)}
+                initialPreviewThreadId={focusT3ThreadId}
+                onClearInitialPreviewThread={() => setFocusT3ThreadId(null)}
+                onRecordSessionProgress={setSessionProgressTarget}
+                onAiPmProjectsChanged={() => scanAll(true)}
+                onToast={pushToast}
+              />
             ) : activeTab === "report" ? (
               <ReportPage onToast={pushToast} />
             ) : (
@@ -1279,6 +1307,11 @@ export function App() {
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
             onStealthChanged={() => {
               loadStealthOverview(true);
+            }}
+            onOpenT3Thread={(threadId) => {
+              setFocusT3ThreadId(threadId);
+              setActiveTab("t3code");
+              setSelectedProjectId(null);
             }}
             onToast={pushToast}
           />

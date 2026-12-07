@@ -39,7 +39,7 @@ export interface GitStatus {
   lastCommitSubject: string | null;
 }
 
-export type AiEngine = "claude" | "agy";
+export type AiEngine = "claude" | "agy" | "t3";
 
 export interface AiInitStatus {
   initialized: boolean;
@@ -788,6 +788,9 @@ export interface AppSettings {
   agyDefaultEffort?: "" | "low" | "medium" | "high" | "xhigh" | "max";
   agyBgPermissionMode?: "auto" | "skip-permissions" | "default";
   includeAgyDesktopSessions?: boolean;
+  t3codeHomePath?: string;
+  t3DefaultProvider?: string;
+  t3DefaultModel?: string;
 }
 
 export interface AgentSessionEntry {
@@ -1106,6 +1109,33 @@ export interface AgyUsageReport {
   fetchedAt: string;
 }
 
+export interface T3CliStatus {
+  available: boolean;
+  binaryPath: string | null;
+  version: string | null;
+}
+
+export interface T3ThreadItem {
+  threadId: string;
+  title: string;
+  status: string;
+  provider: string | null;
+  model: string | null;
+  link: string | null;
+  updatedAt: string | null;
+  settled: boolean;
+  pinned: boolean;
+  itemCount: number;
+}
+
+export interface T3ThreadLaunchReport {
+  threadId: string;
+  title: string;
+  link: string | null;
+  status: string;
+  message: string;
+}
+
 export interface DiscoveredAgentDir {
   path: string;
   folderName: string;
@@ -1327,4 +1357,365 @@ export function projectTitle(p: {
   folderName: string;
 }): string {
   return p.displayName?.trim() || p.folderName;
+}
+
+// ============================================================================
+// T3 Code Batch Management Types
+// ============================================================================
+
+export interface T3EnvironmentStatus {
+  t3Home: string;
+  stateDbPath: string;
+  stateDbExists: boolean;
+  stateDbBytes: number;
+  worktreesDir: string;
+  cliPath: string | null;
+  desktopExePath: string | null;
+  serverOnline: boolean;
+  serverOrigin: string | null;
+  serverPid: number | null;
+  serverVersion: string | null;
+  serverStartedAt: string | null;
+}
+
+export interface T3ModelOption {
+  provider: string;
+  model: string;
+  label: string;
+}
+
+export interface T3ProjectEntry {
+  projectId: string;
+  title: string;
+  workspaceRoot: string;
+  pathExists: boolean;
+  defaultProvider: string | null;
+  defaultModel: string | null;
+  defaultThreadEnvMode: string | null;
+  scriptsCount: number;
+  trackedFoldersCount: number;
+  autoPull: boolean;
+  isPinned: boolean;
+  pinnedAt: string | null;
+  isArchived: boolean;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  threadCount: number;
+  activeThreadCount: number;
+  archivedThreadCount: number;
+  runningThreadCount: number;
+  linkedAiPmProjectId: string | null;
+  linkedAiPmProjectName: string | null;
+}
+
+export interface T3UnregisteredProject {
+  aiPmProjectId: string;
+  name: string;
+  path: string;
+  stage: string;
+  pathExists: boolean;
+}
+
+export interface T3ThreadEntry {
+  threadId: string;
+  projectId: string;
+  projectTitle: string;
+  workspaceRoot: string;
+  title: string;
+  provider: string;
+  model: string | null;
+  runtimeMode: string;
+  interactionMode: string;
+  latestRunStatus: string;
+  isRunning: boolean;
+  isPinned: boolean;
+  pinnedAt: string | null;
+  isArchived: boolean;
+  archivedAt: string | null;
+  isSettled: boolean;
+  settledAt: string | null;
+  isSnoozed: boolean;
+  snoozedUntil: string | null;
+  isSubagent: boolean;
+  branch: string | null;
+  worktreePath: string | null;
+  itemCount: number;
+  idleDays: number;
+  createdAt: string;
+  updatedAt: string;
+  linkedPrUrl: string | null;
+}
+
+export interface T3Overview {
+  env: T3EnvironmentStatus;
+  projects: T3ProjectEntry[];
+  threads: T3ThreadEntry[];
+  unregisteredProjects: T3UnregisteredProject[];
+  availableModels: T3ModelOption[];
+  totalProjects: number;
+  totalThreads: number;
+  activeThreads: number;
+  archivedThreads: number;
+  settledThreads: number;
+  runningThreads: number;
+  softDeletedThreads: number;
+  fetchedAt: string;
+}
+
+export interface T3BatchProgressEvent {
+  opId: string;
+  kind: string;
+  total: number;
+  completed: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  currentLabel: string;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface T3BatchItemOutcome {
+  id: string;
+  label: string;
+  status: "ok" | "skipped" | "failed" | string;
+  detail: string;
+}
+
+export interface T3BatchActionReport {
+  opId: string;
+  action: string;
+  dryRun: boolean;
+  total: number;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  cancelled: boolean;
+  items: T3BatchItemOutcome[];
+  summary: string;
+}
+
+export type T3ThreadBatchAction =
+  | "archive"
+  | "unarchive"
+  | "settle"
+  | "unsettle"
+  | "pin"
+  | "unpin"
+  | "rename_prefix"
+  | "rename_suffix"
+  | "rename_replace"
+  | "delete"
+  | "interrupt"
+  | "send_message";
+
+export interface T3ThreadBatchRequest {
+  homeOverride?: string | null;
+  threadIds: string[];
+  action: T3ThreadBatchAction;
+  skipRunning?: boolean;
+  skipPinned?: boolean;
+  dryRun?: boolean;
+  textArg?: string | null;
+  replaceWith?: string | null;
+}
+
+export interface T3BatchStartThreadsRequest {
+  homeOverride?: string | null;
+  projectIds: string[];
+  message: string;
+  title?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  worktreeBase?: string | null;
+  branchPrefix?: string | null;
+  dryRun?: boolean;
+}
+
+export type T3ProjectBatchAction =
+  | "archive"
+  | "unarchive"
+  | "pin"
+  | "unpin"
+  | "remove"
+  | "update_defaults";
+
+export interface T3ProjectBatchRequest {
+  homeOverride?: string | null;
+  projectIds: string[];
+  action: T3ProjectBatchAction;
+  forceRemove?: boolean;
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+  defaultThreadEnvMode?: string | null;
+  dryRun?: boolean;
+}
+
+export interface T3ImportProjectsRequest {
+  homeOverride?: string | null;
+  items: { path: string; title?: string | null }[];
+  dryRun?: boolean;
+}
+
+export interface T3WorktreeEntry {
+  path: string;
+  name: string;
+  parentRepoPath: string | null;
+  branch: string | null;
+  status: "active" | "archived_only" | "orphan" | string;
+  linkedThreadId: string | null;
+  linkedThreadTitle: string | null;
+  dirtyCount: number;
+  unpushedCount: number;
+  diskBytes: number;
+  modifiedAt: string | null;
+  lockedBySafety: boolean;
+  safetyReason: string | null;
+  insideT3Worktrees: boolean;
+}
+
+export interface T3WorktreeScanReport {
+  worktreesDir: string;
+  entries: T3WorktreeEntry[];
+  totalBytes: number;
+  orphanCount: number;
+  orphanBytes: number;
+  dirtyOrUnpushedCount: number;
+}
+
+export interface T3WorktreeCleanRequest {
+  homeOverride?: string | null;
+  paths: string[];
+  useRecycleBin?: boolean;
+  forceDirty?: boolean;
+  dryRun?: boolean;
+}
+
+export interface ExternalSessionItem {
+  uid: string;
+  source: "claude" | "codex" | "antigravity" | string;
+  sessionId: string;
+  title: string;
+  preview: string;
+  cwd: string | null;
+  filePath: string | null;
+  turnCount: number;
+  updatedAt: string | null;
+  updatedTs: number | null;
+  alreadyInT3: boolean;
+  matchedT3ProjectId: string | null;
+  matchedT3ProjectTitle: string | null;
+  nativeResumeCandidate: boolean;
+}
+
+export interface T3MigrationPlanItem {
+  uid: string;
+  source: string;
+  sessionId: string;
+  title: string;
+  cwd: string | null;
+  targetProjectId: string | null;
+  targetProjectTitle: string;
+  willCreateProject: boolean;
+  alreadyInT3: boolean;
+  strategy: "native_resume_or_handoff" | "structured_handoff" | string;
+  strategyReason: string;
+  handoffMarkdown: string;
+  charCount: number;
+}
+
+export interface T3MigrationPlanRequest {
+  homeOverride?: string | null;
+  sessionUids: string[];
+  maxTurns?: number;
+  preferHandoffOnly?: boolean;
+}
+
+export interface T3MigrationExecuteItem {
+  uid: string;
+  source: string;
+  sessionId: string;
+  title: string;
+  cwd: string | null;
+  targetProjectId: string | null;
+  strategy: string;
+  handoffMarkdown: string;
+}
+
+export interface T3MigrationExecuteRequest {
+  homeOverride?: string | null;
+  items: T3MigrationExecuteItem[];
+  autoCreateMissingProjects?: boolean;
+  skipAlreadyInT3?: boolean;
+  provider?: string | null;
+  model?: string | null;
+  dryRun?: boolean;
+}
+
+export interface T3ThreadMessagePreview {
+  messageId: string;
+  role: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface T3ThreadPreview {
+  threadId: string;
+  title: string;
+  projectTitle: string;
+  workspaceRoot: string;
+  totalMessages: number;
+  messages: T3ThreadMessagePreview[];
+}
+
+export interface T3NativeImportCandidate {
+  path: string;
+  title: string;
+  projectId: string | null;
+  sources: string[];
+  threadCount: number;
+  lastActiveAt: string | null;
+  alreadyImported: boolean;
+}
+
+export interface T3NativeImportTarget {
+  path: string;
+  title?: string | null;
+  projectId?: string | null;
+}
+
+export interface T3NativeImportRequest {
+  homeOverride?: string | null;
+  targets: T3NativeImportTarget[];
+  autoCreateMissingProjects?: boolean;
+  dryRun?: boolean;
+}
+
+export interface T3MessageSearchHit {
+  threadId: string;
+  projectId: string;
+  projectTitle: string;
+  workspaceRoot: string;
+  threadTitle: string;
+  messageId: string;
+  role: string;
+  snippet: string;
+  matchedAt: string;
+  matchCount: number;
+  isArchived: boolean;
+  isSettled: boolean;
+}
+
+export interface T3ExportMarkdownRequest {
+  homeOverride?: string | null;
+  threadIds: string[];
+  destinationPath: string;
+  mergeIntoSingleFile?: boolean;
+}
+
+export interface T3ExportMarkdownReport {
+  exportedCount: number;
+  writtenFiles: string[];
+  summary: string;
 }

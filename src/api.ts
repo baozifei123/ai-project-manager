@@ -57,6 +57,28 @@ import type {
   SelfMcpStatus,
   SkillItemInfo,
   StealthActionReport,
+  T3BatchActionReport,
+  T3BatchStartThreadsRequest,
+  T3CliStatus,
+  T3EnvironmentStatus,
+  T3ExportMarkdownReport,
+  T3ExportMarkdownRequest,
+  T3ImportProjectsRequest,
+  T3MessageSearchHit,
+  T3MigrationExecuteRequest,
+  T3MigrationPlanItem,
+  T3MigrationPlanRequest,
+  T3NativeImportCandidate,
+  T3NativeImportRequest,
+  T3Overview,
+  T3ProjectBatchRequest,
+  T3ThreadBatchRequest,
+  T3ThreadItem,
+  T3ThreadLaunchReport,
+  T3ThreadPreview,
+  T3WorktreeCleanRequest,
+  T3WorktreeScanReport,
+  ExternalSessionItem,
   TokenCacheStats,
   TokenUsageOverview,
   TokenUsageSeriesOverview,
@@ -958,6 +980,103 @@ export const api = {
       target: target ?? null,
     }),
   getAgyUsage: () => invoke<AgyUsageReport>("get_agy_usage"),
+
+  // T3 Code Third Execution Engine APIs
+  getT3CliStatus: () => invoke<T3CliStatus>("get_t3_cli_status"),
+  openT3Project: (projectPath: string, title?: string | null) =>
+    invoke<void>("open_t3_project", { projectPath, title: title ?? null }),
+  syncT3ProjectRegistration: (projectPath: string, title?: string | null) =>
+    invoke<string>("sync_t3_project_registration", {
+      projectPath,
+      title: title ?? null,
+    }),
+  listT3ProjectThreads: (projectPath: string) =>
+    invoke<T3ThreadItem[]>("list_t3_project_threads", { projectPath }),
+  startT3Thread: (
+    projectPath: string,
+    prompt: string,
+    title?: string | null,
+    worktreeBase?: string | null
+  ) =>
+    invoke<T3ThreadLaunchReport>("start_t3_thread", {
+      projectPath,
+      prompt,
+      title: title ?? null,
+      worktreeBase: worktreeBase ?? null,
+    }),
+
+  // T3 Code Batch Management APIs
+  getT3EnvironmentStatus: (homeOverride?: string | null) =>
+    invoke<T3EnvironmentStatus>("get_t3_environment_status", {
+      homeOverride: homeOverride ?? null,
+    }),
+  getT3Overview: (homeOverride?: string | null) =>
+    invoke<T3Overview>("get_t3_overview", {
+      homeOverride: homeOverride ?? null,
+    }),
+  launchT3App: (homeOverride?: string | null, projectPath?: string | null) =>
+    invoke<string>("launch_t3_app", {
+      homeOverride: homeOverride ?? null,
+      projectPath: projectPath ?? null,
+    }),
+  cancelT3BatchOperation: () => invoke<void>("cancel_t3_batch_operation"),
+  runT3ThreadBatch: (req: T3ThreadBatchRequest) =>
+    invoke<T3BatchActionReport>("run_t3_thread_batch", { req }),
+  runT3BatchStartThreads: (req: T3BatchStartThreadsRequest) =>
+    invoke<T3BatchActionReport>("run_t3_batch_start_threads", { req }),
+  runT3ProjectBatch: (req: T3ProjectBatchRequest) =>
+    invoke<T3BatchActionReport>("run_t3_project_batch", { req }),
+  runT3ImportProjects: (req: T3ImportProjectsRequest) =>
+    invoke<T3BatchActionReport>("run_t3_import_projects", { req }),
+  scanT3Worktrees: (homeOverride?: string | null) =>
+    invoke<T3WorktreeScanReport>("scan_t3_worktrees", {
+      homeOverride: homeOverride ?? null,
+    }),
+  cleanT3Worktrees: (req: T3WorktreeCleanRequest) =>
+    invoke<T3BatchActionReport>("clean_t3_worktrees", { req }),
+  scanExternalSessionsForT3: (homeOverride?: string | null) =>
+    invoke<ExternalSessionItem[]>("scan_external_sessions_for_t3", {
+      homeOverride: homeOverride ?? null,
+    }),
+  planT3SessionMigration: (req: T3MigrationPlanRequest) =>
+    invoke<T3MigrationPlanItem[]>("plan_t3_session_migration", { req }),
+  executeT3SessionMigration: (req: T3MigrationExecuteRequest) =>
+    invoke<T3BatchActionReport>("execute_t3_session_migration", { req }),
+  getT3ThreadPreview: (
+    threadId: string,
+    homeOverride?: string | null,
+    limit?: number
+  ) =>
+    invoke<T3ThreadPreview>("get_t3_thread_preview", {
+      homeOverride: homeOverride ?? null,
+      threadId,
+      limit: limit ?? 14,
+    }),
+  scanT3NativeImportCandidates: (homeOverride?: string | null) =>
+    invoke<T3NativeImportCandidate[]>("scan_t3_native_import_candidates", {
+      homeOverride: homeOverride ?? null,
+    }),
+  runT3NativeProjectImport: (req: T3NativeImportRequest) =>
+    invoke<T3BatchActionReport>("run_t3_native_project_import", { req }),
+  searchT3Messages: (
+    query: string,
+    projectId?: string | null,
+    limit?: number,
+    homeOverride?: string | null
+  ) =>
+    invoke<T3MessageSearchHit[]>("search_t3_messages", {
+      homeOverride: homeOverride ?? null,
+      query,
+      projectId: projectId ?? null,
+      limit: limit ?? 30,
+    }),
+  exportT3ThreadsMarkdown: (req: T3ExportMarkdownRequest) =>
+    invoke<T3ExportMarkdownReport>("export_t3_threads_markdown", { req }),
+  extractT3ThreadSummary: (threadId: string, homeOverride?: string | null) =>
+    invoke<SessionSummaryExtract>("extract_t3_thread_summary", {
+      homeOverride: homeOverride ?? null,
+      threadId,
+    }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

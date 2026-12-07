@@ -69,6 +69,7 @@ import {
   type ProjectDetail,
   type ProjectKind,
   type RunbookCommand,
+  type T3ThreadItem,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
@@ -164,6 +165,7 @@ export function ProjectDetailPage({
   // Resume session split-button dropdown
   const [resumeMenuOpen, setResumeMenuOpen] = useState(false);
   const [resumeSessions, setResumeSessions] = useState<ClaudeSessionInfo[]>([]);
+  const [resumeT3Threads, setResumeT3Threads] = useState<T3ThreadItem[]>([]);
   const [resumeSessionsLoading, setResumeSessionsLoading] = useState(false);
   const resumeMenuRef = useRef<HTMLDivElement>(null);
 
@@ -263,11 +265,18 @@ export function ProjectDetailPage({
     }
     setResumeMenuOpen(true);
     setResumeSessionsLoading(true);
-    api
-      .getProjectDocsAndMemory(projectId)
-      .then((res) => setResumeSessions(res.recentSessions.slice(0, 8)))
-      .catch(() => setResumeSessions([]))
-      .finally(() => setResumeSessionsLoading(false));
+    Promise.all([
+      api
+        .getProjectDocsAndMemory(projectId)
+        .then((res) => setResumeSessions(res.recentSessions.slice(0, 8)))
+        .catch(() => setResumeSessions([])),
+      detail?.view.path
+        ? api
+            .listT3ProjectThreads(detail.view.path)
+            .then((rows) => setResumeT3Threads(rows.slice(0, 5)))
+            .catch(() => setResumeT3Threads([]))
+        : Promise.resolve(setResumeT3Threads([])),
+    ]).finally(() => setResumeSessionsLoading(false));
   };
 
   // Editable project metadata
@@ -764,15 +773,31 @@ export function ProjectDetailPage({
     try {
       const engine = resolveEffectiveEngine(view, { defaultAiEngine });
       const text = buildPromptBundle(view, [item]);
-      await launchEngineWithPrompt(engine, view.path, text);
+      const wtBase =
+        engine === "t3" && useBgWorktree && view.health.git.initialized
+          ? view.health.git.branch || "HEAD"
+          : null;
+      await launchEngineWithPrompt(engine, view.path, text, item.title, wtBase);
       if (item.status === "open") {
         await api.batchMarkInProgress([item.id]);
       }
       await loadDetail(true);
       onProjectUpdated();
       onToast(
-        `已带上「${item.title}」直启 ${engineDisplayName(engine)}`,
-        "success"
+        engine === "t3"
+          ? `已在 T3 Code 派发线程「${item.title}」`
+          : `已带上「${item.title}」直启 ${engineDisplayName(engine)}`,
+        "success",
+        engine === "t3"
+          ? {
+              label: "打开 T3 查看",
+              onClick: () => {
+                api
+                  .openT3Project(view.path, projectTitle(view))
+                  .catch((e) => onToast(String(e), "error"));
+              },
+            }
+          : undefined
       );
     } catch (err) {
       onToast(`启动失败: ${String(err)}`, "error");
@@ -786,7 +811,9 @@ export function ProjectDetailPage({
       const engine = resolveEffectiveEngine(view, { defaultAiEngine });
       const text = buildPromptBundle(view, itemsToRun);
       const wantWt =
-        engine === "claude" && useBgWorktree && view.health.git.initialized;
+        (engine === "claude" || engine === "t3") &&
+        useBgWorktree &&
+        view.health.git.initialized;
       const taskName =
         itemsToRun.length === 1
           ? itemsToRun[0].title
@@ -796,7 +823,8 @@ export function ProjectDetailPage({
         view.path,
         text,
         wantWt,
-        taskName
+        taskName,
+        view.health.git.branch || "HEAD"
       );
       await api.batchMarkInProgress(itemsToRun.map((i) => i.id));
       setSelectedIds(new Set());
@@ -804,8 +832,18 @@ export function ProjectDetailPage({
       onProjectUpdated();
       onStealthChanged();
       onToast(
-        `已通过 ${engineDisplayName(engine)} 后台派发「${taskName}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
-        "success"
+        `已通过 ${engineDisplayName(engine)} 派发「${taskName}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+        "success",
+        engine === "t3"
+          ? {
+              label: "打开 T3 查看",
+              onClick: () => {
+                api
+                  .openT3Project(view.path, projectTitle(view))
+                  .catch((e) => onToast(String(e), "error"));
+              },
+            }
+          : undefined
       );
     } catch (err) {
       onToast(`后台派发失败: ${String(err)}`, "error");
@@ -1407,10 +1445,17 @@ export function ProjectDetailPage({
                   className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
                 >
                   <option value="">
-                    默认 ({defaultAiEngine === "agy" ? "反重力" : "Claude"})
+                    默认 (
+                    {defaultAiEngine === "t3"
+                      ? "T3 Code"
+                      : defaultAiEngine === "agy"
+                      ? "反重力"
+                      : "Claude"}
+                    )
                   </option>
                   <option value="claude">Claude Code</option>
                   <option value="agy">反重力 CLI (agy)</option>
+                  <option value="t3">T3 Code</option>
                 </select>
 
                 <div ref={resumeMenuRef} className="relative inline-flex">
@@ -1419,14 +1464,21 @@ export function ProjectDetailPage({
                       defaultAiEngine,
                     });
                     const isAgy = effEngine === "agy";
+                    const isT3 = effEngine === "t3";
                     return (
                       <>
                         <button
                           onClick={() =>
-                            launchEngineContinue(effEngine, view.path)
+                            launchEngineContinue(
+                              effEngine,
+                              view.path,
+                              projectTitle(view)
+                            )
                               .then(() =>
                                 onToast(
-                                  isAgy
+                                  isT3
+                                    ? `已在 T3 Code 打开「${projectTitle(view)}」`
+                                    : isAgy
                                     ? "已启动终端执行 agy --continue"
                                     : "已启动终端执行 claude --continue",
                                   "success"
@@ -1435,12 +1487,16 @@ export function ProjectDetailPage({
                               .catch((e) => onToast(String(e), "error"))
                           }
                           title={
-                            isAgy
+                            isT3
+                              ? "在 T3 Code 桌面端打开并聚焦该项目（t3 app）"
+                              : isAgy
                               ? "打开终端续聊反重力最新对话（agy --continue）"
                               : "打开终端续聊 Claude 最新对话（claude --continue）"
                           }
                           className={`inline-flex items-center gap-1.5 rounded-l-lg border px-2.5 py-1.5 text-xs font-medium ${
-                            isAgy
+                            isT3
+                              ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
+                              : isAgy
                               ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
                               : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                           }`}
@@ -1450,13 +1506,15 @@ export function ProjectDetailPage({
                           ) : (
                             <Play className="h-3.5 w-3.5" />
                           )}
-                          {isAgy ? "反重力续聊" : "续聊"}
+                          {isT3 ? "T3 打开" : isAgy ? "反重力续聊" : "续聊"}
                         </button>
                         <button
                           onClick={toggleResumeMenu}
                           title="切换引擎或选择指定历史会话"
                           className={`inline-flex items-center rounded-r-lg border border-l-0 px-1.5 py-1.5 ${
-                            isAgy
+                            isT3
+                              ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
+                              : isAgy
                               ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
                               : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                           }`}
@@ -1469,6 +1527,56 @@ export function ProjectDetailPage({
 
                   {resumeMenuOpen && (
                     <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
+                      <div className="border-b border-[var(--border-hairline)] p-1.5">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                          T3 Code
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openT3Project(view.path, projectTitle(view))
+                              .then(() =>
+                                onToast(
+                                  `已在 T3 Code 打开「${projectTitle(view)}」`,
+                                  "success"
+                                )
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
+                        >
+                          <span>在 T3 Code 桌面端打开项目</span>
+                          <span className="font-mono text-[10px] opacity-75">
+                            t3 app
+                          </span>
+                        </button>
+                        {resumeT3Threads.length > 0 && (
+                          <div className="mt-1 space-y-0.5 border-t border-[var(--border-hairline)]/60 pt-1">
+                            {resumeT3Threads.map((t) => (
+                              <button
+                                key={t.threadId}
+                                type="button"
+                                onClick={() => {
+                                  setResumeMenuOpen(false);
+                                  api
+                                    .openT3Project(view.path, projectTitle(view))
+                                    .catch((e) => onToast(String(e), "error"));
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-left text-[11px] hover:bg-[var(--surface-subtle)]"
+                              >
+                                <span className="truncate text-[var(--text-primary)]">
+                                  {t.title}
+                                </span>
+                                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                                  {t.status}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                           反重力 CLI (agy)

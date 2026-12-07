@@ -7,6 +7,8 @@ import type { ProjectView, SessionSummaryExtract } from "../types";
 export interface SessionProgressTarget {
   sessionId?: string | null;
   jobId?: string | null;
+  t3ThreadId?: string | null;
+  t3HomeOverride?: string | null;
   sessionName?: string | null;
   projectPath?: string | null;
   projectId?: string | null;
@@ -67,8 +69,11 @@ export function SessionToProgressModal({
     setUpdateFocus(true);
     setSelectedProjectId(resolveProjectId(target.projectId, target.projectPath));
 
-    api
-      .extractSessionSummary(target.sessionId ?? null, target.jobId ?? null)
+    const extractPromise = target.t3ThreadId
+      ? api.extractT3ThreadSummary(target.t3ThreadId, target.t3HomeOverride ?? null)
+      : api.extractSessionSummary(target.sessionId ?? null, target.jobId ?? null);
+
+    extractPromise
       .then((res) => {
         if (!active) return;
         setExtracted(res);

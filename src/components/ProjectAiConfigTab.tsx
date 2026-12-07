@@ -237,7 +237,9 @@ export function ProjectAiConfigTab({
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [engineView, setEngineView] = useState<AiEngine>(defaultEngine);
+  const [engineView, setEngineView] = useState<"claude" | "agy">(
+    defaultEngine === "agy" ? "agy" : "claude"
+  );
   const [config, setConfig] = useState<ProjectAiProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingMcp, setSavingMcp] = useState(false);
