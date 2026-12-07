@@ -3,7 +3,13 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AgentSessionEntry,
   AgentStealthOverview,
+  AgyCliStatus,
+  AgySessionEntry,
+  AgySyncReport,
+  AgyTrustOverview,
+  AgyUsageReport,
   AiConfigPreset,
+  AiEngine,
   AiPresetPayload,
   AppSettings,
   AutostartStatus,
@@ -32,6 +38,7 @@ import type {
   PresetApplyPreview,
   Priority,
   ProgressEntry,
+  ProjectAgyProfile,
   ProjectAiProfile,
   ProjectDetail,
   ProjectDocsAndMemory,
@@ -99,6 +106,7 @@ export const api = {
     skipVersionCheck?: boolean;
     skipReviewCheck?: boolean;
     customCommands?: RunbookCommand[];
+    preferredAiEngine?: "" | AiEngine;
   }) => invoke<ProjectView>("update_project", { input }),
   relocateProject: (projectId: string, newPath: string) =>
     invoke<ProjectView>("relocate_project", { projectId, newPath }),
@@ -849,6 +857,107 @@ export const api = {
     invoke<ClaudeTrustFixReport>("trust_all_managed_claude_directories", {
       extraExternalPaths: extraExternalPaths ?? null,
     }),
+
+  // Antigravity CLI (agy) dual-engine APIs
+  getAgyCliStatus: () => invoke<AgyCliStatus>("get_agy_cli_status"),
+  openAgyInitTerminal: (projectPath: string) =>
+    invoke<void>("open_agy_init_terminal", { projectPath }),
+  openAgyContinueTerminal: (projectPath: string) =>
+    invoke<void>("open_agy_continue_terminal", { projectPath }),
+  openAgyResumeTerminal: (projectPath: string, conversationId: string) =>
+    invoke<void>("open_agy_resume_terminal", { projectPath, conversationId }),
+  openAgyWithPromptTerminal: (projectPath: string, prompt: string) =>
+    invoke<void>("open_agy_with_prompt_terminal", { projectPath, prompt }),
+  openAgyLoginTerminal: () => invoke<void>("open_agy_login_terminal"),
+  launchAgyBackgroundTask: (
+    projectPath: string,
+    prompt: string,
+    conversationId?: string | null
+  ) =>
+    invoke<string>("launch_agy_background_task", {
+      projectPath,
+      prompt,
+      conversationId: conversationId ?? null,
+    }),
+  registerSelfMcpForAgy: () => invoke<SelfMcpStatus>("register_self_mcp_for_agy"),
+  getAgyTrustOverview: () => invoke<AgyTrustOverview>("get_agy_trust_overview"),
+  trustAgyDirectories: (paths: string[]) =>
+    invoke<ClaudeTrustFixReport>("trust_agy_directories", { paths }),
+  trustAllManagedAgyDirectories: (extraExternalPaths?: string[]) =>
+    invoke<ClaudeTrustFixReport>("trust_all_managed_agy_directories", {
+      extraExternalPaths: extraExternalPaths ?? null,
+    }),
+  listAgySessions: () => invoke<AgySessionEntry[]>("list_agy_sessions_cmd"),
+  setAgySessionPin: (conversationId: string, pinned: boolean) =>
+    invoke<void>("set_agy_session_pin", { conversationId, pinned }),
+  setAgySessionNote: (conversationId: string, note: string) =>
+    invoke<void>("set_agy_session_note", { conversationId, note }),
+  compactAgyConversation: (conversationId: string) =>
+    invoke<string>("compact_agy_conversation", { conversationId }),
+  cleanAgyConversations: (conversationIds: string[]) =>
+    invoke<string>("clean_agy_conversations", { conversationIds }),
+  getProjectAgyProfile: (projectPath: string) =>
+    invoke<ProjectAgyProfile>("get_project_agy_profile", { projectPath }),
+  createAgyRuleFile: (
+    projectPath: string,
+    target: "gemini_md" | "agents_md" | "rule",
+    name?: string | null,
+    content?: string | null
+  ) =>
+    invoke<string>("create_agy_rule_file", {
+      projectPath,
+      target,
+      name: name ?? null,
+      content: content ?? null,
+    }),
+  removeAgyRuleFile: (projectPath: string, fullPath: string) =>
+    invoke<void>("remove_agy_rule_file", { projectPath, fullPath }),
+  importSkillToAgyProject: (projectPath: string, sourcePath: string) =>
+    invoke<string>("import_skill_to_agy_project", { projectPath, sourcePath }),
+  removeAgyProjectSkill: (projectPath: string, skillDirName: string) =>
+    invoke<void>("remove_agy_project_skill", { projectPath, skillDirName }),
+  upsertAgyMcpServer: (
+    projectPath: string,
+    scope: "project" | "global",
+    name: string,
+    configJson: Record<string, unknown>
+  ) =>
+    invoke<void>("upsert_agy_mcp_server", {
+      projectPath,
+      scope,
+      name,
+      configJson,
+    }),
+  removeAgyMcpServer: (
+    projectPath: string,
+    scope: "project" | "global",
+    name: string
+  ) => invoke<void>("remove_agy_mcp_server", { projectPath, scope, name }),
+  toggleAgyMcpServer: (
+    projectPath: string,
+    scope: "project" | "global",
+    name: string,
+    enabled: boolean
+  ) =>
+    invoke<void>("toggle_agy_mcp_server", {
+      projectPath,
+      scope,
+      name,
+      enabled,
+    }),
+  syncClaudeSkillsToAgy: (projectPath: string) =>
+    invoke<AgySyncReport>("sync_claude_skills_to_agy", { projectPath }),
+  syncClaudeMcpsToAgy: (projectPath: string, scope: "project" | "global") =>
+    invoke<AgySyncReport>("sync_claude_mcps_to_agy", { projectPath, scope }),
+  runAgyPluginAction: (
+    action: "import_claude" | "enable" | "disable" | "uninstall" | "install",
+    target?: string | null
+  ) =>
+    invoke<string>("run_agy_plugin_action", {
+      action,
+      target: target ?? null,
+    }),
+  getAgyUsage: () => invoke<AgyUsageReport>("get_agy_usage"),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({
       title: "导出进展复盘报告 (Markdown)",

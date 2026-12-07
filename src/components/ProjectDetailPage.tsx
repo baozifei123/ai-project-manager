@@ -43,6 +43,13 @@ import {
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import { ProjectTokenStrip } from "./ProjectTokenStrip";
 import {
+  engineDisplayName,
+  launchEngineBackground,
+  launchEngineContinue,
+  launchEngineWithPrompt,
+  resolveEffectiveEngine,
+} from "../lib/aiEngine";
+import {
   KIND_META,
   PRIORITY_META,
   PRIORITY_ORDER,
@@ -52,6 +59,7 @@ import {
   STATUS_META,
   projectTitle,
   type AgentStealthOverview,
+  type AiEngine,
   type ChangeItem,
   type ChangeKind,
   type ChangeStatus,
@@ -101,6 +109,7 @@ export function ProjectDetailPage({
   projectId,
   refreshNonce,
   allGroupNames = [],
+  defaultAiEngine = "claude",
   stealthOverview,
   onStealthChanged,
   onBack,
@@ -113,6 +122,7 @@ export function ProjectDetailPage({
   projectId: string;
   refreshNonce: number;
   allGroupNames?: string[];
+  defaultAiEngine?: AiEngine;
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
   onBack: () => void;
@@ -752,16 +762,20 @@ export function ProjectDetailPage({
 
   const handleQuickLaunchSingleClaude = async (item: ChangeItem) => {
     try {
+      const engine = resolveEffectiveEngine(view, { defaultAiEngine });
       const text = buildPromptBundle(view, [item]);
-      await api.openClaudeWithPromptTerminal(view.path, text);
+      await launchEngineWithPrompt(engine, view.path, text);
       if (item.status === "open") {
         await api.batchMarkInProgress([item.id]);
       }
       await loadDetail(true);
       onProjectUpdated();
-      onToast(`已带上「${item.title}」直启 Claude`, "success");
+      onToast(
+        `已带上「${item.title}」直启 ${engineDisplayName(engine)}`,
+        "success"
+      );
     } catch (err) {
-      onToast(`启动 Claude 失败: ${String(err)}`, "error");
+      onToast(`启动失败: ${String(err)}`, "error");
     }
   };
 
@@ -769,13 +783,16 @@ export function ProjectDetailPage({
     if (itemsToRun.length === 0 || bgLaunchBusy) return;
     setBgLaunchBusy(true);
     try {
+      const engine = resolveEffectiveEngine(view, { defaultAiEngine });
       const text = buildPromptBundle(view, itemsToRun);
-      const wantWt = useBgWorktree && view.health.git.initialized;
+      const wantWt =
+        engine === "claude" && useBgWorktree && view.health.git.initialized;
       const taskName =
         itemsToRun.length === 1
           ? itemsToRun[0].title
           : `${projectTitle(view)} (${itemsToRun.length} 项待改)`;
-      const out = await api.launchClaudeBackgroundTask(
+      const out = await launchEngineBackground(
+        engine,
         view.path,
         text,
         wantWt,
@@ -787,7 +804,7 @@ export function ProjectDetailPage({
       onProjectUpdated();
       onStealthChanged();
       onToast(
-        `已后台派发「${taskName}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+        `已通过 ${engineDisplayName(engine)} 后台派发「${taskName}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
         "success"
       );
     } catch (err) {
@@ -1363,33 +1380,139 @@ export function ProjectDetailPage({
                     <Terminal className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div ref={resumeMenuRef} className="relative inline-flex">
-                  <button
-                    onClick={() =>
-                      api
-                        .openClaudeContinueTerminal(view.path)
-                        .then(() =>
-                          onToast("已启动终端执行 claude --continue", "success")
-                        )
-                        .catch((e) => onToast(String(e), "error"))
+                {/* Per-project AI engine selector */}
+                <select
+                  data-testid="project-preferred-engine-select"
+                  value={view.preferredAiEngine ?? ""}
+                  onChange={async (e) => {
+                    const val = e.target.value as "" | AiEngine;
+                    try {
+                      await api.updateProject({
+                        id: view.id,
+                        preferredAiEngine: val,
+                      });
+                      await loadDetail(true);
+                      onProjectUpdated();
+                      onToast(
+                        val === ""
+                          ? "已设为跟随全局默认引擎"
+                          : `本项目默认引擎已切为 ${engineDisplayName(val)}`,
+                        "success"
+                      );
+                    } catch (err) {
+                      onToast(`更新引擎偏好失败: ${String(err)}`, "error");
                     }
-                    title="打开终端续聊该项目最新的 Claude 对话（claude --continue）"
-                    className="inline-flex items-center gap-1.5 rounded-l-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    续聊
-                  </button>
-                  <button
-                    onClick={toggleResumeMenu}
-                    title="选择本项目中的指定历史会话续聊"
-                    className="inline-flex items-center rounded-r-lg border border-l-0 border-sky-500/35 bg-sky-500/10 px-1.5 py-1.5 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                  >
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </button>
+                  }}
+                  title="设置本项目默认 AI CLI 引擎"
+                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
+                >
+                  <option value="">
+                    默认 ({defaultAiEngine === "agy" ? "反重力" : "Claude"})
+                  </option>
+                  <option value="claude">Claude Code</option>
+                  <option value="agy">反重力 CLI (agy)</option>
+                </select>
+
+                <div ref={resumeMenuRef} className="relative inline-flex">
+                  {(() => {
+                    const effEngine = resolveEffectiveEngine(view, {
+                      defaultAiEngine,
+                    });
+                    const isAgy = effEngine === "agy";
+                    return (
+                      <>
+                        <button
+                          onClick={() =>
+                            launchEngineContinue(effEngine, view.path)
+                              .then(() =>
+                                onToast(
+                                  isAgy
+                                    ? "已启动终端执行 agy --continue"
+                                    : "已启动终端执行 claude --continue",
+                                  "success"
+                                )
+                              )
+                              .catch((e) => onToast(String(e), "error"))
+                          }
+                          title={
+                            isAgy
+                              ? "打开终端续聊反重力最新对话（agy --continue）"
+                              : "打开终端续聊 Claude 最新对话（claude --continue）"
+                          }
+                          className={`inline-flex items-center gap-1.5 rounded-l-lg border px-2.5 py-1.5 text-xs font-medium ${
+                            isAgy
+                              ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                          }`}
+                        >
+                          {isAgy ? (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          ) : (
+                            <Play className="h-3.5 w-3.5" />
+                          )}
+                          {isAgy ? "反重力续聊" : "续聊"}
+                        </button>
+                        <button
+                          onClick={toggleResumeMenu}
+                          title="切换引擎或选择指定历史会话"
+                          className={`inline-flex items-center rounded-r-lg border border-l-0 px-1.5 py-1.5 ${
+                            isAgy
+                              ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                          }`}
+                        >
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    );
+                  })()}
 
                   {resumeMenuOpen && (
                     <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          反重力 CLI (agy)
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openAgyInitTerminal(view.path)
+                              .then(() =>
+                                onToast("已在终端打开新反重力对话 (agy)", "success")
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                        >
+                          <span>打开新对话 (反重力)</span>
+                          <span className="font-mono text-[10px] opacity-75">agy</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openAgyContinueTerminal(view.path)
+                              .then(() =>
+                                onToast("已启动终端执行 agy --continue", "success")
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <span>续聊最新反重力对话</span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            agy -c
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="border-b border-[var(--border-hairline)] p-1.5">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                          Claude Code
+                        </div>
                         <button
                           type="button"
                           onClick={() => {
@@ -1403,7 +1526,7 @@ export function ProjectDetailPage({
                           }}
                           className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
                         >
-                          <span>打开新对话</span>
+                          <span>打开新对话 (Claude)</span>
                           <span className="font-mono text-[10px] opacity-75">
                             claude
                           </span>
@@ -1423,7 +1546,7 @@ export function ProjectDetailPage({
                           }}
                           className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
                         >
-                          <span>续聊最新对话</span>
+                          <span>续聊最新 Claude 对话</span>
                           <span className="font-mono text-[10px] text-[var(--text-muted)]">
                             --continue
                           </span>
@@ -1677,6 +1800,7 @@ export function ProjectDetailPage({
             key={view.id}
             projectId={view.id}
             projectPath={view.path}
+            defaultEngine={resolveEffectiveEngine(view, { defaultAiEngine })}
             onConfirm={onConfirm}
             onToast={onToast}
           />

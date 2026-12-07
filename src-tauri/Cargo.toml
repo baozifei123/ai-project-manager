@@ -1,6 +1,6 @@
 [package]
 name = "ai-project-manager"
-version = "2.8.3"
+version = "2.9.0"
 description = "面向本地 AI 编程工作流的项目总控台"
 authors = ["AI Project Manager"]
 edition = "2021"

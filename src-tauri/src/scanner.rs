@@ -1,9 +1,10 @@
 use crate::claude_config;
 use crate::db::Database;
 use crate::models::{
-    path_key, AiInitStatus, ClaudeActivitySummary, CodeGraphState, CodeGraphStatus, DeliveryStatus,
-    EngineeringHealth, GitHubSyncState, GitState, GitStatus, LifecycleStage, PlanningArtifactInfo,
-    ProjectKind, ProjectRecord, ProjectView, ReleaseArtifactInfo, RunbookCommand,
+    path_key, AgyActivitySummary, AiInitStatus, ClaudeActivitySummary, CodeGraphState,
+    CodeGraphStatus, DeliveryStatus, EngineeringHealth, GitHubSyncState, GitState, GitStatus,
+    LifecycleStage, PlanningArtifactInfo, ProjectKind, ProjectRecord, ProjectView,
+    ReleaseArtifactInfo, RunbookCommand,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -152,7 +153,9 @@ fn line_touches_init_doc(line: &str) -> bool {
         ""
     };
     let clean = candidate.trim().trim_matches('"');
-    clean.eq_ignore_ascii_case("CLAUDE.md") || clean.eq_ignore_ascii_case("AGENTS.md")
+    clean.eq_ignore_ascii_case("CLAUDE.md")
+        || clean.eq_ignore_ascii_case("AGENTS.md")
+        || clean.eq_ignore_ascii_case("GEMINI.md")
 }
 
 pub fn parse_porcelain_v2_status(stdout: &str) -> ParsedPorcelainV2 {
@@ -276,6 +279,7 @@ struct CachedProjectProbe {
     health: EngineeringHealth,
     delivery: DeliveryStatus,
     claude_activity: ClaudeActivitySummary,
+    agy_activity: AgyActivitySummary,
 }
 
 fn project_probe_cache() -> &'static Mutex<HashMap<String, CachedProjectProbe>> {
@@ -437,7 +441,16 @@ fn probe_git_graph_cached(
             };
             let doc_anchor = run_git_stdout(
                 project_dir,
-                &["log", "-n", "1", "--format=%H\x1f%ct", "--", "CLAUDE.md", "AGENTS.md"],
+                &[
+                    "log",
+                    "-n",
+                    "1",
+                    "--format=%H\x1f%ct",
+                    "--",
+                    "CLAUDE.md",
+                    "AGENTS.md",
+                    "GEMINI.md",
+                ],
             )
             .and_then(parse_sha_ts);
             let checked_anchor = last_init_checked_commit.and_then(|sha| {
@@ -537,6 +550,8 @@ pub fn probe_ai_init_with_global(
     let has_claude_md = project_dir.join("CLAUDE.md").is_file();
     let has_agents_md = project_dir.join("AGENTS.md").is_file();
     let has_claude_dir = project_dir.join(".claude").is_dir();
+    let has_gemini_md = project_dir.join("GEMINI.md").is_file();
+    let has_agents_dir = project_dir.join(".agents").is_dir();
 
     // Claude Code precedence: .claude/settings.local.json > .claude/settings.json > ~/.claude/settings.json
     let local_rel = ".claude/settings.local.json";
@@ -555,16 +570,19 @@ pub fn probe_ai_init_with_global(
     let init_doc_updated_ts = [
         file_mtime_secs(&project_dir.join("CLAUDE.md")),
         file_mtime_secs(&project_dir.join("AGENTS.md")),
+        file_mtime_secs(&project_dir.join("GEMINI.md")),
     ]
     .into_iter()
     .flatten()
     .max();
 
     AiInitStatus {
-        initialized: has_claude_md || has_agents_md,
+        initialized: has_claude_md || has_agents_md || has_gemini_md,
         has_claude_md,
         has_agents_md,
         has_claude_dir,
+        has_gemini_md,
+        has_agents_dir,
         bg_isolation,
         bg_isolation_source,
         bg_isolation_none,
@@ -845,6 +863,7 @@ pub fn probe_planning_artifacts(project_dir: &Path) -> Vec<PlanningArtifactInfo>
         "findings.md",
         "CLAUDE.md",
         "AGENTS.md",
+        "GEMINI.md",
         "GLOSSARY.md",
     ] {
         push_artifact_if_file(&mut artifacts, project_dir, fixed);
@@ -872,6 +891,8 @@ pub fn empty_engineering_health() -> EngineeringHealth {
             has_claude_md: false,
             has_agents_md: false,
             has_claude_dir: false,
+            has_gemini_md: false,
+            has_agents_dir: false,
             bg_isolation: None,
             bg_isolation_source: None,
             bg_isolation_none: false,
@@ -1765,6 +1786,8 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
     let threshold = settings.stale_threshold_minutes;
     let keep_versions = settings.release_keep_versions;
     let activity_map = claude_config::build_all_claude_activity_map();
+    let agy_activity_map =
+        crate::antigravity::build_all_agy_activity_map(settings.include_agy_desktop_sessions);
 
     // 3. Probe engineering health in parallel across projects
     let mut views: Vec<ProjectView> = projects
@@ -1775,6 +1798,10 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
             let claude_activity =
                 claude_config::lookup_claude_activity_for_project(&activity_map, &proj.path);
+            let agy_activity = agy_activity_map
+                .get(&path_key(&proj.path))
+                .cloned()
+                .unwrap_or_default();
             let next_change = next_changes.get(&proj.id).cloned();
             if let Ok(mut cache) = project_probe_cache().lock() {
                 cache.insert(
@@ -1783,6 +1810,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
                         health: health.clone(),
                         delivery: delivery.clone(),
                         claude_activity: claude_activity.clone(),
+                        agy_activity: agy_activity.clone(),
                     },
                 );
             }
@@ -1796,6 +1824,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
                 progress_count: c.progress_entries,
                 next_change,
                 claude_activity,
+                agy_activity,
             }
         })
         .collect();
@@ -1817,13 +1846,14 @@ pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String>
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
             let next_change = next_changes.get(&proj.id).cloned();
             let cached = cache.as_ref().and_then(|m| m.get(&proj.id).cloned());
-            let (health, delivery, claude_activity) = if let Some(hit) = cached {
-                (hit.health, hit.delivery, hit.claude_activity)
+            let (health, delivery, claude_activity, agy_activity) = if let Some(hit) = cached {
+                (hit.health, hit.delivery, hit.claude_activity, hit.agy_activity)
             } else {
                 (
                     empty_engineering_health(),
                     DeliveryStatus::default(),
                     ClaudeActivitySummary::default(),
+                    AgyActivitySummary::default(),
                 )
             };
             ProjectView {
@@ -1836,6 +1866,7 @@ pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String>
                 progress_count: c.progress_entries,
                 next_change,
                 claude_activity,
+                agy_activity,
             }
         })
         .collect();
@@ -1873,6 +1904,7 @@ pub fn build_project_view_fast(db: &Database, project_id: &str) -> Result<Projec
         progress_count: c.progress_entries,
         next_change,
         claude_activity: hit.claude_activity,
+        agy_activity: hit.agy_activity,
     })
 }
 
@@ -1905,6 +1937,14 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
     } else {
         claude_config::inspect_project_docs_and_memory(&proj.path).summary
     };
+    let agy_activity: AgyActivitySummary = if proj.is_missing {
+        AgyActivitySummary::default()
+    } else {
+        crate::antigravity::build_all_agy_activity_map(settings.include_agy_desktop_sessions)
+            .get(&path_key(&proj.path))
+            .cloned()
+            .unwrap_or_default()
+    };
     let next_change = db.next_change_for_project(&proj.id)?;
     if let Ok(mut cache) = project_probe_cache().lock() {
         cache.insert(
@@ -1913,6 +1953,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
                 health: health.clone(),
                 delivery: delivery.clone(),
                 claude_activity: claude_activity.clone(),
+                agy_activity: agy_activity.clone(),
             },
         );
     }
@@ -1926,6 +1967,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         progress_count: c.progress_entries,
         next_change,
         claude_activity,
+        agy_activity,
     })
 }
 

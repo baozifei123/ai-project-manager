@@ -39,11 +39,15 @@ export interface GitStatus {
   lastCommitSubject: string | null;
 }
 
+export type AiEngine = "claude" | "agy";
+
 export interface AiInitStatus {
   initialized: boolean;
   hasClaudeMd: boolean;
   hasAgentsMd: boolean;
   hasClaudeDir: boolean;
+  hasGeminiMd?: boolean;
+  hasAgentsDir?: boolean;
   bgIsolation: string | null;
   bgIsolationSource: string | null;
   bgIsolationNone: boolean;
@@ -84,6 +88,14 @@ export interface ClaudeActivitySummary {
   lastPromptPreview: string | null;
   sessionCount: number;
   memoryCount: number;
+}
+
+export interface AgyActivitySummary {
+  lastActiveTs: number | null;
+  lastSessionId: string | null;
+  lastTitle: string | null;
+  sessionCount: number;
+  liveCount: number;
 }
 
 export interface NextChange {
@@ -172,6 +184,7 @@ export interface ProjectView {
   skipVersionCheck: boolean;
   skipReviewCheck: boolean;
   customCommands: RunbookCommand[];
+  preferredAiEngine?: AiEngine | null;
   createdAt: string;
   updatedAt: string;
   health: EngineeringHealth;
@@ -182,6 +195,7 @@ export interface ProjectView {
   progressCount: number;
   nextChange: NextChange | null;
   claudeActivity: ClaudeActivitySummary;
+  agyActivity?: AgyActivitySummary;
 }
 
 export type SkillOverrideMode = "on" | "name-only" | "user-invocable-only" | "off";
@@ -487,6 +501,9 @@ export interface SelfMcpStatus {
   dbPath: string;
   registered: boolean;
   registeredCommand: string | null;
+  agyRegistered?: boolean;
+  agyRegisteredCommand?: string | null;
+  agyConfigPath?: string;
 }
 
 export interface BatchActionReport {
@@ -765,6 +782,12 @@ export interface AppSettings {
   autoTrustManagedProjects?: boolean;
   visualPreset?: VisualPreset;
   extraSkillDirs?: string[];
+  defaultAiEngine?: AiEngine;
+  agyDefaultMode?: "" | "auto" | "accept-edits" | "plan";
+  agyDefaultModel?: string;
+  agyDefaultEffort?: "" | "low" | "medium" | "high" | "xhigh" | "max";
+  agyBgPermissionMode?: "auto" | "skip-permissions" | "default";
+  includeAgyDesktopSessions?: boolean;
 }
 
 export interface AgentSessionEntry {
@@ -828,6 +851,7 @@ export interface AgentStealthOverview {
   hiddenCount: number;
   globalHiddenCount?: number;
   unreadCount?: number;
+  agySessions?: AgySessionEntry[];
 }
 
 export interface HibernateReport {
@@ -905,6 +929,7 @@ export interface SessionSearchHit {
   snippet: string;
   updatedTs: number;
   cardState: "blocked" | "working" | "live" | "visible" | "hidden" | "deleted";
+  engine?: AiEngine;
 }
 
 export interface SessionSearchResponse {
@@ -994,6 +1019,91 @@ export interface ClaudeTrustFixReport {
   updatedPaths: number;
   fixedCaseConflicts: number;
   message: string;
+}
+
+export interface AgyCliStatus {
+  available: boolean;
+  binaryPath: string | null;
+  version: string | null;
+}
+
+export interface AgySessionEntry {
+  id: string;
+  shortId: string;
+  name: string;
+  preview: string;
+  cwd: string | null;
+  workspaces: string[];
+  state: "working" | "blocked" | "idle" | string;
+  rawStatus: string;
+  isLive: boolean;
+  stepCount: number;
+  updatedTs: number | null;
+  updatedAt: string | null;
+  sourceApp: "cli" | "desktop" | string;
+  isPinned?: boolean;
+  note?: string | null;
+  isUnread?: boolean;
+}
+
+export interface AgyTrustOverview {
+  settingsPath: string;
+  totalTrustedWorkspaces: number;
+  managedTotal: number;
+  managedTrustedCount: number;
+  managedUntrustedCount: number;
+  unmanagedUntrustedCount: number;
+  managedItems: ClaudeTrustAuditItem[];
+  unmanagedItems: ClaudeTrustAuditItem[];
+}
+
+export interface AgyRuleFileInfo {
+  name: string;
+  relPath: string;
+  fullPath: string;
+  scope: "project" | "project_rule" | "global_rule" | string;
+  sizeBytes: number;
+}
+
+export interface AgyPluginItem {
+  name: string;
+  version: string | null;
+  description: string;
+  enabled: boolean;
+  scope: string;
+}
+
+export interface ProjectAgyProfile {
+  projectPath: string;
+  cliStatus: AgyCliStatus;
+  hasGeminiMd: boolean;
+  hasAgentsMd: boolean;
+  hasAgentsDir: boolean;
+  projectSkills: SkillItemInfo[];
+  globalSkills: SkillItemInfo[];
+  projectMcpServers: McpServerView[];
+  globalMcpServers: McpServerView[];
+  rules: AgyRuleFileInfo[];
+  plugins: AgyPluginItem[];
+  claudeSyncableSkillsCount: number;
+  claudeSyncableMcpCount: number;
+}
+
+export interface AgySyncReport {
+  syncedCount: number;
+  skippedCount: number;
+  names: string[];
+  message: string;
+}
+
+export interface AgyUsageReport {
+  available: boolean;
+  signedIn: boolean;
+  binaryVersion: string | null;
+  summaryText: string | null;
+  rawJson: Record<string, unknown> | null;
+  error: string | null;
+  fetchedAt: string;
 }
 
 export interface DiscoveredAgentDir {

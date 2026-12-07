@@ -26,6 +26,13 @@ pub struct SessionSearchHit {
     pub updated_ts: i64,
     /// One of: "blocked" | "working" | "live" | "visible" | "hidden" | "deleted"
     pub card_state: String,
+    /// `"claude"` | `"agy"`
+    #[serde(default = "default_engine_claude")]
+    pub engine: String,
+}
+
+fn default_engine_claude() -> String {
+    "claude".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -552,6 +559,7 @@ pub fn search_claude_sessions_at(
                 snippet,
                 updated_ts,
                 card_state,
+                engine: "claude".to_string(),
             }
         })
         .collect();
@@ -570,7 +578,18 @@ pub fn search_claude_sessions(
     full_history: bool,
 ) -> Result<SessionSearchResponse, String> {
     let paths = StealthPaths::default_user()?;
-    search_claude_sessions_at(db, &paths, query, limit, full_history)
+    let mut res = search_claude_sessions_at(db, &paths, query, limit, full_history)?;
+    let include_desktop = db
+        .get_settings()
+        .map(|s| s.include_agy_desktop_sessions)
+        .unwrap_or(false);
+    let agy_hits = crate::antigravity::search_agy_sessions(query, None, limit, include_desktop);
+    if !agy_hits.is_empty() {
+        res.hits.extend(agy_hits);
+        res.hits.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts));
+        res.hits.truncate(limit);
+    }
+    Ok(res)
 }
 
 pub fn rebuild_session_search_index(

@@ -104,7 +104,10 @@ export function effectiveLastActiveTs(
   project: ProjectView,
   stealthOverview?: AgentStealthOverview | null
 ): number {
-  const base = project.claudeActivity.lastActiveTs ?? 0;
+  const base = Math.max(
+    project.claudeActivity.lastActiveTs ?? 0,
+    project.agyActivity?.lastActiveTs ?? 0
+  );
   if (!stealthOverview) return base;
   const stats = getProjectStealthStats(stealthOverview, project.path);
   return Math.max(base, stats.latestActivityTs ?? 0);

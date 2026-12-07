@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import type { ClaudeTrustOverview } from "../types";
+import type { AgyTrustOverview, ClaudeTrustOverview } from "../types";
 
 export function ClaudeTrustCard({
   autoTrustEnabled,
@@ -24,6 +24,7 @@ export function ClaudeTrustCard({
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [overview, setOverview] = useState<ClaudeTrustOverview | null>(null);
+  const [agyOverview, setAgyOverview] = useState<AgyTrustOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -34,8 +35,12 @@ export function ClaudeTrustCard({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const ov = await api.getClaudeTrustOverview();
+      const [ov, agyOv] = await Promise.all([
+        api.getClaudeTrustOverview(),
+        api.getAgyTrustOverview().catch(() => null),
+      ]);
       setOverview(ov);
+      setAgyOverview(agyOv);
       setSelectedExternal((prev) => {
         const valid = new Set(ov.untrustedExternalItems.map((i) => i.path));
         const next = new Set<string>();
@@ -45,7 +50,7 @@ export function ClaudeTrustCard({
         return next;
       });
     } catch (err) {
-      onToast(`检查 Claude 信任状态失败: ${String(err)}`, "error");
+      onToast(`检查文件夹信任状态失败: ${String(err)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -58,8 +63,15 @@ export function ClaudeTrustCard({
   const handleTrustAllManaged = async () => {
     setBusy(true);
     try {
-      const rep = await api.trustAllManagedClaudeDirectories();
-      onToast(rep.message, "success");
+      const [repClaude, repAgy] = await Promise.all([
+        api.trustAllManagedClaudeDirectories(),
+        api.trustAllManagedAgyDirectories().catch(() => null),
+      ]);
+      const agyPart =
+        repAgy && repAgy.updatedPaths > 0
+          ? `；反重力新增 ${repAgy.updatedPaths} 个`
+          : "";
+      onToast(`${repClaude.message}${agyPart}`, "success");
       await loadOverview();
       onChanged?.();
     } catch (err) {
@@ -89,7 +101,10 @@ export function ClaudeTrustCard({
   const handleTrustSingle = async (path: string) => {
     setBusy(true);
     try {
-      const rep = await api.trustClaudeDirectories([path]);
+      const [rep] = await Promise.all([
+        api.trustClaudeDirectories([path]),
+        api.trustAgyDirectories([path]).catch(() => null),
+      ]);
       onToast(rep.message, "success");
       await loadOverview();
       onChanged?.();
@@ -101,11 +116,14 @@ export function ClaudeTrustCard({
   };
 
   const untrustedManaged = overview?.untrustedManagedCount ?? 0;
+  const agyUntrustedManaged = agyOverview?.managedUntrustedCount ?? 0;
   const caseConflicts = overview?.caseConflictCount ?? 0;
   const untrustedExt = overview?.untrustedExternalCount ?? 0;
+  const totalUntrustedManaged = untrustedManaged + agyUntrustedManaged;
   const allClean =
     overview !== null &&
     untrustedManaged === 0 &&
+    agyUntrustedManaged === 0 &&
     caseConflicts === 0 &&
     untrustedExt === 0;
 
@@ -127,17 +145,18 @@ export function ClaudeTrustCard({
               }`}
             />
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              Claude 文件夹信任治理（消除 Agent View 反复要求信任）
+              双引擎文件夹信任治理（Claude Code + 反重力 CLI）
             </h2>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            同步修复 ~/.claude.json 中的 <code>hasTrustDialogAccepted: false</code>{" "}
-            与 Windows 盘符大小写重复键（零数据丢失，自动备份 <code>.ai-pm.bak</code>）。
+            同步修复 <code>~/.claude.json</code>（含 Windows 盘符大小写重复键）与{" "}
+            <code>~/.gemini/antigravity-cli/settings.json</code> 的{" "}
+            <code>trustedWorkspaces</code>，自动留存 <code>.ai-pm.bak</code> 备份。
           </p>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {untrustedManaged > 0 && (
+          {totalUntrustedManaged > 0 && (
             <button
               type="button"
               data-testid="trust-all-managed-btn"
@@ -148,7 +167,7 @@ export function ClaudeTrustCard({
               <ShieldCheck className="h-3.5 w-3.5" />
               {busy
                 ? "写入中..."
-                : `一键信任全部受管项目 (${untrustedManaged})`}
+                : `一键双端信任受管项目 (${Math.max(untrustedManaged, agyUntrustedManaged)})`}
             </button>
           )}
           <button
@@ -185,8 +204,24 @@ export function ClaudeTrustCard({
                 ) : (
                   <CheckCircle2 className="h-3 w-3" />
                 )}
-                受管项目/根目录待信任：{untrustedManaged} / {overview.totalManaged}
+                Claude 待信任：{untrustedManaged} / {overview.totalManaged}
               </span>
+              {agyOverview && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ${
+                    agyUntrustedManaged > 0
+                      ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                      : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  {agyUntrustedManaged > 0 ? (
+                    <AlertTriangle className="h-3 w-3" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3" />
+                  )}
+                  反重力待信任：{agyUntrustedManaged} / {agyOverview.managedTotal}
+                </span>
+              )}
               {caseConflicts > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/12 px-2.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
                   盘符大小写冲突：{caseConflicts} 处

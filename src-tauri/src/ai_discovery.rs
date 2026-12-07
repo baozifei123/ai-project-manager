@@ -831,6 +831,7 @@ pub fn read_ai_markdown_preview(db: &Database, full_path: &str) -> Result<String
     if let Some(h) = home_dir() {
         allowed_roots.push(h.join(".claude"));
         allowed_roots.push(h.join(".agents"));
+        allowed_roots.push(h.join(".gemini"));
     }
     if let Ok(settings) = db.get_settings() {
         for d in settings.extra_skill_dirs {
@@ -839,7 +840,12 @@ pub fn read_ai_markdown_preview(db: &Database, full_path: &str) -> Result<String
     }
     if let Ok(projects) = db.list_projects() {
         for p in projects {
-            allowed_roots.push(PathBuf::from(&p.path).join(".claude"));
+            let pbuf = PathBuf::from(&p.path);
+            allowed_roots.push(pbuf.join(".claude"));
+            allowed_roots.push(pbuf.join(".agents"));
+            allowed_roots.push(pbuf.join("GEMINI.md"));
+            allowed_roots.push(pbuf.join("AGENTS.md"));
+            allowed_roots.push(pbuf.join("CLAUDE.md"));
         }
     }
     let allowed = allowed_roots.iter().any(|root| {

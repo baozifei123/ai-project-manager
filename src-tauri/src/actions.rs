@@ -711,13 +711,13 @@ pub fn run_command_in_terminal(project_path: &str, command_str: &str) -> Result<
     }
 }
 
-fn ps_single_quote(s: &str) -> String {
+pub(crate) fn ps_single_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
 /// Write a UTF-8-with-BOM PowerShell 5.1 launcher script that explicitly switches to
 /// `project_path` via `Set-Location -LiteralPath` (handling Chinese characters & spaces cleanly).
-fn write_ps_launcher_script(
+pub(crate) fn write_ps_launcher_script(
     file_name: &str,
     project_path: &str,
     command_block: &str,
@@ -846,7 +846,7 @@ fn find_windows_terminal_exe() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(windows)]
-fn launch_powershell_script(project_path: &str, script_path: &Path) -> Result<(), String> {
+pub(crate) fn launch_powershell_script(project_path: &str, script_path: &Path) -> Result<(), String> {
     // Prefer Windows Terminal (`wt.exe -w 0 new-tab`) so sessions open cleanly as a new tab
     // inside the existing Windows Terminal window. Because the .ps1 script itself performs
     // `Set-Location -LiteralPath '<project_path>'` with UTF-8 BOM and `script_path` is pure ASCII,

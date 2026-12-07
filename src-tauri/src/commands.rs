@@ -4,19 +4,21 @@ use crate::agent_stealth::{
     RecoverableAgentSession, RestoreDeletedReport, StealthActionReport, UpdateStealthConfigInput,
 };
 use crate::ai_discovery;
+use crate::antigravity;
 use crate::claude_config;
 use crate::db::Database;
 use crate::git_ops;
 use crate::models::{
+    AgyCliStatus, AgySessionEntry, AgySyncReport, AgyTrustOverview, AgyUsageReport,
     AiConfigPreset, AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport,
     ChangeItem, ClaudeTrustFixReport, ClaudeTrustOverview, CreateChangeItemInput,
     CreateProjectScaffoldInput, ExternalLocalSkillItem, GitMergeResult, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
     MarketplacePluginItem, OnlineSkillItem, PeriodReport, PluginInstallResult, PresetApplyPreview,
-    Priority, ProgressEntry, ProjectAiProfile, ProjectDetail, ProjectDocsAndMemory,
-    ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus, SaveAiPresetInput,
-    ScanRoot, SelfMcpStatus, SessionSummaryExtract, SkillItemInfo, SkillOverrideUpdate,
-    UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
+    Priority, ProgressEntry, ProjectAgyProfile, ProjectAiProfile, ProjectDetail,
+    ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus,
+    SaveAiPresetInput, ScanRoot, SelfMcpStatus, SessionSummaryExtract, SkillItemInfo,
+    SkillOverrideUpdate, UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::remote_bot;
 use crate::scanner;
@@ -92,6 +94,7 @@ pub fn create_project_scaffold(
     let created_path = actions::create_project_scaffold(&input, settings.release_keep_versions)?;
     if settings.auto_trust_managed_projects {
         claude_config::ensure_claude_directory_trusted_quietly(&created_path);
+        antigravity::ensure_agy_directory_trusted_quietly(&created_path);
     }
     let rec = db.upsert_discovered_project(&created_path, true)?;
     let has_meta = input
@@ -116,6 +119,7 @@ pub fn create_project_scaffold(
             skip_version_check: None,
             skip_review_check: None,
             custom_commands: None,
+            preferred_ai_engine: None,
         })?;
     }
     if let Some(preset_id) = input
@@ -154,6 +158,7 @@ pub fn add_manual_project(db: State<'_, Database>, path: String) -> Result<Proje
         .unwrap_or(true)
     {
         claude_config::ensure_claude_directory_trusted_quietly(&rec.path);
+        antigravity::ensure_agy_directory_trusted_quietly(&rec.path);
     }
     scanner::build_single_project_view(&db, &rec.id)
 }
@@ -507,6 +512,7 @@ fn maybe_auto_trust_managed_path(db: &Database, project_path: &str) {
             .unwrap_or(false);
     if is_managed {
         claude_config::ensure_claude_directory_trusted_quietly(trimmed);
+        antigravity::ensure_agy_directory_trusted_quietly(trimmed);
     }
 }
 
@@ -826,6 +832,7 @@ pub fn batch_update_stage(
             skip_version_check: None,
             skip_review_check: None,
             custom_commands: None,
+            preferred_ai_engine: None,
         }) {
             Ok(_) => report.succeeded += 1,
             Err(e) => {
@@ -1852,9 +1859,37 @@ pub fn write_text_file(file_path: String, content: String) -> Result<String, Str
 // --- Agent View Stealth ---
 
 fn apply_db_unread_marks(db: &Database, ov: &mut AgentStealthOverview) {
-    if let Ok((baseline, watermarks)) = db.get_unread_watermarks() {
-        agent_stealth::apply_unread_watermarks(ov, &baseline, &watermarks);
+    let unread_data = db.get_unread_watermarks().ok();
+    if let Some((ref baseline, ref watermarks)) = unread_data {
+        agent_stealth::apply_unread_watermarks(ov, baseline, watermarks);
     }
+    let include_desktop = db
+        .get_settings()
+        .map(|s| s.include_agy_desktop_sessions)
+        .unwrap_or(false);
+    let meta_map = db.get_agy_session_meta_map().unwrap_or_default();
+    let mut agy_list = antigravity::list_agy_sessions(include_desktop);
+    for s in &mut agy_list {
+        if let Some((pinned, note)) = meta_map.get(&s.id) {
+            s.is_pinned = *pinned;
+            s.note = note.clone();
+        }
+        if !s.is_live {
+            if let (Some((ref baseline, ref watermarks)), Some(ref upd)) =
+                (&unread_data, &s.updated_at)
+            {
+                let key = format!("agy:{}", s.id);
+                let seen = watermarks
+                    .get(&key)
+                    .map(|s| s.as_str())
+                    .unwrap_or(baseline.as_str());
+                if upd.as_str() > seen {
+                    s.is_unread = true;
+                }
+            }
+        }
+    }
+    ov.agy_sessions = agy_list;
 }
 
 #[tauri::command]
@@ -2577,4 +2612,342 @@ pub async fn trust_all_managed_claude_directories(
         claude_config::trust_claude_directories(&targets)
     })
     .await
+}
+
+// --- Antigravity CLI (agy) Dual-Engine Commands ---
+
+#[tauri::command]
+pub async fn get_agy_cli_status() -> Result<AgyCliStatus, String> {
+    run_blocking(|| Ok(antigravity::get_agy_cli_status())).await
+}
+
+#[tauri::command]
+pub fn open_agy_init_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
+    let settings = db.get_settings()?;
+    antigravity::open_agy_init_terminal(&project_path, &settings)
+}
+
+#[tauri::command]
+pub fn open_agy_continue_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
+    let settings = db.get_settings()?;
+    antigravity::open_agy_continue_terminal(&project_path, &settings)
+}
+
+#[tauri::command]
+pub fn open_agy_resume_terminal(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_path: String,
+    conversation_id: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
+    let settings = db.get_settings()?;
+    antigravity::open_agy_resume_terminal(&project_path, &conversation_id, &settings)?;
+    let key = format!("agy:{}", conversation_id.trim());
+    let now = chrono::Utc::now().to_rfc3339();
+    let _ = db.mark_agent_sessions_read(&[key], &now);
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_agy_with_prompt_terminal(
+    db: State<'_, Database>,
+    project_path: String,
+    prompt: String,
+) -> Result<(), String> {
+    maybe_auto_trust_managed_path(db.inner(), &project_path);
+    let settings = db.get_settings()?;
+    antigravity::open_agy_with_prompt_terminal(&project_path, &prompt, &settings)
+}
+
+#[tauri::command]
+pub fn open_agy_login_terminal() -> Result<(), String> {
+    antigravity::open_agy_login_terminal()
+}
+
+#[tauri::command]
+pub async fn launch_agy_background_task(
+    db: State<'_, Database>,
+    project_path: String,
+    prompt: String,
+    conversation_id: Option<String>,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        maybe_auto_trust_managed_path(&db, &project_path);
+        let settings = db.get_settings()?;
+        antigravity::spawn_agy_background_task(
+            &project_path,
+            &prompt,
+            conversation_id.as_deref(),
+            &settings,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn register_self_mcp_for_agy(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::register_agy_self_mcp_at(&home, &paths.db_path)?;
+    Ok(claude_config::get_self_mcp_status(&paths.db_path))
+}
+
+#[tauri::command]
+pub async fn get_agy_trust_overview(
+    db: State<'_, Database>,
+) -> Result<AgyTrustOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        let settings = db.get_settings().unwrap_or_default();
+        let mut managed_dirs: Vec<(String, String, &'static str)> = db
+            .list_projects()?
+            .into_iter()
+            .map(|p| {
+                let label = p
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or(p.folder_name);
+                (p.path, label, "managed_project")
+            })
+            .collect();
+        for r in db.list_scan_roots()? {
+            managed_dirs.push((r.path.clone(), r.path, "scan_root"));
+        }
+        let mut cwd_counts: std::collections::HashMap<String, (String, usize)> =
+            std::collections::HashMap::new();
+        for s in antigravity::list_agy_sessions(settings.include_agy_desktop_sessions) {
+            if let Some(cwd) = s.cwd {
+                let k = crate::models::path_key(&cwd);
+                if !k.is_empty() {
+                    let entry = cwd_counts.entry(k).or_insert((cwd, 0));
+                    entry.1 += 1;
+                }
+            }
+        }
+        let extra: Vec<(String, usize)> = cwd_counts.into_values().collect();
+        Ok(antigravity::inspect_agy_trust_at(&home, &managed_dirs, &extra))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn trust_agy_directories(
+    paths: Vec<String>,
+) -> Result<ClaudeTrustFixReport, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::trust_agy_directories_at(&home, &paths)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn trust_all_managed_agy_directories(
+    db: State<'_, Database>,
+    extra_external_paths: Option<Vec<String>>,
+) -> Result<ClaudeTrustFixReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        let mut targets: Vec<String> = db
+            .list_projects()?
+            .into_iter()
+            .map(|p| p.path)
+            .collect();
+        for r in db.list_scan_roots()? {
+            targets.push(r.path);
+        }
+        if let Some(ext) = extra_external_paths {
+            targets.extend(ext);
+        }
+        antigravity::trust_agy_directories_at(&home, &targets)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_agy_sessions_cmd(
+    db: State<'_, Database>,
+) -> Result<Vec<AgySessionEntry>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let settings = db.get_settings().unwrap_or_default();
+        let meta = db.get_agy_session_meta_map().unwrap_or_default();
+        let mut sessions = antigravity::list_agy_sessions(settings.include_agy_desktop_sessions);
+        for s in &mut sessions {
+            if let Some((pinned, note)) = meta.get(&s.id) {
+                s.is_pinned = *pinned;
+                s.note = note.clone();
+            }
+        }
+        Ok(sessions)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_agy_session_pin(
+    app: AppHandle,
+    db: State<'_, Database>,
+    conversation_id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    db.set_agy_session_pin(&conversation_id, pinned)?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_agy_session_note(
+    app: AppHandle,
+    db: State<'_, Database>,
+    conversation_id: String,
+    note: String,
+) -> Result<(), String> {
+    db.set_agy_session_note(&conversation_id, Some(&note))?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn compact_agy_conversation(
+    app: AppHandle,
+    conversation_id: String,
+) -> Result<String, String> {
+    let out = run_blocking(move || antigravity::compact_agy_conversation(&conversation_id)).await?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn clean_agy_conversations(
+    app: AppHandle,
+    conversation_ids: Vec<String>,
+) -> Result<String, String> {
+    let out = run_blocking(move || antigravity::clean_agy_conversations(&conversation_ids)).await?;
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn get_project_agy_profile(
+    project_path: String,
+) -> Result<ProjectAgyProfile, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        Ok(antigravity::inspect_project_agy_profile_at(&home, &project_path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn create_agy_rule_file(
+    project_path: String,
+    target: String,
+    name: Option<String>,
+    content: Option<String>,
+) -> Result<String, String> {
+    antigravity::create_agy_rule_file(
+        &project_path,
+        &target,
+        name.as_deref(),
+        content.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn remove_agy_rule_file(project_path: String, full_path: String) -> Result<(), String> {
+    antigravity::remove_agy_rule_file(&project_path, &full_path)
+}
+
+#[tauri::command]
+pub fn import_skill_to_agy_project(
+    project_path: String,
+    source_path: String,
+) -> Result<String, String> {
+    antigravity::import_skill_to_agy_project(&project_path, &source_path)
+}
+
+#[tauri::command]
+pub fn remove_agy_project_skill(
+    project_path: String,
+    skill_dir_name: String,
+) -> Result<(), String> {
+    antigravity::remove_agy_project_skill(&project_path, &skill_dir_name)
+}
+
+#[tauri::command]
+pub fn upsert_agy_mcp_server(
+    project_path: String,
+    scope: String,
+    name: String,
+    config_json: serde_json::Value,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::upsert_agy_mcp_server_at(&home, &project_path, &scope, &name, &config_json)
+}
+
+#[tauri::command]
+pub fn remove_agy_mcp_server(
+    project_path: String,
+    scope: String,
+    name: String,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::remove_agy_mcp_server_at(&home, &project_path, &scope, &name)
+}
+
+#[tauri::command]
+pub fn toggle_agy_mcp_server(
+    project_path: String,
+    scope: String,
+    name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::toggle_agy_mcp_server_at(&home, &project_path, &scope, &name, enabled)
+}
+
+#[tauri::command]
+pub async fn sync_claude_skills_to_agy(project_path: String) -> Result<AgySyncReport, String> {
+    run_blocking(move || antigravity::sync_claude_skills_to_agy(&project_path)).await
+}
+
+#[tauri::command]
+pub async fn sync_claude_mcps_to_agy(
+    project_path: String,
+    scope: String,
+) -> Result<AgySyncReport, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::sync_claude_mcps_to_agy_at(&home, &project_path, &scope)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_agy_plugin_action(
+    action: String,
+    target: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || antigravity::run_agy_plugin_action(&action, target.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn get_agy_usage() -> Result<AgyUsageReport, String> {
+    run_blocking(|| Ok(antigravity::get_agy_usage())).await
 }

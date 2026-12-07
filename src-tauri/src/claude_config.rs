@@ -2498,6 +2498,10 @@ pub fn get_self_mcp_status(db_path: &Path) -> SelfMcpStatus {
         }
     }
 
+    let (agy_registered, agy_registered_command, agy_config_path) = home_dir()
+        .map(|h| crate::antigravity::inspect_agy_self_mcp_at(&h))
+        .unwrap_or_else(|| (false, None, String::new()));
+
     SelfMcpStatus {
         server_name,
         binary_path: bin_path.to_string_lossy().to_string(),
@@ -2505,6 +2509,9 @@ pub fn get_self_mcp_status(db_path: &Path) -> SelfMcpStatus {
         db_path: db_path.to_string_lossy().to_string(),
         registered,
         registered_command,
+        agy_registered,
+        agy_registered_command,
+        agy_config_path,
     }
 }
 

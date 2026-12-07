@@ -13,8 +13,20 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../api";
-import type { AgentSessionEntry, FloatingBallDisplayMode } from "../types";
+import type { FloatingBallDisplayMode } from "../types";
 import { BrandGlyph } from "./BrandLogo";
+
+interface NotableBallSession {
+  id: string;
+  markReadId: string;
+  name: string | null;
+  cwd: string | null;
+  state: string;
+  isLive: boolean;
+  isUnread?: boolean;
+  updatedAt: string | null;
+  engine: "claude" | "agy";
+}
 
 const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
 
@@ -57,7 +69,7 @@ export function FloatingBallPage() {
   const [workingCount, setWorkingCount] = useState(0);
   const [hiddenCount, setHiddenCount] = useState(0);
   const [globalHiddenCount, setGlobalHiddenCount] = useState(0);
-  const [notableSessions, setNotableSessions] = useState<AgentSessionEntry[]>([]);
+  const [notableSessions, setNotableSessions] = useState<NotableBallSession[]>([]);
   const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
   const prevStateByIdRef = useRef<Map<string, string>>(new Map());
   const initializedPollRef = useRef(false);
@@ -174,32 +186,66 @@ export function FloatingBallPage() {
         .getAgentStealthOverview()
         .then((ov) => {
           if (!active) return;
-          setLiveCount(ov.liveCount);
-          setWorkingCount(ov.workingLiveCount);
+          const agyList = ov.agySessions ?? [];
+          const agyLiveCount = agyList.filter((s) => s.isLive).length;
+          const agyWorkingCount = agyList.filter(
+            (s) => s.isLive && s.state === "working"
+          ).length;
+          setLiveCount(ov.liveCount + agyLiveCount);
+          setWorkingCount(ov.workingLiveCount + agyWorkingCount);
           setHiddenCount(ov.hiddenCount);
           setGlobalHiddenCount(
             ov.globalHiddenCount ??
               ov.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length
           );
 
-          // Collect all live blocked > unread completed > live working sessions (priority order)
-          const notableAll = ov.visibleAgents
-            .filter(
-              (a) =>
-                (a.isLive && a.state === "blocked") ||
-                Boolean(a.isUnread) ||
-                (a.isLive && a.state === "working")
-            )
-            .sort((a, b) => {
-              const rank = (x: AgentSessionEntry) =>
-                x.isLive && x.state === "blocked" ? 0 : x.isUnread ? 1 : 2;
-              const diff = rank(a) - rank(b);
-              if (diff !== 0) return diff;
-              return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
-            });
-          setNotableSessions(notableAll);
+          const mergedNotable: NotableBallSession[] = [
+            ...ov.visibleAgents
+              .filter(
+                (a) =>
+                  (a.isLive && a.state === "blocked") ||
+                  Boolean(a.isUnread) ||
+                  (a.isLive && a.state === "working")
+              )
+              .map((a) => ({
+                id: a.id,
+                markReadId: a.id,
+                name: a.name,
+                cwd: a.cwd,
+                state: a.state,
+                isLive: a.isLive,
+                isUnread: a.isUnread,
+                updatedAt: a.updatedAt,
+                engine: "claude" as const,
+              })),
+            ...agyList
+              .filter(
+                (s) =>
+                  (s.isLive && s.state === "blocked") ||
+                  Boolean(s.isUnread) ||
+                  (s.isLive && s.state === "working")
+              )
+              .map((s) => ({
+                id: s.id,
+                markReadId: `agy:${s.id}`,
+                name: s.name,
+                cwd: s.cwd,
+                state: s.state,
+                isLive: s.isLive,
+                isUnread: s.isUnread,
+                updatedAt: s.updatedAt,
+                engine: "agy" as const,
+              })),
+          ].sort((a, b) => {
+            const rank = (x: NotableBallSession) =>
+              x.isLive && x.state === "blocked" ? 0 : x.isUnread ? 1 : 2;
+            const diff = rank(a) - rank(b);
+            if (diff !== 0) return diff;
+            return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+          });
+          setNotableSessions(mergedNotable);
 
-          // Detect transitions into live `blocked` or `working -> done` for gentle pulse & Windows toast
+          // Detect transitions into live `blocked` or `working -> done/idle` for gentle pulse & Windows toast
           const prevMap = prevStateByIdRef.current;
           const nextMap = new Map<string, string>();
           let anyJustDone = false;
@@ -232,6 +278,35 @@ export function FloatingBallPage() {
               }
             }
           }
+
+          for (const s of agyList) {
+            const key = `agy:${s.id}`;
+            const eff = s.isLive && s.state === "blocked" ? "live_blocked" : s.state;
+            nextMap.set(key, eff);
+            if (!initializedPollRef.current) continue;
+            const prev = prevMap.get(key);
+            const title = s.name || s.shortId;
+            if (eff === "live_blocked" && prev !== "live_blocked") {
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "反重力等待你的确认",
+                    `会话「${title}」已暂停等待输入或审批，点击悬浮球可一键 agy -r 接管`
+                  )
+                  .catch(() => {});
+              }
+            } else if (prev === "working" && eff === "idle") {
+              anyJustDone = true;
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "反重力任务已完成",
+                    `会话「${title}」已完成本轮执行`
+                  )
+                  .catch(() => {});
+              }
+            }
+          }
           prevStateByIdRef.current = nextMap;
           initializedPollRef.current = true;
 
@@ -243,9 +318,13 @@ export function FloatingBallPage() {
             }, 12000);
           }
 
-          const hasLiveActive = ov.visibleAgents.some(
-            (a) => a.isLive && (a.state === "working" || a.state === "blocked")
-          );
+          const hasLiveActive =
+            ov.visibleAgents.some(
+              (a) => a.isLive && (a.state === "working" || a.state === "blocked")
+            ) ||
+            agyList.some(
+              (s) => s.isLive && (s.state === "working" || s.state === "blocked")
+            );
           scheduleNextPoll(hasLiveActive);
         })
         .catch(() => {
@@ -756,18 +835,26 @@ export function FloatingBallPage() {
                   const isUnread = Boolean(s.isUnread);
                   return (
                     <div
-                      key={s.id}
+                      key={`${s.engine}:${s.id}`}
                       className="group flex w-full items-center gap-1 rounded-lg bg-white/[0.05] pr-1 transition hover:bg-white/[0.12]"
                     >
                       <button
                         type="button"
                         onClick={() => {
-                          api
-                            .openClaudeAttachTerminal(s.cwd ?? "", s.id)
-                            .catch(() => {});
+                          if (s.engine === "agy") {
+                            api
+                              .openAgyResumeTerminal(s.cwd ?? "", s.id)
+                              .catch(() => {});
+                          } else {
+                            api
+                              .openClaudeAttachTerminal(s.cwd ?? "", s.id)
+                              .catch(() => {});
+                          }
                         }}
                         title={
-                          isUnread
+                          s.engine === "agy"
+                            ? `点击执行 agy -r ${s.id} 接管反重力会话`
+                            : isUnread
                             ? `点击查看刚完成的会话（自动消红点）`
                             : `点击执行 claude attach ${s.id} 接管会话`
                         }
@@ -780,9 +867,16 @@ export function FloatingBallPage() {
                                 ? "bg-amber-400 shadow-[0_0_6px_#f59e0b]"
                                 : isUnread
                                 ? "bg-rose-400 shadow-[0_0_6px_#f43f5e]"
+                                : s.engine === "agy"
+                                ? "bg-indigo-400 shadow-[0_0_6px_#818cf8]"
                                 : "bg-sky-400 shadow-[0_0_6px_#38bdf8]"
                             }`}
                           />
+                          {s.engine === "agy" && (
+                            <span className="shrink-0 rounded bg-indigo-500/25 px-1 font-mono text-[9px] font-semibold text-indigo-200">
+                              AGY
+                            </span>
+                          )}
                           <span className="truncate font-medium">
                             {s.name || s.id}
                           </span>
@@ -806,7 +900,7 @@ export function FloatingBallPage() {
                           data-testid={`floating-ball-mark-read-${s.id}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            api.markAgentSessionsRead([s.id]).catch(() => {});
+                            api.markAgentSessionsRead([s.markReadId]).catch(() => {});
                           }}
                           title="标记已读（清除红点，不打开终端）"
                           aria-label="标记已读"

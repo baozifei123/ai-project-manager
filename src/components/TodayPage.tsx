@@ -39,6 +39,7 @@ import {
   formatTokenCount,
   type TokenSummaryInfo,
 } from "./TokenHeatmapCard";
+import { AgyQuotaCard } from "./AgyQuotaCard";
 import { NextChangeSwitcher } from "./NextChangePopover";
 
 export function TodayPage({
@@ -518,11 +519,12 @@ export function TodayPage({
         </div>
 
         {/* 3. Token Usage Analytics (placed at bottom so daily priorities own the first fold) */}
-        <div ref={tokenSectionRef} data-testid="today-token-section">
+        <div ref={tokenSectionRef} data-testid="today-token-section" className="space-y-4">
           <TokenHeatmapCard
             onOpenProject={onOpenProject}
             onSummaryChange={setTokenSummary}
           />
+          <AgyQuotaCard onToast={onToast} />
         </div>
       </div>
     </div>

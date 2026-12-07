@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod agent_stealth;
 pub mod ai_discovery;
+pub mod antigravity;
 pub mod claude_config;
 mod commands;
 pub mod db;
@@ -1239,6 +1240,34 @@ pub fn run() {
             commands::get_claude_trust_overview,
             commands::trust_claude_directories,
             commands::trust_all_managed_claude_directories,
+            commands::get_agy_cli_status,
+            commands::open_agy_init_terminal,
+            commands::open_agy_continue_terminal,
+            commands::open_agy_resume_terminal,
+            commands::open_agy_with_prompt_terminal,
+            commands::open_agy_login_terminal,
+            commands::launch_agy_background_task,
+            commands::register_self_mcp_for_agy,
+            commands::get_agy_trust_overview,
+            commands::trust_agy_directories,
+            commands::trust_all_managed_agy_directories,
+            commands::list_agy_sessions_cmd,
+            commands::set_agy_session_pin,
+            commands::set_agy_session_note,
+            commands::compact_agy_conversation,
+            commands::clean_agy_conversations,
+            commands::get_project_agy_profile,
+            commands::create_agy_rule_file,
+            commands::remove_agy_rule_file,
+            commands::import_skill_to_agy_project,
+            commands::remove_agy_project_skill,
+            commands::upsert_agy_mcp_server,
+            commands::remove_agy_mcp_server,
+            commands::toggle_agy_mcp_server,
+            commands::sync_claude_skills_to_agy,
+            commands::sync_claude_mcps_to_agy,
+            commands::run_agy_plugin_action,
+            commands::get_agy_usage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

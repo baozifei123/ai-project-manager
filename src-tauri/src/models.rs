@@ -236,6 +236,9 @@ pub struct ProjectRecord {
     pub skip_review_check: bool,
     #[serde(default)]
     pub custom_commands: Vec<RunbookCommand>,
+    /// Optional per-project CLI override: None = follow global default, Some("claude") | Some("agy").
+    #[serde(default)]
+    pub preferred_ai_engine: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -267,6 +270,10 @@ pub struct AiInitStatus {
     pub has_claude_md: bool,
     pub has_agents_md: bool,
     pub has_claude_dir: bool,
+    #[serde(default)]
+    pub has_gemini_md: bool,
+    #[serde(default)]
+    pub has_agents_dir: bool,
     pub bg_isolation: Option<String>,
     pub bg_isolation_source: Option<String>,
     pub bg_isolation_none: bool,
@@ -550,6 +557,18 @@ pub struct ProjectView {
     /// in_progress first, then high priority, then latest updated.
     pub next_change: Option<NextChange>,
     pub claude_activity: ClaudeActivitySummary,
+    #[serde(default)]
+    pub agy_activity: AgyActivitySummary,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyActivitySummary {
+    pub last_active_ts: Option<i64>,
+    pub last_session_id: Option<String>,
+    pub last_title: Option<String>,
+    pub session_count: u32,
+    pub live_count: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1001,6 +1020,12 @@ pub struct SelfMcpStatus {
     pub db_path: String,
     pub registered: bool,
     pub registered_command: Option<String>,
+    #[serde(default)]
+    pub agy_registered: bool,
+    #[serde(default)]
+    pub agy_registered_command: Option<String>,
+    #[serde(default)]
+    pub agy_config_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1099,6 +1124,32 @@ pub struct AppSettings {
     pub visual_preset: String,
     #[serde(default)]
     pub extra_skill_dirs: Vec<String>,
+    /// Global default AI CLI engine: `"claude"` (default) or `"agy"`.
+    #[serde(default = "default_ai_engine_claude")]
+    pub default_ai_engine: String,
+    /// Optional Antigravity CLI default `--mode` (`""` | `"auto"` | `"accept-edits"` | `"plan"`).
+    #[serde(default)]
+    pub agy_default_mode: String,
+    /// Optional Antigravity CLI default `--model` (empty = follow agy default).
+    #[serde(default)]
+    pub agy_default_model: String,
+    /// Optional Antigravity CLI default `--effort` (`""` | `"low"` | `"medium"` | `"high"` | `"xhigh"` | `"max"`).
+    #[serde(default)]
+    pub agy_default_effort: String,
+    /// Background headless `agy -p` permission policy: `"auto"` (default) | `"skip-permissions"` | `"default"`.
+    #[serde(default = "default_agy_bg_permission_mode")]
+    pub agy_bg_permission_mode: String,
+    /// Whether to merge Antigravity Desktop/IDE conversation DB (`~/.gemini/antigravity`) in addition to CLI DB.
+    #[serde(default)]
+    pub include_agy_desktop_sessions: bool,
+}
+
+fn default_ai_engine_claude() -> String {
+    "claude".to_string()
+}
+
+fn default_agy_bg_permission_mode() -> String {
+    "auto".to_string()
 }
 
 fn default_true() -> bool {
@@ -1139,6 +1190,12 @@ impl Default for AppSettings {
             auto_trust_managed_projects: true,
             visual_preset: default_visual_preset(),
             extra_skill_dirs: Vec::new(),
+            default_ai_engine: default_ai_engine_claude(),
+            agy_default_mode: String::new(),
+            agy_default_model: String::new(),
+            agy_default_effort: String::new(),
+            agy_bg_permission_mode: default_agy_bg_permission_mode(),
+            include_agy_desktop_sessions: false,
         }
     }
 }
@@ -1339,6 +1396,116 @@ pub struct UpdateProjectInput {
     pub skip_version_check: Option<bool>,
     pub skip_review_check: Option<bool>,
     pub custom_commands: Option<Vec<RunbookCommand>>,
+    /// Empty string clears override back to inherit global default; `"claude"` or `"agy"` sets override.
+    #[serde(default)]
+    pub preferred_ai_engine: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyCliStatus {
+    pub available: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySessionEntry {
+    pub id: String,
+    pub short_id: String,
+    pub name: String,
+    pub preview: String,
+    pub cwd: Option<String>,
+    pub workspaces: Vec<String>,
+    /// `"working"` | `"blocked"` | `"idle"`
+    pub state: String,
+    pub raw_status: String,
+    pub is_live: bool,
+    pub step_count: u32,
+    pub updated_ts: Option<i64>,
+    pub updated_at: Option<String>,
+    /// `"cli"` | `"desktop"`
+    pub source_app: String,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub is_unread: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyTrustOverview {
+    pub settings_path: String,
+    pub total_trusted_workspaces: usize,
+    pub managed_total: usize,
+    pub managed_trusted_count: usize,
+    pub managed_untrusted_count: usize,
+    pub unmanaged_untrusted_count: usize,
+    pub managed_items: Vec<ClaudeTrustAuditItem>,
+    pub unmanaged_items: Vec<ClaudeTrustAuditItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyRuleFileInfo {
+    pub name: String,
+    pub rel_path: String,
+    pub full_path: String,
+    /// `"project"` | `"project_rule"` | `"global_rule"`
+    pub scope: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyPluginItem {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub enabled: bool,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAgyProfile {
+    pub project_path: String,
+    pub cli_status: AgyCliStatus,
+    pub has_gemini_md: bool,
+    pub has_agents_md: bool,
+    pub has_agents_dir: bool,
+    pub project_skills: Vec<SkillItemInfo>,
+    pub global_skills: Vec<SkillItemInfo>,
+    pub project_mcp_servers: Vec<McpServerView>,
+    pub global_mcp_servers: Vec<McpServerView>,
+    pub rules: Vec<AgyRuleFileInfo>,
+    pub plugins: Vec<AgyPluginItem>,
+    pub claude_syncable_skills_count: usize,
+    pub claude_syncable_mcp_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySyncReport {
+    pub synced_count: usize,
+    pub skipped_count: usize,
+    pub names: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyUsageReport {
+    pub available: bool,
+    pub signed_in: bool,
+    pub binary_version: Option<String>,
+    pub summary_text: Option<String>,
+    pub raw_json: Option<serde_json::Value>,
+    pub error: Option<String>,
+    pub fetched_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

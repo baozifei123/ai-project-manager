@@ -30,6 +30,7 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Table as TableIcon,
   Tag,
   Terminal,
@@ -48,6 +49,7 @@ import {
   STATUS_META,
   projectTitle,
   type AgentStealthOverview,
+  type AiEngine,
   type LifecycleStage,
   type Priority,
   type ProjectKind,
@@ -284,6 +286,7 @@ function loadSavedSort(): SortKey {
 
 export function OverviewPage({
   projects,
+  defaultAiEngine = "claude",
   stealthOverview,
   onStealthChanged,
   onOpenProject,
@@ -311,6 +314,7 @@ export function OverviewPage({
   onToast,
 }: {
   projects: ProjectView[];
+  defaultAiEngine?: AiEngine;
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
   onOpenProject: (id: string) => void;
@@ -4229,8 +4233,52 @@ export function OverviewPage({
               }
               className="pm-popover fixed z-50 w-[236px] overflow-hidden rounded-xl p-1.5 text-left text-xs shadow-xl"
             >
-              <div className="truncate border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
-                {projectTitle(p)} · Claude
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
+                <span className="truncate">{projectTitle(p)}</span>
+                <span className="shrink-0 rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-600 dark:text-indigo-300">
+                  {(p.preferredAiEngine ?? defaultAiEngine) === "agy" ? "默认 AGY" : "默认 CC"}
+                </span>
+              </div>
+
+              <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClaudeMenu(null);
+                    api
+                      .openAgyInitTerminal(p.path)
+                      .then(() =>
+                        onToast(`已打开「${projectTitle(p)}」反重力新对话 (agy)`, "success")
+                      )
+                      .catch((err) => onToast(String(err), "error"));
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    反重力新对话
+                  </span>
+                  <span className="font-mono text-[10px] opacity-70">agy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClaudeMenu(null);
+                    api
+                      .openAgyContinueTerminal(p.path)
+                      .then(() =>
+                        onToast(`已续聊「${projectTitle(p)}」反重力对话 (agy -c)`, "success")
+                      )
+                      .catch((err) => onToast(String(err), "error"));
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-600 hover:bg-indigo-500/10 dark:text-indigo-300"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Play className="h-3.5 w-3.5" />
+                    反重力续聊最新
+                  </span>
+                  <span className="font-mono text-[10px] opacity-70">agy -c</span>
+                </button>
               </div>
 
               {notable.length > 0 && (
@@ -4663,14 +4711,35 @@ export function OverviewPage({
                   const p = contextMenu.project;
                   setContextMenu(null);
                   api
-                    .trustClaudeDirectories([p.path])
-                    .then((rep) => onToast(rep.message, "success"))
+                    .openAgyInitTerminal(p.path)
+                    .then(() =>
+                      onToast(`已打开「${projectTitle(p)}」反重力 CLI (agy)`, "success")
+                    )
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                打开反重力 CLI (agy)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  Promise.all([
+                    api.trustClaudeDirectories([p.path]),
+                    api.trustAgyDirectories([p.path]).catch(() => null),
+                  ])
+                    .then(([rep]) =>
+                      onToast(`${rep.message}（已同步反重力信任）`, "success")
+                    )
                     .catch((err) => onToast(String(err), "error"));
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                信任此目录 (Claude)
+                信任此目录 (Claude + 反重力)
               </button>
             </>
           )}

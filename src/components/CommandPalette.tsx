@@ -373,15 +373,26 @@ export function CommandPalette({
       const leaf = hit.cwd
         ? hit.cwd.split(/[\\/]/).filter(Boolean).pop() ?? hit.cwd
         : "未知目录";
+      const isAgy = hit.engine === "agy";
       return {
-        id: `sess:${hit.sessionId}`,
+        id: `sess:${hit.engine ?? "claude"}:${hit.sessionId}`,
         kind: "session",
-        title: hit.name,
+        title: isAgy ? `[反重力] ${hit.name}` : hit.name,
         subtitle: `[${leaf}] ${hit.snippet || hit.shortId}`,
         badge: formatRelativeTime(hit.updatedTs),
         sessionHit: hit,
         onSelect: () => {
           onClose();
+          if (isAgy) {
+            api
+              .openAgyResumeTerminal(hit.cwd ?? "", hit.sessionId)
+              .then(() => {
+                onStealthChanged?.();
+                onToast?.(`已通过 agy -r 打开反重力会话「${hit.name}」`, "success");
+              })
+              .catch((e) => onToast?.(`打开反重力会话失败: ${String(e)}`, "error"));
+            return;
+          }
           api
             .openClaudeSessionSmart(hit.cwd ?? "", hit.sessionId, hit.shortId)
             .then((openMode) => {

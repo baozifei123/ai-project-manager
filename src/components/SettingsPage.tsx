@@ -11,13 +11,17 @@ import {
   Plug,
   RotateCcw,
   Save,
+  Sparkles,
   Sun,
+  Terminal,
   Trash2,
   Upload,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import type {
+  AgyCliStatus,
+  AiEngine,
   AppSettings,
   AutostartStatus,
   IgnoredDirectory,
@@ -45,6 +49,7 @@ export function SettingsPage({
   const [roots, setRoots] = useState<ScanRoot[]>([]);
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
   const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
+  const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -52,18 +57,20 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt, tokStats, autostartSt] = await Promise.all([
+      const [r, ig, mcpSt, tokStats, autostartSt, agySt] = await Promise.all([
         api.listScanRoots(),
         api.listIgnoredDirectories(),
         api.getSelfMcpStatus(),
         api.getTokenCacheStats().catch(() => null),
         api.getAutostartStatus().catch(() => null),
+        api.getAgyCliStatus().catch(() => null),
       ]);
       setRoots(r);
       setIgnored(ig);
       setSelfMcp(mcpSt);
       setAutostart(autostartSt);
       setCacheStats(tokStats);
+      setAgyCli(agySt);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -160,6 +167,232 @@ export function SettingsPage({
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
+        {/* Dual AI CLI Engine & Antigravity CLI Presets */}
+        <section
+          data-testid="settings-ai-engine-section"
+          className="max-w-3xl space-y-4 rounded-xl border border-indigo-500/25 bg-[var(--surface-panel)] p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                <Sparkles className="h-4 w-4 text-indigo-500" />
+                双引擎 AI CLI 偏好（Claude Code + 反重力 agy）
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                设置全局默认启动与任务派发引擎；单个项目可在「项目详情」中单独覆盖，快捷菜单与右键菜单随时切换。
+              </p>
+            </div>
+            {agyCli && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                  agyCli.available
+                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                }`}
+                title={agyCli.binaryPath ?? "未检测到 agy.exe"}
+              >
+                {agyCli.available
+                  ? `agy v${agyCli.version ?? "已安装"}`
+                  : "未检测到 agy CLI"}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {(
+              [
+                {
+                  id: "claude" as AiEngine,
+                  title: "Claude Code",
+                  desc: "默认使用 claude 启动对话、续聊与后台 Agent View",
+                },
+                {
+                  id: "agy" as AiEngine,
+                  title: "反重力 CLI (agy)",
+                  desc: "默认使用 agy 启动对话、续聊、无头派发与 .agents/ 配置",
+                },
+              ] as const
+            ).map((opt) => {
+              const active = (draft.defaultAiEngine ?? "claude") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-default-engine-${opt.id}`}
+                  onClick={() => {
+                    const next: AppSettings = {
+                      ...draft,
+                      defaultAiEngine: opt.id,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                  }}
+                  className={`rounded-xl border p-3.5 text-left transition ${
+                    active
+                      ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/30"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:border-indigo-400/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      {opt.title}
+                    </span>
+                    {active && (
+                      <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-white">
+                        当前默认
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    {opt.desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                反重力默认执行模式 (--mode)
+              </label>
+              <select
+                value={draft.agyDefaultMode ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    agyDefaultMode: e.target.value as AppSettings["agyDefaultMode"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 agy 默认设置</option>
+                <option value="auto">auto（自动执行）</option>
+                <option value="accept-edits">accept-edits（自动接受编辑）</option>
+                <option value="plan">plan（先规划）</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                反重力推理力度 (--effort)
+              </label>
+              <select
+                value={draft.agyDefaultEffort ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    agyDefaultEffort: e.target.value as AppSettings["agyDefaultEffort"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 agy 默认</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                反重力后台无头派发权限策略 (agy -p)
+              </label>
+              <select
+                value={draft.agyBgPermissionMode ?? "auto"}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    agyBgPermissionMode: e.target
+                      .value as AppSettings["agyBgPermissionMode"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="auto">--mode auto（推荐，免阻塞）</option>
+                <option value="skip-permissions">
+                  --dangerously-skip-permissions（全自动免审批）
+                </option>
+                <option value="default">不附加权限参数</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                反重力默认模型 (--model，留空跟随 agy)
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={draft.agyDefaultModel ?? ""}
+                  onChange={(e) =>
+                    setDraft({ ...draft, agyDefaultModel: e.target.value })
+                  }
+                  placeholder="留空即跟随 agy 默认模型"
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveSettings(draft)}
+                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5 text-xs">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                会话中心同时纳入 Antigravity App / IDE 桌面端会话库
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                默认仅读取 CLI 会话库（~/.gemini/antigravity-cli）；开启后同时合并 ~/.gemini/antigravity 历史对话
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={draft.includeAgyDesktopSessions ?? false}
+              onChange={(e) => {
+                const next: AppSettings = {
+                  ...draft,
+                  includeAgyDesktopSessions: e.target.checked,
+                };
+                setDraft(next);
+                handleSaveSettings(next);
+              }}
+              className="h-4 w-4 rounded accent-indigo-600"
+            />
+          </label>
+
+          {agyCli?.available && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span className="truncate font-mono">路径：{agyCli.binaryPath}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  api
+                    .openAgyLoginTerminal()
+                    .catch((e) => onToast(`打开 agy 终端失败: ${String(e)}`, "error"))
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              >
+                <Terminal className="h-3 w-3 text-indigo-500" />
+                打开 agy 登录 / 检查
+              </button>
+            </div>
+          )}
+        </section>
+
         {/* Scan Roots */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div className="mb-3 flex items-center justify-between">
@@ -897,36 +1130,45 @@ export function SettingsPage({
           </div>
         </section>
 
-        {/* Local MCP Bridge for Claude Code */}
+        {/* Local MCP Bridge for Claude Code & Antigravity */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <Plug className="h-4 w-4 text-sky-500" />
-                本地 MCP 桥接（让 Claude Code 直接读写待改项与进度）
+                本地 MCP 桥接（Claude Code + 反重力 CLI 双端读写待改项与进度）
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
                 独立 stdio 二进制{" "}
                 <code className="font-mono">ai-pm-mcp.exe</code> 直连本机 SQLite
-                数据库（无需桌面端保持开启），向 Claude 暴露 5 个工具：
-                <code className="font-mono">list_projects</code>、
-                <code className="font-mono">get_project_context</code>、
-                <code className="font-mono">create_change_item</code>、
-                <code className="font-mono">update_change_item_status</code>、
-                <code className="font-mono">add_progress_entry</code>。
+                数据库（无需桌面端保持开启），同时支持注册到 Claude（
+                <code className="font-mono">~/.claude.json</code>）与反重力（
+                <code className="font-mono">~/.gemini/config/mcp_config.json</code>）。
               </p>
             </div>
             {selfMcp && (
-              <span
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                  selfMcp.registered
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                    : "bg-zinc-500/15 text-zinc-500"
-                }`}
-              >
-                {selfMcp.registered && <CheckCircle2 className="h-3 w-3" />}
-                {selfMcp.registered ? "已注册到 Claude Code" : "未注册"}
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    selfMcp.registered
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                      : "bg-zinc-500/15 text-zinc-500"
+                  }`}
+                >
+                  {selfMcp.registered && <CheckCircle2 className="h-3 w-3" />}
+                  Claude: {selfMcp.registered ? "已注册" : "未注册"}
+                </span>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    selfMcp.agyRegistered
+                      ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
+                      : "bg-zinc-500/15 text-zinc-500"
+                  }`}
+                >
+                  {selfMcp.agyRegistered && <CheckCircle2 className="h-3 w-3" />}
+                  反重力: {selfMcp.agyRegistered ? "已注册" : "未注册"}
+                </span>
+              </div>
             )}
           </div>
 
@@ -963,7 +1205,7 @@ export function SettingsPage({
                       const next = await api.registerSelfMcpServer();
                       setSelfMcp(next);
                       onToast(
-                        "已注册 ai-project-manager MCP，新开 Claude Code 会话即可生效",
+                        "已注册 ai-project-manager MCP 到 Claude Code",
                         "success"
                       );
                     } catch (err) {
@@ -975,7 +1217,35 @@ export function SettingsPage({
               className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
             >
               <Plug className="h-3.5 w-3.5" />
-              {selfMcp?.registered ? "更新注册路径" : "一键注册到 Claude Code"}
+              {selfMcp?.registered ? "更新 Claude 注册" : "注册到 Claude Code"}
+            </button>
+
+            <button
+              disabled={!selfMcp?.binaryExists}
+              data-testid="register-self-mcp-agy-btn"
+              onClick={() =>
+                onConfirm({
+                  title: "注册本地 MCP 到反重力 CLI",
+                  description: `将在 ~/.gemini/config/mcp_config.json 的 mcpServers 中写入 "ai-project-manager"（自动备份 .ai-pm.bak）。\n\n注册后新开 agy 会话即可直接读写项目进度与待改项。`,
+                  confirmLabel: "注册到反重力",
+                  onConfirm: async () => {
+                    try {
+                      const next = await api.registerSelfMcpForAgy();
+                      setSelfMcp(next);
+                      onToast(
+                        "已注册 ai-project-manager MCP 到反重力 CLI",
+                        "success"
+                      );
+                    } catch (err) {
+                      onToast(`注册反重力 MCP 失败: ${String(err)}`, "error");
+                    }
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {selfMcp?.agyRegistered ? "更新反重力注册" : "注册到反重力 CLI"}
             </button>
 
             <button
@@ -985,7 +1255,6 @@ export function SettingsPage({
                 const snippet = JSON.stringify(
                   {
                     "ai-project-manager": {
-                      type: "stdio",
                       command: selfMcp.binaryPath,
                       args: [],
                       env: { AI_PM_DB_PATH: selfMcp.dbPath },
@@ -995,7 +1264,7 @@ export function SettingsPage({
                   2
                 );
                 await copyTextToClipboard(snippet);
-                onToast("已复制 MCP 配置 JSON 到剪贴板", "success");
+                onToast("已复制通用 MCP 配置 JSON 到剪贴板", "success");
               }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >

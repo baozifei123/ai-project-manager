@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Trash2,
   Webhook,
   X,
@@ -18,6 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { MCP_GROUP_LABELS, formatEstTokens } from "../lib/aiConfigUtils";
 import type {
+  AiEngine,
   BehaviorLayerSnapshot,
   McpServerView,
   PluginItemView,
@@ -26,6 +28,7 @@ import type {
   WorkflowItemView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import { AgyConfigWorkspace } from "./ai-config/AgyConfigWorkspace";
 import { McpWorkspacePane } from "./ai-config/McpWorkspacePane";
 import { PluginsMarketplacePane } from "./ai-config/PluginsMarketplacePane";
 import { PresetManagerModal } from "./ai-config/PresetManagerModal";
@@ -224,14 +227,17 @@ function readStored<T extends string>(key: string, allowed: readonly T[], fallba
 export function ProjectAiConfigTab({
   projectId,
   projectPath,
+  defaultEngine = "claude",
   onConfirm,
   onToast,
 }: {
   projectId: string;
   projectPath: string;
+  defaultEngine?: AiEngine;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
+  const [engineView, setEngineView] = useState<AiEngine>(defaultEngine);
   const [config, setConfig] = useState<ProjectAiProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingMcp, setSavingMcp] = useState(false);
@@ -321,6 +327,40 @@ export function ProjectAiConfigTab({
       workflow: new Set(config.projectWorkflows.map((w) => w.fileName.replace(/\.m?js$/i, ""))),
     };
   }, [config]);
+
+  if (engineView === "agy") {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            data-testid="ai-config-engine-switcher"
+            className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setEngineView("claude")}
+              className="rounded-md px-3 py-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              Claude Code (.claude)
+            </button>
+            <button
+              type="button"
+              onClick={() => setEngineView("agy")}
+              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 font-medium text-white shadow-xs"
+            >
+              <Sparkles className="h-3 w-3" />
+              反重力 AGY (.agents / GEMINI.md)
+            </button>
+          </div>
+        </div>
+        <AgyConfigWorkspace
+          projectPath={projectPath}
+          onConfirm={onConfirm}
+          onToast={onToast}
+        />
+      </div>
+    );
+  }
 
   if (loading && !config) {
     return (
@@ -800,6 +840,29 @@ export function ProjectAiConfigTab({
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          data-testid="ai-config-engine-switcher"
+          className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => setEngineView("claude")}
+            className="rounded-md bg-sky-600 px-3 py-1 font-medium text-white shadow-xs"
+          >
+            Claude Code (.claude)
+          </button>
+          <button
+            type="button"
+            onClick={() => setEngineView("agy")}
+            className="inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <Sparkles className="h-3 w-3 text-indigo-500" />
+            反重力 AGY (.agents / GEMINI.md)
+          </button>
+        </div>
+      </div>
+
       {/* Single unified, calm top bar: 5 clean tabs on left; Budget + Presets + WriteScope on right */}
       <div
         data-testid="ai-workspace-header"

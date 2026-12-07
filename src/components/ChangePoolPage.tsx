@@ -14,6 +14,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
+import {
+  engineDisplayName,
+  launchEngineBackground,
+  launchEngineWithPrompt,
+  resolveEffectiveEngine,
+} from "../lib/aiEngine";
 import { buildPromptBundle, formatRelativeTime } from "../lib/promptBundle";
 import {
   KIND_META,
@@ -21,6 +27,7 @@ import {
   PRIORITY_META,
   STATUS_META,
   projectTitle,
+  type AiEngine,
   type ChangeItem,
   type ChangeKind,
   type ChangeStatus,
@@ -32,11 +39,13 @@ import { ChangeStatusBadge } from "./HealthBadges";
 
 export function ChangePoolPage({
   projects,
+  defaultAiEngine = "claude",
   onOpenProject,
   onDataChanged,
   onToast,
 }: {
   projects: ProjectView[];
+  defaultAiEngine?: AiEngine;
   onOpenProject: (projectId: string) => void;
   onDataChanged: () => void;
   onToast: (
@@ -886,17 +895,21 @@ export function ChangePoolPage({
                               useBgWorktree && Boolean(proj?.health.git.initialized);
                             setBgBusyId(item.id);
                             try {
-                              const out = await api.launchClaudeBackgroundTask(
+                              const engine = resolveEffectiveEngine(proj, {
+                                defaultAiEngine,
+                              });
+                              const out = await launchEngineBackground(
+                                engine,
                                 item.projectPath,
                                 prompt,
-                                wantWt,
+                                engine === "claude" ? wantWt : false,
                                 item.title
                               );
                               await api.batchMarkInProgress([item.id]);
                               await loadPool(true);
                               onDataChanged();
                               onToast(
-                                `已后台派发「${item.title}」${wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
+                                `已通过 ${engineDisplayName(engine)} 后台派发「${item.title}」${engine === "claude" && wantWt ? "（独立 Worktree）" : ""} · ${out.split(/\r?\n/)[0]}`,
                                 "success"
                               );
                             } catch (err) {
@@ -921,7 +934,11 @@ export function ChangePoolPage({
                               ? buildPromptBundle(proj, [item])
                               : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
                             try {
-                              await api.openClaudeWithPromptTerminal(
+                              const engine = resolveEffectiveEngine(proj, {
+                                defaultAiEngine,
+                              });
+                              await launchEngineWithPrompt(
+                                engine,
                                 item.projectPath,
                                 prompt
                               );
@@ -929,7 +946,7 @@ export function ChangePoolPage({
                               await loadPool(true);
                               onDataChanged();
                               onToast(
-                                `已带上「${item.title}」直启 Claude，并标为进行中`,
+                                `已带上「${item.title}」直启 ${engineDisplayName(engine)}，并标为进行中`,
                                 "success"
                               );
                             } catch (err) {

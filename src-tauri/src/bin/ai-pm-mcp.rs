@@ -422,6 +422,7 @@ pub fn handle_tool_call(db: &Database, name: &str, args: &Value) -> Result<Value
                     skip_version_check: None,
                     skip_review_check: None,
                     custom_commands: None,
+                    preferred_ai_engine: None,
                 });
             }
             Ok(json!({ "entry": entry }))

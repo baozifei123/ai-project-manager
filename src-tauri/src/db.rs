@@ -207,6 +207,13 @@ impl Database {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS agy_session_meta (
+                conversation_id TEXT PRIMARY KEY,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                note TEXT,
+                updated_at TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
@@ -227,6 +234,7 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN sort_order INTEGER",
             "ALTER TABLE projects ADD COLUMN last_init_checked_commit TEXT",
             "ALTER TABLE projects ADD COLUMN last_init_checked_at TEXT",
+            "ALTER TABLE projects ADD COLUMN preferred_ai_engine TEXT",
             "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
@@ -438,7 +446,7 @@ impl Database {
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
                 commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden,
-                last_init_checked_commit, last_init_checked_at, sort_order
+                last_init_checked_commit, last_init_checked_at, sort_order, preferred_ai_engine
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -497,6 +505,10 @@ impl Database {
             skip_version_check: row.get::<_, i64>(13)? != 0,
             skip_review_check: row.get::<_, i64>(14)? != 0,
             custom_commands,
+            preferred_ai_engine: row
+                .get::<_, Option<String>>(25)
+                .unwrap_or(None)
+                .filter(|s| matches!(s.as_str(), "claude" | "agy")),
             created_at: row.get(16)?,
             updated_at: row.get(17)?,
         })
@@ -579,6 +591,7 @@ impl Database {
             skip_version_check: false,
             skip_review_check: false,
             custom_commands: Vec::new(),
+            preferred_ai_engine: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -701,6 +714,14 @@ impl Database {
                 })
                 .collect();
         }
+        if let Some(engine_raw) = input.preferred_ai_engine {
+            let trimmed = engine_raw.trim().to_lowercase();
+            proj.preferred_ai_engine = match trimmed.as_str() {
+                "claude" => Some("claude".to_string()),
+                "agy" => Some("agy".to_string()),
+                _ => None,
+            };
+        }
         proj.updated_at = Utc::now().to_rfc3339();
         let tags_json = serde_json::to_string(&proj.tags).unwrap_or_else(|_| "[]".to_string());
         let commands_json =
@@ -711,8 +732,9 @@ impl Database {
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
                  skip_github_check = ?6, skip_version_check = ?7, skip_review_check = ?8, commands_json = ?9,
-                 project_kind = ?10, priority = ?11, group_name = ?12, is_hidden = ?13, updated_at = ?14
-             WHERE id = ?15",
+                 project_kind = ?10, priority = ?11, group_name = ?12, is_hidden = ?13, updated_at = ?14,
+                 preferred_ai_engine = ?15
+             WHERE id = ?16",
             params![
                 proj.display_name,
                 proj.stage.as_str(),
@@ -728,6 +750,7 @@ impl Database {
                 proj.group_name,
                 if proj.is_hidden { 1 } else { 0 },
                 proj.updated_at,
+                proj.preferred_ai_engine,
                 proj.id
             ],
         )
@@ -1629,6 +1652,36 @@ impl Database {
                             .collect();
                     }
                 }
+                "default_ai_engine" => {
+                    settings.default_ai_engine = match v.as_str() {
+                        "agy" => "agy".to_string(),
+                        _ => "claude".to_string(),
+                    };
+                }
+                "agy_default_mode" => {
+                    settings.agy_default_mode = match v.as_str() {
+                        "auto" | "accept-edits" | "plan" => v,
+                        _ => String::new(),
+                    };
+                }
+                "agy_default_model" => {
+                    settings.agy_default_model = v.trim().to_string();
+                }
+                "agy_default_effort" => {
+                    settings.agy_default_effort = match v.as_str() {
+                        "low" | "medium" | "high" | "xhigh" | "max" => v,
+                        _ => String::new(),
+                    };
+                }
+                "agy_bg_permission_mode" => {
+                    settings.agy_bg_permission_mode = match v.as_str() {
+                        "skip-permissions" | "default" | "auto" => v,
+                        _ => "auto".to_string(),
+                    };
+                }
+                "include_agy_desktop_sessions" => {
+                    settings.include_agy_desktop_sessions = v == "true" || v == "1";
+                }
                 _ => {}
             }
         }
@@ -1701,6 +1754,43 @@ impl Database {
                 },
             ),
             ("extra_skill_dirs_json", extra_dirs_json),
+            (
+                "default_ai_engine",
+                match settings.default_ai_engine.as_str() {
+                    "agy" => "agy".to_string(),
+                    _ => "claude".to_string(),
+                },
+            ),
+            (
+                "agy_default_mode",
+                match settings.agy_default_mode.as_str() {
+                    "auto" | "accept-edits" | "plan" => settings.agy_default_mode.clone(),
+                    _ => String::new(),
+                },
+            ),
+            ("agy_default_model", settings.agy_default_model.trim().to_string()),
+            (
+                "agy_default_effort",
+                match settings.agy_default_effort.as_str() {
+                    "low" | "medium" | "high" | "xhigh" | "max" => {
+                        settings.agy_default_effort.clone()
+                    }
+                    _ => String::new(),
+                },
+            ),
+            (
+                "agy_bg_permission_mode",
+                match settings.agy_bg_permission_mode.as_str() {
+                    "skip-permissions" | "default" | "auto" => {
+                        settings.agy_bg_permission_mode.clone()
+                    }
+                    _ => "auto".to_string(),
+                },
+            ),
+            (
+                "include_agy_desktop_sessions",
+                settings.include_agy_desktop_sessions.to_string(),
+            ),
         ];
         for (k, v) in pairs {
             tx.execute(
@@ -1712,6 +1802,67 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         self.get_settings()
+    }
+
+    // --- Antigravity Session Meta (Pins & Notes) ---
+
+    pub fn get_agy_session_meta_map(&self) -> Result<HashMap<String, (bool, Option<String>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT conversation_id, pinned, note FROM agy_session_meta")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0, (row.1, row.2));
+        }
+        Ok(map)
+    }
+
+    pub fn set_agy_session_pin(&self, conversation_id: &str, pinned: bool) -> Result<(), String> {
+        let cid = conversation_id.trim();
+        if cid.is_empty() {
+            return Err("无效的会话 ID".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO agy_session_meta (conversation_id, pinned, note, updated_at)
+             VALUES (?1, ?2, NULL, ?3)
+             ON CONFLICT(conversation_id) DO UPDATE SET pinned = excluded.pinned, updated_at = excluded.updated_at",
+            params![cid, if pinned { 1 } else { 0 }, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_agy_session_note(&self, conversation_id: &str, note: Option<&str>) -> Result<(), String> {
+        let cid = conversation_id.trim();
+        if cid.is_empty() {
+            return Err("无效的会话 ID".to_string());
+        }
+        let clean_note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO agy_session_meta (conversation_id, pinned, note, updated_at)
+             VALUES (?1, 0, ?2, ?3)
+             ON CONFLICT(conversation_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at",
+            params![cid, clean_note, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // --- JSONL Token Usage Cache ---
@@ -2479,6 +2630,46 @@ impl Database {
                 payload.settings.release_keep_versions.clamp(1, 20).to_string(),
             ),
             ("extra_skill_dirs_json", extra_dirs_json),
+            (
+                "default_ai_engine",
+                match payload.settings.default_ai_engine.as_str() {
+                    "agy" => "agy".to_string(),
+                    _ => "claude".to_string(),
+                },
+            ),
+            (
+                "agy_default_mode",
+                match payload.settings.agy_default_mode.as_str() {
+                    "auto" | "accept-edits" | "plan" => payload.settings.agy_default_mode.clone(),
+                    _ => String::new(),
+                },
+            ),
+            (
+                "agy_default_model",
+                payload.settings.agy_default_model.trim().to_string(),
+            ),
+            (
+                "agy_default_effort",
+                match payload.settings.agy_default_effort.as_str() {
+                    "low" | "medium" | "high" | "xhigh" | "max" => {
+                        payload.settings.agy_default_effort.clone()
+                    }
+                    _ => String::new(),
+                },
+            ),
+            (
+                "agy_bg_permission_mode",
+                match payload.settings.agy_bg_permission_mode.as_str() {
+                    "skip-permissions" | "default" | "auto" => {
+                        payload.settings.agy_bg_permission_mode.clone()
+                    }
+                    _ => "auto".to_string(),
+                },
+            ),
+            (
+                "include_agy_desktop_sessions",
+                payload.settings.include_agy_desktop_sessions.to_string(),
+            ),
         ];
         for (k, v) in setting_pairs {
             tx.execute(
@@ -2517,9 +2708,9 @@ impl Database {
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
                     last_init_checked_commit, last_init_checked_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, is_hidden, sort_order, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, sort_order, preferred_ai_engine, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
                 params![
                     p.id,
                     norm,
@@ -2545,6 +2736,7 @@ impl Database {
                     p.group_name,
                     if p.is_hidden { 1 } else { 0 },
                     p.sort_order,
+                    p.preferred_ai_engine,
                     p.created_at,
                     p.updated_at
                 ],
@@ -2666,6 +2858,7 @@ mod tests {
                 skip_version_check: None,
                 skip_review_check: None,
                 custom_commands: None,
+                preferred_ai_engine: None,
             })
             .unwrap();
         assert_eq!(updated.display_name.as_deref(), Some("示例项目"));

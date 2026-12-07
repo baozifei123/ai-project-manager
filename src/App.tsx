@@ -894,6 +894,19 @@ export function App() {
   };
 
   const handleContinueClaude = (path: string) => {
+    const matched = projects.find(
+      (p) => p.path.toLowerCase() === path.toLowerCase()
+    );
+    const engine =
+      matched?.preferredAiEngine ??
+      (settings.defaultAiEngine === "agy" ? "agy" : "claude");
+    if (engine === "agy") {
+      api
+        .openAgyContinueTerminal(path)
+        .then(() => pushToast("已启动反重力 CLI 续聊终端 (agy -c)", "success"))
+        .catch((e) => pushToast(`启动反重力续聊失败: ${String(e)}`, "error"));
+      return;
+    }
     api
       .openClaudeContinueTerminal(path)
       .then(() => pushToast("已启动 Claude 续聊终端", "success"))
@@ -1077,6 +1090,7 @@ export function App() {
                 projectId={selectedProjectId}
                 refreshNonce={refreshNonce}
                 allGroupNames={allGroupNames}
+                defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 stealthOverview={stealthOverview}
                 onStealthChanged={() => loadStealthOverview(true)}
                 onBack={() => setSelectedProjectId(null)}
@@ -1111,6 +1125,7 @@ export function App() {
             ) : activeTab === "overview" ? (
               <OverviewPage
                 projects={projects}
+                defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 stealthOverview={stealthOverview}
                 onStealthChanged={() => loadStealthOverview(true)}
                 onOpenProject={(id) => setSelectedProjectId(id)}
@@ -1150,6 +1165,7 @@ export function App() {
             ) : activeTab === "pool" ? (
               <ChangePoolPage
                 projects={projects}
+                defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 onOpenProject={(id) => {
                   setActiveTab("overview");
                   setSelectedProjectId(id);

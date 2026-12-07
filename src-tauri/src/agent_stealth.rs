@@ -260,6 +260,8 @@ pub struct AgentStealthOverview {
     pub global_hidden_count: usize,
     #[serde(default)]
     pub unread_count: usize,
+    #[serde(default)]
+    pub agy_sessions: Vec<crate::models::AgySessionEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1141,6 +1143,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         hidden_count,
         global_hidden_count,
         unread_count: 0,
+        agy_sessions: Vec::new(),
     })
 }
 

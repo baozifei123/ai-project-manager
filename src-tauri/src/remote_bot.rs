@@ -316,6 +316,8 @@ pub struct TrackedSessionRef {
     pub session_id: String,
     pub cwd: String,
     pub name: String,
+    /// `"claude"` | `"agy"`
+    pub engine: String,
     pub pushed_at: Instant,
 }
 
@@ -1102,7 +1104,11 @@ pub enum InboundCommand {
     Help,
     Status,
     List,
-    NewTask { project_hint: String, prompt: String },
+    NewTask {
+        engine_override: Option<String>,
+        project_hint: String,
+        prompt: String,
+    },
     IndexedReply { index: usize, content: String },
     TextReply(String),
 }
@@ -1141,11 +1147,24 @@ pub fn parse_inbound_command(raw_text: &str) -> Option<InboundCommand> {
         .strip_prefix("/new ")
         .or_else(|| text.strip_prefix("/NEW "))
     {
-        let mut split = rest.trim().splitn(2, char::is_whitespace);
+        let mut trimmed = rest.trim();
+        let mut engine_override: Option<String> = None;
+        if let Some(after) = trimmed.strip_prefix("--agy ").or_else(|| trimmed.strip_prefix("--AGY ")) {
+            engine_override = Some("agy".to_string());
+            trimmed = after.trim();
+        } else if let Some(after) = trimmed
+            .strip_prefix("--claude ")
+            .or_else(|| trimmed.strip_prefix("--CLAUDE "))
+        {
+            engine_override = Some("claude".to_string());
+            trimmed = after.trim();
+        }
+        let mut split = trimmed.splitn(2, char::is_whitespace);
         let project_hint = split.next().unwrap_or_default().trim().to_string();
         let prompt = split.next().unwrap_or_default().trim().to_string();
         if !project_hint.is_empty() && !prompt.is_empty() {
             return Some(InboundCommand::NewTask {
+                engine_override,
                 project_hint,
                 prompt,
             });
@@ -1331,7 +1350,7 @@ fn handle_feishu_event_bytes(app: &AppHandle, db: &Database, bytes: &[u8]) {
             let _ = reply_feishu_text(
                 &cfg,
                 msg_id,
-                "🤖 AI 项目管理器 · 飞书远程控制\n• 引用提醒卡片回复 → 精准续聊原 Claude 会话\n• 15 分钟内仅 1 条推送时可直接发文字续聊\n• /list → 列出活跃/最近会话（回 #1 你的指令）\n• /status → 查看待确认 / 运行中 / 未读汇总\n• /new <项目名> <任务描述> → 远程派发后台任务",
+                "🤖 AI 项目管理器 · 飞书远程控制（Claude + 反重力双引擎）\n• 引用提醒卡片回复 → 精准续聊原会话（自动识别 Claude / 反重力）\n• 15 分钟内仅 1 条推送时可直接发文字续聊\n• /list → 列出活跃/最近会话（回 #1 你的指令）\n• /status → 查看双引擎待确认 / 运行中 / 未读汇总\n• /new [--agy|--claude] <项目名> <任务描述> → 远程派发后台任务",
             );
         }
         InboundCommand::Status => {
@@ -1343,10 +1362,18 @@ fn handle_feishu_event_bytes(app: &AppHandle, db: &Database, bytes: &[u8]) {
             let _ = reply_feishu_text(&cfg, msg_id, &text);
         }
         InboundCommand::NewTask {
+            engine_override,
             project_hint,
             prompt,
         } => {
-            handle_remote_new_task(&cfg, db, msg_id, &project_hint, &prompt);
+            handle_remote_new_task(
+                &cfg,
+                db,
+                msg_id,
+                engine_override.as_deref(),
+                &project_hint,
+                &prompt,
+            );
         }
         InboundCommand::IndexedReply { index, content } => {
             let target = controller()
@@ -1418,91 +1445,138 @@ fn project_basename(path: &str) -> String {
 }
 
 fn build_status_summary_text(db: &Database) -> String {
-    let Ok(mut ov) = agent_stealth::inspect_agent_stealth_state() else {
-        return "⚠️ 暂时无法读取本机 Claude 会话状态。".to_string();
+    let settings = db.get_settings().unwrap_or_default();
+    let claude_part = match agent_stealth::inspect_agent_stealth_state() {
+        Ok(mut ov) => {
+            if let Ok((baseline, map)) = db.get_unread_watermarks() {
+                agent_stealth::apply_unread_watermarks(&mut ov, &baseline, &map);
+            }
+            let blocked = ov
+                .visible_agents
+                .iter()
+                .filter(|a| a.is_live && a.state == "blocked")
+                .count();
+            let working = ov
+                .visible_agents
+                .iter()
+                .filter(|a| a.is_live && a.state == "working")
+                .count();
+            format!(
+                "• Claude：待确认 {blocked} · 运行中 {working} · 未读完成 {} · 可见 {}（隐身 {}）",
+                ov.unread_count,
+                ov.visible_agents.len(),
+                ov.hidden_count
+            )
+        }
+        Err(_) => "• Claude：暂时无法读取会话状态".to_string(),
     };
-    if let Ok((baseline, map)) = db.get_unread_watermarks() {
-        agent_stealth::apply_unread_watermarks(&mut ov, &baseline, &map);
-    }
-    let blocked = ov
-        .visible_agents
+    let agy_sessions = crate::antigravity::list_agy_sessions(settings.include_agy_desktop_sessions);
+    let agy_blocked = agy_sessions
         .iter()
-        .filter(|a| a.is_live && a.state == "blocked")
+        .filter(|s| s.is_live && s.state == "blocked")
         .count();
-    let working = ov
-        .visible_agents
+    let agy_working = agy_sessions
         .iter()
-        .filter(|a| a.is_live && a.state == "working")
+        .filter(|s| s.is_live && s.state == "working")
         .count();
-    let unread = ov.unread_count;
+    let default_label = if settings.default_ai_engine == "agy" {
+        "反重力 (agy)"
+    } else {
+        "Claude Code"
+    };
     format!(
-        "📊 本机 Claude 状态总览\n• 待确认：{blocked} 条\n• 运行中：{working} 条\n• 未读完成：{unread} 条\n• 可见会话总计：{} 条（已隐身：{} 条）",
-        ov.visible_agents.len(),
-        ov.hidden_count
+        "📊 本机双引擎状态总览（默认：{default_label}）\n{claude_part}\n• 反重力：待确认 {agy_blocked} · 运行中 {agy_working} · 会话总计 {} 条",
+        agy_sessions.len()
     )
 }
 
 fn build_and_cache_session_list_text(db: &Database) -> String {
-    let Ok(mut ov) = agent_stealth::inspect_agent_stealth_state() else {
-        return "⚠️ 暂时无法读取本机 Claude 会话列表。".to_string();
-    };
-    if let Ok((baseline, map)) = db.get_unread_watermarks() {
-        agent_stealth::apply_unread_watermarks(&mut ov, &baseline, &map);
-    }
-
-    let mut agents = ov.visible_agents;
-    agents.sort_by(|a, b| {
-        let rank = |x: &AgentSessionEntry| {
-            if x.is_live && x.state == "blocked" {
-                0
-            } else if x.is_unread {
-                1
-            } else if x.is_live && x.state == "working" {
-                2
-            } else if x.is_live {
-                3
-            } else {
-                4
-            }
-        };
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-    });
-
+    let settings = db.get_settings().unwrap_or_default();
     let mut refs: Vec<TrackedSessionRef> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    for agent in agents.into_iter().take(8) {
-        let Some(sid) = agent.session_id.clone().filter(|s| !s.is_empty()) else {
+
+    if let Ok(mut ov) = agent_stealth::inspect_agent_stealth_state() {
+        if let Ok((baseline, map)) = db.get_unread_watermarks() {
+            agent_stealth::apply_unread_watermarks(&mut ov, &baseline, &map);
+        }
+        let mut agents = ov.visible_agents;
+        agents.sort_by(|a, b| {
+            let rank = |x: &AgentSessionEntry| {
+                if x.is_live && x.state == "blocked" {
+                    0
+                } else if x.is_unread {
+                    1
+                } else if x.is_live && x.state == "working" {
+                    2
+                } else if x.is_live {
+                    3
+                } else {
+                    4
+                }
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+
+        for agent in agents.into_iter().take(6) {
+            let Some(sid) = agent.session_id.clone().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(cwd) = agent.cwd.clone().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let badge = if agent.is_live && agent.state == "blocked" {
+                "⏳待确认"
+            } else if agent.is_unread {
+                "🔴未读完成"
+            } else if agent.is_live && agent.state == "working" {
+                "⚙️运行中"
+            } else if agent.is_live {
+                "🟢空闲"
+            } else {
+                "⚪已结束"
+            };
+            let title = agent
+                .name
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| agent.id.clone());
+            let proj = project_basename(&cwd);
+            let idx = refs.len() + 1;
+            lines.push(format!("#{idx} [Claude·{badge}] {proj} · {title}"));
+            refs.push(TrackedSessionRef {
+                job_id: agent.id,
+                session_id: sid,
+                cwd,
+                name: title,
+                engine: "claude".to_string(),
+                pushed_at: Instant::now(),
+            });
+        }
+    }
+
+    let agy_sessions = crate::antigravity::list_agy_sessions(settings.include_agy_desktop_sessions);
+    for s in agy_sessions.into_iter().take(5) {
+        let Some(cwd) = s.cwd.clone().filter(|c| !c.is_empty()) else {
             continue;
         };
-        let Some(cwd) = agent.cwd.clone().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let badge = if agent.is_live && agent.state == "blocked" {
+        let badge = if s.is_live && s.state == "blocked" {
             "⏳待确认"
-        } else if agent.is_unread {
-            "🔴未读完成"
-        } else if agent.is_live && agent.state == "working" {
+        } else if s.is_live && s.state == "working" {
             "⚙️运行中"
-        } else if agent.is_live {
-            "🟢空闲"
         } else {
-            "⚪已结束"
+            "⚪空闲"
         };
-        let title = agent
-            .name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| agent.id.clone());
         let proj = project_basename(&cwd);
         let idx = refs.len() + 1;
-        lines.push(format!("#{idx} [{badge}] {proj} · {title}"));
+        lines.push(format!("#{idx} [反重力·{badge}] {proj} · {}", s.name));
         refs.push(TrackedSessionRef {
-            job_id: agent.id,
-            session_id: sid,
+            job_id: format!("agy:{}", s.id),
+            session_id: s.id,
             cwd,
-            name: title,
+            name: s.name,
+            engine: "agy".to_string(),
             pushed_at: Instant::now(),
         });
     }
@@ -1515,7 +1589,7 @@ fn build_and_cache_session_list_text(db: &Database) -> String {
         "当前没有可续聊的本地会话。你可以发送 `/new <项目名> <任务>` 新开一个后台任务。".to_string()
     } else {
         format!(
-            "📋 最近会话（回复 `#编号 你的消息` 即可续聊）：\n{}",
+            "📋 最近双引擎会话（回复 `#编号 你的消息` 即可续聊）：\n{}",
             lines.join("\n")
         )
     }
@@ -1525,6 +1599,7 @@ fn handle_remote_new_task(
     cfg: &RemoteBotConfig,
     db: &Database,
     msg_id: &str,
+    engine_override: Option<&str>,
     project_hint: &str,
     prompt: &str,
 ) {
@@ -1567,13 +1642,75 @@ fn handle_remote_new_task(
     };
 
     let proj_label = label_of(project);
+    let settings = db.get_settings().unwrap_or_default();
+    let chosen_engine = engine_override
+        .map(ToString::to_string)
+        .or_else(|| project.preferred_ai_engine.clone())
+        .unwrap_or_else(|| settings.default_ai_engine.clone());
+
+    if chosen_engine == "agy" {
+        if settings.auto_trust_managed_projects {
+            crate::antigravity::ensure_agy_directory_trusted_quietly(&project.path);
+        }
+        let _ = reply_feishu_text(
+            cfg,
+            msg_id,
+            &format!("🚀 已通过【反重力 CLI】在项目「{proj_label}」启动任务，执行完成后会把结论推回这里。"),
+        );
+        let cfg_bg = cfg.clone();
+        let proj_path = project.path.clone();
+        let prompt_bg = prompt.to_string();
+        let proj_label_bg = proj_label.clone();
+        let msg_id_bg = msg_id.to_string();
+        std::thread::spawn(move || {
+            match crate::antigravity::run_agy_print_turn_sync(
+                &proj_path,
+                &prompt_bg,
+                None,
+                &settings,
+            ) {
+                Ok((cid_opt, reply)) => {
+                    let snippet: String = reply.chars().take(1200).collect();
+                    let body = format!(
+                        "✅ 反重力任务已完成 · {proj_label_bg}\n\n{snippet}\n\n💡 直接「引用本消息」回复即可继续下一轮追问。"
+                    );
+                    if let Ok(pushed_mid) = reply_feishu_text(&cfg_bg, &msg_id_bg, &body) {
+                        if let Some(cid) = cid_opt {
+                            if let Ok(mut rt) = controller().runtime.lock() {
+                                rt.record_pushed_session(
+                                    Some(&pushed_mid),
+                                    TrackedSessionRef {
+                                        job_id: format!("agy:{cid}"),
+                                        session_id: cid,
+                                        cwd: proj_path,
+                                        name: prompt_bg.chars().take(48).collect(),
+                                        engine: "agy".to_string(),
+                                        pushed_at: Instant::now(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = reply_feishu_text(
+                        &cfg_bg,
+                        &msg_id_bg,
+                        &format!("❌ 反重力执行失败（{proj_label_bg}）：{err}"),
+                    );
+                }
+            }
+        });
+        return;
+    }
+
     match actions::launch_claude_background_task(&project.path, prompt, false, None) {
         Ok(out) => {
             let _ = reply_feishu_text(
                 cfg,
                 msg_id,
                 &format!(
-                    "🚀 已在项目「{proj_label}」启动后台任务！完成后会自动把结论推回这里。\n{}",
+                    "🚀 已通过【Claude Code】在项目「{proj_label}」启动后台任务！完成后会自动把结论推回这里。\n{}",
                     out.chars().take(180).collect::<String>()
                 ),
             );
@@ -1592,6 +1729,61 @@ fn dispatch_remote_session_reply(
     session: &TrackedSessionRef,
     reply_text: &str,
 ) {
+    if session.engine == "agy" {
+        let settings = db.get_settings().unwrap_or_default();
+        let proj_name = project_basename(&session.cwd);
+        let _ = reply_feishu_text(
+            cfg,
+            inbound_msg_id,
+            &format!("🚀 已向【反重力】「{proj_name} · {}」发送续聊指令，执行完成后将自动回复结果。", session.name),
+        );
+        let cfg_bg = cfg.clone();
+        let sess_bg = session.clone();
+        let reply_bg = reply_text.to_string();
+        let mid_bg = inbound_msg_id.to_string();
+        let app_bg = app.clone();
+        let db_bg = db.clone();
+        std::thread::spawn(move || {
+            let _ = db_bg.mark_agent_sessions_read(
+                &[format!("agy:{}", sess_bg.session_id)],
+                &Utc::now().to_rfc3339(),
+            );
+            let _ = app_bg.emit("agent-stealth-changed", ());
+            match crate::antigravity::run_agy_print_turn_sync(
+                &sess_bg.cwd,
+                &reply_bg,
+                Some(&sess_bg.session_id),
+                &settings,
+            ) {
+                Ok((cid_opt, reply)) => {
+                    let snippet: String = reply.chars().take(1200).collect();
+                    let body = format!(
+                        "✅ 反重力续聊完成 · {proj_name} · {}\n\n{snippet}\n\n💡 继续「引用本消息」回复可接着追问。",
+                        sess_bg.name
+                    );
+                    if let Ok(pushed_mid) = reply_feishu_text(&cfg_bg, &mid_bg, &body) {
+                        if let Ok(mut rt) = controller().runtime.lock() {
+                            let mut updated = sess_bg.clone();
+                            if let Some(cid) = cid_opt {
+                                updated.session_id = cid;
+                            }
+                            updated.pushed_at = Instant::now();
+                            rt.record_pushed_session(Some(&pushed_mid), updated);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = reply_feishu_text(
+                        &cfg_bg,
+                        &mid_bg,
+                        &format!("❌ 反重力续聊失败（{}）：{err}", sess_bg.name),
+                    );
+                }
+            }
+        });
+        return;
+    }
+
     // Inspect fresh state before dispatching: NEVER kill an actively working session!
     let live_entry = agent_stealth::inspect_agent_stealth_state()
         .ok()
@@ -1693,60 +1885,103 @@ fn session_poller_loop(_app: AppHandle, db: Database) {
             continue;
         }
 
-        let Ok(ov) = agent_stealth::inspect_agent_stealth_state_cached(Duration::from_secs(3)) else {
-            continue;
-        };
-
         let mut next_map: HashMap<String, String> = HashMap::new();
-        for a in &ov.visible_agents {
-            let eff = if a.is_live && a.state == "blocked" {
-                "live_blocked".to_string()
-            } else {
-                a.state.clone()
-            };
-            let prev = prev_state_by_id.get(&a.id).cloned();
-            next_map.insert(a.id.clone(), eff.clone());
+        if let Ok(ov) = agent_stealth::inspect_agent_stealth_state_cached(Duration::from_secs(3)) {
+            for a in &ov.visible_agents {
+                let eff = if a.is_live && a.state == "blocked" {
+                    "live_blocked".to_string()
+                } else {
+                    a.state.clone()
+                };
+                let prev = prev_state_by_id.get(&a.id).cloned();
+                next_map.insert(a.id.clone(), eff.clone());
+
+                if !initialized {
+                    continue;
+                }
+
+                let title = a
+                    .name
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| a.id.clone());
+                let proj = a
+                    .cwd
+                    .as_deref()
+                    .map(project_basename)
+                    .unwrap_or_else(|| "未知项目".to_string());
+
+                if eff == "live_blocked"
+                    && prev.as_deref() != Some("live_blocked")
+                    && cfg.notify_on_blocked
+                {
+                    let headline = format!("⏳ Claude 等待确认 · {proj}");
+                    let body = format!(
+                        "会话：{title}\n状态：已暂停等待输入或审批\n\n💡 如需文字回复方案，可直接「引用本消息」回复；若是高危工具权限弹窗请回电脑确认。"
+                    );
+                    push_transition_alert(&cfg, feishu_ready, webhook_ready, a, &title, &headline, &body);
+                } else if prev.as_deref() == Some("working")
+                    && eff == "done"
+                    && cfg.notify_on_completed
+                {
+                    let summary_snippet = session_search::extract_session_summary(
+                        a.session_id.as_deref(),
+                        Some(&a.id),
+                    )
+                    .map(|ex| ex.summary.chars().take(420).collect::<String>())
+                    .unwrap_or_else(|_| "本轮执行已完成，可回到终端查看详细输出。".to_string());
+
+                    let headline = format!("✅ Claude 任务已完成 · {proj}");
+                    let body = format!(
+                        "会话：{title}\n结论摘要：\n{summary_snippet}\n\n💡 直接「引用本消息」回复即可继续下一轮追问。"
+                    );
+                    push_transition_alert(&cfg, feishu_ready, webhook_ready, a, &title, &headline, &body);
+                }
+            }
+        }
+
+        // Poll Antigravity CLI sessions for blocked / completed transitions
+        let include_desktop = db
+            .get_settings()
+            .map(|s| s.include_agy_desktop_sessions)
+            .unwrap_or(false);
+        for s in crate::antigravity::list_agy_sessions(include_desktop) {
+            let key = format!("agy:{}", s.id);
+            let eff = s.state.clone();
+            let prev = prev_state_by_id.get(&key).cloned();
+            next_map.insert(key.clone(), eff.clone());
 
             if !initialized {
                 continue;
             }
-
-            let title = a
-                .name
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| a.id.clone());
-            let proj = a
+            let proj = s
                 .cwd
                 .as_deref()
                 .map(project_basename)
                 .unwrap_or_else(|| "未知项目".to_string());
 
-            if eff == "live_blocked"
-                && prev.as_deref() != Some("live_blocked")
-                && cfg.notify_on_blocked
-            {
-                let headline = format!("⏳ Claude 等待确认 · {proj}");
+            if eff == "blocked" && prev.as_deref() != Some("blocked") && cfg.notify_on_blocked {
+                let headline = format!("⏳ 反重力等待确认 · {proj}");
                 let body = format!(
-                    "会话：{title}\n状态：已暂停等待输入或审批\n\n💡 如需文字回复方案，可直接「引用本消息」回复；若是高危工具权限弹窗请回电脑确认。"
+                    "会话：{}\n状态：已暂停等待输入或审批\n\n💡 可直接「引用本消息」回复，或回终端运行 agy -r {}",
+                    s.name, s.id
                 );
-                push_transition_alert(&cfg, feishu_ready, webhook_ready, a, &title, &headline, &body);
+                push_agy_transition_alert(&cfg, feishu_ready, webhook_ready, &s, &headline, &body);
             } else if prev.as_deref() == Some("working")
-                && eff == "done"
+                && eff == "idle"
                 && cfg.notify_on_completed
             {
-                let summary_snippet = session_search::extract_session_summary(
-                    a.session_id.as_deref(),
-                    Some(&a.id),
-                )
-                .map(|ex| ex.summary.chars().take(420).collect::<String>())
-                .unwrap_or_else(|_| "本轮执行已完成，可回到终端查看详细输出。".to_string());
-
-                let headline = format!("✅ Claude 任务已完成 · {proj}");
+                let snippet = if !s.preview.trim().is_empty() {
+                    s.preview.clone()
+                } else {
+                    "本轮执行已完成，可回到终端查看详细输出。".to_string()
+                };
+                let headline = format!("✅ 反重力任务已完成 · {proj}");
                 let body = format!(
-                    "会话：{title}\n结论摘要：\n{summary_snippet}\n\n💡 直接「引用本消息」回复即可继续下一轮追问。"
+                    "会话：{}\n最近摘要：\n{snippet}\n\n💡 直接「引用本消息」回复即可继续下一轮追问。",
+                    s.name
                 );
-                push_transition_alert(&cfg, feishu_ready, webhook_ready, a, &title, &headline, &body);
+                push_agy_transition_alert(&cfg, feishu_ready, webhook_ready, &s, &headline, &body);
             }
         }
 
@@ -1776,6 +2011,40 @@ fn push_transition_alert(
                             session_id: sid,
                             cwd,
                             name: title.to_string(),
+                            engine: "claude".to_string(),
+                            pushed_at: Instant::now(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    if webhook_ready {
+        let _ = send_generic_webhook(&cfg.webhook_url, headline, body);
+    }
+}
+
+fn push_agy_transition_alert(
+    cfg: &RemoteBotConfig,
+    feishu_ready: bool,
+    webhook_ready: bool,
+    session: &crate::models::AgySessionEntry,
+    headline: &str,
+    body: &str,
+) {
+    let full_text = format!("{headline}\n{body}");
+    if feishu_ready {
+        if let Ok(msg_id) = send_feishu_to_bound_owner(cfg, &full_text) {
+            if let Some(cwd) = session.cwd.clone() {
+                if let Ok(mut rt) = controller().runtime.lock() {
+                    rt.record_pushed_session(
+                        Some(&msg_id),
+                        TrackedSessionRef {
+                            job_id: format!("agy:{}", session.id),
+                            session_id: session.id.clone(),
+                            cwd,
+                            name: session.name.clone(),
+                            engine: "agy".to_string(),
                             pushed_at: Instant::now(),
                         },
                     );
@@ -1851,8 +2120,17 @@ mod tests {
         assert_eq!(
             parse_inbound_command("/new AI项目管理器 跑一下全部测试"),
             Some(InboundCommand::NewTask {
+                engine_override: None,
                 project_hint: "AI项目管理器".to_string(),
                 prompt: "跑一下全部测试".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_inbound_command("/new --agy AI项目管理器 检查构建状态"),
+            Some(InboundCommand::NewTask {
+                engine_override: Some("agy".to_string()),
+                project_hint: "AI项目管理器".to_string(),
+                prompt: "检查构建状态".to_string(),
             })
         );
         assert_eq!(
