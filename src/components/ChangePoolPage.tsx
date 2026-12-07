@@ -40,12 +40,14 @@ import { ChangeStatusBadge } from "./HealthBadges";
 export function ChangePoolPage({
   projects,
   defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
   onOpenProject,
   onDataChanged,
   onToast,
 }: {
   projects: ProjectView[];
   defaultAiEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   onOpenProject: (projectId: string) => void;
   onDataChanged: () => void;
   onToast: (
@@ -897,6 +899,7 @@ export function ChangePoolPage({
                             try {
                               const engine = resolveEffectiveEngine(proj, {
                                 defaultAiEngine,
+                                enabledAiEngines,
                               });
                               const effectiveWt =
                                 (engine === "claude" || engine === "t3") && wantWt;
@@ -952,6 +955,7 @@ export function ChangePoolPage({
                             try {
                               const engine = resolveEffectiveEngine(proj, {
                                 defaultAiEngine,
+                                enabledAiEngines,
                               });
                               await launchEngineWithPrompt(
                                 engine,

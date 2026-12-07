@@ -296,20 +296,10 @@ export function CommandPalette({
           ]
         : []),
       {
-        id: "act:today",
-        kind: "action",
-        title: "前往今日聚焦",
-        subtitle: "查看置顶项目、高优待改项与交付提醒",
-        onSelect: () => {
-          onClose();
-          onSelectTab("today");
-        },
-      },
-      {
         id: "act:overview",
         kind: "action",
-        title: "前往项目总览",
-        subtitle: "查看全部项目、看板视图与开发环境状态",
+        title: "前往工作台（项目总览 & 今日聚焦）",
+        subtitle: "查看全部项目、今日聚焦条与一键启动",
         onSelect: () => {
           onClose();
           onSelectTab("overview");
@@ -319,27 +309,27 @@ export function CommandPalette({
         id: "act:pool",
         kind: "action",
         title: "前往全局待改池",
-        subtitle: "跨项目查看和直启 Claude 执行待改需求",
+        subtitle: "跨项目查看和派发待改需求",
         onSelect: () => {
           onClose();
           onSelectTab("pool");
         },
       },
       {
-        id: "act:stealth",
+        id: "act:sessions",
         kind: "action",
-        title: "前往 Agent View 隐身管理",
-        subtitle: "智能隐身、按项目全选、行内备注与可折叠保险箱",
+        title: "前往会话中心（T3 / Claude / 反重力）",
+        subtitle: "统一管理各 AI 引擎会话、隐身保险箱、Worktree 与清理迁移",
         onSelect: () => {
           onClose();
-          onSelectTab("stealth");
+          onSelectTab("sessions");
         },
       },
       {
         id: "act:report",
         kind: "action",
-        title: "生成进展复盘周报",
-        subtitle: "汇总近 7 / 30 天完成项、进度日志与 Git 提交",
+        title: "前往复盘与统计",
+        subtitle: "生成近 7 / 30 天周报，查看 Token 热力图与模型配额",
         onSelect: () => {
           onClose();
           onSelectTab("report");
@@ -366,20 +356,10 @@ export function CommandPalette({
         },
       },
       {
-        id: "act:t3code",
-        kind: "action",
-        title: "打开 T3 Code 批量管理中心",
-        subtitle: "批量整理会话/项目、智能大扫除、全文搜正文、Worktree 清理与迁移",
-        onSelect: () => {
-          onClose();
-          onSelectTab("t3code");
-        },
-      },
-      {
         id: "act:settings",
         kind: "action",
-        title: "打开扫描与设置",
-        subtitle: "配置视觉风格预设、托盘、开机自启、扫描根目录与 MCP 桥接",
+        title: "打开设置",
+        subtitle: "配置活跃 AI 引擎、扫描目录、悬浮球、MCP 桥接与数据备份",
         onSelect: () => {
           onClose();
           onSelectTab("settings");
@@ -445,7 +425,7 @@ export function CommandPalette({
         if (onOpenT3Thread) {
           onOpenT3Thread(hit.threadId);
         } else {
-          onSelectTab("t3code");
+          onSelectTab("sessions");
         }
       },
     }));

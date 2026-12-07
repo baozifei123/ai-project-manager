@@ -228,18 +228,32 @@ export function ProjectAiConfigTab({
   projectId,
   projectPath,
   defaultEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
   onConfirm,
   onToast,
 }: {
   projectId: string;
   projectPath: string;
   defaultEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [engineView, setEngineView] = useState<"claude" | "agy">(
-    defaultEngine === "agy" ? "agy" : "claude"
-  );
+  const claudeEnabled = enabledAiEngines.includes("claude");
+  const agyEnabled = enabledAiEngines.includes("agy");
+  const [engineView, setEngineView] = useState<"claude" | "agy">(() => {
+    if (defaultEngine === "agy" && agyEnabled) return "agy";
+    if (!claudeEnabled && agyEnabled) return "agy";
+    return "claude";
+  });
+
+  useEffect(() => {
+    if (engineView === "claude" && !claudeEnabled && agyEnabled) {
+      setEngineView("agy");
+    } else if (engineView === "agy" && !agyEnabled && claudeEnabled) {
+      setEngineView("claude");
+    }
+  }, [engineView, claudeEnabled, agyEnabled]);
   const [config, setConfig] = useState<ProjectAiProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingMcp, setSavingMcp] = useState(false);
@@ -330,9 +344,24 @@ export function ProjectAiConfigTab({
     };
   }, [config]);
 
+  if (!claudeEnabled && !agyEnabled) {
+    return (
+      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-center">
+        <Sparkles className="mx-auto h-6 w-6 text-cyan-500" />
+        <p className="mt-2 text-sm font-medium text-[var(--text-primary)]">
+          当前仅启用了 T3 Code 引擎
+        </p>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          T3 Code 的全局 MCP（含 ai-project-manager）与模型配置由 T3 Code 自身管理；如需管理本项目的 .claude/ 或 .agents/ 配置，可在「设置 → AI 引擎与 MCP」中勾选对应引擎。
+        </p>
+      </div>
+    );
+  }
+
   if (engineView === "agy") {
     return (
       <div className="space-y-4">
+        {claudeEnabled && agyEnabled && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div
             data-testid="ai-config-engine-switcher"
@@ -355,6 +384,7 @@ export function ProjectAiConfigTab({
             </button>
           </div>
         </div>
+        )}
         <AgyConfigWorkspace
           projectPath={projectPath}
           onConfirm={onConfirm}
@@ -842,6 +872,7 @@ export function ProjectAiConfigTab({
 
   return (
     <div className="space-y-4">
+      {claudeEnabled && agyEnabled && (
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           data-testid="ai-config-engine-switcher"
@@ -864,6 +895,7 @@ export function ProjectAiConfigTab({
           </button>
         </div>
       </div>
+      )}
 
       {/* Single unified, calm top bar: 5 clean tabs on left; Budget + Presets + WriteScope on right */}
       <div

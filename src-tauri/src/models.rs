@@ -1151,6 +1151,13 @@ pub struct AppSettings {
     /// Optional T3 Code default model slug for `t3 thread start` (empty = follow T3 default).
     #[serde(default)]
     pub t3_default_model: String,
+    /// Active AI engines visible across the UI (`["claude", "agy", "t3"]` by default; always non-empty).
+    #[serde(default = "default_enabled_ai_engines")]
+    pub enabled_ai_engines: Vec<String>,
+}
+
+fn default_enabled_ai_engines() -> Vec<String> {
+    vec!["claude".to_string(), "agy".to_string(), "t3".to_string()]
 }
 
 fn default_ai_engine_claude() -> String {
@@ -1208,6 +1215,7 @@ impl Default for AppSettings {
             t3code_home_path: String::new(),
             t3_default_provider: String::new(),
             t3_default_model: String::new(),
+            enabled_ai_engines: default_enabled_ai_engines(),
         }
     }
 }

@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -590,5 +591,301 @@ export function DeliveryCompactIndicator({ project }: { project: ProjectView }) 
         <span className="text-[11px] text-[var(--text-muted)]/40">—</span>
       )}
     </div>
+  );
+}
+
+export interface CompactHealthLine {
+  label: string;
+  detail: string;
+  level: "ok" | "warn" | "error" | "muted";
+}
+
+export interface CompactHealthSummary {
+  level: "ok" | "warn" | "error";
+  issueCount: number;
+  lines: CompactHealthLine[];
+}
+
+export function summarizeProjectHealth(
+  project: ProjectView,
+  sessionInfo?: {
+    liveCount: number;
+    hiddenCount: number;
+    unreadCount: number;
+    isProtected?: boolean;
+  } | null
+): CompactHealthSummary {
+  const lines: CompactHealthLine[] = [];
+  let warnCount = 0;
+  let errorCount = 0;
+
+  if (project.isMissing) {
+    errorCount += 1;
+    lines.push({
+      label: "目录状态",
+      detail: "本地路径不可访问（点击重定位）",
+      level: "error",
+    });
+  } else if (project.projectKind === "general") {
+    lines.push({
+      label: "项目类型",
+      detail: "普通项目（免 Git / 交付检查）",
+      level: "muted",
+    });
+  } else {
+    const { git, aiInit, codegraph } = project.health;
+    if (!git.initialized) {
+      warnCount += 1;
+      lines.push({ label: "Git", detail: "未初始化 Git 仓库", level: "warn" });
+    } else if (git.state === "dirty") {
+      warnCount += 1;
+      lines.push({
+        label: "Git",
+        detail: `${git.branch ?? "HEAD"} · ${git.dirtyCount} 处未提交改动`,
+        level: "warn",
+      });
+    } else {
+      lines.push({
+        label: "Git",
+        detail: `${git.branch ?? "HEAD"} · 工作区干净`,
+        level: "ok",
+      });
+    }
+
+    if (aiInit.initialized && aiInit.stale) {
+      warnCount += 1;
+      lines.push({
+        label: "AI 上下文",
+        detail: aiInit.staleReason ?? "距上次更新已有较多代码改动，建议增量更新",
+        level: "warn",
+      });
+    } else if (aiInit.initialized) {
+      lines.push({
+        label: "AI 上下文",
+        detail: aiInit.hasClaudeMd ? "CLAUDE.md 正常" : "AGENTS.md 正常",
+        level: "ok",
+      });
+    } else if (aiInit.hasClaudeDir) {
+      lines.push({
+        label: "AI 上下文",
+        detail: "仅有 .claude/ 目录，尚未生成 CLAUDE.md",
+        level: "muted",
+      });
+    } else {
+      lines.push({
+        label: "AI 上下文",
+        detail: "未初始化 CLAUDE.md / AGENTS.md",
+        level: "muted",
+      });
+    }
+
+    if (codegraph.exists && codegraph.state === "stale") {
+      warnCount += 1;
+      lines.push({
+        label: "CodeGraph",
+        detail: "索引已滞后，建议刷新",
+        level: "warn",
+      });
+    } else if (codegraph.exists) {
+      lines.push({ label: "CodeGraph", detail: "索引正常", level: "ok" });
+    }
+
+    const { delivery, stage, skipGithubCheck, skipVersionCheck, skipReviewCheck } =
+      project;
+    const isActive = stage === "active" || stage === "maintained";
+    const needsPush = delivery.githubState === "ahead";
+    const showPushWarn =
+      needsPush &&
+      !skipGithubCheck &&
+      (isActive || delivery.aheadCount > 0);
+    const missingGh =
+      isActive && !skipGithubCheck && delivery.githubState === "no_remote";
+    const verMismatch =
+      isActive &&
+      !skipVersionCheck &&
+      (!delivery.versionConsistent || delivery.hasUnversionedArtifact);
+    const needsReview = isActive && !skipReviewCheck && delivery.needsReview;
+
+    if (showPushWarn) {
+      warnCount += 1;
+      lines.push({
+        label: "远程推送",
+        detail:
+          delivery.aheadCount > 0
+            ? `有 ${delivery.aheadCount} 个提交待推送`
+            : "分支尚未设置上游远程",
+        level: "warn",
+      });
+    } else if (missingGh) {
+      warnCount += 1;
+      lines.push({
+        label: "远程推送",
+        detail: "未关联远程仓库",
+        level: "warn",
+      });
+    } else if (delivery.githubState === "synced") {
+      lines.push({ label: "远程推送", detail: "已同步远程", level: "ok" });
+    }
+
+    if (verMismatch) {
+      warnCount += 1;
+      lines.push({
+        label: "版本规范",
+        detail: delivery.versionMismatchDetail ?? "版本号不一致或有未规范产物",
+        level: "warn",
+      });
+    }
+    if (needsReview) {
+      warnCount += 1;
+      lines.push({
+        label: "代码审查",
+        detail: delivery.reviewReason ?? "建议执行 Code Review",
+        level: "warn",
+      });
+    }
+  }
+
+  if (sessionInfo) {
+    const parts: string[] = [];
+    if (sessionInfo.liveCount > 0) parts.push(`${sessionInfo.liveCount} 活跃`);
+    if (sessionInfo.unreadCount > 0) parts.push(`${sessionInfo.unreadCount} 未读`);
+    if (sessionInfo.hiddenCount > 0) parts.push(`${sessionInfo.hiddenCount} 隐身`);
+    if (sessionInfo.isProtected) parts.push("受保护");
+    if (parts.length > 0) {
+      lines.push({
+        label: "AI 会话",
+        detail: parts.join(" · "),
+        level: sessionInfo.unreadCount > 0 ? "warn" : "muted",
+      });
+    }
+  }
+
+  const level: CompactHealthSummary["level"] =
+    errorCount > 0 ? "error" : warnCount > 0 ? "warn" : "ok";
+
+  return {
+    level,
+    issueCount: errorCount + warnCount,
+    lines,
+  };
+}
+
+export function CompactHealthDot({
+  project,
+  sessionInfo,
+}: {
+  project: ProjectView;
+  sessionInfo?: {
+    liveCount: number;
+    hiddenCount: number;
+    unreadCount: number;
+    isProtected?: boolean;
+  } | null;
+}) {
+  const triggerRef = useRef<HTMLSpanElement>(null);
+  const [popoverPos, setPopoverPos] = useState<{
+    left: number;
+    top: number;
+    openUp: boolean;
+  } | null>(null);
+
+  const summary = summarizeProjectHealth(project, sessionInfo);
+
+  const handleEnter = () => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const openUp = rect.bottom + 180 > window.innerHeight;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - 280));
+    setPopoverPos({
+      left,
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      openUp,
+    });
+  };
+
+  return (
+    <span
+      ref={triggerRef}
+      data-testid={`compact-health-dot-${project.id}`}
+      onMouseEnter={handleEnter}
+      onMouseLeave={() => setPopoverPos(null)}
+      className="relative inline-flex cursor-default items-center"
+    >
+      {summary.level === "error" ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/12 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-300">
+          <span className="h-2 w-2 rounded-full bg-rose-500" />
+          异常
+        </span>
+      ) : summary.level === "warn" ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="h-2 w-2 rounded-full bg-amber-500" />
+          {summary.issueCount}
+        </span>
+      ) : (
+        <span className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] text-emerald-600/80 dark:text-emerald-400/80">
+          <span className="h-2 w-2 rounded-full bg-emerald-500/85" />
+          <span className="text-[10.5px] opacity-75">正常</span>
+        </span>
+      )}
+
+      {popoverPos && (
+        <div
+          style={
+            popoverPos.openUp
+              ? {
+                  left: popoverPos.left,
+                  bottom: Math.max(8, window.innerHeight - popoverPos.top),
+                }
+              : {
+                  left: popoverPos.left,
+                  top: popoverPos.top,
+                }
+          }
+          className="pm-popover pointer-events-none fixed z-50 w-[264px] rounded-xl border border-[var(--border-strong)] p-2.5 text-left text-[11px] shadow-xl"
+        >
+          <div className="mb-1.5 flex items-center justify-between border-b border-[var(--border-hairline)] pb-1 font-semibold text-[var(--text-primary)]">
+            <span>工程与会话状态</span>
+            <span
+              className={`font-mono text-[10px] ${
+                summary.level === "error"
+                  ? "text-rose-500"
+                  : summary.level === "warn"
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-emerald-600 dark:text-emerald-400"
+              }`}
+            >
+              {summary.level === "error"
+                ? "路径异常"
+                : summary.level === "warn"
+                ? `${summary.issueCount} 项提醒`
+                : "全部正常"}
+            </span>
+          </div>
+          <div className="space-y-1">
+            {summary.lines.map((line, i) => (
+              <div key={`${line.label}-${i}`} className="flex items-start justify-between gap-2">
+                <span className="shrink-0 text-[var(--text-muted)]">
+                  {line.label}
+                </span>
+                <span
+                  className={`text-right ${
+                    line.level === "error"
+                      ? "font-medium text-rose-600 dark:text-rose-300"
+                      : line.level === "warn"
+                      ? "font-medium text-amber-700 dark:text-amber-300"
+                      : line.level === "ok"
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {line.detail}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </span>
   );
 }

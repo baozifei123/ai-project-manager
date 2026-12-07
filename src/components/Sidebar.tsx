@@ -1,7 +1,5 @@
 import {
-  EyeOff,
   FileBarChart2,
-  Flame,
   FolderKanban,
   Keyboard,
   Layers,
@@ -14,17 +12,10 @@ import {
   Settings,
 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
-import type { ProjectView } from "../types";
+import type { AiEngine, ProjectView } from "../types";
 import { formatRelativeTime } from "../lib/promptBundle";
 
-export type NavTab =
-  | "today"
-  | "overview"
-  | "pool"
-  | "stealth"
-  | "t3code"
-  | "report"
-  | "settings";
+export type NavTab = "overview" | "pool" | "sessions" | "report" | "settings";
 
 export function Sidebar({
   activeTab,
@@ -33,6 +24,7 @@ export function Sidebar({
   onOpenQuickCapture,
   onOpenShortcuts,
   projects,
+  enabledAiEngines = ["claude", "agy", "t3"],
   stealthHiddenCount,
   stealthUnreadCount = 0,
   scanning,
@@ -47,6 +39,7 @@ export function Sidebar({
   onOpenQuickCapture?: () => void;
   onOpenShortcuts?: () => void;
   projects: ProjectView[];
+  enabledAiEngines?: AiEngine[];
   stealthHiddenCount: number;
   stealthUnreadCount?: number;
   scanning: boolean;
@@ -66,8 +59,9 @@ export function Sidebar({
     (acc, p) => acc + p.highPriorityCount,
     0
   );
+  const claudeEnabled = enabledAiEngines.includes("claude");
 
-  const navItems: {
+  const primaryNavItems: {
     id: NavTab;
     label: string;
     icon: typeof FolderKanban;
@@ -75,15 +69,8 @@ export function Sidebar({
     badgeTone?: string;
   }[] = [
     {
-      id: "today",
-      label: "今日聚焦",
-      icon: Flame,
-      badge: highPriorityTotal > 0 ? highPriorityTotal : undefined,
-      badgeTone: "bg-rose-500/15 text-rose-600 dark:text-rose-300",
-    },
-    {
       id: "overview",
-      label: "项目总览",
+      label: "工作台",
       icon: FolderKanban,
       badge: nonArchivedCount,
     },
@@ -98,36 +85,114 @@ export function Sidebar({
           : undefined,
     },
     {
-      id: "stealth",
-      label: "Agent 隐身",
-      icon: EyeOff,
-      badge:
-        stealthUnreadCount > 0
-          ? stealthUnreadCount
-          : stealthHiddenCount > 0
-          ? stealthHiddenCount
-          : undefined,
+      id: "sessions",
+      label: "会话中心",
+      icon: Layers,
+      badge: !claudeEnabled
+        ? undefined
+        : stealthUnreadCount > 0
+        ? stealthUnreadCount
+        : stealthHiddenCount > 0
+        ? stealthHiddenCount
+        : undefined,
       badgeTone:
         stealthUnreadCount > 0
           ? "bg-rose-500 text-white font-semibold"
           : "bg-violet-500/15 text-violet-700 dark:text-violet-300",
     },
     {
-      id: "t3code",
-      label: "T3 Code",
-      icon: Layers,
-    },
-    {
       id: "report",
-      label: "进展复盘",
+      label: "复盘统计",
       icon: FileBarChart2,
     },
-    {
-      id: "settings",
-      label: "设置",
-      icon: Settings,
-    },
   ];
+
+  const settingsNavItem = {
+    id: "settings" as NavTab,
+    label: "设置",
+    icon: Settings,
+    badge: undefined as number | undefined,
+    badgeTone: undefined as string | undefined,
+  };
+
+  const renderNavButton = (item: (typeof primaryNavItems)[number]) => {
+    const Icon = item.icon;
+    const active = activeTab === item.id;
+
+    if (collapsed) {
+      return (
+        <button
+          key={item.id}
+          onClick={() => onSelectTab(item.id)}
+          title={`${item.label}${
+            item.badge !== undefined ? ` · ${item.badge}` : ""
+          }`}
+          aria-label={item.label}
+          aria-current={active ? "page" : undefined}
+          className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-lg transition ${
+            active
+              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-border)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Icon
+            className={`h-4 w-4 ${active ? "text-[var(--accent)]" : ""}`}
+          />
+          {item.badge !== undefined && (
+            <span
+              className={`absolute -top-0.5 -right-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-0.5 font-mono text-[9px] leading-none font-semibold ${
+                item.badgeTone ??
+                (active
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
+              }`}
+            >
+              {item.badge > 99 ? "99" : item.badge}
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={item.id}
+        onClick={() => onSelectTab(item.id)}
+        className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
+          active
+            ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"
+            : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+        }`}
+      >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1.5 bottom-1.5 left-0.5 w-[3px] rounded-full bg-[var(--accent)]"
+          />
+        )}
+        <span className="flex items-center gap-2.5">
+          <Icon
+            className={`h-4 w-4 shrink-0 transition-colors ${
+              active ? "text-[var(--accent)]" : "opacity-75"
+            }`}
+          />
+          {item.label}
+        </span>
+        {item.badge !== undefined && (
+          <span
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+              item.badgeTone ??
+              (active
+                ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
+            }`}
+          >
+            {item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <aside
@@ -219,92 +284,20 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Navigation */}
+      {/* Navigation: 4 primary workspaces + separated Settings */}
       <nav
         className={
           collapsed
-            ? "flex-1 space-y-1 px-2 py-1"
-            : "flex-1 space-y-0.5 px-2.5 py-1"
+            ? "flex flex-1 flex-col justify-between px-2 py-1"
+            : "flex flex-1 flex-col justify-between px-2.5 py-1"
         }
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-
-          if (collapsed) {
-            return (
-              <button
-                key={item.id}
-                onClick={() => onSelectTab(item.id)}
-                title={`${item.label}${
-                  item.badge !== undefined ? ` · ${item.badge}` : ""
-                }`}
-                aria-label={item.label}
-                aria-current={active ? "page" : undefined}
-                className={`relative mx-auto flex h-9 w-9 items-center justify-center rounded-lg transition ${
-                  active
-                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-border)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 ${active ? "text-[var(--accent)]" : ""}`}
-                />
-                {item.badge !== undefined && (
-                  <span
-                    className={`absolute -top-0.5 -right-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-0.5 font-mono text-[9px] leading-none font-semibold ${
-                      item.badgeTone ??
-                      (active
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
-                    }`}
-                  >
-                    {item.badge > 99 ? "99" : item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          }
-
-          return (
-            <button
-              key={item.id}
-              onClick={() => onSelectTab(item.id)}
-              className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
-                active
-                  ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {active && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 bottom-1.5 left-0.5 w-[3px] rounded-full bg-[var(--accent)]"
-                />
-              )}
-              <span className="flex items-center gap-2.5">
-                <Icon
-                  className={`h-4 w-4 shrink-0 transition-colors ${
-                    active ? "text-[var(--accent)]" : "opacity-75"
-                  }`}
-                />
-                {item.label}
-              </span>
-              {item.badge !== undefined && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
-                    item.badgeTone ??
-                    (active
-                      ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                      : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
+        <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
+          {primaryNavItems.map(renderNavButton)}
+        </div>
+        <div className="border-t border-[var(--border-hairline)]/60 pt-1.5">
+          {renderNavButton(settingsNavItem)}
+        </div>
       </nav>
 
       {/* Footer */}

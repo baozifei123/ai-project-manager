@@ -791,6 +791,7 @@ export interface AppSettings {
   t3codeHomePath?: string;
   t3DefaultProvider?: string;
   t3DefaultModel?: string;
+  enabledAiEngines?: AiEngine[];
 }
 
 export interface AgentSessionEntry {

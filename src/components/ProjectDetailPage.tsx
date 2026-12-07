@@ -111,6 +111,7 @@ export function ProjectDetailPage({
   refreshNonce,
   allGroupNames = [],
   defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
   stealthOverview,
   onStealthChanged,
   onBack,
@@ -124,6 +125,7 @@ export function ProjectDetailPage({
   refreshNonce: number;
   allGroupNames?: string[];
   defaultAiEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
   onBack: () => void;
@@ -771,7 +773,10 @@ export function ProjectDetailPage({
 
   const handleQuickLaunchSingleClaude = async (item: ChangeItem) => {
     try {
-      const engine = resolveEffectiveEngine(view, { defaultAiEngine });
+      const engine = resolveEffectiveEngine(view, {
+        defaultAiEngine,
+        enabledAiEngines,
+      });
       const text = buildPromptBundle(view, [item]);
       const wtBase =
         engine === "t3" && useBgWorktree && view.health.git.initialized
@@ -808,7 +813,10 @@ export function ProjectDetailPage({
     if (itemsToRun.length === 0 || bgLaunchBusy) return;
     setBgLaunchBusy(true);
     try {
-      const engine = resolveEffectiveEngine(view, { defaultAiEngine });
+      const engine = resolveEffectiveEngine(view, {
+        defaultAiEngine,
+        enabledAiEngines,
+      });
       const text = buildPromptBundle(view, itemsToRun);
       const wantWt =
         (engine === "claude" || engine === "t3") &&
@@ -1418,7 +1426,8 @@ export function ProjectDetailPage({
                     <Terminal className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {/* Per-project AI engine selector */}
+                {/* Per-project AI engine selector (hidden when only 1 engine is enabled) */}
+                {enabledAiEngines.length > 1 && (
                 <select
                   data-testid="project-preferred-engine-select"
                   value={view.preferredAiEngine ?? ""}
@@ -1446,22 +1455,30 @@ export function ProjectDetailPage({
                 >
                   <option value="">
                     默认 (
-                    {defaultAiEngine === "t3"
+                    {resolveEffectiveEngine(null, { defaultAiEngine, enabledAiEngines }) === "t3"
                       ? "T3 Code"
-                      : defaultAiEngine === "agy"
+                      : resolveEffectiveEngine(null, { defaultAiEngine, enabledAiEngines }) === "agy"
                       ? "反重力"
                       : "Claude"}
                     )
                   </option>
-                  <option value="claude">Claude Code</option>
-                  <option value="agy">反重力 CLI (agy)</option>
-                  <option value="t3">T3 Code</option>
+                  {enabledAiEngines.includes("claude") && (
+                    <option value="claude">Claude Code</option>
+                  )}
+                  {enabledAiEngines.includes("agy") && (
+                    <option value="agy">反重力 CLI (agy)</option>
+                  )}
+                  {enabledAiEngines.includes("t3") && (
+                    <option value="t3">T3 Code</option>
+                  )}
                 </select>
+                )}
 
                 <div ref={resumeMenuRef} className="relative inline-flex">
                   {(() => {
                     const effEngine = resolveEffectiveEngine(view, {
                       defaultAiEngine,
+                      enabledAiEngines,
                     });
                     const isAgy = effEngine === "agy";
                     const isT3 = effEngine === "t3";
@@ -1527,6 +1544,7 @@ export function ProjectDetailPage({
 
                   {resumeMenuOpen && (
                     <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
+                      {enabledAiEngines.includes("t3") && (
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
                           T3 Code
@@ -1577,6 +1595,8 @@ export function ProjectDetailPage({
                           </div>
                         )}
                       </div>
+                      )}
+                      {enabledAiEngines.includes("agy") && (
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                           反重力 CLI (agy)
@@ -1616,7 +1636,10 @@ export function ProjectDetailPage({
                           </span>
                         </button>
                       </div>
+                      )}
 
+                      {enabledAiEngines.includes("claude") && (
+                      <>
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
                           Claude Code
@@ -1746,6 +1769,8 @@ export function ProjectDetailPage({
                             );
                           })}
                         </div>
+                      )}
+                      </>
                       )}
                     </div>
                   )}
@@ -1908,7 +1933,11 @@ export function ProjectDetailPage({
             key={view.id}
             projectId={view.id}
             projectPath={view.path}
-            defaultEngine={resolveEffectiveEngine(view, { defaultAiEngine })}
+            defaultEngine={resolveEffectiveEngine(view, {
+              defaultAiEngine,
+              enabledAiEngines,
+            })}
+            enabledAiEngines={enabledAiEngines}
             onConfirm={onConfirm}
             onToast={onToast}
           />

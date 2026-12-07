@@ -1,20 +1,58 @@
 import { api } from "../api";
 import type { AiEngine, AppSettings, ProjectView } from "../types";
 
+export const ALL_AI_ENGINES: readonly AiEngine[] = ["claude", "agy", "t3"] as const;
+
+export function getEnabledEngines(
+  settings?: Pick<AppSettings, "enabledAiEngines"> | null
+): AiEngine[] {
+  const raw = settings?.enabledAiEngines;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [...ALL_AI_ENGINES];
+  }
+  const clean: AiEngine[] = [];
+  for (const item of raw) {
+    if (
+      (item === "claude" || item === "agy" || item === "t3") &&
+      !clean.includes(item)
+    ) {
+      clean.push(item);
+    }
+  }
+  return clean.length > 0 ? clean : [...ALL_AI_ENGINES];
+}
+
+export function isEngineEnabled(
+  engine: AiEngine,
+  settings?: Pick<AppSettings, "enabledAiEngines"> | null
+): boolean {
+  return getEnabledEngines(settings).includes(engine);
+}
+
 export function resolveEffectiveEngine(
   project?: Pick<ProjectView, "preferredAiEngine"> | null,
-  settings?: Pick<AppSettings, "defaultAiEngine"> | null
+  settings?: Pick<AppSettings, "defaultAiEngine" | "enabledAiEngines"> | null
 ): AiEngine {
+  const enabled = getEnabledEngines(settings);
   if (
     project?.preferredAiEngine === "agy" ||
     project?.preferredAiEngine === "claude" ||
     project?.preferredAiEngine === "t3"
   ) {
-    return project.preferredAiEngine;
+    if (enabled.includes(project.preferredAiEngine)) {
+      return project.preferredAiEngine;
+    }
   }
-  if (settings?.defaultAiEngine === "agy") return "agy";
-  if (settings?.defaultAiEngine === "t3") return "t3";
-  return "claude";
+  if (
+    settings?.defaultAiEngine === "agy" ||
+    settings?.defaultAiEngine === "claude" ||
+    settings?.defaultAiEngine === "t3"
+  ) {
+    if (enabled.includes(settings.defaultAiEngine)) {
+      return settings.defaultAiEngine;
+    }
+  }
+  return enabled[0];
 }
 
 export function engineDisplayName(engine: AiEngine): string {

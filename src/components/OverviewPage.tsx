@@ -89,10 +89,13 @@ import {
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
 import {
+  CompactHealthDot,
   DeliveryCompactIndicator,
   HealthIconStrip,
   StageBadge,
 } from "./HealthBadges";
+import { TodayFocusStrip } from "./TodayFocusStrip";
+import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
 
 const HEALTH_GROUPS: {
   title: string;
@@ -287,6 +290,7 @@ function loadSavedSort(): SortKey {
 export function OverviewPage({
   projects,
   defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
   stealthOverview,
   onStealthChanged,
   onOpenProject,
@@ -304,6 +308,8 @@ export function OverviewPage({
   onNewProject,
   onAddManualProject,
   onOpenChangePool,
+  onOpenReport,
+  onQuickCaptureForProject,
   onRemoveProject,
   onOpenExplorer,
   onOpenEditor,
@@ -315,6 +321,7 @@ export function OverviewPage({
 }: {
   projects: ProjectView[];
   defaultAiEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   onStealthChanged: () => void;
   onOpenProject: (id: string) => void;
@@ -336,6 +343,8 @@ export function OverviewPage({
   onNewProject: () => void;
   onAddManualProject: () => void;
   onOpenChangePool: () => void;
+  onOpenReport?: () => void;
+  onQuickCaptureForProject?: (projectId: string) => void;
   onRemoveProject: (p: ProjectView) => void;
   onOpenExplorer: (path: string) => void;
   onOpenEditor: (path: string) => void;
@@ -349,6 +358,24 @@ export function OverviewPage({
     action?: { label: string; onClick: () => void }
   ) => void;
 }) {
+  const claudeEnabled = enabledAiEngines.includes("claude");
+  const agyEnabled = enabledAiEngines.includes("agy");
+  const t3Enabled = enabledAiEngines.includes("t3");
+  const [expandHealthDetails, setExpandHealthDetails] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-overview-expand-health-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-overview-expand-health-v1",
+        expandHealthDetails ? "1" : "0"
+      );
+    } catch {}
+  }, [expandHealthDetails]);
   const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
   if (initialUiRef.current === null) {
     initialUiRef.current = loadOverviewUi();
@@ -721,6 +748,7 @@ export function OverviewPage({
 
   const isColVisible = (key: ColKey): boolean => {
     if (key === "project" || key === "actions") return true;
+    if (key === "delivery" && !expandHealthDetails) return false;
     return visibleCols[key];
   };
 
@@ -731,7 +759,7 @@ export function OverviewPage({
           ["project", "项目", "text-left"],
           ["priority", "优", "text-center"],
           ["stage", "阶段", "text-left"],
-          ["health", "环境", "text-left"],
+          ["health", expandHealthDetails ? "环境" : "状态", "text-left"],
           ["delivery", "交付", "text-left"],
           ["focus", "下一步", "text-left"],
           ["active", "活跃", "text-left"],
@@ -739,7 +767,7 @@ export function OverviewPage({
           ["actions", "", "text-right"],
         ] as const
       ).filter(([key]) => isColVisible(key)),
-    [visibleCols]
+    [visibleCols, expandHealthDetails]
   );
 
   const hasCustomColWidths = Object.keys(colOverrides).length > 0;
@@ -1525,7 +1553,7 @@ export function OverviewPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-2.5">
             <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
-              项目总览
+              工作台
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-mono">
@@ -2131,6 +2159,26 @@ export function OverviewPage({
                         </div>
                       )}
 
+                      {/* Compact vs Expanded Engineering Health Mode */}
+                      <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                        <button
+                          type="button"
+                          data-testid="overview-expand-health-toggle"
+                          onClick={() => setExpandHealthDetails((v) => !v)}
+                          title="关闭时将 Git/Init/CodeGraph/交付/隐身收敛为单点状态（悬停看明细）；开启后展开全部工程徽章与交付列"
+                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                            expandHealthDetails
+                              ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span>展开工程详情列</span>
+                          <span className="font-mono text-[10px]">
+                            {expandHealthDetails ? "已展开" : "单点精简"}
+                          </span>
+                        </button>
+                      </div>
+
                       {/* Table Columns (Table mode only) */}
                       {viewMode === "table" && (
                         <div className="border-t border-[var(--border-hairline)] pt-2.5">
@@ -2356,6 +2404,20 @@ export function OverviewPage({
           </div>
         )}
       </div>
+
+      {/* Collapsible 1-line Today Focus Strip */}
+      <TodayFocusStrip
+        projects={projects}
+        defaultAiEngine={defaultAiEngine}
+        enabledAiEngines={enabledAiEngines}
+        onOpenProject={onOpenProject}
+        onOpenChangePool={onOpenChangePool}
+        onOpenReport={onOpenReport}
+        onQuickCaptureForProject={onQuickCaptureForProject}
+        onContinueEngine={(path) => onContinueClaude?.(path)}
+        onDataChanged={() => onBatchDone(true)}
+        onToast={onToast}
+      />
 
       {/* Main Content */}
       <div
@@ -2725,7 +2787,7 @@ export function OverviewPage({
                                       <AlertTriangle className="h-3.5 w-3.5" />
                                     </span>
                                   )}
-                                  {stealthStats.unreadCount > 0 && (
+                                  {claudeEnabled && stealthStats.unreadCount > 0 && (
                                     <button
                                       type="button"
                                       data-testid={`project-unread-dot-${p.id}`}
@@ -2757,7 +2819,7 @@ export function OverviewPage({
                                       <span className="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.7)]" />
                                     </button>
                                   )}
-                                  {stealthStats.liveCount > 0 && (
+                                  {claudeEnabled && stealthStats.liveCount > 0 && (
                                     <span
                                       data-testid={`project-live-dot-${p.id}`}
                                       title={
@@ -2771,7 +2833,7 @@ export function OverviewPage({
                                       {stealthStats.liveCount}
                                     </span>
                                   )}
-                                  {stealthStats.isProtected && (
+                                  {expandHealthDetails && claudeEnabled && stealthStats.isProtected && (
                                     <button
                                       type="button"
                                       data-testid={`project-shield-${p.id}`}
@@ -2785,57 +2847,45 @@ export function OverviewPage({
                                       <ShieldCheck className="h-3 w-3" />
                                     </button>
                                   )}
-                                  {stealthStats.hidden.length > 0 ? (
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        api
-                                          .restoreProjectAgentSessions(
-                                            p.path,
-                                            null
-                                          )
-                                          .then((rep) => {
-                                            onToast(
-                                              `【${title}】${rep.message}`,
-                                              rep.failed.length > 0
-                                                ? "error"
-                                                : "success"
-                                            );
-                                            onStealthChanged();
-                                          })
-                                          .catch((err) =>
-                                            onToast(
-                                              `恢复失败: ${String(err)}`,
-                                              "error"
+                                  {expandHealthDetails && claudeEnabled && (
+                                    stealthStats.hidden.length > 0 ? (
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          api
+                                            .restoreProjectAgentSessions(
+                                              p.path,
+                                              null
                                             )
-                                          );
-                                      }}
-                                      title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
-                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-                                    >
-                                      <EyeOff className="h-2.5 w-2.5" />
-                                      {stealthStats.hidden.length}
-                                    </button>
-                                  ) : stealthStats.liveCount > 0 ? (
-                                    <span
-                                      title={`Claude Agent View 中有 ${stealthStats.liveCount} 个活进程`}
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300"
-                                    >
+                                            .then((rep) => {
+                                              onToast(
+                                                `【${title}】${rep.message}`,
+                                                rep.failed.length > 0
+                                                  ? "error"
+                                                  : "success"
+                                              );
+                                              onStealthChanged();
+                                            })
+                                            .catch((err) =>
+                                              onToast(
+                                                `恢复失败: ${String(err)}`,
+                                                "error"
+                                              )
+                                            );
+                                        }}
+                                        title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
+                                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                                      >
+                                        <EyeOff className="h-2.5 w-2.5" />
+                                        {stealthStats.hidden.length}
+                                      </button>
+                                    ) : stealthStats.activeInViewCount > 0 ? (
                                       <span
-                                        className={`h-1.5 w-1.5 rounded-full ${
-                                          stealthStats.workingLiveCount > 0
-                                            ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
-                                            : "bg-sky-500"
-                                        }`}
+                                        title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
+                                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
                                       />
-                                      {stealthStats.liveCount}
-                                    </span>
-                                  ) : stealthStats.activeInViewCount > 0 ? (
-                                    <span
-                                      title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
-                                      className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
-                                    />
-                                  ) : null}
+                                    ) : null
+                                  )}
                                 </div>
                                 {((groupBy !== "custom" && p.groupName) ||
                                   p.tags.length > 0) && (
@@ -2954,7 +3004,21 @@ export function OverviewPage({
                               {/* Health */}
                               {visibleCols.health && (
                                 <td className="overflow-hidden px-1.5 py-2.5">
-                                  {p.isMissing ? (
+                                  {!expandHealthDetails ? (
+                                    <CompactHealthDot
+                                      project={p}
+                                      sessionInfo={
+                                        claudeEnabled
+                                          ? {
+                                              liveCount: stealthStats.liveCount,
+                                              hiddenCount: stealthStats.hidden.length,
+                                              unreadCount: stealthStats.unreadCount,
+                                              isProtected: stealthStats.isProtected,
+                                            }
+                                          : null
+                                      }
+                                    />
+                                  ) : p.isMissing ? (
                                     <span className="text-xs text-[var(--text-muted)]/50">
                                       —
                                     </span>
@@ -2972,7 +3036,7 @@ export function OverviewPage({
                               )}
 
                               {/* Delivery */}
-                              {visibleCols.delivery && (
+                              {expandHealthDetails && visibleCols.delivery && (
                                 <td className="overflow-hidden px-1.5 py-2.5">
                                   {p.projectKind === "general" ? (
                                     <span className="text-xs text-[var(--text-muted)]/50">
@@ -3509,6 +3573,22 @@ export function OverviewPage({
                                 <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
                                   <AlertTriangle className="h-3.5 w-3.5" />
                                   路径不可访问
+                                </div>
+                              ) : !expandHealthDetails ? (
+                                <div className="mt-3 flex items-center justify-between gap-2">
+                                  <CompactHealthDot
+                                    project={p}
+                                    sessionInfo={
+                                      claudeEnabled
+                                        ? {
+                                            liveCount: stealthStats.liveCount,
+                                            hiddenCount: stealthStats.hidden.length,
+                                            unreadCount: stealthStats.unreadCount,
+                                            isProtected: stealthStats.isProtected,
+                                          }
+                                        : null
+                                    }
+                                  />
                                 </div>
                               ) : (
                                 <div className="mt-3 flex items-center justify-between gap-2">
@@ -4236,75 +4316,79 @@ export function OverviewPage({
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
                 <span className="truncate">{projectTitle(p)}</span>
                 <span className="shrink-0 rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-600 dark:text-indigo-300">
-                  {(p.preferredAiEngine ?? defaultAiEngine) === "t3"
-                    ? "默认 T3"
-                    : (p.preferredAiEngine ?? defaultAiEngine) === "agy"
-                    ? "默认 AGY"
-                    : "默认 CC"}
+                  默认 {engineShortTag(resolveEffectiveEngine(p, { defaultAiEngine, enabledAiEngines }))}
                 </span>
               </div>
 
-              <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClaudeMenu(null);
-                    api
-                      .openT3Project(p.path, projectTitle(p))
-                      .then(() =>
-                        onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
-                      )
-                      .catch((err) => onToast(String(err), "error"));
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Layers className="h-3.5 w-3.5" />
-                    在 T3 Code 打开
-                  </span>
-                  <span className="font-mono text-[10px] opacity-70">t3 app</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClaudeMenu(null);
-                    api
-                      .openAgyInitTerminal(p.path)
-                      .then(() =>
-                        onToast(`已打开「${projectTitle(p)}」反重力新对话 (agy)`, "success")
-                      )
-                      .catch((err) => onToast(String(err), "error"));
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    反重力新对话
-                  </span>
-                  <span className="font-mono text-[10px] opacity-70">agy</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClaudeMenu(null);
-                    api
-                      .openAgyContinueTerminal(p.path)
-                      .then(() =>
-                        onToast(`已续聊「${projectTitle(p)}」反重力对话 (agy -c)`, "success")
-                      )
-                      .catch((err) => onToast(String(err), "error"));
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-600 hover:bg-indigo-500/10 dark:text-indigo-300"
-                >
-                  <span className="inline-flex items-center gap-1.5 font-medium">
-                    <Play className="h-3.5 w-3.5" />
-                    反重力续聊最新
-                  </span>
-                  <span className="font-mono text-[10px] opacity-70">agy -c</span>
-                </button>
-              </div>
+              {(t3Enabled || agyEnabled) && (
+                <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
+                  {t3Enabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClaudeMenu(null);
+                        api
+                          .openT3Project(p.path, projectTitle(p))
+                          .then(() =>
+                            onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
+                          )
+                          .catch((err) => onToast(String(err), "error"));
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        <Layers className="h-3.5 w-3.5" />
+                        在 T3 Code 打开
+                      </span>
+                      <span className="font-mono text-[10px] opacity-70">t3 app</span>
+                    </button>
+                  )}
+                  {agyEnabled && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaudeMenu(null);
+                          api
+                            .openAgyInitTerminal(p.path)
+                            .then(() =>
+                              onToast(`已打开「${projectTitle(p)}」反重力新对话 (agy)`, "success")
+                            )
+                            .catch((err) => onToast(String(err), "error"));
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          反重力新对话
+                        </span>
+                        <span className="font-mono text-[10px] opacity-70">agy</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaudeMenu(null);
+                          api
+                            .openAgyContinueTerminal(p.path)
+                            .then(() =>
+                              onToast(`已续聊「${projectTitle(p)}」反重力对话 (agy -c)`, "success")
+                            )
+                            .catch((err) => onToast(String(err), "error"));
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-600 hover:bg-indigo-500/10 dark:text-indigo-300"
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Play className="h-3.5 w-3.5" />
+                          反重力续聊最新
+                        </span>
+                        <span className="font-mono text-[10px] opacity-70">agy -c</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
 
-              {notable.length > 0 && (
+              {claudeEnabled && notable.length > 0 && (
                 <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
                   {notable.map(({ s, kind }) => (
                     <div
@@ -4356,58 +4440,62 @@ export function OverviewPage({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setClaudeMenu(null);
-                  api
-                    .openClaudeInitTerminal(p.path)
-                    .then(() =>
-                      onToast(`已打开「${projectTitle(p)}」新对话`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-              >
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Plus className="h-3.5 w-3.5" />
-                  打开新对话
-                </span>
-                <span className="font-mono text-[10px] opacity-70">claude</span>
-              </button>
+              {claudeEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClaudeMenu(null);
+                      api
+                        .openClaudeInitTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Plus className="h-3.5 w-3.5" />
+                      打开新对话
+                    </span>
+                    <span className="font-mono text-[10px] opacity-70">claude</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setClaudeMenu(null);
-                  if (latestVisible) {
-                    api
-                      .openClaudeAttachTerminal(
-                        latestVisible.cwd ?? p.path,
-                        latestVisible.id
-                      )
-                      .then(() => {
-                        onStealthChanged();
-                        onToast(
-                          `已接入最新会话「${latestVisible.name || latestVisible.id}」`,
-                          "success"
-                        );
-                      })
-                      .catch((err) => onToast(String(err), "error"));
-                  } else if (onContinueClaude) {
-                    onContinueClaude(p.path);
-                  }
-                }}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
-              >
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Play className="h-3.5 w-3.5" />
-                  续聊最新会话
-                </span>
-                <span className="font-mono text-[10px] opacity-70">
-                  {latestVisible ? "attach" : "--continue"}
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClaudeMenu(null);
+                      if (latestVisible) {
+                        api
+                          .openClaudeAttachTerminal(
+                            latestVisible.cwd ?? p.path,
+                            latestVisible.id
+                          )
+                          .then(() => {
+                            onStealthChanged();
+                            onToast(
+                              `已接入最新会话「${latestVisible.name || latestVisible.id}」`,
+                              "success"
+                            );
+                          })
+                          .catch((err) => onToast(String(err), "error"));
+                      } else if (onContinueClaude) {
+                        onContinueClaude(p.path);
+                      }
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Play className="h-3.5 w-3.5" />
+                      续聊最新会话
+                    </span>
+                    <span className="font-mono text-[10px] opacity-70">
+                      {latestVisible ? "attach" : "--continue"}
+                    </span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -4682,23 +4770,44 @@ export function OverviewPage({
           </div>
           {!contextMenu.project.isMissing && onContinueClaude && (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  api
-                    .openClaudeInitTerminal(p.path)
-                    .then(() =>
-                      onToast(`已打开「${projectTitle(p)}」新对话`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                打开新对话 (claude)
-              </button>
+              {claudeEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = contextMenu.project;
+                      setContextMenu(null);
+                      api
+                        .openClaudeInitTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    打开新对话 (claude)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = contextMenu.project;
+                      setContextMenu(null);
+                      api
+                        .openClaudeResumePickerTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    选择历史会话 (--resume)
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -4709,59 +4818,46 @@ export function OverviewPage({
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
               >
                 <Play className="h-3.5 w-3.5" />
-                续聊最新 (--continue)
+                默认引擎直达 ({engineShortTag(resolveEffectiveEngine(contextMenu.project, { defaultAiEngine, enabledAiEngines }))})
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  api
-                    .openClaudeResumePickerTerminal(p.path)
-                    .then(() =>
-                      onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                选择历史会话 (--resume)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  api
-                    .openT3Project(p.path, projectTitle(p))
-                    .then(() =>
-                      onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
-              >
-                <Layers className="h-3.5 w-3.5" />
-                在 T3 Code 打开 (t3 app)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  api
-                    .openAgyInitTerminal(p.path)
-                    .then(() =>
-                      onToast(`已打开「${projectTitle(p)}」反重力 CLI (agy)`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                打开反重力 CLI (agy)
-              </button>
+              {t3Enabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = contextMenu.project;
+                    setContextMenu(null);
+                    api
+                      .openT3Project(p.path, projectTitle(p))
+                      .then(() =>
+                        onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
+                      )
+                      .catch((err) => onToast(String(err), "error"));
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  在 T3 Code 打开 (t3 app)
+                </button>
+              )}
+              {agyEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p = contextMenu.project;
+                    setContextMenu(null);
+                    api
+                      .openAgyInitTerminal(p.path)
+                      .then(() =>
+                        onToast(`已打开「${projectTitle(p)}」反重力 CLI (agy)`, "success")
+                      )
+                      .catch((err) => onToast(String(err), "error"));
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  打开反重力 CLI (agy)
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

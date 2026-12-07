@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
+import { getEnabledEngines } from "../lib/aiEngine";
 import type {
   AgyCliStatus,
   AiEngine,
@@ -56,6 +57,57 @@ export function SettingsPage({
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [settingsTab, setSettingsTab] = useState<
+    "engines" | "workspace" | "desktop" | "data"
+  >(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-settings-tab-v1");
+      if (
+        v === "engines" ||
+        v === "workspace" ||
+        v === "desktop" ||
+        v === "data"
+      ) {
+        return v;
+      }
+    } catch {}
+    return "engines";
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-pm-settings-tab-v1", settingsTab);
+    } catch {}
+  }, [settingsTab]);
+
+  const enabledEngines = getEnabledEngines(draft);
+  const claudeEnabled = enabledEngines.includes("claude");
+  const agyEnabled = enabledEngines.includes("agy");
+  const t3Enabled = enabledEngines.includes("t3");
+
+  const handleToggleEnabledEngine = (engine: AiEngine) => {
+    const current = getEnabledEngines(draft);
+    const exists = current.includes(engine);
+    if (exists && current.length <= 1) {
+      onToast("至少保留一个已启用的 AI 引擎", "info");
+      return;
+    }
+    const nextEnabled: AiEngine[] = exists
+      ? current.filter((e) => e !== engine)
+      : [...current, engine];
+    const nextDefault: AiEngine = nextEnabled.includes(
+      draft.defaultAiEngine ?? "claude"
+    )
+      ? draft.defaultAiEngine ?? "claude"
+      : nextEnabled[0];
+    const next: AppSettings = {
+      ...draft,
+      enabledAiEngines: nextEnabled,
+      defaultAiEngine: nextDefault,
+    };
+    setDraft(next);
+    handleSaveSettings(next);
+  };
 
   const loadMeta = async () => {
     try {
@@ -161,17 +213,58 @@ export function SettingsPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
-        <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-          扫描与设置
-        </h1>
-        <p className="text-xs text-[var(--text-muted)]">
-          配置自动发现目录、忽略名单、外部工具命令、主题及本地数据备份
-        </p>
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 pt-4 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+              设置
+            </h1>
+            <p className="text-xs text-[var(--text-muted)]">
+              按场景分组管理活跃 AI 引擎、扫描规范、桌面体验与本地数据
+            </p>
+          </div>
+
+          <div
+            data-testid="settings-group-tabs"
+            className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-xs"
+          >
+            {(
+              [
+                ["engines", "AI 引擎与 MCP", Sparkles],
+                ["workspace", "项目与扫描", FolderOpen],
+                ["desktop", "外观与桌面", Monitor],
+                ["data", "数据与维护", Database],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = settingsTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`settings-tab-${id}`}
+                  onClick={() => setSettingsTab(id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                    active
+                      ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-hairline)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Icon
+                    className={`h-3.5 w-3.5 ${
+                      active ? "text-[var(--accent)]" : "opacity-75"
+                    }`}
+                  />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
-        {/* Dual AI CLI Engine & Antigravity CLI Presets */}
+        {/* TAB 1: AI Engines & MCP */}
+        {settingsTab === "engines" && (
         <section
           data-testid="settings-ai-engine-section"
           className="max-w-3xl space-y-4 rounded-xl border border-indigo-500/25 bg-[var(--surface-panel)] p-5"
@@ -180,10 +273,10 @@ export function SettingsPage({
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <Sparkles className="h-4 w-4 text-indigo-500" />
-                三引擎 AI 偏好（Claude Code + 反重力 agy + T3 Code）
+                活跃 AI 引擎与默认偏好
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                设置全局默认启动与任务派发引擎；单个项目可在「项目详情」中单独覆盖，快捷菜单与右键菜单随时切换。
+                勾选你当前真正在用的引擎，未勾选的引擎及其专属菜单、会话页与配额卡将在全站自动隐身。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -238,45 +331,64 @@ export function SettingsPage({
                 },
               ] as const
             ).map((opt) => {
-              const active = (draft.defaultAiEngine ?? "claude") === opt.id;
+              const enabled = enabledEngines.includes(opt.id);
+              const active = enabled && (draft.defaultAiEngine ?? "claude") === opt.id;
               return (
-                <button
+                <div
                   key={opt.id}
-                  type="button"
                   data-testid={`settings-default-engine-${opt.id}`}
-                  onClick={() => {
-                    const next: AppSettings = {
-                      ...draft,
-                      defaultAiEngine: opt.id,
-                    };
-                    setDraft(next);
-                    handleSaveSettings(next);
-                  }}
                   className={`rounded-xl border p-3.5 text-left transition ${
-                    active
+                    !enabled
+                      ? "border-[var(--border-hairline)] bg-[var(--surface-base)]/40 opacity-60"
+                      : active
                       ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/30"
                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:border-indigo-400/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[var(--text-primary)]">
-                      {opt.title}
-                    </span>
-                    {active && (
-                      <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-white">
-                        当前默认
-                      </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                      <input
+                        type="checkbox"
+                        data-testid={`settings-enable-engine-${opt.id}`}
+                        checked={enabled}
+                        onChange={() => handleToggleEnabledEngine(opt.id)}
+                        className="h-3.5 w-3.5 rounded accent-indigo-600"
+                      />
+                      <span>{opt.title}</span>
+                    </label>
+                    {enabled && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next: AppSettings = {
+                            ...draft,
+                            defaultAiEngine: opt.id,
+                          };
+                          setDraft(next);
+                          handleSaveSettings(next);
+                        }}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                          active
+                            ? "bg-indigo-600 text-white"
+                            : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {active ? "当前默认" : "设为默认"}
+                      </button>
                     )}
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
                     {opt.desc}
                   </p>
-                </button>
+                </div>
               );
             })}
           </div>
 
+          {(agyEnabled || t3Enabled) && (
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs sm:grid-cols-2">
+            {agyEnabled && (
+            <>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                 反重力默认执行模式 (--mode)
@@ -373,6 +485,10 @@ export function SettingsPage({
                 </button>
               </div>
             </div>
+            </>
+            )}
+            {t3Enabled && (
+            <>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                 T3 Code 派发默认 Provider（留空跟随 T3 默认）
@@ -411,8 +527,12 @@ export function SettingsPage({
                 </button>
               </div>
             </div>
+            </>
+            )}
           </div>
+          )}
 
+          {agyEnabled && (
           <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5 text-xs">
             <div>
               <div className="font-medium text-[var(--text-primary)]">
@@ -436,8 +556,9 @@ export function SettingsPage({
               className="h-4 w-4 rounded accent-indigo-600"
             />
           </label>
+          )}
 
-          {agyCli?.available && (
+          {agyEnabled && agyCli?.available && (
             <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
               <span className="truncate font-mono">路径：{agyCli.binaryPath}</span>
               <button
@@ -455,7 +576,11 @@ export function SettingsPage({
             </div>
           )}
         </section>
+        )}
 
+        {/* TAB 2: Workspace & Scan */}
+        {settingsTab === "workspace" && (
+        <>
         {/* Scan Roots */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div className="mb-3 flex items-center justify-between">
@@ -631,7 +756,12 @@ export function SettingsPage({
             </div>
           )}
         </section>
+        </>
+        )}
 
+        {/* TAB 3: Desktop & Appearance */}
+        {settingsTab === "desktop" && (
+        <>
         {/* Desktop Behavior: Tray, Autostart, Shortcuts */}
         <section className="max-w-3xl space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -929,8 +1059,11 @@ export function SettingsPage({
 
         {/* Remote Mobile Notification & Feishu Bidirectional Bot */}
         <RemoteBotSettingsCard onToast={onToast} />
+        </>
+        )}
 
-        {/* Claude Folder Trust Governance */}
+        {/* Claude Folder Trust Governance (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (claudeEnabled || agyEnabled) && (
         <ClaudeTrustCard
           autoTrustEnabled={draft.autoTrustManagedProjects ?? true}
           onToggleAutoTrust={(enabled) => {
@@ -940,8 +1073,10 @@ export function SettingsPage({
           }}
           onToast={onToast}
         />
+        )}
 
-        {/* Appearance & Tools */}
+        {/* Appearance & Tools (Tab 3: Desktop) */}
+        {settingsTab === "desktop" && (
         <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
             外观与外部工具集成
@@ -1124,8 +1259,10 @@ export function SettingsPage({
             </button>
           </div>
         </section>
+        )}
 
-        {/* Release Policy Standard (Single Source of Truth) */}
+        {/* Release Policy Standard (Tab 2: Workspace) */}
+        {settingsTab === "workspace" && (
         <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
@@ -1192,8 +1329,10 @@ export function SettingsPage({
             </div>
           </div>
         </section>
+        )}
 
-        {/* Local MCP Bridge for Claude Code & Antigravity */}
+        {/* Local MCP Bridge (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -1336,8 +1475,10 @@ export function SettingsPage({
             </button>
           </div>
         </section>
+        )}
 
-        {/* Backup & Restore */}
+        {/* Backup & Restore (Tab 4: Data) */}
+        {settingsTab === "data" && (
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
             <Database className="h-4 w-4 text-sky-500" />
@@ -1430,6 +1571,7 @@ export function SettingsPage({
             </button>
           </div>
         </section>
+        )}
       </div>
     </div>
   );

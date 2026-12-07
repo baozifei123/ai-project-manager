@@ -11,11 +11,11 @@ import {
   type SessionProgressTarget,
 } from "./components/SessionToProgressModal";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { TodayPage } from "./components/TodayPage";
+import { getEnabledEngines, resolveEffectiveEngine } from "./lib/aiEngine";
 
-const AgentStealthPage = lazy(() =>
-  import("./components/AgentStealthPage").then((m) => ({
-    default: m.AgentStealthPage,
+const SessionsCenterPage = lazy(() =>
+  import("./components/SessionsCenterPage").then((m) => ({
+    default: m.SessionsCenterPage,
   }))
 );
 const BatchImportModal = lazy(() =>
@@ -52,11 +52,6 @@ const SettingsPage = lazy(() =>
 const ShortcutHelpModal = lazy(() =>
   import("./components/ShortcutHelpModal").then((m) => ({
     default: m.ShortcutHelpModal,
-  }))
-);
-const T3CodePage = lazy(() =>
-  import("./components/T3CodePage").then((m) => ({
-    default: m.T3CodePage,
   }))
 );
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
@@ -444,21 +439,19 @@ export function App() {
     (tab: NavTab) => {
       setActiveTab(tab);
       setSelectedProjectId(null);
-      if (tab === "stealth") {
+      if (tab === "sessions") {
         loadStealthOverview(true);
       }
     },
     [loadStealthOverview]
   );
 
-  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..6 tabs, / search
+  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..5 tabs, / search
   useEffect(() => {
     const NAV_ORDER: NavTab[] = [
-      "today",
       "overview",
       "pool",
-      "stealth",
-      "t3code",
+      "sessions",
       "report",
       "settings",
     ];
@@ -487,7 +480,7 @@ export function App() {
         setSidebarCollapsed((v) => !v);
         return;
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-7]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-5]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         e.preventDefault();
         handleSelectTab(NAV_ORDER[idx]);
@@ -904,13 +897,7 @@ export function App() {
     const matched = projects.find(
       (p) => p.path.toLowerCase() === path.toLowerCase()
     );
-    const engine =
-      matched?.preferredAiEngine ??
-      (settings.defaultAiEngine === "agy"
-        ? "agy"
-        : settings.defaultAiEngine === "t3"
-        ? "t3"
-        : "claude");
+    const engine = resolveEffectiveEngine(matched, settings);
     if (engine === "t3") {
       api
         .openT3Project(path, matched?.displayName || matched?.folderName || null)
@@ -1010,6 +997,7 @@ export function App() {
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         onOpenShortcuts={() => setShortcutHelpOpen(true)}
         projects={projects}
+        enabledAiEngines={getEnabledEngines(settings)}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
         scanning={scanning}
@@ -1109,6 +1097,7 @@ export function App() {
                 refreshNonce={refreshNonce}
                 allGroupNames={allGroupNames}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+                enabledAiEngines={getEnabledEngines(settings)}
                 stealthOverview={stealthOverview}
                 onStealthChanged={() => loadStealthOverview(true)}
                 onBack={() => setSelectedProjectId(null)}
@@ -1122,28 +1111,11 @@ export function App() {
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
-            ) : activeTab === "today" ? (
-              <TodayPage
-                projects={projects}
-                stealthOverview={stealthOverview}
-                onOpenProject={(id) => {
-                  setActiveTab("overview");
-                  setSelectedProjectId(id);
-                }}
-                onOpenReport={() => setActiveTab("report")}
-                onCompleteNextChange={handleCompleteNextChange}
-                onQuickCaptureForProject={(projectId) => {
-                  setQuickCaptureProjectId(projectId);
-                  setQuickCaptureOpen(true);
-                }}
-                onContinueClaude={handleContinueClaude}
-                onDataChanged={() => syncFastSnapshot()}
-                onToast={pushToast}
-              />
             ) : activeTab === "overview" ? (
               <OverviewPage
                 projects={projects}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+                enabledAiEngines={getEnabledEngines(settings)}
                 stealthOverview={stealthOverview}
                 onStealthChanged={() => loadStealthOverview(true)}
                 onOpenProject={(id) => setSelectedProjectId(id)}
@@ -1163,6 +1135,11 @@ export function App() {
                 onNewProject={() => setNewProjectOpen(true)}
                 onAddManualProject={handleOpenBatchImport}
                 onOpenChangePool={() => setActiveTab("pool")}
+                onOpenReport={() => setActiveTab("report")}
+                onQuickCaptureForProject={(projectId) => {
+                  setQuickCaptureProjectId(projectId);
+                  setQuickCaptureOpen(true);
+                }}
                 onRemoveProject={handleRemoveProject}
                 onOpenExplorer={(path) =>
                   api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
@@ -1184,6 +1161,7 @@ export function App() {
               <ChangePoolPage
                 projects={projects}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+                enabledAiEngines={getEnabledEngines(settings)}
                 onOpenProject={(id) => {
                   setActiveTab("overview");
                   setSelectedProjectId(id);
@@ -1191,29 +1169,31 @@ export function App() {
                 onDataChanged={() => syncFastSnapshot()}
                 onToast={pushToast}
               />
-            ) : activeTab === "stealth" ? (
-              <AgentStealthPage
+            ) : activeTab === "sessions" ? (
+              <SessionsCenterPage
                 projects={projects}
-                overview={stealthOverview}
-                loading={stealthLoading}
+                settings={settings}
+                stealthOverview={stealthOverview}
+                stealthLoading={stealthLoading}
                 lastAutoHideRun={lastAutoHideRun}
-                onReloadOverview={loadStealthOverview}
+                initialFocusT3ThreadId={focusT3ThreadId}
+                onClearInitialFocusT3Thread={() => setFocusT3ThreadId(null)}
+                onSettingsSaved={(s) => setSettings(s)}
+                onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
+                onAiPmProjectsChanged={() => scanAll(true)}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
-            ) : activeTab === "t3code" ? (
-              <T3CodePage
-                settings={settings}
-                onSettingsSaved={(s) => setSettings(s)}
-                initialPreviewThreadId={focusT3ThreadId}
-                onClearInitialPreviewThread={() => setFocusT3ThreadId(null)}
-                onRecordSessionProgress={setSessionProgressTarget}
-                onAiPmProjectsChanged={() => scanAll(true)}
+            ) : activeTab === "report" ? (
+              <ReportPage
+                enabledAiEngines={getEnabledEngines(settings)}
+                onOpenProject={(id) => {
+                  setActiveTab("overview");
+                  setSelectedProjectId(id);
+                }}
                 onToast={pushToast}
               />
-            ) : activeTab === "report" ? (
-              <ReportPage onToast={pushToast} />
             ) : (
               <SettingsPage
                 settings={settings}
@@ -1310,7 +1290,7 @@ export function App() {
             }}
             onOpenT3Thread={(threadId) => {
               setFocusT3ThreadId(threadId);
-              setActiveTab("t3code");
+              setActiveTab("sessions");
               setSelectedProjectId(null);
             }}
             onToast={pushToast}

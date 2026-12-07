@@ -1693,6 +1693,22 @@ impl Database {
                 "t3_default_model" => {
                     settings.t3_default_model = v.trim().to_string();
                 }
+                "enabled_ai_engines" => {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&v) {
+                        let mut clean: Vec<String> = Vec::new();
+                        for e in parsed {
+                            let norm = e.trim().to_ascii_lowercase();
+                            if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                                && !clean.contains(&norm)
+                            {
+                                clean.push(norm);
+                            }
+                        }
+                        if !clean.is_empty() {
+                            settings.enabled_ai_engines = clean;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1811,6 +1827,29 @@ impl Database {
             (
                 "t3_default_model",
                 settings.t3_default_model.trim().to_string(),
+            ),
+            (
+                "enabled_ai_engines",
+                {
+                    let mut clean: Vec<String> = Vec::new();
+                    for e in &settings.enabled_ai_engines {
+                        let norm = e.trim().to_ascii_lowercase();
+                        if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                            && !clean.contains(&norm)
+                        {
+                            clean.push(norm);
+                        }
+                    }
+                    if clean.is_empty() {
+                        clean = vec![
+                            "claude".to_string(),
+                            "agy".to_string(),
+                            "t3".to_string(),
+                        ];
+                    }
+                    serde_json::to_string(&clean)
+                        .unwrap_or_else(|_| "[\"claude\",\"agy\",\"t3\"]".to_string())
+                },
             ),
         ];
         for (k, v) in pairs {
@@ -2703,6 +2742,29 @@ impl Database {
             (
                 "t3_default_model",
                 payload.settings.t3_default_model.trim().to_string(),
+            ),
+            (
+                "enabled_ai_engines",
+                {
+                    let mut clean: Vec<String> = Vec::new();
+                    for e in &payload.settings.enabled_ai_engines {
+                        let norm = e.trim().to_ascii_lowercase();
+                        if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                            && !clean.contains(&norm)
+                        {
+                            clean.push(norm);
+                        }
+                    }
+                    if clean.is_empty() {
+                        clean = vec![
+                            "claude".to_string(),
+                            "agy".to_string(),
+                            "t3".to_string(),
+                        ];
+                    }
+                    serde_json::to_string(&clean)
+                        .unwrap_or_else(|_| "[\"claude\",\"agy\",\"t3\"]".to_string())
+                },
             ),
         ];
         for (k, v) in setting_pairs {

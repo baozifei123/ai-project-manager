@@ -1,4 +1,5 @@
 import {
+  Activity,
   Columns2,
   Copy,
   Download,
@@ -9,11 +10,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
-import type { PeriodReport } from "../types";
+import type { AiEngine, PeriodReport } from "../types";
+import { AgyQuotaCard } from "./AgyQuotaCard";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { TokenHeatmapCard } from "./TokenHeatmapCard";
 import { formatTokenCount } from "../lib/tokenHeatmap";
 
 type EditorViewMode = "split" | "edit" | "preview";
+type ReportSubTab = "report" | "analytics";
 
 const DAY_PRESETS = [
   { days: 7, label: "近 7 天（周报）" },
@@ -23,10 +27,21 @@ const DAY_PRESETS = [
 ];
 
 export function ReportPage({
+  enabledAiEngines = ["claude", "agy", "t3"],
+  onOpenProject,
   onToast,
 }: {
+  enabledAiEngines?: AiEngine[];
+  onOpenProject?: (id: string) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
+  const [subTab, setSubTab] = useState<ReportSubTab>(() => {
+    try {
+      const v = window.localStorage.getItem("ai-pm-report-subtab-v1");
+      if (v === "report" || v === "analytics") return v;
+    } catch {}
+    return "report";
+  });
   const [days, setDays] = useState<number>(() => {
     try {
       const v = Number(window.localStorage.getItem("ai-pm-report-days-v1"));
@@ -48,10 +63,11 @@ export function ReportPage({
 
   useEffect(() => {
     try {
+      window.localStorage.setItem("ai-pm-report-subtab-v1", subTab);
       window.localStorage.setItem("ai-pm-report-days-v1", String(days));
       window.localStorage.setItem("ai-pm-report-view-mode-v1", viewMode);
     } catch {}
-  }, [days, viewMode]);
+  }, [subTab, days, viewMode]);
 
   const generate = useCallback(
     async (targetDays: number) => {
@@ -110,48 +126,96 @@ export function ReportPage({
       {/* Header */}
       <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-              <FileBarChart2 className="h-5 w-5 text-violet-500" />
-              进展复盘与周报导出
-            </h1>
-            <p className="text-xs text-[var(--text-muted)]">
-              按本地日历自动汇总指定区间内各项目的已完成待改项、进度日志、Git 提交与 Claude Token 消耗
-            </p>
-          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <div>
+              <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+                <FileBarChart2 className="h-5 w-5 text-violet-500" />
+                复盘与统计
+              </h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                {subTab === "report"
+                  ? "按本地日历自动汇总指定区间内各项目的已完成待改项、进度日志、Git 提交与 Token 消耗"
+                  : "查看全机 Token 消耗趋势、项目排行与模型配额监控"}
+              </p>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {DAY_PRESETS.map((p) => (
+            <div className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-xs">
               <button
-                key={p.days}
                 type="button"
-                data-testid={`report-preset-${p.days}`}
-                onClick={() => setDays(p.days)}
-                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                  days === p.days
-                    ? "border-violet-500/50 bg-violet-500/12 text-violet-700 dark:text-violet-300"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                data-testid="report-subtab-report"
+                onClick={() => setSubTab("report")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+                  subTab === "report"
+                    ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {p.label}
+                <FileBarChart2 className="h-3.5 w-3.5 text-violet-500" />
+                进展周报
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => generate(days)}
-              disabled={loading}
-              className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-              title="重新汇总"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
-              />
-            </button>
+              <button
+                type="button"
+                data-testid="report-subtab-analytics"
+                onClick={() => setSubTab("analytics")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+                  subTab === "analytics"
+                    ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Activity className="h-3.5 w-3.5 text-sky-500" />
+                Token 与配额
+              </button>
+            </div>
           </div>
+
+          {subTab === "report" && (
+            <div className="flex flex-wrap items-center gap-2">
+              {DAY_PRESETS.map((p) => (
+                <button
+                  key={p.days}
+                  type="button"
+                  data-testid={`report-preset-${p.days}`}
+                  onClick={() => setDays(p.days)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    days === p.days
+                      ? "border-violet-500/50 bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => generate(days)}
+                disabled={loading}
+                className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                title="重新汇总"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Body */}
+      {subTab === "analytics" ? (
+        <div
+          data-testid="report-analytics-pane"
+          className="flex-1 space-y-4 overflow-y-auto p-6"
+        >
+          <TokenHeatmapCard
+            onOpenProject={(id) => onOpenProject?.(id)}
+          />
+          {enabledAiEngines.includes("agy") && (
+            <AgyQuotaCard onToast={onToast} />
+          )}
+        </div>
+      ) : (
       <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-6">
         {/* KPI Strip */}
         {report && (
@@ -292,6 +356,7 @@ export function ReportPage({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }
