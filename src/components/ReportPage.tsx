@@ -90,8 +90,9 @@ export function ReportPage({
   );
 
   useEffect(() => {
+    if (subTab !== "report") return;
     generate(days);
-  }, [days, generate]);
+  }, [subTab, days, generate]);
 
   const handleCopy = async () => {
     try {

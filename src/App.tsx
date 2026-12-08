@@ -304,10 +304,15 @@ export function App() {
   // Always refresh Agent Stealth / unread red-dots immediately on focus (no 15s throttle);
   // keep the 15s throttle only for heavier full project scans.
   const lastFocusRefreshRef = useRef<number>(0);
+  const lastStealthFocusRef = useRef<number>(0);
   useEffect(() => {
     const triggerRefresh = () => {
-      loadStealthOverview(true);
       const now = Date.now();
+      // Debounce back-to-back WebView2 visibilitychange + focus events within 500ms
+      if (now - lastStealthFocusRef.current >= 500) {
+        lastStealthFocusRef.current = now;
+        loadStealthOverview(true);
+      }
       if (now - lastFocusRefreshRef.current < 15_000) return;
       lastFocusRefreshRef.current = now;
       if (now - lastScanTimeRef.current > 15_000) {
@@ -510,6 +515,7 @@ export function App() {
 
   // Listen to tray menu "refresh", floating-ball "open-quick-capture", and "settings-changed" events
   useEffect(() => {
+    let disposed = false;
     let unlistenRefresh: (() => void) | null = null;
     let unlistenCapture: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
@@ -517,12 +523,14 @@ export function App() {
       scanAll(false);
       setRefreshNonce((n) => n + 1);
     }).then((fn) => {
-      unlistenRefresh = fn;
+      if (disposed) fn();
+      else unlistenRefresh = fn;
     });
     listen("open-quick-capture", () => {
       setQuickCaptureOpen(true);
     }).then((fn) => {
-      unlistenCapture = fn;
+      if (disposed) fn();
+      else unlistenCapture = fn;
     });
     listen("settings-changed", () => {
       api
@@ -530,9 +538,11 @@ export function App() {
         .then((s) => setSettings(s))
         .catch(() => {});
     }).then((fn) => {
-      unlistenSettings = fn;
+      if (disposed) fn();
+      else unlistenSettings = fn;
     });
     return () => {
+      disposed = true;
       if (unlistenRefresh) unlistenRefresh();
       if (unlistenCapture) unlistenCapture();
       if (unlistenSettings) unlistenSettings();
@@ -541,6 +551,7 @@ export function App() {
 
   // Listen to tray / global shortcut stealth events
   useEffect(() => {
+    let disposed = false;
     let unlistenChanged: (() => void) | null = null;
     let unlistenErr: (() => void) | null = null;
     listen<StealthActionReport | null>("agent-stealth-changed", (event) => {
@@ -553,14 +564,17 @@ export function App() {
         );
       }
     }).then((fn) => {
-      unlistenChanged = fn;
+      if (disposed) fn();
+      else unlistenChanged = fn;
     });
     listen<string>("agent-stealth-error", (event) => {
       pushToast(event.payload, "error");
     }).then((fn) => {
-      unlistenErr = fn;
+      if (disposed) fn();
+      else unlistenErr = fn;
     });
     return () => {
+      disposed = true;
       if (unlistenChanged) unlistenChanged();
       if (unlistenErr) unlistenErr();
     };
@@ -568,6 +582,7 @@ export function App() {
 
   // Listen to Rust background job events (codegraph init / index)
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     listen<ActionJobEvent>("action-job-event", (event) => {
       const ev = event.payload;
@@ -609,10 +624,12 @@ export function App() {
         );
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, [pushToast, scanAll]);

@@ -880,11 +880,33 @@ export function AgentStealthPage({
   );
 
   const projectPriorityByCwd = useMemo(() => {
-    const sorted = [...projects].sort((a, b) => b.path.length - a.path.length);
+    const indexed = [...projects]
+      .map((p) => {
+        const key = normalizeWinPathKey(p.path);
+        return {
+          key,
+          prefix: key.endsWith("\\") ? key : `${key}\\`,
+          priority: p.priority,
+        };
+      })
+      .filter((x) => x.key.length > 0)
+      .sort((a, b) => b.key.length - a.key.length);
+    const cache = new Map<string, Priority>();
     return (cwd: string | null): Priority => {
       if (!cwd) return "medium";
-      const match = sorted.find((p) => cwdMatchesProject(cwd, p.path));
-      return match?.priority ?? "medium";
+      const hit = cache.get(cwd);
+      if (hit !== undefined) return hit;
+      const cwdKey = normalizeWinPathKey(cwd);
+      let res: Priority = "medium";
+      for (let i = 0; i < indexed.length; i++) {
+        const item = indexed[i];
+        if (cwdKey === item.key || cwdKey.startsWith(item.prefix)) {
+          res = item.priority;
+          break;
+        }
+      }
+      cache.set(cwd, res);
+      return res;
     };
   }, [projects]);
 
@@ -986,8 +1008,9 @@ export function AgentStealthPage({
   ]);
 
   useEffect(() => {
-    if (!overview) {
-      setBackendSmartHideCandidates(null);
+    // Only invoke backend preview IPC when the preview drawer is actually open (eliminates wasted 8s IPC storm!)
+    if (!overview || !smartHidePreviewOpen) {
+      if (!overview) setBackendSmartHideCandidates(null);
       return;
     }
     let cancelled = false;
@@ -1008,6 +1031,7 @@ export function AgentStealthPage({
       cancelled = true;
     };
   }, [
+    smartHidePreviewOpen,
     overview,
     autoHideHours,
     autoHideSkipPinned,

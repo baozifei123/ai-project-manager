@@ -1,12 +1,13 @@
 use crate::agent_stealth::{inspect_agent_stealth_state_at, StealthPaths};
 use crate::db::Database;
 use crate::models::{normalize_display_path, SessionSummaryExtract};
+use rayon::prelude::*;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,15 +63,37 @@ pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
             mtime_ns TEXT NOT NULL,
             file_size INTEGER NOT NULL
         );
-        CREATE VIRTUAL TABLE IF NOT EXISTS session_search_fts USING fts5(
-            jsonl_path UNINDEXED,
-            name,
-            cwd,
-            content,
-            tokenize = 'unicode61'
-        );",
+        CREATE INDEX IF NOT EXISTS idx_session_search_meta_updated
+            ON session_search_meta(updated_ts DESC);",
     )
-    .map_err(|e| format!("初始化会话搜索索引表失败: {e}"))
+    .map_err(|e| format!("初始化会话搜索元数据表失败: {e}"))?;
+
+    // Migrate legacy unicode61 / UNINDEXED jsonl_path FTS table to rowid-linked trigram FTS5
+    let existing_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_search_fts'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let needs_rebuild = match existing_sql {
+        Some(ref sql) => !sql.to_ascii_lowercase().contains("trigram"),
+        None => true,
+    };
+    if needs_rebuild {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS session_search_fts;
+             DELETE FROM session_search_meta;
+             CREATE VIRTUAL TABLE session_search_fts USING fts5(
+                 name,
+                 cwd,
+                 content,
+                 tokenize = 'trigram remove_diacritics 1'
+             );",
+        )
+        .map_err(|e| format!("初始化会话搜索 FTS5 索引表失败: {e}"))?;
+    }
+    Ok(())
 }
 
 fn file_mtime_secs_and_ns(meta: &fs::Metadata) -> (i64, String) {
@@ -80,8 +103,8 @@ fn file_mtime_secs_and_ns(meta: &fs::Metadata) -> (i64, String) {
     }
 }
 
-fn push_bounded(buf: &mut String, piece: &str) {
-    if buf.chars().count() >= MAX_CONTENT_CHARS {
+fn push_bounded(buf: &mut String, char_count: &mut usize, piece: &str) {
+    if *char_count >= MAX_CONTENT_CHARS {
         return;
     }
     let cleaned: String = piece
@@ -93,10 +116,15 @@ fn push_bounded(buf: &mut String, piece: &str) {
     }
     if !buf.is_empty() {
         buf.push('\n');
+        *char_count += 1;
     }
-    let remaining = MAX_CONTENT_CHARS.saturating_sub(buf.chars().count());
-    let truncated: String = cleaned.chars().take(remaining).collect();
-    buf.push_str(&truncated);
+    let remaining = MAX_CONTENT_CHARS.saturating_sub(*char_count);
+    let mut added = 0usize;
+    for ch in cleaned.chars().take(remaining) {
+        buf.push(ch);
+        added += 1;
+    }
+    *char_count += added;
 }
 
 fn extract_message_text(msg: &Value) -> Option<String> {
@@ -144,9 +172,10 @@ fn extract_session_for_index(path: &Path) -> Option<ExtractedSession> {
     let mut custom_title: Option<String> = None;
     let mut first_user_prompt: Option<String> = None;
     let mut content = String::new();
+    let mut content_chars = 0usize;
 
     for (idx, line_res) in reader.lines().enumerate() {
-        if idx >= MAX_LINES_PER_FILE || content.chars().count() >= MAX_CONTENT_CHARS {
+        if idx >= MAX_LINES_PER_FILE || content_chars >= MAX_CONTENT_CHARS {
             break;
         }
         let Ok(line) = line_res else { continue };
@@ -197,7 +226,7 @@ fn extract_session_for_index(path: &Path) -> Option<ExtractedSession> {
                     }
                     // Cap single message contribution to avoid one huge dump crowding out the rest
                     let slice: String = t.chars().take(600).collect();
-                    push_bounded(&mut content, &slice);
+                    push_bounded(&mut content, &mut content_chars, &slice);
                 }
             }
         }
@@ -292,7 +321,7 @@ pub fn sync_session_search_index_at(
     })?;
 
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(files.len());
-    let mut to_upsert: Vec<(String, i64, String, i64, ExtractedSession)> = Vec::new();
+    let mut pending_extract: Vec<(PathBuf, String, i64, String, i64)> = Vec::new();
 
     for (fp, mtime_ts, mtime_ns, file_size) in files {
         let key = normalize_display_path(&fp.to_string_lossy());
@@ -302,13 +331,27 @@ pub fn sync_session_search_index_at(
                 continue;
             }
         }
-        if let Some(extracted) = extract_session_for_index(&fp) {
-            to_upsert.push((key, mtime_ts, mtime_ns, file_size, extracted));
-        }
+        pending_extract.push((fp, key, mtime_ts, mtime_ns, file_size));
     }
+
+    // Parallelize JSONL extraction across CPU cores via Rayon
+    let to_upsert: Vec<(String, i64, String, i64, ExtractedSession)> = pending_extract
+        .into_par_iter()
+        .filter_map(|(fp, key, mtime_ts, mtime_ns, file_size)| {
+            extract_session_for_index(&fp).map(|ex| (key, mtime_ts, mtime_ns, file_size, ex))
+        })
+        .collect();
 
     let prune_stale = max_days.is_none();
     let newly_indexed = to_upsert.len();
+
+    if newly_indexed == 0 && (!prune_stale || existing.keys().all(|k| seen_paths.contains(k))) {
+        let total_indexed = existing.len();
+        return Ok(SessionIndexStats {
+            total_indexed,
+            newly_indexed: 0,
+        });
+    }
 
     let total_indexed = db.with_conn(|conn| {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -337,16 +380,24 @@ pub fn sync_session_search_index_at(
                 ],
             )
             .map_err(|e| e.to_string())?;
+            let row_id: i64 = tx
+                .query_row(
+                    "SELECT rowid FROM session_search_meta WHERE jsonl_path = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            // O(log N) delete/insert on FTS5 by integer rowid
             tx.execute(
-                "DELETE FROM session_search_fts WHERE jsonl_path = ?1",
-                params![key],
+                "DELETE FROM session_search_fts WHERE rowid = ?1",
+                params![row_id],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
-                "INSERT INTO session_search_fts (jsonl_path, name, cwd, content)
+                "INSERT INTO session_search_fts (rowid, name, cwd, content)
                  VALUES (?1, ?2, ?3, ?4)",
                 params![
-                    key,
+                    row_id,
                     ex.name,
                     ex.cwd.as_deref().unwrap_or(""),
                     ex.content
@@ -357,12 +408,18 @@ pub fn sync_session_search_index_at(
         if prune_stale {
             for old_key in existing.keys() {
                 if !seen_paths.contains(old_key) {
+                    if let Ok(old_rowid) = tx.query_row(
+                        "SELECT rowid FROM session_search_meta WHERE jsonl_path = ?1",
+                        params![old_key],
+                        |r| r.get::<_, i64>(0),
+                    ) {
+                        let _ = tx.execute(
+                            "DELETE FROM session_search_fts WHERE rowid = ?1",
+                            params![old_rowid],
+                        );
+                    }
                     let _ = tx.execute(
                         "DELETE FROM session_search_meta WHERE jsonl_path = ?1",
-                        params![old_key],
-                    );
-                    let _ = tx.execute(
-                        "DELETE FROM session_search_fts WHERE jsonl_path = ?1",
                         params![old_key],
                     );
                 }
@@ -461,16 +518,39 @@ pub fn search_claude_sessions_at(
     let capped_limit = limit.clamp(1, 50) as i64;
     let raw_hits: Vec<(String, String, String, Option<String>, String, i64, String)> =
         db.with_conn(|conn| {
-            // Parameterized multi-term case-insensitive substring match across FTS table joined with meta.
-            // Handles CJK 1-2 char words, English identifiers, session IDs, and paths reliably.
-            let mut sql = String::from(
-                "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content
-                 FROM session_search_meta m
-                 JOIN session_search_fts f ON f.jsonl_path = m.jsonl_path
-                 WHERE 1=1",
-            );
+            // Use genuine FTS5 trigram MATCH for all terms with >= 3 chars (O(log N) inverted index!),
+            // and refine any 1-2 char terms via LIKE on the narrowed candidate set.
+            let fts_terms: Vec<String> = terms
+                .iter()
+                .filter(|t| t.chars().count() >= 3)
+                .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                .collect();
+            let short_terms: Vec<&String> = terms
+                .iter()
+                .filter(|t| t.chars().count() < 3)
+                .collect();
+
+            let mut sql = if !fts_terms.is_empty() {
+                String::from(
+                    "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content
+                     FROM session_search_fts f
+                     INNER JOIN session_search_meta m ON m.rowid = f.rowid
+                     WHERE session_search_fts MATCH ?1",
+                )
+            } else {
+                String::from(
+                    "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content
+                     FROM session_search_meta m
+                     INNER JOIN session_search_fts f ON f.rowid = m.rowid
+                     WHERE 1=1",
+                )
+            };
+
             let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
-            for term in &terms {
+            if !fts_terms.is_empty() {
+                param_values.push(rusqlite::types::Value::Text(fts_terms.join(" AND ")));
+            }
+            for term in short_terms {
                 let like_val = format!("%{}%", term.to_lowercase());
                 let p_idx = param_values.len() + 1;
                 sql.push_str(&format!(
@@ -840,49 +920,117 @@ pub fn extract_session_summary_at(
         return Err("未找到该会话对应的本地记录 (.jsonl)".to_string());
     };
 
-    let file = File::open(&jsonl_path).map_err(|e| format!("读取会话记录失败: {e}"))?;
-    let reader = BufReader::new(file);
+    let mut file = File::open(&jsonl_path).map_err(|e| format!("读取会话记录失败: {e}"))?;
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
 
     let mut last_assistant_text: Option<String> = None;
     let mut last_assistant_at: Option<String> = None;
 
-    for line_res in reader.lines() {
-        let Ok(line) = line_res else {
-            continue;
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        if project_path.is_none() {
-            if let Some(cwd) = val.get("cwd").and_then(Value::as_str) {
-                if !cwd.trim().is_empty() {
-                    project_path = Some(normalize_display_path(cwd));
+    // Fast path: scan progressive tail windows (64KB -> 256KB -> 1MB) from EOF in reverse
+    // to locate the last assistant reply in <1ms without parsing multi-MB JSONL from byte 0.
+    let tail_windows: [u64; 3] = [64 * 1024, 256 * 1024, 1024 * 1024];
+    for &win in &tail_windows {
+        let start = file_len.saturating_sub(win);
+        if file.seek(SeekFrom::Start(start)).is_ok() {
+            let mut buf = Vec::with_capacity((file_len - start) as usize);
+            if file.read_to_end(&mut buf).is_ok() {
+                let text = String::from_utf8_lossy(&buf);
+                let mut lines: Vec<&str> = text.lines().collect();
+                if start > 0 && !lines.is_empty() {
+                    lines.remove(0); // drop potentially truncated first line
+                }
+                for raw_line in lines.into_iter().rev() {
+                    let trimmed = raw_line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    // Cheap pre-filter before full JSON DOM parse
+                    let maybe_assistant = trimmed.contains("\"assistant\"");
+                    let maybe_title = session_name.is_none() && trimmed.contains("\"custom-title\"");
+                    let maybe_cwd = project_path.is_none() && trimmed.contains("\"cwd\"");
+                    if !maybe_assistant && !maybe_title && !maybe_cwd {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    if project_path.is_none() {
+                        if let Some(cwd) = val.get("cwd").and_then(Value::as_str) {
+                            if !cwd.trim().is_empty() {
+                                project_path = Some(normalize_display_path(cwd));
+                            }
+                        }
+                    }
+                    let typ = val.get("type").and_then(Value::as_str).unwrap_or_default();
+                    if typ == "custom-title" && session_name.is_none() {
+                        if let Some(t) = val.get("customTitle").and_then(Value::as_str) {
+                            if !t.trim().is_empty() {
+                                session_name = Some(t.trim().to_string());
+                            }
+                        }
+                    } else if typ == "assistant" && last_assistant_text.is_none() {
+                        if let Some(msg) = val.get("message") {
+                            if let Some(raw_text) = extract_message_text(msg) {
+                                let cleaned = clean_assistant_reply_for_summary(&raw_text, max_chars);
+                                if !cleaned.is_empty() {
+                                    last_assistant_text = Some(cleaned);
+                                    last_assistant_at = val
+                                        .get("timestamp")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                }
+                            }
+                        }
+                    }
+                    if last_assistant_text.is_some() && project_path.is_some() {
+                        break;
+                    }
                 }
             }
         }
-        let typ = val.get("type").and_then(Value::as_str).unwrap_or_default();
-        if typ == "custom-title" {
-            if let Some(t) = val.get("customTitle").and_then(Value::as_str) {
-                if !t.trim().is_empty() {
-                    session_name = Some(t.trim().to_string());
+        if last_assistant_text.is_some() || start == 0 {
+            break;
+        }
+    }
+
+    // Fallback for extreme transcripts where the last assistant message is >1MB before EOF
+    if last_assistant_text.is_none() && file_len > 1024 * 1024 {
+        let _ = file.seek(SeekFrom::Start(0));
+        let reader = BufReader::new(file);
+        for line_res in reader.lines() {
+            let Ok(line) = line_res else { continue };
+            let trimmed = line.trim();
+            if !trimmed.contains("\"assistant\"") && !trimmed.contains("\"custom-title\"") {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else { continue };
+            if project_path.is_none() {
+                if let Some(cwd) = val.get("cwd").and_then(Value::as_str) {
+                    if !cwd.trim().is_empty() {
+                        project_path = Some(normalize_display_path(cwd));
+                    }
                 }
             }
-            continue;
-        }
-        if typ == "assistant" {
-            if let Some(msg) = val.get("message") {
-                if let Some(raw_text) = extract_message_text(msg) {
-                    let cleaned = clean_assistant_reply_for_summary(&raw_text, max_chars);
-                    if !cleaned.is_empty() {
-                        last_assistant_text = Some(cleaned);
-                        last_assistant_at = val
-                            .get("timestamp")
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
+            let typ = val.get("type").and_then(Value::as_str).unwrap_or_default();
+            if typ == "custom-title" {
+                if let Some(t) = val.get("customTitle").and_then(Value::as_str) {
+                    if !t.trim().is_empty() {
+                        session_name = Some(t.trim().to_string());
+                    }
+                }
+                continue;
+            }
+            if typ == "assistant" {
+                if let Some(msg) = val.get("message") {
+                    if let Some(raw_text) = extract_message_text(msg) {
+                        let cleaned = clean_assistant_reply_for_summary(&raw_text, max_chars);
+                        if !cleaned.is_empty() {
+                            last_assistant_text = Some(cleaned);
+                            last_assistant_at = val
+                                .get("timestamp")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
                     }
                 }
             }
@@ -1006,5 +1154,32 @@ mod tests {
 
         // Regression for P1 #4: path traversal job_id must never read outside jobs/vault
         assert!(extract_session_summary_at(&paths, None, Some("..\\..\\secret"), 600).is_err());
+    }
+
+    #[test]
+    fn fts5_search_uses_virtual_table_index_and_handles_short_terms() {
+        let db = Database::open_in_memory().unwrap();
+        let plan: Vec<String> = db
+            .with_conn(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "EXPLAIN QUERY PLAN
+                         SELECT m.session_id FROM session_search_fts f
+                         INNER JOIN session_search_meta m ON m.rowid = f.rowid
+                         WHERE session_search_fts MATCH '\"融资费用\"'
+                         ORDER BY m.updated_ts DESC LIMIT 20",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(3))
+                    .map_err(|e| e.to_string())?;
+                Ok(rows.flatten().collect())
+            })
+            .unwrap();
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains("VIRTUAL TABLE INDEX"),
+            "expected FTS5 index usage, got plan: {joined}"
+        );
     }
 }

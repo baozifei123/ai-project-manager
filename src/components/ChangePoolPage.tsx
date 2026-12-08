@@ -109,6 +109,12 @@ export function ChangePoolPage({
     return "all";
   });
 
+  const projectById = useMemo(() => {
+    const m = new Map<string, ProjectView>();
+    for (const p of projects) m.set(p.id, p);
+    return m;
+  }, [projects]);
+
   useEffect(() => {
     if (!batchMode) return;
     const onKey = (e: KeyboardEvent) => {
@@ -550,8 +556,7 @@ export function ChangePoolPage({
               const checked = selectedIds.has(item.id);
               const isEditing = editingId === item.id && editDraft !== null;
               const isProjectNext =
-                projects.find((p) => p.id === item.projectId)?.nextChange?.id ===
-                item.id;
+                projectById.get(item.projectId)?.nextChange?.id === item.id;
               const isUnfinished =
                 item.status === "open" || item.status === "in_progress";
               if (isEditing && editDraft) {

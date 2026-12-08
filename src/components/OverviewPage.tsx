@@ -37,9 +37,22 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../api";
-import { BatchApplyPresetModal } from "./ai-config/BatchApplyPresetModal";
+const BatchApplyPresetModal = lazy(() =>
+  import("./ai-config/BatchApplyPresetModal").then((m) => ({
+    default: m.BatchApplyPresetModal,
+  }))
+);
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
@@ -79,7 +92,11 @@ import {
   type SortKey,
   type ToggleableColKey,
 } from "../lib/overviewUtils";
-import { OverviewKanbanView } from "./OverviewKanbanView";
+const OverviewKanbanView = lazy(() =>
+  import("./OverviewKanbanView").then((m) => ({
+    default: m.OverviewKanbanView,
+  }))
+);
 import { NextChangeSwitcher } from "./NextChangePopover";
 import {
   formatRelativeTime,
@@ -688,6 +705,15 @@ export function OverviewPage({
     scrollRestored.current = true;
   }, [projects]);
 
+  const scrollSaveTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (scrollSaveTimerRef.current !== null) {
+        window.clearTimeout(scrollSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
     if (e.currentTarget.clientHeight === 0) return;
     const nextTop = e.currentTarget.scrollTop;
@@ -695,14 +721,20 @@ export function OverviewPage({
       setRowMenu(null);
     }
     scrollTopRef.current = nextTop;
-    try {
-      const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
-      const snapshot = raw ? JSON.parse(raw) : {};
-      snapshot.scrollTop = scrollTopRef.current;
-      window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
-    } catch {
-      // ignore storage quota errors
+    if (scrollSaveTimerRef.current !== null) {
+      window.clearTimeout(scrollSaveTimerRef.current);
     }
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null;
+      try {
+        const raw = window.sessionStorage.getItem(OVERVIEW_UI_KEY);
+        const snapshot = raw ? JSON.parse(raw) : {};
+        snapshot.scrollTop = scrollTopRef.current;
+        window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 250);
   };
 
   const startResize = (key: ColKey, e: React.MouseEvent) => {
@@ -2428,23 +2460,31 @@ export function OverviewPage({
         }`}
       >
         {viewMode === "kanban" ? (
-          <OverviewKanbanView
-            projects={kanbanProjects}
-            laneMode={kanbanLaneMode}
-            showArchivedLane={showArchivedLane}
-            onToggleShowArchived={setShowArchivedLane}
-            stealthOverview={stealthOverview}
-            onOpenProject={onOpenProject}
-            onTogglePin={onTogglePin}
-            onQuickChangeStage={onQuickChangeStage}
-            onQuickChangePriority={onQuickChangePriority}
-            onQuickChangeGroup={onQuickChangeGroup}
-            onQuickChangeKind={onQuickChangeProjectKind}
-            onRenameGroup={handleRenameGroup}
-            onCompleteNextChange={onCompleteNextChange}
-            onOpenEditor={onOpenEditor}
-            onOpenTerminal={onOpenTerminal}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-60 items-center justify-center text-xs text-[var(--text-muted)]">
+                加载看板视图...
+              </div>
+            }
+          >
+            <OverviewKanbanView
+              projects={kanbanProjects}
+              laneMode={kanbanLaneMode}
+              showArchivedLane={showArchivedLane}
+              onToggleShowArchived={setShowArchivedLane}
+              stealthOverview={stealthOverview}
+              onOpenProject={onOpenProject}
+              onTogglePin={onTogglePin}
+              onQuickChangeStage={onQuickChangeStage}
+              onQuickChangePriority={onQuickChangePriority}
+              onQuickChangeGroup={onQuickChangeGroup}
+              onQuickChangeKind={onQuickChangeProjectKind}
+              onRenameGroup={handleRenameGroup}
+              onCompleteNextChange={onCompleteNextChange}
+              onOpenEditor={onOpenEditor}
+              onOpenTerminal={onOpenTerminal}
+            />
+          </Suspense>
         ) : filtered.length === 0 ? (
           <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
             <p className="text-sm font-medium text-[var(--text-secondary)]">
@@ -4137,16 +4177,20 @@ export function OverviewPage({
       )}
 
       {/* Batch Apply AI Preset Modal */}
-      <BatchApplyPresetModal
-        open={batchPresetOpen}
-        projects={selectedList}
-        onClose={() => setBatchPresetOpen(false)}
-        onApplied={() => {
-          setSelectedIds(new Set());
-          onBatchDone();
-        }}
-        onToast={onToast}
-      />
+      {batchPresetOpen && (
+        <Suspense fallback={null}>
+          <BatchApplyPresetModal
+            open={batchPresetOpen}
+            projects={selectedList}
+            onClose={() => setBatchPresetOpen(false)}
+            onApplied={() => {
+              setSelectedIds(new Set());
+              onBatchDone();
+            }}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
 
       {/* Quick Add Change Item Modal */}
       {quickAddTarget && onQuickAddChange && (

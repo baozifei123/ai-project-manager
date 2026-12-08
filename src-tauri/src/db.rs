@@ -94,6 +94,9 @@ impl Database {
             r#"
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
             PRAGMA busy_timeout = 5000;
 
             CREATE TABLE IF NOT EXISTS scan_roots (
@@ -155,6 +158,9 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_changes_project ON change_items(project_id, status);
+            CREATE INDEX IF NOT EXISTS idx_changes_status_order ON change_items(status, sort_order, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_changes_done_completed ON change_items(status, completed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_progress_created ON progress_entries(created_at DESC);
 
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -240,6 +246,10 @@ impl Database {
         for sql in migrations {
             let _ = conn.execute(sql, []);
         }
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_projects_pinned_updated ON projects(is_pinned DESC, updated_at DESC)",
+            [],
+        );
         Self::backfill_change_item_sort_order(&mut conn)?;
         crate::session_search::init_session_search_schema(&conn)?;
         Ok(())
@@ -595,6 +605,58 @@ impl Database {
             created_at: now.clone(),
             updated_at: now,
         })
+    }
+
+    /// Batch upsert discovered directories inside a single SQLite transaction (eliminates O(D) autocommit overhead).
+    pub fn upsert_discovered_projects_batch(&self, raw_paths: &[String]) -> Result<(), String> {
+        if raw_paths.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut select_stmt = tx
+                .prepare("SELECT id, path, is_missing FROM projects WHERE path_key = ?1")
+                .map_err(|e| e.to_string())?;
+            let mut update_stmt = tx
+                .prepare("UPDATE projects SET path = ?1, folder_name = ?2, is_missing = 0, updated_at = ?3 WHERE id = ?4")
+                .map_err(|e| e.to_string())?;
+            let mut insert_stmt = tx
+                .prepare(
+                    "INSERT INTO projects (id, path, path_key, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, NULL, 'inbox', '', '[]', 0, 0, ?5, ?5)",
+                )
+                .map_err(|e| e.to_string())?;
+
+            for raw_path in raw_paths {
+                let norm = normalize_display_path(raw_path);
+                let key = path_key(&norm);
+                let folder_name = Path::new(&norm)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&norm)
+                    .to_string();
+                let existing: Option<(String, String, i64)> = select_stmt
+                    .query_row(params![&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some((id, old_path, old_missing)) = existing {
+                    if old_missing != 0 || old_path != norm {
+                        update_stmt
+                            .execute(params![norm, folder_name, now, id])
+                            .map_err(|e| e.to_string())?;
+                    }
+                } else {
+                    let id = Uuid::new_v4().to_string();
+                    insert_stmt
+                        .execute(params![id, norm, key, folder_name, now])
+                        .map_err(|e| format!("保存项目失败: {e}"))?;
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn set_project_missing(&self, id: &str, is_missing: bool) -> Result<(), String> {
@@ -1018,6 +1080,82 @@ impl Database {
         }
 
         Ok(map)
+    }
+
+    /// Indexed single-project counts (avoids full-table GROUP BY on single-project refreshes).
+    pub fn project_counts_for(&self, project_id: &str) -> Result<ProjectCounts, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let (open_changes, in_progress_changes, high_priority_changes): (u32, u32, u32) = conn
+            .query_row(
+                "SELECT
+                    COALESCE(SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN status IN ('open', 'in_progress') AND priority = 'high' THEN 1 ELSE 0 END), 0)
+                 FROM change_items WHERE project_id = ?1",
+                params![project_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| e.to_string())?;
+        let progress_entries: u32 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM progress_entries WHERE project_id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(ProjectCounts {
+            open_changes,
+            in_progress_changes,
+            high_priority_changes,
+            progress_entries,
+        })
+    }
+
+    /// Batch date-filtered query for period reports (replaces 2P+1 N+1 queries with 2 indexed queries).
+    pub fn list_period_done_changes_and_progress(
+        &self,
+        cutoff_iso: &str,
+    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut done_by_proj: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id, title
+                     FROM change_items
+                     WHERE status = 'done' AND completed_at >= ?1
+                     ORDER BY completed_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![cutoff_iso], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                done_by_proj.entry(row.0).or_default().push(row.1);
+            }
+        }
+        let mut progress_by_proj: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id, content
+                     FROM progress_entries
+                     WHERE created_at >= ?1
+                     ORDER BY created_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![cutoff_iso], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                progress_by_proj.entry(row.0).or_default().push(row.1);
+            }
+        }
+        Ok((done_by_proj, progress_by_proj))
     }
 
     /// Pick the single best "next" change item per project.

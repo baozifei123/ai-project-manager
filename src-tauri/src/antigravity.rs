@@ -112,6 +112,10 @@ fn hidden_agy_command() -> Result<Command, String> {
 }
 
 pub fn get_agy_cli_status() -> AgyCliStatus {
+    static AGY_CLI_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(String, u128, AgyCliStatus)>>,
+    > = std::sync::OnceLock::new();
+
     let Some(bin) = resolve_agy_exe() else {
         return AgyCliStatus {
             available: false,
@@ -119,6 +123,22 @@ pub fn get_agy_cli_status() -> AgyCliStatus {
             version: None,
         };
     };
+    let mtime_ns = fs::metadata(&bin)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let cache = AGY_CLI_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_bin, cached_mtime, status)) = guard.as_ref() {
+            if cached_bin == &bin && *cached_mtime == mtime_ns {
+                return status.clone();
+            }
+        }
+    }
+
     let mut cmd = Command::new(&bin);
     cmd.arg("--version");
     #[cfg(windows)]
@@ -132,11 +152,15 @@ pub fn get_agy_cli_status() -> AgyCliStatus {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
 
-    AgyCliStatus {
+    let status = AgyCliStatus {
         available: true,
-        binary_path: Some(bin),
+        binary_path: Some(bin.clone()),
         version,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((bin, mtime_ns, status.clone()));
     }
+    status
 }
 
 pub fn build_agy_common_args(settings: &AppSettings) -> Vec<String> {

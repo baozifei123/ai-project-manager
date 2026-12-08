@@ -1,7 +1,7 @@
 use crate::actions::run_git_push;
 use crate::db::Database;
 use crate::models::{
-    ChangeStatus, GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
+    GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, PeriodReport, PeriodReportProjectItem,
 };
 use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
@@ -505,29 +505,13 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
 
     let projects = db.list_projects()?;
 
-    // Pre-fetch SQLite progress & completed changes per project
-    let mut project_db_data = Vec::new();
+    // Pre-fetch SQLite progress & completed changes in 2 indexed queries (replaces 2P+1 N+1 queries)
+    let (mut done_by_proj, mut progress_by_proj) =
+        db.list_period_done_changes_and_progress(&cutoff_iso)?;
+    let mut project_db_data = Vec::with_capacity(projects.len());
     for proj in projects {
-        let completed_changes: Vec<String> = db
-            .list_change_items(&proj.id)?
-            .into_iter()
-            .filter(|c| {
-                c.status == ChangeStatus::Done
-                    && c.completed_at
-                        .as_deref()
-                        .map(|ts| ts >= cutoff_iso.as_str())
-                        .unwrap_or(false)
-            })
-            .map(|c| c.title)
-            .collect();
-
-        let progress_entries: Vec<String> = db
-            .list_progress_entries(&proj.id)?
-            .into_iter()
-            .filter(|e| e.created_at.as_str() >= cutoff_iso.as_str())
-            .map(|e| e.content)
-            .collect();
-
+        let completed_changes = done_by_proj.remove(&proj.id).unwrap_or_default();
+        let progress_entries = progress_by_proj.remove(&proj.id).unwrap_or_default();
         let token_stat = project_tokens.get(&proj.id).copied().unwrap_or((0, 0, 0));
         project_db_data.push((proj, completed_changes, progress_entries, token_stat));
     }

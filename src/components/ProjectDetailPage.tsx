@@ -31,7 +31,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
   buildInitRefreshPrompt,
@@ -79,10 +79,20 @@ import {
   KindBadge,
   PriorityBadge,
 } from "./HealthBadges";
-import { DeliveryPanel } from "./DeliveryPanel";
-import { ProjectAiConfigTab } from "./ProjectAiConfigTab";
-import { ProjectDocsMemoryTab } from "./ProjectDocsMemoryTab";
-import { ProjectGitTab } from "./ProjectGitTab";
+const DeliveryPanel = lazy(() =>
+  import("./DeliveryPanel").then((m) => ({ default: m.DeliveryPanel }))
+);
+const ProjectAiConfigTab = lazy(() =>
+  import("./ProjectAiConfigTab").then((m) => ({ default: m.ProjectAiConfigTab }))
+);
+const ProjectDocsMemoryTab = lazy(() =>
+  import("./ProjectDocsMemoryTab").then((m) => ({
+    default: m.ProjectDocsMemoryTab,
+  }))
+);
+const ProjectGitTab = lazy(() =>
+  import("./ProjectGitTab").then((m) => ({ default: m.ProjectGitTab }))
+);
 
 type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
 
@@ -1917,40 +1927,64 @@ export function ProjectDetailPage({
         !view.isMissing &&
         view.projectKind !== "general" &&
         view.health.git.initialized ? (
-          <ProjectGitTab
-            key={view.id}
-            projectId={view.id}
-            projectPath={view.path}
-            onViewUpdated={(updated) => {
-              setDetail((d) => (d ? { ...d, view: updated } : d));
-              onProjectUpdated();
-            }}
-            onConfirm={onConfirm}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                加载 Git 工作流...
+              </div>
+            }
+          >
+            <ProjectGitTab
+              key={view.id}
+              projectId={view.id}
+              projectPath={view.path}
+              onViewUpdated={(updated) => {
+                setDetail((d) => (d ? { ...d, view: updated } : d));
+                onProjectUpdated();
+              }}
+              onConfirm={onConfirm}
+              onToast={onToast}
+            />
+          </Suspense>
         ) : activeTab === "ai_profile" && !view.isMissing ? (
-          <ProjectAiConfigTab
-            key={view.id}
-            projectId={view.id}
-            projectPath={view.path}
-            defaultEngine={resolveEffectiveEngine(view, {
-              defaultAiEngine,
-              enabledAiEngines,
-            })}
-            enabledAiEngines={enabledAiEngines}
-            onConfirm={onConfirm}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                加载 AI 配置...
+              </div>
+            }
+          >
+            <ProjectAiConfigTab
+              key={view.id}
+              projectId={view.id}
+              projectPath={view.path}
+              defaultEngine={resolveEffectiveEngine(view, {
+                defaultAiEngine,
+                enabledAiEngines,
+              })}
+              enabledAiEngines={enabledAiEngines}
+              onConfirm={onConfirm}
+              onToast={onToast}
+            />
+          </Suspense>
         ) : activeTab === "docs_memory" && !view.isMissing ? (
-          <ProjectDocsMemoryTab
-            projectId={view.id}
-            projectPath={view.path}
-            planningArtifacts={view.health.planningArtifacts}
-            stealthOverview={stealthOverview}
-            onStealthChanged={onStealthChanged}
-            onRecordSessionProgress={onRecordSessionProgress}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                加载文档与记忆...
+              </div>
+            }
+          >
+            <ProjectDocsMemoryTab
+              projectId={view.id}
+              projectPath={view.path}
+              planningArtifacts={view.health.planningArtifacts}
+              stealthOverview={stealthOverview}
+              onStealthChanged={onStealthChanged}
+              onRecordSessionProgress={onRecordSessionProgress}
+              onToast={onToast}
+            />
+          </Suspense>
         ) : (
           <>
         {/* 30-day Project Token Usage Strip */}
@@ -2358,15 +2392,17 @@ export function ProjectDetailPage({
 
         {/* Delivery Readiness Pipeline & Actions */}
         {!view.isMissing && view.projectKind !== "general" && (
-          <DeliveryPanel
-            view={view}
-            onViewUpdated={(updated) => {
-              setDetail((d) => (d ? { ...d, view: updated } : d));
-              onProjectUpdated();
-            }}
-            onConfirm={onConfirm}
-            onToast={onToast}
-          />
+          <Suspense fallback={null}>
+            <DeliveryPanel
+              view={view}
+              onViewUpdated={(updated) => {
+                setDetail((d) => (d ? { ...d, view: updated } : d));
+                onProjectUpdated();
+              }}
+              onConfirm={onConfirm}
+              onToast={onToast}
+            />
+          </Suspense>
         )}
 
         {/* Main 2-Column Workspace */}

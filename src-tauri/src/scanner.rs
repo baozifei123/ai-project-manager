@@ -1732,7 +1732,8 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
     let ignored = db.list_ignored_directories()?;
     let ignored_keys: HashSet<String> = ignored.iter().map(|i| path_key(&i.path)).collect();
 
-    // 1. Discover immediate subdirectories of enabled scan roots
+    // 1. Discover immediate subdirectories of enabled scan roots (single batched SQLite transaction)
+    let mut discovered_paths: Vec<String> = Vec::new();
     for root in roots.iter().filter(|r| r.enabled) {
         let root_path = Path::new(&root.path);
         if !root_path.is_dir() {
@@ -1756,9 +1757,10 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
             if ignored_keys.contains(&path_key(&p_str)) {
                 continue;
             }
-            let _ = db.upsert_discovered_project(&p_str, false);
+            discovered_paths.push(p_str);
         }
     }
+    let _ = db.upsert_discovered_projects_batch(&discovered_paths);
 
     // 2. Load all projects and check directory existence (never auto-delete!)
     let mut projects = db.list_projects()?;
@@ -1891,8 +1893,7 @@ pub fn build_project_view_fast(db: &Database, project_id: &str) -> Result<Projec
     hit.delivery.alerts_active = !proj.is_missing
         && proj.project_kind != Some(ProjectKind::General)
         && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
-    let counts = db.project_counts()?;
-    let c = counts.get(&proj.id).cloned().unwrap_or_default();
+    let c = db.project_counts_for(&proj.id)?;
     let next_change = db.next_change_for_project(&proj.id)?;
     Ok(ProjectView {
         project: proj,
@@ -1930,8 +1931,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         settings.stale_threshold_minutes,
         settings.release_keep_versions,
     );
-    let counts = db.project_counts()?;
-    let c = counts.get(&proj.id).cloned().unwrap_or_default();
+    let c = db.project_counts_for(&proj.id)?;
     let claude_activity: ClaudeActivitySummary = if proj.is_missing {
         ClaudeActivitySummary::default()
     } else {
