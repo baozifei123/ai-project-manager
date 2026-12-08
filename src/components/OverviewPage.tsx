@@ -361,9 +361,9 @@ export function OverviewPage({
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
   const t3Enabled = enabledAiEngines.includes("t3");
-  const [expandHealthDetails, setExpandHealthDetails] = useState<boolean>(() => {
+  const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem("ai-pm-overview-expand-health-v1") === "1";
+      return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
     } catch {
       return false;
     }
@@ -371,11 +371,11 @@ export function OverviewPage({
   useEffect(() => {
     try {
       window.localStorage.setItem(
-        "ai-pm-overview-expand-health-v1",
-        expandHealthDetails ? "1" : "0"
+        "ai-pm-overview-compact-health-v1",
+        compactHealthMode ? "1" : "0"
       );
     } catch {}
-  }, [expandHealthDetails]);
+  }, [compactHealthMode]);
   const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
   if (initialUiRef.current === null) {
     initialUiRef.current = loadOverviewUi();
@@ -748,7 +748,7 @@ export function OverviewPage({
 
   const isColVisible = (key: ColKey): boolean => {
     if (key === "project" || key === "actions") return true;
-    if (key === "delivery" && !expandHealthDetails) return false;
+    if (key === "delivery" && compactHealthMode) return false;
     return visibleCols[key];
   };
 
@@ -759,7 +759,7 @@ export function OverviewPage({
           ["project", "项目", "text-left"],
           ["priority", "优", "text-center"],
           ["stage", "阶段", "text-left"],
-          ["health", expandHealthDetails ? "环境" : "状态", "text-left"],
+          ["health", compactHealthMode ? "状态" : "环境", "text-left"],
           ["delivery", "交付", "text-left"],
           ["focus", "下一步", "text-left"],
           ["active", "活跃", "text-left"],
@@ -767,7 +767,7 @@ export function OverviewPage({
           ["actions", "", "text-right"],
         ] as const
       ).filter(([key]) => isColVisible(key)),
-    [visibleCols, expandHealthDetails]
+    [visibleCols, compactHealthMode]
   );
 
   const hasCustomColWidths = Object.keys(colOverrides).length > 0;
@@ -2163,18 +2163,18 @@ export function OverviewPage({
                       <div className="border-t border-[var(--border-hairline)] pt-2.5">
                         <button
                           type="button"
-                          data-testid="overview-expand-health-toggle"
-                          onClick={() => setExpandHealthDetails((v) => !v)}
-                          title="关闭时将 Git/Init/CodeGraph/交付/隐身收敛为单点状态（悬停看明细）；开启后展开全部工程徽章与交付列"
+                          data-testid="overview-compact-health-toggle"
+                          onClick={() => setCompactHealthMode((v) => !v)}
+                          title="默认直接展示环境图标与交付列（正常态静默、异常高亮）；开启极简模式后折叠为单点悬停浮层"
                           className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
-                            expandHealthDetails
+                            compactHealthMode
                               ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
                               : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                           }`}
                         >
-                          <span>展开工程详情列</span>
+                          <span>极简单点状态模式</span>
                           <span className="font-mono text-[10px]">
-                            {expandHealthDetails ? "已展开" : "单点精简"}
+                            {compactHealthMode ? "已开启" : "图标直显"}
                           </span>
                         </button>
                       </div>
@@ -2833,59 +2833,6 @@ export function OverviewPage({
                                       {stealthStats.liveCount}
                                     </span>
                                   )}
-                                  {expandHealthDetails && claudeEnabled && stealthStats.isProtected && (
-                                    <button
-                                      type="button"
-                                      data-testid={`project-shield-${p.id}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onToggleProtectProject?.(p);
-                                      }}
-                                      title="受保护项目：自动跳过 Agent 隐身与总览隐藏（点击取消保护）"
-                                      className="inline-flex shrink-0 items-center rounded-md bg-violet-500/12 p-0.5 text-violet-600 transition hover:bg-violet-500/22 dark:text-violet-300"
-                                    >
-                                      <ShieldCheck className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                  {expandHealthDetails && claudeEnabled && (
-                                    stealthStats.hidden.length > 0 ? (
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          api
-                                            .restoreProjectAgentSessions(
-                                              p.path,
-                                              null
-                                            )
-                                            .then((rep) => {
-                                              onToast(
-                                                `【${title}】${rep.message}`,
-                                                rep.failed.length > 0
-                                                  ? "error"
-                                                  : "success"
-                                              );
-                                              onStealthChanged();
-                                            })
-                                            .catch((err) =>
-                                              onToast(
-                                                `恢复失败: ${String(err)}`,
-                                                "error"
-                                              )
-                                            );
-                                        }}
-                                        title={`该项目有 ${stealthStats.hidden.length} 条会话处于隐身中，点击恢复`}
-                                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-                                      >
-                                        <EyeOff className="h-2.5 w-2.5" />
-                                        {stealthStats.hidden.length}
-                                      </button>
-                                    ) : stealthStats.activeInViewCount > 0 ? (
-                                      <span
-                                        title={`在 Claude Agent View 面板置顶或等待中（${stealthStats.activeInViewCount} 条）`}
-                                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500/80"
-                                      />
-                                    ) : null
-                                  )}
                                 </div>
                                 {((groupBy !== "custom" && p.groupName) ||
                                   p.tags.length > 0) && (
@@ -3004,7 +2951,7 @@ export function OverviewPage({
                               {/* Health */}
                               {visibleCols.health && (
                                 <td className="overflow-hidden px-1.5 py-2.5">
-                                  {!expandHealthDetails ? (
+                                  {compactHealthMode ? (
                                     <CompactHealthDot
                                       project={p}
                                       sessionInfo={
@@ -3030,13 +2977,16 @@ export function OverviewPage({
                                       {PROJECT_KIND_META.general.label}
                                     </span>
                                   ) : (
-                                    <HealthIconStrip health={p.health} />
+                                    <HealthIconStrip
+                                      health={p.health}
+                                      showBgIsolation={claudeEnabled}
+                                    />
                                   )}
                                 </td>
                               )}
 
                               {/* Delivery */}
-                              {expandHealthDetails && visibleCols.delivery && (
+                              {!compactHealthMode && visibleCols.delivery && (
                                 <td className="overflow-hidden px-1.5 py-2.5">
                                   {p.projectKind === "general" ? (
                                     <span className="text-xs text-[var(--text-muted)]/50">
@@ -3574,7 +3524,7 @@ export function OverviewPage({
                                   <AlertTriangle className="h-3.5 w-3.5" />
                                   路径不可访问
                                 </div>
-                              ) : !expandHealthDetails ? (
+                              ) : compactHealthMode ? (
                                 <div className="mt-3 flex items-center justify-between gap-2">
                                   <CompactHealthDot
                                     project={p}
@@ -3599,7 +3549,10 @@ export function OverviewPage({
                                       {PROJECT_KIND_META.general.label}
                                     </span>
                                   ) : (
-                                    <HealthIconStrip health={p.health} />
+                                    <HealthIconStrip
+                                      health={p.health}
+                                      showBgIsolation={claudeEnabled}
+                                    />
                                   )}
                                   {p.projectKind !== "general" && (
                                     <DeliveryCompactIndicator project={p} />

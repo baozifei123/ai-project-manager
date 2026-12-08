@@ -376,7 +376,13 @@ export function DeliveryBadges({ project }: { project: ProjectView }) {
  * Quiet green when healthy, amber/rose on attention, faint muted when unset.
  * Full details live in native hover tooltips.
  */
-export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
+export function HealthIconStrip({
+  health,
+  showBgIsolation = true,
+}: {
+  health: EngineeringHealth;
+  showBgIsolation?: boolean;
+}) {
   const { git, aiInit, codegraph } = health;
 
   const gitTitle = !git.initialized
@@ -422,8 +428,8 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
           !git.initialized
             ? "text-[var(--text-muted)]/35"
             : git.state === "dirty"
-            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
-            : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
+            : "text-emerald-600/65 dark:text-emerald-400/60"
         }`}
       >
         <GitBranch className="h-3.5 w-3.5" />
@@ -440,11 +446,11 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
         title={initTitle}
         className={`relative inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
           aiInit.initialized && aiInit.stale
-            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
             : aiInit.initialized
-            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            ? "text-emerald-600/65 dark:text-emerald-400/60"
             : aiInit.hasClaudeDir
-            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
             : "text-[var(--text-muted)]/35"
         }`}
       >
@@ -459,30 +465,32 @@ export function HealthIconStrip({ health }: { health: EngineeringHealth }) {
         title={graphTitle}
         className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
           codegraph.state === "indexed"
-            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            ? "text-emerald-600/65 dark:text-emerald-400/60"
             : codegraph.state === "indexed_no_git"
-            ? "bg-sky-500/10 text-sky-600 dark:text-sky-400"
+            ? "text-sky-600/70 dark:text-sky-400/65"
             : codegraph.state === "stale"
-            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
+            ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
             : "text-[var(--text-muted)]/35"
         }`}
       >
         <Network className="h-3.5 w-3.5" />
       </span>
 
-      {/* 4. bg:none */}
-      <span
-        title={bgTitle}
-        className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
-          aiInit.bgIsolationNone
-            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-            : aiInit.bgIsolation
-            ? "bg-amber-500/12 text-amber-600 dark:text-amber-400"
-            : "text-[var(--text-muted)]/35"
-        }`}
-      >
-        <ShieldCheck className="h-3.5 w-3.5" />
-      </span>
+      {/* 4. bg:none (Claude Code worktree isolation; hidden when Claude engine is disabled) */}
+      {showBgIsolation && (
+        <span
+          title={bgTitle}
+          className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition ${
+            aiInit.bgIsolationNone
+              ? "text-emerald-600/65 dark:text-emerald-400/60"
+              : aiInit.bgIsolation
+              ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
+              : "text-[var(--text-muted)]/35"
+          }`}
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+        </span>
+      )}
     </div>
   );
 }
