@@ -5,9 +5,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 // Different range requests share one cache. Serialize scans so a fast sequence of
@@ -81,16 +81,41 @@ struct RawUsage {
     cache_read_input_tokens: Option<u64>,
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 enum MessageKey {
     Id(String),
     Anonymous(u64),
 }
 
+#[derive(Clone)]
 struct MessageUsage {
     date: String,
     cwd: Option<String>,
     usage: DailyTokenBucket,
+}
+
+#[derive(Clone)]
+struct IncrementalFileCheckpoint {
+    head_prefix: Vec<u8>,
+    byte_offset: u64,
+    first_cwd: Option<String>,
+    messages: HashMap<MessageKey, MessageUsage>,
+    sequence: u64,
+    malformed: u64,
+}
+
+fn incremental_range_cache() -> &'static Mutex<HashMap<PathBuf, IncrementalFileCheckpoint>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, IncrementalFileCheckpoint>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_head_prefix(file: &mut File) -> Vec<u8> {
+    let mut head = [0u8; 64];
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return Vec::new();
+    }
+    let n = file.read(&mut head).unwrap_or(0);
+    head[..n].to_vec()
 }
 
 fn local_date(timestamp: &str) -> Option<String> {
@@ -103,9 +128,146 @@ fn local_date(timestamp: &str) -> Option<String> {
 }
 
 pub(crate) fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }
 
+fn summarize_checkpoint(cp: &IncrementalFileCheckpoint) -> FileSummary {
+    let mut summary = FileSummary {
+        daily: HashMap::new(),
+        malformed_usage_lines: cp.malformed,
+    };
+    for message in cp.messages.values() {
+        let cwd = message
+            .cwd
+            .as_ref()
+            .or(cp.first_cwd.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        summary
+            .daily
+            .entry(message.date.clone())
+            .or_default()
+            .entry(cwd)
+            .or_default()
+            .merge_from(&message.usage);
+    }
+    summary
+}
+
+/// Append-only byte-offset incremental JSONL parser.
+/// If a growing session file keeps the same 64-byte header and `len >= saved byte_offset`,
+/// seeks directly to `byte_offset` and reads ONLY the newly appended bytes (e.g. 2KB vs 50MB).
+/// Safely resets to byte 0 if the file was truncated or replaced.
+fn parse_file_incremental(path: &Path) -> Result<FileSummary, String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    let head_prefix = read_head_prefix(&mut file);
+
+    let mut cp = incremental_range_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(path).cloned())
+        .filter(|c| {
+            !head_prefix.is_empty()
+                && c.head_prefix == head_prefix
+                && file_len >= c.byte_offset
+        })
+        .unwrap_or_else(|| IncrementalFileCheckpoint {
+            head_prefix: head_prefix.clone(),
+            byte_offset: 0,
+            first_cwd: None,
+            messages: HashMap::new(),
+            sequence: 0,
+            malformed: 0,
+        });
+
+    if file_len > cp.byte_offset {
+        file.seek(SeekFrom::Start(cp.byte_offset))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let mut line = Vec::new();
+        let mut cursor = cp.byte_offset;
+
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            // Only advance persistent checkpoint over complete newline-terminated lines
+            // (partial trailing lines are still counted for this read without losing future completion).
+            let ends_with_newline = line.last() == Some(&b'\n');
+            if ends_with_newline {
+                cursor = cursor.saturating_add(n as u64);
+            }
+            let has_usage = has_bytes(&line, b"\"usage\"");
+            if !has_usage && (cp.first_cwd.is_some() || !has_bytes(&line, b"\"cwd\"")) {
+                continue;
+            }
+            let parsed: RawLine = match serde_json::from_slice(&line) {
+                Ok(value) => value,
+                Err(_) => {
+                    if has_usage && ends_with_newline {
+                        cp.malformed = cp.malformed.saturating_add(1);
+                    }
+                    continue;
+                }
+            };
+            let cwd = parsed.cwd.filter(|cwd| !cwd.trim().is_empty());
+            if cp.first_cwd.is_none() {
+                cp.first_cwd = cwd.clone();
+            }
+            let Some(message) = parsed.message else { continue };
+            let Some(usage) = message.usage else { continue };
+            let Some(date) = parsed.timestamp.as_deref().and_then(local_date) else {
+                if ends_with_newline {
+                    cp.malformed = cp.malformed.saturating_add(1);
+                }
+                continue;
+            };
+            let key = match message.id.filter(|id| !id.trim().is_empty()) {
+                Some(id) => MessageKey::Id(id),
+                None => {
+                    cp.sequence += 1;
+                    MessageKey::Anonymous(cp.sequence)
+                }
+            };
+            let entry = cp.messages.entry(key).or_insert_with(|| MessageUsage {
+                date,
+                cwd: cwd.clone(),
+                usage: DailyTokenBucket {
+                    messages: 1,
+                    ..Default::default()
+                },
+            });
+            if entry.cwd.is_none() {
+                entry.cwd = cwd;
+            }
+            entry.usage.input_tokens = entry.usage.input_tokens.max(usage.input_tokens.unwrap_or(0));
+            entry.usage.output_tokens = entry.usage.output_tokens.max(usage.output_tokens.unwrap_or(0));
+            entry.usage.cache_creation_tokens = entry
+                .usage
+                .cache_creation_tokens
+                .max(usage.cache_creation_input_tokens.unwrap_or(0));
+            entry.usage.cache_read_tokens = entry
+                .usage
+                .cache_read_tokens
+                .max(usage.cache_read_input_tokens.unwrap_or(0));
+        }
+        cp.byte_offset = cursor;
+    }
+
+    let summary = summarize_checkpoint(&cp);
+    if let Ok(mut guard) = incremental_range_cache().lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), cp);
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
 fn parse_file(path: &Path) -> Result<FileSummary, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
@@ -321,7 +483,7 @@ pub fn get_token_usage_range_at(
     }
 
     let parsed: Vec<Result<ParsedFile, String>> = to_parse.into_par_iter().map(|(path, key, mtime_nanos, file_size)| {
-        let summary = parse_file(&path)?;
+        let summary = parse_file_incremental(&path)?;
         let after = fs::metadata(&path).map_err(|e| e.to_string())?;
         let changed = mtime_nanos.is_empty()
             || modification_key(&after).as_deref() != Some(mtime_nanos.as_str())
@@ -490,5 +652,31 @@ mod tests {
         let cleared = db.clear_token_usage_cache().unwrap();
         assert_eq!(cleared, 1);
         assert_eq!(db.get_token_cache_stats().unwrap().range_entry_count, 0);
+    }
+
+    #[test]
+    fn incremental_byte_offset_matches_full_parse_on_appends_and_truncation() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("growing.jsonl");
+        let line1 = record("2025-05-01", Some("E:\\code\\Demo"), "m1", 100, 20, 50);
+        fs::write(&file, &line1).unwrap();
+        let s1_inc = parse_file_incremental(&file).unwrap();
+        let s1_full = parse_file(&file).unwrap();
+        assert_eq!(serde_json::to_string(&s1_inc).unwrap(), serde_json::to_string(&s1_full).unwrap());
+
+        // Append streamed duplicate message m1 (higher output) + new message m2
+        let line2 = record("2025-05-01", Some("E:\\code\\Demo"), "m1", 100, 80, 50);
+        let line3 = record("2025-05-02", Some("E:\\code\\Demo"), "m2", 40, 10, 0);
+        fs::write(&file, format!("{line1}{line2}{line3}")).unwrap();
+        let s2_inc = parse_file_incremental(&file).unwrap();
+        let s2_full = parse_file(&file).unwrap();
+        assert_eq!(serde_json::to_string(&s2_inc).unwrap(), serde_json::to_string(&s2_full).unwrap());
+
+        // Truncate/replace file: incremental must detect header/size reset and match full parse
+        let fresh = record("2025-05-03", Some("E:\\code\\Other"), "m9", 7, 3, 1);
+        fs::write(&file, &fresh).unwrap();
+        let s3_inc = parse_file_incremental(&file).unwrap();
+        let s3_full = parse_file(&file).unwrap();
+        assert_eq!(serde_json::to_string(&s3_inc).unwrap(), serde_json::to_string(&s3_full).unwrap());
     }
 }

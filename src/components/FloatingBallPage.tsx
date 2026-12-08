@@ -129,7 +129,8 @@ export function FloatingBallPage() {
       setMainVisible(Boolean(ev.payload));
     })
       .then((fn) => {
-        unVis = fn;
+        if (!active) fn();
+        else unVis = fn;
       })
       .catch(() => {});
     listen<string>("floating-ball-edge-changed", (ev) => {
@@ -137,7 +138,8 @@ export function FloatingBallPage() {
       setHovered(false);
     })
       .then((fn) => {
-        unEdge = fn;
+        if (!active) fn();
+        else unEdge = fn;
       })
       .catch(() => {});
     listen<string>("floating-ball-mode-changed", (ev) => {
@@ -146,7 +148,8 @@ export function FloatingBallPage() {
       if (norm !== "always") lastAutoModeRef.current = norm;
     })
       .then((fn) => {
-        unMode = fn;
+        if (!active) fn();
+        else unMode = fn;
       })
       .catch(() => {});
     listen<number>("floating-ball-max-items-changed", (ev) => {
@@ -154,7 +157,8 @@ export function FloatingBallPage() {
       setListExpanded(false);
     })
       .then((fn) => {
-        unMax = fn;
+        if (!active) fn();
+        else unMax = fn;
       })
       .catch(() => {});
 
@@ -175,7 +179,8 @@ export function FloatingBallPage() {
     const scheduleNextPoll = (hasLiveActive: boolean) => {
       if (!active) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
-      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 8000 : 15000);
+      // OS notify watcher pushes real-time file changes; fallback poll only catches silent PID exit
+      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 20000 : 60000);
     };
     const refreshStatus = () => {
       if (pollTimer !== null) {
@@ -335,7 +340,8 @@ export function FloatingBallPage() {
     let unStealth: (() => void) | null = null;
     listen("agent-stealth-changed", () => refreshStatus())
       .then((fn) => {
-        unStealth = fn;
+        if (!active) fn();
+        else unStealth = fn;
       })
       .catch(() => {});
 

@@ -827,7 +827,45 @@ fn open_conv_db_readonly(db_path: &Path) -> Option<Connection> {
     Some(conn)
 }
 
+fn db_file_stamp(path: &Path) -> (u128, u64) {
+    fs::metadata(path)
+        .ok()
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (mtime, m.len())
+        })
+        .unwrap_or((0, 0))
+}
+
 fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntry> {
+    type AgyDbCacheKey = (PathBuf, String);
+    type AgyDbCacheVal = ((u128, u64), (u128, u64), Vec<AgySessionEntry>);
+    static AGY_DB_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<AgyDbCacheKey, AgyDbCacheVal>>,
+    > = std::sync::OnceLock::new();
+
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+    let db_stamp = db_file_stamp(db_path);
+    let wal_stamp = db_file_stamp(&wal_path);
+    let cache_key = (db_path.to_path_buf(), source_app.to_string());
+
+    let cache = AGY_DB_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((c_db, c_wal, sessions)) = guard.get(&cache_key) {
+            if *c_db == db_stamp && *c_wal == wal_stamp {
+                return sessions.clone();
+            }
+        }
+    }
+
     let Some(conn) = open_conv_db_readonly(db_path) else {
         return Vec::new();
     };
@@ -925,6 +963,12 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
             note: None,
             is_unread: false,
         });
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 16 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (db_stamp, wal_stamp, out.clone()));
     }
     out
 }

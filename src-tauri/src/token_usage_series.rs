@@ -5,12 +5,13 @@ use crate::token_usage_range::{
     collect_files, get_token_usage_range_at, has_bytes, TokenRangeCoverage,
 };
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Timelike};
+use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration as StdDuration, Instant, UNIX_EPOCH};
 
@@ -158,6 +159,10 @@ fn build_session_cwd_map(claude_root: &Path) -> HashMap<String, String> {
             }
         }
     }
+    static JOB_STATE_CWD_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Vec<(String, String)>)>>> =
+        OnceLock::new();
+    let job_cache = JOB_STATE_CWD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
     for sub in ["jobs", "jobs-stealth"] {
         let dir = claude_root.join(sub);
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -165,29 +170,58 @@ fn build_session_cwd_map(claude_root: &Path) -> HashMap<String, String> {
         };
         for entry in entries.flatten() {
             let state_path = entry.path().join("state.json");
+            let Ok(meta) = fs::metadata(&state_path) else {
+                continue;
+            };
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let len = meta.len();
+
+            if let Ok(guard) = job_cache.lock() {
+                if let Some((cm, cl, pairs)) = guard.get(&state_path) {
+                    if *cm == mtime_ns && *cl == len {
+                        for (sid, cwd) in pairs {
+                            map.entry(sid.clone()).or_insert_with(|| cwd.clone());
+                        }
+                        continue;
+                    }
+                }
+            }
+
             let Ok(raw) = fs::read_to_string(&state_path) else {
                 continue;
             };
             let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
                 continue;
             };
-            let Some(cwd) = val
+            let mut pairs = Vec::new();
+            if let Some(cwd) = val
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            for field in ["sessionId", "resumeSessionId", "id"] {
-                if let Some(sid) = val
-                    .get(field)
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                {
-                    map.entry(sid.to_string()).or_insert_with(|| cwd.to_string());
+            {
+                for field in ["sessionId", "resumeSessionId", "id"] {
+                    if let Some(sid) = val
+                        .get(field)
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                    {
+                        pairs.push((sid.to_string(), cwd.to_string()));
+                        map.entry(sid.to_string()).or_insert_with(|| cwd.to_string());
+                    }
                 }
+            }
+            if let Ok(mut guard) = job_cache.lock() {
+                if guard.len() > 2048 {
+                    guard.clear();
+                }
+                guard.insert(state_path, (mtime_ns, len, pairs));
             }
         }
     }
@@ -832,97 +866,182 @@ fn query_jsonl_hourly_series(
     let mut cur_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
     let mut prev_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
 
+    #[derive(Clone)]
+    struct HourlyFileCheckpoint {
+        head_prefix: Vec<u8>,
+        byte_offset: u64,
+        mtime_ns: u128,
+        file_len: u64,
+        first_cwd: Option<String>,
+        dedup: HashMap<String, (i64, Option<String>, DailyTokenBucket)>,
+        seq: u64,
+        malformed: u64,
+    }
+
+    static HOURLY_JSONL_CACHE: OnceLock<Mutex<HashMap<PathBuf, HourlyFileCheckpoint>>> =
+        OnceLock::new();
+    let hourly_cache = HOURLY_JSONL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let mut recent_paths: Vec<(PathBuf, u128, u64)> = Vec::new();
     for path in files {
         let Ok(meta) = fs::metadata(&path) else {
             coverage.failed_files = coverage.failed_files.saturating_add(1);
             continue;
         };
-        let mtime_secs = meta
+        let modified = meta
             .modified()
             .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        let mtime_secs = modified.map(|d| d.as_secs() as i64).unwrap_or(0);
         if mtime_secs < prev_start_ts - 3600 {
             coverage.cached_files = coverage.cached_files.saturating_add(1);
             continue;
         }
-        let Ok(file) = File::open(&path) else {
-            coverage.failed_files = coverage.failed_files.saturating_add(1);
-            continue;
-        };
-        coverage.parsed_files = coverage.parsed_files.saturating_add(1);
-        let mut reader = BufReader::with_capacity(64 * 1024, file);
-        let mut line = Vec::new();
-        let mut first_cwd: Option<String> = None;
-        let mut dedup: HashMap<String, (i64, Option<String>, DailyTokenBucket)> = HashMap::new();
-        let mut seq = 0u64;
+        let mtime_ns = modified.map(|d| d.as_nanos()).unwrap_or(0);
+        recent_paths.push((path, mtime_ns, meta.len()));
+    }
 
-        loop {
-            line.clear();
-            if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
-                break;
-            }
-            let has_u = has_bytes(&line, b"\"usage\"");
-            if !has_u && (first_cwd.is_some() || !has_bytes(&line, b"\"cwd\"")) {
-                continue;
-            }
-            let Ok(parsed) = serde_json::from_slice::<HourlyRawLine>(&line) else {
-                if has_u {
-                    coverage.malformed_usage_lines =
-                        coverage.malformed_usage_lines.saturating_add(1);
+    // Parallel + append-only byte-offset incremental parsing for recent JSONL files
+    let parsed_recent: Vec<(bool, u64, Option<String>, Vec<(i64, Option<String>, DailyTokenBucket)>)> =
+        recent_paths
+            .into_par_iter()
+            .filter_map(|(path, mtime_ns, file_len)| {
+                // Fast 0-byte hit when mtime_ns & file_len unchanged
+                if let Ok(guard) = hourly_cache.lock() {
+                    if let Some(cp) = guard.get(&path) {
+                        if cp.mtime_ns == mtime_ns && cp.file_len == file_len {
+                            let vals: Vec<_> = cp.dedup.values().cloned().collect();
+                            return Some((true, cp.malformed, cp.first_cwd.clone(), vals));
+                        }
+                    }
                 }
-                continue;
-            };
-            let cwd = parsed.cwd.filter(|c| !c.trim().is_empty());
-            if first_cwd.is_none() {
-                first_cwd = cwd.clone();
-            }
-            let Some(msg) = parsed.message else { continue };
-            let Some(usage) = msg.usage else { continue };
-            let Some(ts_str) = parsed.timestamp.as_deref() else {
-                continue;
-            };
-            let Ok(dt) = DateTime::parse_from_rfc3339(ts_str) else {
-                continue;
-            };
-            let ts = dt.timestamp();
+
+                let mut file = File::open(&path).ok()?;
+                let mut head = [0u8; 64];
+                let hn = file.read(&mut head).unwrap_or(0);
+                let head_prefix = head[..hn].to_vec();
+
+                let mut cp = hourly_cache
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&path).cloned())
+                    .filter(|c| {
+                        !head_prefix.is_empty()
+                            && c.head_prefix == head_prefix
+                            && file_len >= c.byte_offset
+                    })
+                    .unwrap_or_else(|| HourlyFileCheckpoint {
+                        head_prefix: head_prefix.clone(),
+                        byte_offset: 0,
+                        mtime_ns,
+                        file_len,
+                        first_cwd: None,
+                        dedup: HashMap::new(),
+                        seq: 0,
+                        malformed: 0,
+                    });
+
+                if file_len > cp.byte_offset {
+                    let _ = file.seek(SeekFrom::Start(cp.byte_offset));
+                    let mut reader = BufReader::with_capacity(64 * 1024, file);
+                    let mut line = Vec::new();
+                    let mut cursor = cp.byte_offset;
+
+                    loop {
+                        line.clear();
+                        let n = reader.read_until(b'\n', &mut line).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        let ends_nl = line.last() == Some(&b'\n');
+                        if ends_nl {
+                            cursor = cursor.saturating_add(n as u64);
+                        }
+                        let has_u = has_bytes(&line, b"\"usage\"");
+                        if !has_u && (cp.first_cwd.is_some() || !has_bytes(&line, b"\"cwd\"")) {
+                            continue;
+                        }
+                        let Ok(parsed) = serde_json::from_slice::<HourlyRawLine>(&line) else {
+                            if has_u && ends_nl {
+                                cp.malformed = cp.malformed.saturating_add(1);
+                            }
+                            continue;
+                        };
+                        let cwd = parsed.cwd.filter(|c| !c.trim().is_empty());
+                        if cp.first_cwd.is_none() {
+                            cp.first_cwd = cwd.clone();
+                        }
+                        let Some(msg) = parsed.message else { continue };
+                        let Some(usage) = msg.usage else { continue };
+                        let Some(ts_str) = parsed.timestamp.as_deref() else {
+                            continue;
+                        };
+                        let Ok(dt) = DateTime::parse_from_rfc3339(ts_str) else {
+                            continue;
+                        };
+                        let ts = dt.timestamp();
+                        let key = match msg.id.filter(|id| !id.trim().is_empty()) {
+                            Some(id) => id,
+                            None => {
+                                cp.seq += 1;
+                                format!("anon-{}", cp.seq)
+                            }
+                        };
+                        let entry = cp.dedup.entry(key).or_insert_with(|| {
+                            (
+                                ts,
+                                cwd.clone(),
+                                DailyTokenBucket {
+                                    messages: 1,
+                                    ..Default::default()
+                                },
+                            )
+                        });
+                        if entry.1.is_none() {
+                            entry.1 = cwd;
+                        }
+                        entry.2.input_tokens =
+                            entry.2.input_tokens.max(usage.input_tokens.unwrap_or(0));
+                        entry.2.output_tokens =
+                            entry.2.output_tokens.max(usage.output_tokens.unwrap_or(0));
+                        entry.2.cache_creation_tokens = entry
+                            .2
+                            .cache_creation_tokens
+                            .max(usage.cache_creation_input_tokens.unwrap_or(0));
+                        entry.2.cache_read_tokens = entry
+                            .2
+                            .cache_read_tokens
+                            .max(usage.cache_read_input_tokens.unwrap_or(0));
+                    }
+                    cp.byte_offset = cursor;
+                }
+                cp.mtime_ns = mtime_ns;
+                cp.file_len = file_len;
+
+                let vals: Vec<_> = cp.dedup.values().cloned().collect();
+                let malformed = cp.malformed;
+                let first_cwd = cp.first_cwd.clone();
+                if let Ok(mut guard) = hourly_cache.lock() {
+                    if guard.len() > 256 {
+                        guard.clear();
+                    }
+                    guard.insert(path, cp);
+                }
+                Some((false, malformed, first_cwd, vals))
+            })
+            .collect();
+
+    for (from_cache, malformed, first_cwd, vals) in parsed_recent {
+        if from_cache {
+            coverage.cached_files = coverage.cached_files.saturating_add(1);
+        } else {
+            coverage.parsed_files = coverage.parsed_files.saturating_add(1);
+        }
+        coverage.malformed_usage_lines = coverage.malformed_usage_lines.saturating_add(malformed);
+        for (ts, cwd_opt, usage) in vals {
             if ts < prev_start_ts || ts > end_ts {
                 continue;
             }
-            let key = match msg.id.filter(|id| !id.trim().is_empty()) {
-                Some(id) => id,
-                None => {
-                    seq += 1;
-                    format!("anon-{seq}")
-                }
-            };
-            let entry = dedup.entry(key).or_insert_with(|| {
-                (
-                    ts,
-                    cwd.clone(),
-                    DailyTokenBucket {
-                        messages: 1,
-                        ..Default::default()
-                    },
-                )
-            });
-            if entry.1.is_none() {
-                entry.1 = cwd;
-            }
-            entry.2.input_tokens = entry.2.input_tokens.max(usage.input_tokens.unwrap_or(0));
-            entry.2.output_tokens = entry.2.output_tokens.max(usage.output_tokens.unwrap_or(0));
-            entry.2.cache_creation_tokens = entry
-                .2
-                .cache_creation_tokens
-                .max(usage.cache_creation_input_tokens.unwrap_or(0));
-            entry.2.cache_read_tokens = entry
-                .2
-                .cache_read_tokens
-                .max(usage.cache_read_input_tokens.unwrap_or(0));
-        }
-
-        for (ts, cwd_opt, usage) in dedup.into_values() {
             let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
                 continue;
             };

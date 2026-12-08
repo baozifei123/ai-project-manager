@@ -1009,6 +1009,7 @@ pub fn run() {
                     app.handle().clone(),
                     db_state.inner().clone(),
                 );
+                agent_stealth::start_stealth_fs_watcher(app.handle().clone());
                 agent_stealth::start_auto_hibernate_scheduler(app.handle().clone());
             }
 

@@ -567,103 +567,21 @@ pub fn prune_orphan_agent_pins() -> Result<usize, String> {
     prune_orphan_agent_pins_at(&StealthPaths::default_user()?)
 }
 
-/// Collect alive session status (`"busy"` / `"idle"`) keyed by short job ID and full session ID
-/// from `~/.claude/sessions/<pid>.json`.
-fn collect_live_session_statuses(paths: &StealthPaths) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut by_job: HashMap<String, String> = HashMap::new();
-    let mut by_sid: HashMap<String, String> = HashMap::new();
-    let Ok(entries) = fs::read_dir(&paths.sessions_dir) else {
-        return (by_job, by_sid);
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&p) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(pid) = val.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32) else {
-            continue;
-        };
-        if !is_pid_alive(pid) {
-            continue;
-        }
-        let Some(status) = val
-            .get("status")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let prefer_busy = |slot: &mut Option<&mut String>, next: &str| {
-            if let Some(cur) = slot {
-                if next == "busy" {
-                    **cur = "busy".to_string();
-                }
-            }
-        };
-        if let Some(jid) = val.get("jobId").and_then(|v| v.as_str()) {
-            let key = jid.trim().to_lowercase();
-            if let Some(existing) = by_job.get_mut(&key) {
-                prefer_busy(&mut Some(existing), &status);
-            } else {
-                by_job.insert(key, status.clone());
-            }
-        }
-        if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
-            let sid_l = sid.trim().to_lowercase();
-            if let Some(existing) = by_sid.get_mut(&sid_l) {
-                prefer_busy(&mut Some(existing), &status);
-            } else {
-                by_sid.insert(sid_l.clone(), status.clone());
-            }
-            if sid_l.len() >= 8 {
-                let short = sid_l[..8].to_string();
-                if let Some(existing) = by_job.get_mut(&short) {
-                    prefer_busy(&mut Some(existing), &status);
-                } else {
-                    by_job.insert(short, status);
-                }
-            }
-        }
-    }
-    (by_job, by_sid)
-}
-
-/// Resolve accurate real-time session state combining `state.json`, `tempo`, PID liveness,
-/// and `~/.claude/sessions/<pid>.json` `status` (`busy`/`idle`).
-fn resolve_effective_job_state(
-    raw_state: &str,
-    tempo: Option<&str>,
-    is_live: bool,
-    live_session_status: Option<&str>,
-) -> String {
-    if is_live {
-        let is_busy = live_session_status.is_some_and(|s| s.eq_ignore_ascii_case("busy"));
-        let is_active_tempo = tempo.is_some_and(|t| t.eq_ignore_ascii_case("active"));
-        if is_busy || is_active_tempo {
-            return "working".to_string();
-        }
-        if raw_state == "blocked" {
-            return "blocked".to_string();
-        }
-        return raw_state.to_string();
-    }
-    if raw_state == "working" {
-        return "stopped".to_string();
-    }
-    raw_state.to_string()
-}
-
-/// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
-fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, HashMap<String, Vec<u32>>) {
+/// Single-pass scan of `roster.json` and `~/.claude/sessions/<pid>.json` returning both
+/// alive PID maps AND alive session status (`"busy"` / `"idle"`). Eliminates the duplicate
+/// `read_dir` + JSON parse + Win32 `OpenProcess` pass on every overview refresh.
+fn collect_live_sessions_unified(
+    paths: &StealthPaths,
+) -> (
+    HashMap<String, Vec<u32>>,
+    HashMap<String, Vec<u32>>,
+    HashMap<String, String>,
+    HashMap<String, String>,
+) {
     let mut by_job_id: HashMap<String, Vec<u32>> = HashMap::new();
     let mut by_session_id: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut status_by_job: HashMap<String, String> = HashMap::new();
+    let mut status_by_sid: HashMap<String, String> = HashMap::new();
 
     // 1. Daemon roster.json -> workers.<shortId>.{pid, sessionId}
     if let Ok(raw) = fs::read_to_string(&paths.roster_file) {
@@ -689,7 +607,17 @@ fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, Ha
         }
     }
 
-    // 2. ~/.claude/sessions/<pid>.json -> {pid, sessionId}
+    let upsert_status = |map: &mut HashMap<String, String>, key: String, status: &str| {
+        if let Some(existing) = map.get_mut(&key) {
+            if status == "busy" {
+                *existing = "busy".to_string();
+            }
+        } else {
+            map.insert(key, status.to_string());
+        }
+    };
+
+    // 2. Single pass over ~/.claude/sessions/<pid>.json -> {pid, jobId, sessionId, status}
     if let Ok(entries) = fs::read_dir(&paths.sessions_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -721,9 +649,57 @@ fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, Ha
                     }
                 }
             }
+            if let Some(status) = val
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(jid) = val.get("jobId").and_then(|v| v.as_str()) {
+                    upsert_status(&mut status_by_job, jid.trim().to_lowercase(), &status);
+                }
+                if let Some(sid) = val.get("sessionId").and_then(|v| v.as_str()) {
+                    let sid_l = sid.trim().to_lowercase();
+                    upsert_status(&mut status_by_sid, sid_l.clone(), &status);
+                    if sid_l.len() >= 8 {
+                        upsert_status(&mut status_by_job, sid_l[..8].to_string(), &status);
+                    }
+                }
+            }
         }
     }
 
+    (by_job_id, by_session_id, status_by_job, status_by_sid)
+}
+
+/// Resolve accurate real-time session state combining `state.json`, `tempo`, PID liveness,
+/// and `~/.claude/sessions/<pid>.json` `status` (`busy`/`idle`).
+fn resolve_effective_job_state(
+    raw_state: &str,
+    tempo: Option<&str>,
+    is_live: bool,
+    live_session_status: Option<&str>,
+) -> String {
+    if is_live {
+        let is_busy = live_session_status.is_some_and(|s| s.eq_ignore_ascii_case("busy"));
+        let is_active_tempo = tempo.is_some_and(|t| t.eq_ignore_ascii_case("active"));
+        if is_busy || is_active_tempo {
+            return "working".to_string();
+        }
+        if raw_state == "blocked" {
+            return "blocked".to_string();
+        }
+        return raw_state.to_string();
+    }
+    if raw_state == "working" {
+        return "stopped".to_string();
+    }
+    raw_state.to_string()
+}
+
+/// Collect alive PIDs mapped by both short job ID (`daemonShort`) and full `sessionId`.
+fn collect_live_pid_maps(paths: &StealthPaths) -> (HashMap<String, Vec<u32>>, HashMap<String, Vec<u32>>) {
+    let (by_job_id, by_session_id, _, _) = collect_live_sessions_unified(paths);
     (by_job_id, by_session_id)
 }
 
@@ -741,7 +717,29 @@ struct RawJobState {
 }
 
 fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
+    static JOB_STATE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, (u128, u64, RawJobState)>>,
+    > = std::sync::OnceLock::new();
+
     let state_file = job_dir.join("state.json");
+    let meta = fs::metadata(&state_file).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let len = meta.len();
+
+    let cache = JOB_STATE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cm, cl, st)) = guard.get(&state_file) {
+            if *cm == mtime_ns && *cl == len {
+                return Some(st.clone());
+            }
+        }
+    }
+
     let raw = fs::read_to_string(&state_file).ok()?;
     let val = serde_json::from_str::<Value>(&raw).ok()?;
     let session_id = val
@@ -787,7 +785,7 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    Some(RawJobState {
+    let parsed = RawJobState {
         session_id,
         name,
         cwd,
@@ -797,7 +795,14 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         created_at,
         updated_at,
         last_terminal_at,
-    })
+    };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(state_file, (mtime_ns, len, parsed.clone()));
+    }
+    Some(parsed)
 }
 
 /// Read the tail of `jobs/<id>/timeline.jsonl` (up to 16 KB) and return the timestamp (`at`)
@@ -806,9 +811,30 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
 /// and avoids false unread re-triggers caused by housekeeping `state.json.updatedAt` drift on detach.
 fn read_timeline_done_entered_at(job_dir: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
+    static TIMELINE_DONE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, (u128, u64, Option<String>)>>,
+    > = std::sync::OnceLock::new();
+
     let tl_path = job_dir.join("timeline.jsonl");
+    let meta = fs::metadata(&tl_path).ok()?;
+    let len = meta.len();
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let cache = TIMELINE_DONE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cm, cl, val)) = guard.get(&tl_path) {
+            if *cm == mtime_ns && *cl == len {
+                return val.clone();
+            }
+        }
+    }
+
     let mut file = fs::File::open(&tl_path).ok()?;
-    let len = file.metadata().ok()?.len();
     let tail_bytes: u64 = 16 * 1024;
     let truncated = len > tail_bytes;
     if truncated {
@@ -854,6 +880,12 @@ fn read_timeline_done_entered_at(job_dir: &Path) -> Option<String> {
             // Latest timeline state isn't "done" yet
             break;
         }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(tl_path, (mtime_ns, len, entered_at.clone()));
     }
     entered_at
 }
@@ -979,8 +1011,8 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
         .map(|p| path_key(p))
         .collect();
 
-    let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
-    let (status_by_job, status_by_sid) = collect_live_session_statuses(paths);
+    let (by_job_id, by_session_id, status_by_job, status_by_sid) =
+        collect_live_sessions_unified(paths);
 
     let mut visible_agents = Vec::new();
     if let Ok(entries) = fs::read_dir(&paths.jobs_dir) {
@@ -1459,6 +1491,76 @@ pub fn start_native_agent_view_read_watcher(app: tauri::AppHandle, db: crate::db
         .ok();
 }
 
+/// OS-level filesystem watcher (ReadDirectoryChangesW on Windows via `notify`) for
+/// `~/.claude/jobs`, `~/.claude/sessions`, and `~/.gemini/antigravity-cli`.
+/// Replaces blind 8-second polling with debounced (~350ms) event-driven cache invalidation & push.
+pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("stealth-fs-watcher".to_string())
+        .spawn(move || {
+            use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+            use std::sync::mpsc;
+            use tauri::Emitter;
+
+            let Ok(paths) = StealthPaths::default_user() else {
+                return;
+            };
+            let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
+            let Ok(mut watcher) = RecommendedWatcher::new(
+                move |res| {
+                    let _ = tx.send(res);
+                },
+                Config::default(),
+            ) else {
+                return;
+            };
+
+            let mut watching_any = false;
+            if paths.jobs_dir.is_dir()
+                && watcher
+                    .watch(&paths.jobs_dir, RecursiveMode::Recursive)
+                    .is_ok()
+            {
+                watching_any = true;
+            }
+            if paths.sessions_dir.is_dir()
+                && watcher
+                    .watch(&paths.sessions_dir, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                watching_any = true;
+            }
+            if let Some(home) = dirs::home_dir() {
+                let agy_cli_dir = home.join(".gemini").join("antigravity-cli");
+                if agy_cli_dir.is_dir()
+                    && watcher
+                        .watch(&agy_cli_dir, RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    watching_any = true;
+                }
+            }
+            if !watching_any {
+                return;
+            }
+
+            // Debounce burst file writes (350ms quiet window) so rapid JSONL appends coalesce into 1 emit
+            while let Ok(first) = rx.recv() {
+                let Ok(ev) = first else {
+                    continue;
+                };
+                if matches!(ev.kind, notify::EventKind::Access(_)) {
+                    continue;
+                }
+                while let Ok(next) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
+                    let _ = next;
+                }
+                invalidate_stealth_cache();
+                let _ = app.emit("agent-stealth-changed", ());
+            }
+        });
+}
+
 pub fn update_stealth_config_at(
     paths: &StealthPaths,
     input: UpdateStealthConfigInput,
@@ -1792,8 +1894,8 @@ fn hide_agent_sessions_with_policy(
     let mut manifest = load_manifest(paths);
     reconcile_manifest_with_vault(paths, &mut manifest);
     let mut pins = load_pins_for_update(paths)?;
-    let (by_job_id, by_session_id) = collect_live_pid_maps(paths);
-    let (status_by_job, status_by_sid) = collect_live_session_statuses(paths);
+    let (by_job_id, by_session_id, status_by_job, status_by_sid) =
+        collect_live_sessions_unified(paths);
     let protected_paths: HashSet<String> = manifest
         .protected_project_paths
         .iter()

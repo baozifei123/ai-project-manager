@@ -333,13 +333,13 @@ export function App() {
     };
   }, [loadStealthOverview, scanAll, syncFastSnapshot]);
 
-  // Lightweight 8s polling of Agent Stealth & unread red-dots while main window is visible
+  // Low-frequency 45s safety fallback poll (real-time changes are pushed via OS notify watcher)
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         loadStealthOverview(true);
       }
-    }, 8_000);
+    }, 45_000);
     return () => window.clearInterval(timer);
   }, [loadStealthOverview]);
 
