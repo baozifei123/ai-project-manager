@@ -24,6 +24,9 @@ fn normalize_fb_max_items(n: u32) -> u32 {
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    /// Dedicated concurrent read-only WAL connection for file-backed DBs so UI reads
+    /// never block behind background index/token/cache write transactions.
+    read_conn: Option<Arc<Mutex<Connection>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -60,11 +63,30 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
         }
         let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
-        let db = Self {
+        let mut db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: None,
         };
         db.init_schema()?;
+        // Open concurrent read-only WAL connection after schema + WAL mode are initialized
+        if let Ok(rconn) = Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            let _ = rconn.execute_batch(
+                "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;",
+            );
+            db.read_conn = Some(Arc::new(Mutex::new(rconn)));
+        }
         Ok(db)
+    }
+
+    fn lock_read(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+        if let Some(ref rc) = self.read_conn {
+            rc.lock().map_err(|e| e.to_string())
+        } else {
+            self.conn.lock().map_err(|e| e.to_string())
+        }
     }
 
     pub(crate) fn with_conn<T, F>(&self, f: F) -> Result<T, String>
@@ -83,6 +105,7 @@ impl Database {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: None,
         };
         db.init_schema()?;
         Ok(db)
@@ -219,6 +242,17 @@ impl Database {
                 pinned INTEGER NOT NULL DEFAULT 0,
                 note TEXT,
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS git_graph_cache (
+                path_key TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS project_probe_snapshots (
+                project_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL
             );
             "#,
         )
@@ -460,7 +494,7 @@ impl Database {
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let sql = format!("{} ORDER BY is_pinned DESC, updated_at DESC", Self::PROJECT_SELECT);
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -470,7 +504,7 @@ impl Database {
     }
 
     pub fn get_project(&self, id: &str) -> Result<Option<ProjectRecord>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let sql = format!("{} WHERE id = ?1", Self::PROJECT_SELECT);
         conn.query_row(&sql, params![id], Self::row_to_project)
             .optional()
@@ -1034,7 +1068,7 @@ impl Database {
     }
 
     pub fn project_counts(&self) -> Result<HashMap<String, ProjectCounts>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let mut map: HashMap<String, ProjectCounts> = HashMap::new();
 
         {
@@ -1084,7 +1118,7 @@ impl Database {
 
     /// Indexed single-project counts (avoids full-table GROUP BY on single-project refreshes).
     pub fn project_counts_for(&self, project_id: &str) -> Result<ProjectCounts, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let (open_changes, in_progress_changes, high_priority_changes): (u32, u32, u32) = conn
             .query_row(
                 "SELECT
@@ -1158,11 +1192,95 @@ impl Database {
         Ok((done_by_proj, progress_by_proj))
     }
 
+    pub fn load_git_graph_cache(&self) -> Result<HashMap<String, (String, String)>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare("SELECT path_key, fingerprint, payload_json FROM git_graph_cache")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (r.get::<_, String>(1)?, r.get::<_, String>(2)?),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_git_graph_cache(&self, entries: &[(String, String, String)]) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO git_graph_cache (path_key, fingerprint, payload_json)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(path_key) DO UPDATE SET
+                        fingerprint = excluded.fingerprint,
+                        payload_json = excluded.payload_json",
+                )
+                .map_err(|e| e.to_string())?;
+            for (pk, fp, json) in entries {
+                stmt.execute(params![pk, fp, json])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn load_project_probe_snapshots(&self) -> Result<HashMap<String, String>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare("SELECT project_id, payload_json FROM project_probe_snapshots")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    }
+
+    pub fn upsert_project_probe_snapshots(&self, entries: &[(String, String)]) -> Result<(), String> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO project_probe_snapshots (project_id, payload_json)
+                     VALUES (?1, ?2)
+                     ON CONFLICT(project_id) DO UPDATE SET
+                        payload_json = excluded.payload_json",
+                )
+                .map_err(|e| e.to_string())?;
+            for (pid, json) in entries {
+                stmt.execute(params![pid, json])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Pick the single best "next" change item per project.
     /// Manual `sort_order` takes priority among unfinished items (`open` / `in_progress`),
     /// so row #1 in the project's backlog is always its Overview/Today "下一步".
     pub fn next_changes_map(&self) -> Result<HashMap<String, NextChange>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let mut stmt = conn
             .prepare(
                 "SELECT project_id, id, title, status, priority
@@ -1196,7 +1314,7 @@ impl Database {
     }
 
     pub fn next_change_for_project(&self, project_id: &str) -> Result<Option<NextChange>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         conn.query_row(
             "SELECT id, title, status, priority
              FROM change_items

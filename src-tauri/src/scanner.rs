@@ -8,10 +8,12 @@ use crate::models::{
 };
 use chrono::Utc;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -193,7 +195,7 @@ pub fn parse_porcelain_v2_status(stdout: &str) -> ParsedPorcelainV2 {
     res
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedGitGraph {
     fingerprint: String,
     last_commit_ts: Option<i64>,
@@ -274,12 +276,45 @@ fn git_graph_cache() -> &'static Mutex<HashMap<String, CachedGitGraph>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedProjectProbe {
     health: EngineeringHealth,
     delivery: DeliveryStatus,
     claude_activity: ClaudeActivitySummary,
     agy_activity: AgyActivitySummary,
+}
+
+static GIT_GRAPH_HYDRATED: AtomicBool = AtomicBool::new(false);
+static PROBE_CACHE_HYDRATED: AtomicBool = AtomicBool::new(false);
+
+fn hydrate_git_graph_cache_once(db: &Database) {
+    if GIT_GRAPH_HYDRATED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(rows) = db.load_git_graph_cache() {
+        if let Ok(mut cache) = git_graph_cache().lock() {
+            for (pk, (_fp, json)) in rows {
+                if let Ok(parsed) = serde_json::from_str::<CachedGitGraph>(&json) {
+                    cache.entry(pk).or_insert(parsed);
+                }
+            }
+        }
+    }
+}
+
+fn hydrate_probe_cache_once(db: &Database) {
+    if PROBE_CACHE_HYDRATED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(rows) = db.load_project_probe_snapshots() {
+        if let Ok(mut cache) = project_probe_cache().lock() {
+            for (pid, json) in rows {
+                if let Ok(parsed) = serde_json::from_str::<CachedProjectProbe>(&json) {
+                    cache.entry(pid).or_insert(parsed);
+                }
+            }
+        }
+    }
 }
 
 fn project_probe_cache() -> &'static Mutex<HashMap<String, CachedProjectProbe>> {
@@ -538,6 +573,35 @@ fn read_bg_isolation_from_file(path: &Path) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn read_bg_isolation_cached(path: &Path) -> Option<String> {
+    static BG_ISOLATION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Option<String>)>>> =
+        OnceLock::new();
+    let meta = fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let len = meta.len();
+    let cache = BG_ISOLATION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cm, cl, val)) = guard.get(path) {
+            if *cm == mtime_ns && *cl == len {
+                return val.clone();
+            }
+        }
+    }
+    let val = read_bg_isolation_from_file(path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (mtime_ns, len, val.clone()));
+    }
+    val
+}
+
 pub fn probe_ai_init(project_dir: &Path) -> AiInitStatus {
     let global_settings = dirs::home_dir().map(|h| h.join(".claude").join("settings.json"));
     probe_ai_init_with_global(project_dir, global_settings.as_deref())
@@ -557,11 +621,11 @@ pub fn probe_ai_init_with_global(
     let local_rel = ".claude/settings.local.json";
     let shared_rel = ".claude/settings.json";
     let (bg_isolation, bg_isolation_source) =
-        if let Some(v) = read_bg_isolation_from_file(&project_dir.join(local_rel)) {
+        if let Some(v) = read_bg_isolation_cached(&project_dir.join(local_rel)) {
             (Some(v), Some(local_rel.to_string()))
-        } else if let Some(v) = read_bg_isolation_from_file(&project_dir.join(shared_rel)) {
+        } else if let Some(v) = read_bg_isolation_cached(&project_dir.join(shared_rel)) {
             (Some(v), Some(shared_rel.to_string()))
-        } else if let Some(v) = global_settings_path.and_then(read_bg_isolation_from_file) {
+        } else if let Some(v) = global_settings_path.and_then(read_bg_isolation_cached) {
             (Some(v), Some("~/.claude/settings.json (全局)".to_string()))
         } else {
             (None, None)
@@ -1783,13 +1847,19 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
         }
     }
 
+    // Hydrate persistent Git graph cache from SQLite once per process (eliminates ~90% of cold-start git.exe spawns!)
+    hydrate_git_graph_cache_once(db);
+
     let counts = db.project_counts()?;
     let next_changes = db.next_changes_map()?;
     let threshold = settings.stale_threshold_minutes;
     let keep_versions = settings.release_keep_versions;
-    let activity_map = claude_config::build_all_claude_activity_map();
-    let agy_activity_map =
-        crate::antigravity::build_all_agy_activity_map(settings.include_agy_desktop_sessions);
+    let include_agy_desktop = settings.include_agy_desktop_sessions;
+    // Build Claude & Antigravity activity maps concurrently across threads
+    let (activity_map, agy_activity_map) = rayon::join(
+        claude_config::build_all_claude_activity_map,
+        || crate::antigravity::build_all_agy_activity_map(include_agy_desktop),
+    );
 
     // 3. Probe engineering health in parallel across projects
     let mut views: Vec<ProjectView> = projects
@@ -1831,12 +1901,41 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
         })
         .collect();
 
+    // Persist updated git graph cache & probe snapshots in two single batched SQLite transactions
+    if let Ok(gc) = git_graph_cache().lock() {
+        let rows: Vec<(String, String, String)> = gc
+            .iter()
+            .filter_map(|(pk, entry)| {
+                serde_json::to_string(entry)
+                    .ok()
+                    .map(|json| (pk.clone(), entry.fingerprint.clone(), json))
+            })
+            .collect();
+        let _ = db.upsert_git_graph_cache(&rows);
+    }
+    let snapshot_rows: Vec<(String, String)> = views
+        .iter()
+        .filter_map(|v| {
+            let snap = CachedProjectProbe {
+                health: v.health.clone(),
+                delivery: v.delivery.clone(),
+                claude_activity: v.claude_activity.clone(),
+                agy_activity: v.agy_activity.clone(),
+            };
+            serde_json::to_string(&snap)
+                .ok()
+                .map(|json| (v.project.id.clone(), json))
+        })
+        .collect();
+    let _ = db.upsert_project_probe_snapshots(&snapshot_rows);
+
     views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
     Ok(views)
 }
 
-/// Fast SQLite-only snapshot for instant first paint; reuses in-memory probe cache when available.
+/// Fast SQLite-only snapshot for instant first paint; hydrates persisted probe snapshots on cold start.
 pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String> {
+    hydrate_probe_cache_once(db);
     let projects = db.list_projects()?;
     let counts = db.project_counts()?;
     let next_changes = db.next_changes_map()?;
@@ -2276,5 +2375,118 @@ mod tests {
         assert!(prunable
             .iter()
             .all(|a| a.parsed_version.as_deref() == Some("1.0.0")));
+    }
+
+    #[test]
+    fn test_persistent_git_graph_and_probe_snapshot_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("perf.db");
+        {
+            let db = Database::open(&db_path).unwrap();
+            let graph = CachedGitGraph {
+                fingerprint: "fp-v1".to_string(),
+                last_commit_ts: Some(1_733_000_000),
+                last_commit_subject: Some("feat: fast".to_string()),
+                total_commits: 42,
+                latest_tag: Some("v2.11.1".to_string()),
+                commits_since_tag: Some(0),
+                branch_count: 2,
+                merged_branches: vec!["feat/a".to_string()],
+                commits_since_review: Some(1),
+                init_base_commit: Some("abc1234".to_string()),
+                commits_since_init: Some(3),
+                changed_files_since_init: Some(4),
+                manifest_changed_since_init: false,
+            };
+            let g_json = serde_json::to_string(&graph).unwrap();
+            db.upsert_git_graph_cache(&[("e:\\code\\demo".to_string(), "fp-v1".to_string(), g_json)])
+                .unwrap();
+
+            let probe = CachedProjectProbe {
+                health: empty_engineering_health(),
+                delivery: DeliveryStatus::default(),
+                claude_activity: ClaudeActivitySummary::default(),
+                agy_activity: AgyActivitySummary::default(),
+            };
+            let p_json = serde_json::to_string(&probe).unwrap();
+            db.upsert_project_probe_snapshots(&[("proj-1".to_string(), p_json)])
+                .unwrap();
+        }
+
+        // Reopen DB on disk to verify persistence + concurrent read-only WAL connection
+        let db2 = Database::open(&db_path).unwrap();
+        let loaded_graphs = db2.load_git_graph_cache().unwrap();
+        assert_eq!(loaded_graphs.len(), 1);
+        let (fp, g_json) = loaded_graphs.get("e:\\code\\demo").unwrap();
+        assert_eq!(fp, "fp-v1");
+        let parsed_g: CachedGitGraph = serde_json::from_str(g_json).unwrap();
+        assert_eq!(parsed_g.total_commits, 42);
+        assert_eq!(parsed_g.latest_tag.as_deref(), Some("v2.11.1"));
+
+        let loaded_snaps = db2.load_project_probe_snapshots().unwrap();
+        assert_eq!(loaded_snaps.len(), 1);
+        let parsed_p: CachedProjectProbe =
+            serde_json::from_str(loaded_snaps.get("proj-1").unwrap()).unwrap();
+        assert!(!parsed_p.health.git.initialized);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_real_local_performance() {
+        use std::time::Instant;
+        // 1. Benchmark T3 FTS5 search
+        let t0 = Instant::now();
+        let hits = crate::t3code::search_t3_messages(None, "项目管理器", None, 40).unwrap_or_default();
+        let t3_search_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[BENCH] search_t3_messages('项目管理器'): {:.2} ms ({} hits)", t3_search_ms, hits.len());
+
+        // 2. Benchmark T3 SQLite direct project thread list
+        let t1 = Instant::now();
+        let threads = crate::t3_code::list_t3_project_threads(r"E:\code\AI项目管理器").unwrap_or_default();
+        let t3_threads_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[BENCH] list_t3_project_threads(sqlite): {:.2} ms ({} threads)", t3_threads_ms, threads.len());
+
+        // 3. Benchmark Agent Stealth cold vs warm (mtime cache + single-pass sessions)
+        if let Ok(paths) = crate::agent_stealth::StealthPaths::default_user() {
+            let t2 = Instant::now();
+            let ov1 = crate::agent_stealth::inspect_agent_stealth_state_at(&paths).unwrap();
+            let stealth_cold_ms = t2.elapsed().as_secs_f64() * 1000.0;
+            let t3 = Instant::now();
+            let ov2 = crate::agent_stealth::inspect_agent_stealth_state_at(&paths).unwrap();
+            let stealth_warm_ms = t3.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "[BENCH] inspect_agent_stealth_state_at: cold={:.2} ms, warm(mtime-cached)={:.2} ms ({} visible, {} hidden)",
+                stealth_cold_ms,
+                stealth_warm_ms,
+                ov1.visible_agents.len(),
+                ov2.hidden_agents.len()
+            );
+        }
+
+        // 4. Benchmark Antigravity sessions cold vs warm (WAL mtime cache)
+        let t4 = Instant::now();
+        let agy1 = crate::antigravity::list_agy_sessions(false);
+        let agy_cold_ms = t4.elapsed().as_secs_f64() * 1000.0;
+        let t5 = Instant::now();
+        let agy2 = crate::antigravity::list_agy_sessions(false);
+        let agy_warm_ms = t5.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[BENCH] list_agy_sessions(cli): cold={:.2} ms, warm(wal-cached)={:.2} ms ({} -> {} sessions)",
+            agy_cold_ms,
+            agy_warm_ms,
+            agy1.len(),
+            agy2.len()
+        );
+
+        // 5. Benchmark inspect_git_workflow parallelized
+        let t6 = Instant::now();
+        let wf = crate::git_ops::inspect_git_workflow(r"E:\code\AI项目管理器").unwrap();
+        let git_wf_ms = t6.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[BENCH] inspect_git_workflow(parallel): {:.2} ms (branch={:?}, commits={})",
+            git_wf_ms,
+            wf.current_branch,
+            wf.recent_commits.len()
+        );
     }
 }

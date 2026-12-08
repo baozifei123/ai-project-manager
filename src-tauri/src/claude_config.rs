@@ -3400,99 +3400,107 @@ fn load_job_session_names() -> HashMap<String, String> {
 }
 
 fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
+    use rayon::prelude::*;
+
     let Some(root) = claude_projects_dir() else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(&root) else {
         return Vec::new();
     };
-    let mut results = Vec::new();
+    let subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
 
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let Ok(files) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut distinct_cwds: HashSet<String> = HashSet::new();
-        let mut sessions_by_cwd: HashMap<String, Vec<ClaudeSessionInfo>> = HashMap::new();
+    subdirs
+        .into_par_iter()
+        .filter_map(|dir| {
+            let Ok(files) = fs::read_dir(&dir) else {
+                return None;
+            };
+            let mut distinct_cwds: HashSet<String> = HashSet::new();
+            let mut sessions_by_cwd: HashMap<String, Vec<ClaudeSessionInfo>> = HashMap::new();
 
-        for f in files.flatten() {
-            let fp = f.path();
-            if fp
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("jsonl"))
-                .unwrap_or(false)
-            {
-                let mtime = file_mtime_secs(&fp).unwrap_or(0);
-                let sid = fp
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let (cwd_opt, first_prompt, session_name) = read_jsonl_metadata(&fp);
-                if let Some(cwd_raw) = cwd_opt {
-                    let key = path_key(&cwd_raw);
-                    distinct_cwds.insert(key.clone());
-                    sessions_by_cwd.entry(key).or_default().push(ClaudeSessionInfo {
-                        session_id: sid,
-                        session_name,
-                        modified_ts: mtime,
-                        first_prompt,
-                        file_path: fp.to_string_lossy().to_string(),
-                    });
+            for f in files.flatten() {
+                let fp = f.path();
+                if fp
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("jsonl"))
+                    .unwrap_or(false)
+                {
+                    let mtime = file_mtime_secs(&fp).unwrap_or(0);
+                    let sid = fp
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let (cwd_opt, first_prompt, session_name) = read_jsonl_metadata(&fp);
+                    if let Some(cwd_raw) = cwd_opt {
+                        let key = path_key(&cwd_raw);
+                        distinct_cwds.insert(key.clone());
+                        sessions_by_cwd.entry(key).or_default().push(ClaudeSessionInfo {
+                            session_id: sid,
+                            session_name,
+                            modified_ts: mtime,
+                            first_prompt,
+                            file_path: fp.to_string_lossy().to_string(),
+                        });
+                    }
                 }
             }
-        }
 
-        let mut memory_files = Vec::new();
-        let mem_dir = dir.join("memory");
-        if mem_dir.is_dir() {
-            if let Ok(m_entries) = fs::read_dir(&mem_dir) {
-                for mf in m_entries.flatten() {
-                    let mp = mf.path();
-                    if mp.is_file()
-                        && mp
-                            .extension()
-                            .and_then(|e| e.to_str())
-                            .map(|e| e.eq_ignore_ascii_case("md"))
-                            .unwrap_or(false)
-                    {
-                        if let Ok(meta) = fs::metadata(&mp) {
-                            let name = mp
-                                .file_name()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("")
-                                .to_string();
-                            memory_files.push(MemoryFileInfo {
-                                name,
-                                full_path: mp.to_string_lossy().to_string(),
-                                modified_ts: file_mtime_secs(&mp),
-                                size_bytes: meta.len(),
-                            });
+            let mut memory_files = Vec::new();
+            let mem_dir = dir.join("memory");
+            if mem_dir.is_dir() {
+                if let Ok(m_entries) = fs::read_dir(&mem_dir) {
+                    for mf in m_entries.flatten() {
+                        let mp = mf.path();
+                        if mp.is_file()
+                            && mp
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.eq_ignore_ascii_case("md"))
+                                .unwrap_or(false)
+                        {
+                            if let Ok(meta) = fs::metadata(&mp) {
+                                let name = mp
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let modified_ts = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs() as i64);
+                                memory_files.push(MemoryFileInfo {
+                                    name,
+                                    full_path: mp.to_string_lossy().to_string(),
+                                    modified_ts,
+                                    size_bytes: meta.len(),
+                                });
+                            }
                         }
                     }
                 }
             }
-        }
-        memory_files.sort_by(|a, b| {
-            let a_idx = if a.name.eq_ignore_ascii_case("MEMORY.md") { 0 } else { 1 };
-            let b_idx = if b.name.eq_ignore_ascii_case("MEMORY.md") { 0 } else { 1 };
-            a_idx.cmp(&b_idx).then(a.name.cmp(&b.name))
-        });
+            memory_files.sort_by(|a, b| {
+                let a_idx = if a.name.eq_ignore_ascii_case("MEMORY.md") { 0 } else { 1 };
+                let b_idx = if b.name.eq_ignore_ascii_case("MEMORY.md") { 0 } else { 1 };
+                a_idx.cmp(&b_idx).then(a.name.cmp(&b.name))
+            });
 
-        results.push(ScannedProjectDir {
-            dir_path: dir,
-            distinct_cwds,
-            sessions_by_cwd,
-            memory_files,
-        });
-    }
-
-    results
+            Some(ScannedProjectDir {
+                dir_path: dir,
+                distinct_cwds,
+                sessions_by_cwd,
+                memory_files,
+            })
+        })
+        .collect()
 }
 
 fn read_claude_json_activity_map() -> HashMap<String, (Option<i64>, Option<String>)> {
