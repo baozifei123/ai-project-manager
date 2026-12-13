@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod agent_stealth;
 pub mod ai_discovery;
+pub mod ai_registry;
 pub mod antigravity;
 pub mod claude_config;
 mod commands;
@@ -217,6 +218,28 @@ pub fn trigger_floating_ball_stealth(app: &tauri::AppHandle) {
     trigger_stealth_toggle_async(app.clone());
 }
 
+pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Database>()
+        .map(|db| db.get_floating_ball_show_t3())
+        .unwrap_or(true)
+}
+
+pub fn set_floating_ball_show_t3_persisted(
+    app: &tauri::AppHandle,
+    enabled: bool,
+) -> Result<bool, String> {
+    if let Some(db) = app.try_state::<Database>() {
+        db.set_floating_ball_show_t3(enabled)?;
+    }
+    let _ = app.emit("floating-ball-show-t3-changed", enabled);
+    Ok(enabled)
+}
+
+pub fn trigger_floating_ball_open_t3_thread(app: &tauri::AppHandle, thread_id: &str) {
+    show_and_focus_main(app);
+    let _ = app.emit("floating-ball-open-t3-thread", thread_id.to_string());
+}
+
 fn dock_floating_ball_geometry(
     app: &tauri::AppHandle,
     win: &tauri::WebviewWindow,
@@ -421,6 +444,10 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
         }
         "fb-limit-all" => {
             let _ = set_floating_ball_max_items_persisted(&app_for_menu, 0);
+        }
+        "fb-toggle-t3" => {
+            let next = !current_floating_ball_show_t3(&app_for_menu);
+            let _ = set_floating_ball_show_t3_persisted(&app_for_menu, next);
         }
         "fb-dock-top" => dock_floating_ball_to_edge(&app_for_menu, "top"),
         "fb-dock-right" => dock_floating_ball_to_edge(&app_for_menu, "right"),
@@ -640,6 +667,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let cur_edge = current_floating_ball_edge(app);
     let cur_mode = current_floating_ball_display_mode(app);
     let cur_limit = current_floating_ball_max_items(app);
+    let cur_show_t3 = current_floating_ball_show_t3(app);
 
     let open_item = MenuItem::with_id(app, "fb-open", open_label, true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -731,6 +759,19 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let sep_t3 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let toggle_t3 = MenuItem::with_id(
+        app,
+        "fb-toggle-t3",
+        if cur_show_t3 {
+            "✓ 显示 T3 Code 会话"
+        } else {
+            "显示 T3 Code 会话"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let dock_top = MenuItem::with_id(
         app,
@@ -788,6 +829,8 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &limit_8,
             &limit_10,
             &limit_all,
+            &sep_t3,
+            &toggle_t3,
             &sep1,
             &dock_top,
             &dock_right,
@@ -1269,6 +1312,22 @@ pub fn run() {
             commands::toggle_agy_mcp_server,
             commands::sync_claude_skills_to_agy,
             commands::sync_claude_mcps_to_agy,
+            commands::migrate_legacy_agy_project_mcps,
+            commands::sync_selected_claude_mcps_to_agy,
+            commands::toggle_agy_global_skill_exclude,
+            commands::add_agy_skills_manifest_entry,
+            commands::remove_agy_skills_manifest_entry,
+            commands::toggle_agy_plugin_config,
+            commands::toggle_agy_hook,
+            commands::create_agy_hook_template,
+            commands::remove_agy_hook,
+            commands::enable_cc_switch_mcps_for_agy,
+            commands::list_agy_external_local_skills,
+            commands::list_cc_switch_curated_skills,
+            commands::install_local_skill_for_agy,
+            commands::install_online_skill_for_agy,
+            commands::list_agy_marketplace_plugins,
+            commands::install_agy_marketplace_plugin,
             commands::run_agy_plugin_action,
             commands::get_agy_usage,
             commands::get_t3_cli_status,
@@ -1295,6 +1354,18 @@ pub fn run() {
             commands::search_t3_messages,
             commands::export_t3_threads_markdown,
             commands::extract_t3_thread_summary,
+            commands::get_t3_floating_ball_snapshot,
+            commands::focus_t3_app_window,
+            commands::floating_ball_open_t3_thread_preview,
+            commands::get_floating_ball_show_t3,
+            commands::set_floating_ball_show_t3,
+            commands::list_t3_project_activity_map,
+            commands::list_unmanaged_t3_projects,
+            commands::adopt_t3_projects_as_active,
+            commands::sync_project_to_sessions,
+            commands::sync_projects_batch_to_sessions,
+            commands::sync_all_projects_to_sessions,
+            commands::restore_project_sessions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

@@ -23,6 +23,13 @@ import type {
 
 type ImportTab = "agent_view" | "local";
 
+interface DiscoveredDirRow extends DiscoveredAgentDir {
+  fromT3?: boolean;
+  t3ActiveThreads?: number;
+  t3RunningThreads?: number;
+  t3TotalThreads?: number;
+}
+
 interface LocalCandidate {
   path: string;
   folderName: string;
@@ -49,8 +56,8 @@ export function BatchImportModal({
   const [showUserHome, setShowUserHome] = useState(false);
   const [showManagedChildren, setShowManagedChildren] = useState(false);
 
-  // Tab 1: Discovered from Claude Agent View
-  const [agentDirs, setAgentDirs] = useState<DiscoveredAgentDir[]>([]);
+  // Tab 1: Discovered from Claude Agent View + T3 Code
+  const [agentDirs, setAgentDirs] = useState<DiscoveredDirRow[]>([]);
   const [loadingAgentDirs, setLoadingAgentDirs] = useState(false);
   const [selectedAgentPaths, setSelectedAgentPaths] = useState<Set<string>>(
     new Set()
@@ -73,10 +80,42 @@ export function BatchImportModal({
   const loadAgentDirs = async () => {
     setLoadingAgentDirs(true);
     try {
-      const list = await api.listUnmanagedAgentViewDirs();
-      setAgentDirs(list);
+      const [claudeList, t3List] = await Promise.all([
+        api.listUnmanagedAgentViewDirs().catch(() => []),
+        api.listUnmanagedT3Projects().catch(() => []),
+      ]);
+      const byKey = new Map<string, DiscoveredDirRow>();
+      for (const d of claudeList) {
+        byKey.set(normalizeWinPathKey(d.path), { ...d });
+      }
+      for (const t of t3List) {
+        const key = normalizeWinPathKey(t.path);
+        const existing = byKey.get(key);
+        if (existing) {
+          existing.fromT3 = true;
+          existing.t3ActiveThreads = t.activeThreads;
+          existing.t3RunningThreads = t.runningThreads;
+          existing.t3TotalThreads = t.totalThreads;
+        } else {
+          byKey.set(key, {
+            path: t.path,
+            folderName: t.folderName || t.title,
+            visibleCount: 0,
+            liveCount: t.runningThreads,
+            activeInViewCount: t.activeThreads,
+            hiddenCount: 0,
+            isUserHome: t.isUserHome,
+            managedParent: t.managedParent,
+            fromT3: true,
+            t3ActiveThreads: t.activeThreads,
+            t3RunningThreads: t.runningThreads,
+            t3TotalThreads: t.totalThreads,
+          });
+        }
+      }
+      setAgentDirs(Array.from(byKey.values()));
     } catch (err) {
-      onToast(`扫描 Agent View 目录失败: ${String(err)}`, "error");
+      onToast(`扫描会话目录失败: ${String(err)}`, "error");
     } finally {
       setLoadingAgentDirs(false);
     }
@@ -257,7 +296,37 @@ export function BatchImportModal({
     if (activeSelection.length === 0) return;
     setImporting(true);
     try {
-      const rep = await api.batchAddManualProjects(activeSelection);
+      const t3PathSet = new Set(
+        agentDirs.filter((d) => d.fromT3).map((d) => d.path)
+      );
+      const t3Selected =
+        tab === "agent_view"
+          ? activeSelection.filter((p) => t3PathSet.has(p))
+          : [];
+      const normalSelected =
+        tab === "agent_view"
+          ? activeSelection.filter((p) => !t3PathSet.has(p))
+          : activeSelection;
+
+      let succeeded = 0;
+      let skipped = 0;
+      let failed = 0;
+      const errors: string[] = [];
+      if (t3Selected.length > 0) {
+        const r = await api.adoptT3ProjectsAsActive(t3Selected);
+        succeeded += r.succeeded;
+        skipped += r.skipped;
+        failed += r.failed;
+        errors.push(...r.errors);
+      }
+      if (normalSelected.length > 0) {
+        const r = await api.batchAddManualProjects(normalSelected);
+        succeeded += r.succeeded;
+        skipped += r.skipped;
+        failed += r.failed;
+        errors.push(...r.errors);
+      }
+      const rep = { succeeded, skipped, failed, errors };
       await onImported();
       const parts: string[] = [];
       if (rep.succeeded > 0) parts.push(`成功导入 ${rep.succeeded} 个目录`);
@@ -317,7 +386,7 @@ export function BatchImportModal({
     );
   };
 
-  const renderAgentDirRow = (d: DiscoveredAgentDir) => {
+  const renderAgentDirRow = (d: DiscoveredDirRow) => {
     const checked = selectedAgentPaths.has(d.path);
     const parentName = d.managedParent
       ? d.managedParent.split(/[\\/]/).filter(Boolean).pop()
@@ -341,6 +410,11 @@ export function BatchImportModal({
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {d.folderName}
               </span>
+              {d.fromT3 && (
+                <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
+                  T3 Code · {d.t3TotalThreads ?? d.t3ActiveThreads ?? 0} 线程
+                </span>
+              )}
               {parentName && (
                 <span
                   title={d.managedParent ?? undefined}
@@ -356,11 +430,17 @@ export function BatchImportModal({
           </div>
         </div>
         <div className="shrink-0">
-          {renderPresencePill(
-            d.liveCount,
-            d.activeInViewCount,
-            d.visibleCount,
-            d.hiddenCount
+          {d.fromT3 && d.visibleCount === 0 && d.hiddenCount === 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/12 px-2 py-0.5 text-[10.5px] font-medium text-cyan-700 dark:text-cyan-300">
+              T3 {d.t3ActiveThreads ?? 0} 活跃
+            </span>
+          ) : (
+            renderPresencePill(
+              d.liveCount,
+              d.activeInViewCount,
+              d.visibleCount,
+              d.hiddenCount
+            )
           )}
         </div>
       </label>
@@ -407,7 +487,7 @@ export function BatchImportModal({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              从 Agent View 发现 ({agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})
+              从会话发现 · Claude / T3 ({agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})
               {agentDirs.some((d) => !d.isUserHome && d.managedParent) && (
                 <span className="ml-1 text-[10px] opacity-65">
                   + {agentDirs.filter((d) => !d.isUserHome && d.managedParent).length} 内含

@@ -14,6 +14,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import {
+  getCachedTodayHighChanges,
+  setCachedTodayHighChanges,
+} from "../lib/pageCache";
+import { useContextMenu } from "./ContextMenu";
+import { ProjectContextMenu } from "./ProjectContextMenu";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
 import { getProjectStealthStats } from "../lib/stealthUtils";
@@ -67,11 +73,14 @@ export function TodayPage({
     action?: { label: string; onClick: () => void }
   ) => void;
 }) {
-  const [highItems, setHighItems] = useState<GlobalChangeItem[]>([]);
+  const [highItems, setHighItems] = useState<GlobalChangeItem[]>(
+    () => getCachedTodayHighChanges() ?? []
+  );
   const [tokenSummary, setTokenSummary] = useState<TokenSummaryInfo | null>(
     null
   );
   const tokenSectionRef = useRef<HTMLDivElement | null>(null);
+  const ctxMenu = useContextMenu<ProjectView>();
 
   const scrollToTokenAnalytics = () => {
     tokenSectionRef.current?.scrollIntoView({
@@ -83,7 +92,11 @@ export function TodayPage({
   const loadHigh = () => {
     api
       .listGlobalChangeItems(false)
-      .then((list) => setHighItems(list.filter((i) => i.priority === "high")))
+      .then((list) => {
+        const filtered = list.filter((i) => i.priority === "high");
+        setHighItems(filtered);
+        setCachedTodayHighChanges(filtered);
+      })
       .catch(() => {});
   };
 
@@ -251,6 +264,7 @@ export function TodayPage({
                   <div
                     key={p.id}
                     onClick={() => onOpenProject(p.id)}
+                    onContextMenu={(e) => ctxMenu.open(e, p)}
                     className={`pm-card pm-card-interactive group cursor-pointer rounded-xl border p-4 ${
                       p.isPinned
                         ? "border-amber-500/25"
@@ -475,6 +489,7 @@ export function TodayPage({
                     <div
                       key={p.id}
                       onClick={() => onOpenProject(p.id)}
+                      onContextMenu={(e) => ctxMenu.open(e, p)}
                       className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs hover:border-sky-500/40"
                     >
                       <span className="truncate font-medium text-[var(--text-primary)]">
@@ -502,6 +517,7 @@ export function TodayPage({
                     <button
                       key={p.id}
                       onClick={() => onOpenProject(p.id)}
+                      onContextMenu={(e) => ctxMenu.open(e, p)}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-subtle)]"
                     >
                       <span className="truncate font-medium text-[var(--text-primary)]">
@@ -527,6 +543,19 @@ export function TodayPage({
           <AgyQuotaCard onToast={onToast} />
         </div>
       </div>
+
+      {ctxMenu.state && (
+        <ProjectContextMenu
+          project={ctxMenu.state.data}
+          x={ctxMenu.state.x}
+          y={ctxMenu.state.y}
+          onClose={ctxMenu.close}
+          onOpenProject={onOpenProject}
+          onQuickCaptureForProject={onQuickCaptureForProject}
+          onContinueClaude={onContinueClaude}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

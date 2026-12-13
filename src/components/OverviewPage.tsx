@@ -67,6 +67,8 @@ import {
   type Priority,
   type ProjectKind,
   type ProjectView,
+  type T3ProjectActivitySummary,
+  type UnmanagedT3ProjectCandidate,
 } from "../types";
 import {
   BUILTIN_OVERVIEW_VIEWS,
@@ -103,6 +105,7 @@ import {
   matchesHealthFilter,
   type HealthFilter,
 } from "../lib/promptBundle";
+import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
 import {
@@ -309,8 +312,13 @@ export function OverviewPage({
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthOverview,
+  t3ActivityMap,
+  unmanagedT3Projects = [],
+  onAdoptUnmanagedT3,
+  onDismissUnmanagedT3,
   onStealthChanged,
   onOpenProject,
+  onOpenProjectInSessions,
   onQuickChangeStage,
   onQuickChangePriority,
   onQuickChangeGroup,
@@ -334,14 +342,21 @@ export function OverviewPage({
   onContinueClaude,
   onConfirm,
   onBatchDone,
+  onBatchProjectsLinked,
+  onRestoreProjectSessions,
   onToast,
 }: {
   projects: ProjectView[];
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
+  unmanagedT3Projects?: UnmanagedT3ProjectCandidate[];
+  onAdoptUnmanagedT3?: (paths: string[]) => Promise<void>;
+  onDismissUnmanagedT3?: (paths: string[]) => void;
   onStealthChanged: () => void;
   onOpenProject: (id: string) => void;
+  onOpenProjectInSessions?: (p: ProjectView, engine?: AiEngine) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
   onQuickChangePriority: (id: string, priority: Priority) => void;
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
@@ -369,6 +384,11 @@ export function OverviewPage({
   onContinueClaude?: (path: string) => void;
   onConfirm: (cfg: ConfirmState) => void;
   onBatchDone: (fastOnly?: boolean) => void;
+  onBatchProjectsLinked?: (
+    projectIds: string[],
+    opts: { stage?: LifecycleStage; isHidden?: boolean }
+  ) => void;
+  onRestoreProjectSessions?: (projectId: string) => void;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -1448,17 +1468,18 @@ export function OverviewPage({
 
   const handleBatchStage = async () => {
     if (selectedList.length === 0) return;
+    const ids = selectedList.map((p) => p.id);
     try {
-      const rep = await api.batchUpdateStage(
-        selectedList.map((p) => p.id),
-        batchStage
-      );
+      const rep = await api.batchUpdateStage(ids, batchStage);
       setSelectedIds(new Set());
       onBatchDone(true);
       onToast(
         `批量修改阶段完成：成功 ${rep.succeeded} 个（${STAGE_META[batchStage].label}）`,
         "success"
       );
+      if (rep.succeeded > 0) {
+        onBatchProjectsLinked?.(ids, { stage: batchStage });
+      }
     } catch (err) {
       onToast(`批量改阶段失败: ${String(err)}`, "error");
     }
@@ -2451,6 +2472,60 @@ export function OverviewPage({
         onToast={onToast}
       />
 
+      {/* Lightweight T3 Code New-Session Unmanaged Project Discovery Banner */}
+      {t3Enabled && unmanagedT3Projects.length > 0 && onAdoptUnmanagedT3 && (
+        <div
+          data-testid="t3-discovery-banner"
+          className="mx-6 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/[0.06] px-3.5 py-2 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-500" />
+            <span className="font-medium">
+              发现 {unmanagedT3Projects.length} 个 T3 Code 新会话项目：
+            </span>
+            <span className="truncate text-[11px] text-[var(--text-secondary)]">
+              {unmanagedT3Projects
+                .slice(0, 3)
+                .map((c) => `${c.title || c.folderName} (${c.totalThreads})`)
+                .join("、")}
+              {unmanagedT3Projects.length > 3
+                ? ` 等 ${unmanagedT3Projects.length} 个`
+                : ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="t3-discovery-adopt-all"
+              onClick={() =>
+                void onAdoptUnmanagedT3(unmanagedT3Projects.map((c) => c.path))
+              }
+              className="rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-700"
+            >
+              一键全部导入
+            </button>
+            <button
+              type="button"
+              onClick={onAddManualProject}
+              className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              查看选择
+            </button>
+            {onDismissUnmanagedT3 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onDismissUnmanagedT3(unmanagedT3Projects.map((c) => c.path))
+                }
+                className="rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                暂不提示
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <div
         ref={scrollRef}
@@ -2473,6 +2548,8 @@ export function OverviewPage({
               showArchivedLane={showArchivedLane}
               onToggleShowArchived={setShowArchivedLane}
               stealthOverview={stealthOverview}
+              t3ActivityMap={t3ActivityMap}
+              onRestoreProjectSessions={onRestoreProjectSessions}
               onOpenProject={onOpenProject}
               onTogglePin={onTogglePin}
               onQuickChangeStage={onQuickChangeStage}
@@ -2860,19 +2937,53 @@ export function OverviewPage({
                                     </button>
                                   )}
                                   {claudeEnabled && stealthStats.liveCount > 0 && (
-                                    <span
+                                    <button
+                                      type="button"
                                       data-testid={`project-live-dot-${p.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenProjectInSessions?.(p, "claude");
+                                      }}
                                       title={
                                         stealthStats.workingLiveCount > 0
-                                          ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话`
-                                          : `Agent 对话中：${stealthStats.liveCount} 个在线会话`
+                                          ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
+                                          : `Agent 对话中：${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
                                       }
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/25 dark:text-emerald-300"
                                     >
                                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
                                       {stealthStats.liveCount}
-                                    </span>
+                                    </button>
                                   )}
+                                  {t3Enabled && (() => {
+                                    const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
+                                    if (!t3Act || t3Act.activeThreads === 0) return null;
+                                    return (
+                                      <button
+                                        type="button"
+                                        data-testid={`project-t3-dot-${p.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onOpenProjectInSessions?.(p, "t3");
+                                        }}
+                                        title={
+                                          t3Act.runningThreads > 0
+                                            ? `T3 Code：${t3Act.runningThreads} 条运行中 / 共 ${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
+                                            : `T3 Code：${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
+                                        }
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-cyan-700 transition hover:bg-cyan-500/25 dark:text-cyan-300"
+                                      >
+                                        <span
+                                          className={`h-1.5 w-1.5 rounded-full ${
+                                            t3Act.runningThreads > 0
+                                              ? "bg-cyan-500 shadow-[0_0_5px_rgba(6,182,212,0.8)]"
+                                              : "bg-cyan-500/60"
+                                          }`}
+                                        />
+                                        T3·{t3Act.activeThreads}
+                                      </button>
+                                    );
+                                  })()}
                                 </div>
                                 {((groupBy !== "custom" && p.groupName) ||
                                   p.tags.length > 0) && (
@@ -3524,6 +3635,19 @@ export function OverviewPage({
                                       {stealthStats.liveCount}
                                     </span>
                                   ) : null}
+                                  {t3Enabled && (() => {
+                                    const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
+                                    if (!t3Act || t3Act.activeThreads === 0) return null;
+                                    return (
+                                      <span
+                                        title={`T3 Code：${t3Act.activeThreads} 条活跃线程`}
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-cyan-700 dark:text-cyan-300"
+                                      >
+                                        <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
+                                        T3·{t3Act.activeThreads}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                                 <StageBadge stage={p.stage} />
                               </div>
@@ -4142,10 +4266,8 @@ export function OverviewPage({
                     return;
                   }
                   try {
-                    const cnt = await api.batchUpdateHidden(
-                      unprotected.map((p) => p.id),
-                      true
-                    );
+                    const targetIds = unprotected.map((p) => p.id);
+                    const cnt = await api.batchUpdateHidden(targetIds, true);
                     onToast(
                       skippedCount > 0
                         ? `已隐藏 ${cnt} 个项目，已自动跳过 ${skippedCount} 个受保护项目`
@@ -4154,6 +4276,9 @@ export function OverviewPage({
                     );
                     setSelectedIds(new Set());
                     onBatchDone(true);
+                    if (cnt > 0) {
+                      onBatchProjectsLinked?.(targetIds, { isHidden: true });
+                    }
                   } catch (err) {
                     onToast(`批量隐藏失败: ${String(err)}`, "error");
                   }
@@ -4689,6 +4814,24 @@ export function OverviewPage({
                     : "在总览中隐藏"}
                 </button>
               )}
+              {onRestoreProjectSessions &&
+                (stealthStats.hidden.length > 0 ||
+                  Boolean(
+                    lookupT3ActivityForProject(t3ActivityMap, p.path)?.isArchived
+                  )) && (
+                  <button
+                    type="button"
+                    data-testid={`row-restore-sessions-${p.id}`}
+                    onClick={() => {
+                      setRowMenu(null);
+                      onRestoreProjectSessions(p.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    恢复该项目关联会话
+                  </button>
+                )}
               {hasAnyAgents && (
                 <button
                   type="button"
@@ -5093,6 +5236,32 @@ export function OverviewPage({
                   : isProt
                   ? "已保护（不可隐藏）"
                   : "在总览中隐藏"}
+              </button>
+            );
+          })()}
+          {onRestoreProjectSessions && (() => {
+            const st = getProjectStealthStats(
+              stealthOverview,
+              contextMenu.project.path
+            );
+            const t3Act = lookupT3ActivityForProject(
+              t3ActivityMap,
+              contextMenu.project.path
+            );
+            if (st.hidden.length === 0 && !t3Act?.isArchived) return null;
+            return (
+              <button
+                type="button"
+                data-testid="ctx-restore-sessions-btn"
+                onClick={() => {
+                  const p = contextMenu.project;
+                  setContextMenu(null);
+                  onRestoreProjectSessions(p.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                恢复该项目关联会话
               </button>
             );
           })()}

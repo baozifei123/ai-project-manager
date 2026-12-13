@@ -1,4 +1,7 @@
+import { listen } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
+  ArrowRight,
   Code2,
   FileCode2,
   FileText,
@@ -15,24 +18,49 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import {
+  computeCrossEngineParity,
+  getCachedAgyProfile,
+  getCachedClaudeProfile,
+  setCachedAgyProfile,
+  setCachedClaudeProfile,
+} from "../lib/aiConfigCache";
 import { MCP_GROUP_LABELS, formatEstTokens } from "../lib/aiConfigUtils";
 import type {
   AiEngine,
   BehaviorLayerSnapshot,
   McpServerView,
   PluginItemView,
+  ProjectAgyProfile,
   ProjectAiProfile,
   SkillItemInfo,
   WorkflowItemView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
-import { AgyConfigWorkspace } from "./ai-config/AgyConfigWorkspace";
 import { McpWorkspacePane } from "./ai-config/McpWorkspacePane";
-import { PluginsMarketplacePane } from "./ai-config/PluginsMarketplacePane";
-import { PresetManagerModal } from "./ai-config/PresetManagerModal";
-import { SkillsAbilitiesPane } from "./ai-config/SkillsAbilitiesPane";
+
+const AgyConfigWorkspace = lazy(() =>
+  import("./ai-config/AgyConfigWorkspace").then((m) => ({
+    default: m.AgyConfigWorkspace,
+  }))
+);
+const PluginsMarketplacePane = lazy(() =>
+  import("./ai-config/PluginsMarketplacePane").then((m) => ({
+    default: m.PluginsMarketplacePane,
+  }))
+);
+const SkillsAbilitiesPane = lazy(() =>
+  import("./ai-config/SkillsAbilitiesPane").then((m) => ({
+    default: m.SkillsAbilitiesPane,
+  }))
+);
+const PresetManagerModal = lazy(() =>
+  import("./ai-config/PresetManagerModal").then((m) => ({
+    default: m.PresetManagerModal,
+  }))
+);
 
 type WriteScope = "local" | "shared";
 type WorkspaceTab = "mcp" | "plugins" | "skills" | "behavior" | "instructions";
@@ -237,7 +265,11 @@ export function ProjectAiConfigTab({
   defaultEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
   onConfirm: (cfg: ConfirmState) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
@@ -254,10 +286,17 @@ export function ProjectAiConfigTab({
       setEngineView("claude");
     }
   }, [engineView, claudeEnabled, agyEnabled]);
-  const [config, setConfig] = useState<ProjectAiProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [config, setConfig] = useState<ProjectAiProfile | null>(() =>
+    getCachedClaudeProfile(projectId)
+  );
+  const [agyParityProfile, setAgyParityProfile] = useState<ProjectAgyProfile | null>(() =>
+    getCachedAgyProfile(projectPath)
+  );
+  const [loading, setLoading] = useState(() => !getCachedClaudeProfile(projectId));
   const [savingMcp, setSavingMcp] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const mountedProjectRef = useRef(projectId);
+  mountedProjectRef.current = projectId;
 
   const [writeScope, setWriteScope] = useState<WriteScope>(() =>
     readStored(SCOPE_STORAGE_KEY, ["local", "shared"] as const, "local")
@@ -296,22 +335,102 @@ export function ProjectAiConfigTab({
     } catch {}
   }, [workspaceTab]);
 
-  const loadConfig = async (silent = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const data = await api.getProjectAiProfile(projectId);
-      setConfig(data);
-    } catch (err) {
-      onToast(`读取项目 AI 配置失败: ${String(err)}`, "error");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const loadConfig = useCallback(
+    async (silent = false) => {
+      const targetProjectId = projectId;
+      if (!silent && !getCachedClaudeProfile(targetProjectId)) setLoading(true);
+      try {
+        const data = await api.getProjectAiProfile(targetProjectId);
+        if (mountedProjectRef.current !== targetProjectId) return;
+        setConfig(data);
+        setCachedClaudeProfile(targetProjectId, data);
+      } catch (err) {
+        if (!silent) {
+          onToast(`读取项目 AI 配置失败: ${String(err)}`, "error");
+        }
+      } finally {
+        if (mountedProjectRef.current === targetProjectId) {
+          setLoading(false);
+        }
+      }
+    },
+    [projectId, onToast]
+  );
 
   useEffect(() => {
-    loadConfig();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
+    const cached = getCachedClaudeProfile(projectId);
+    if (cached) {
+      setConfig(cached);
+      setLoading(false);
+      void loadConfig(true);
+    } else {
+      setConfig(null);
+      setLoading(true);
+      void loadConfig(false);
+    }
+  }, [projectId, loadConfig]);
+
+  // Quietly prefetch AGY profile when both engines are enabled so Claude<->AGY switch is 0ms & parity strip works immediately
+  useEffect(() => {
+    if (!claudeEnabled || !agyEnabled) {
+      setAgyParityProfile(null);
+      return;
+    }
+    const cachedAgy = getCachedAgyProfile(projectPath);
+    setAgyParityProfile(cachedAgy);
+    if (cachedAgy) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .getProjectAgyProfile(projectPath)
+        .then((p) => {
+          if (cancelled) return;
+          setCachedAgyProfile(projectPath, p);
+          setAgyParityProfile(p);
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [projectPath, claudeEnabled, agyEnabled]);
+
+  // Auto-refresh when backend FS watcher detects external AI config edits
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let debounceTimer: number | null = null;
+    try {
+      void listen("ai-config-changed", () => {
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(() => {
+          void loadConfig(true);
+          if (claudeEnabled && agyEnabled) {
+            api
+              .getProjectAgyProfile(projectPath)
+              .then((p) => {
+                setCachedAgyProfile(projectPath, p);
+                setAgyParityProfile(p);
+              })
+              .catch(() => {});
+          }
+        }, 250);
+      })
+        .then((fn) => {
+          unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {}
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (unlisten) unlisten();
+    };
+  }, [loadConfig, projectPath, claudeEnabled, agyEnabled]);
+
+  const crossEngineParity = useMemo(
+    () => (claudeEnabled && agyEnabled ? computeCrossEngineParity(config, agyParityProfile) : null),
+    [claudeEnabled, agyEnabled, config, agyParityProfile]
+  );
 
   const groupedGlobalMcps = useMemo(() => {
     const groups: Record<string, McpServerView[]> = {
@@ -385,11 +504,20 @@ export function ProjectAiConfigTab({
           </div>
         </div>
         )}
-        <AgyConfigWorkspace
-          projectPath={projectPath}
-          onConfirm={onConfirm}
-          onToast={onToast}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
+              正在加载反重力 AGY 配置工作台...
+            </div>
+          }
+        >
+          <AgyConfigWorkspace
+            projectPath={projectPath}
+            onProfileLoaded={setAgyParityProfile}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -411,12 +539,44 @@ export function ProjectAiConfigTab({
   const writeScopeLabel = writeScope === "local" ? "仅本机 (.local)" : "项目共享";
 
   const updateGlobalDisabled = async (nextDisabled: string[]) => {
+    const prevDisabled = [
+      ...config.globalMcps.filter((m) => !m.enabled).map((m) => m.name),
+      ...(config.localProjectMcps ?? []).filter((m) => !m.enabled).map((m) => m.name),
+    ];
+    const disabledSet = new Set(nextDisabled);
+    const prevConfig = config;
+    const optimistic: ProjectAiProfile = {
+      ...config,
+      globalMcps: config.globalMcps.map((m) => ({
+        ...m,
+        enabled: !disabledSet.has(m.name),
+      })),
+      localProjectMcps: (config.localProjectMcps ?? []).map((m) => ({
+        ...m,
+        enabled: !disabledSet.has(m.name),
+      })),
+    };
+    setConfig(optimistic);
+    setCachedClaudeProfile(projectId, optimistic);
     setSavingMcp(true);
     try {
       await api.setProjectDisabledMcpServers(projectId, nextDisabled);
       await loadConfig(true);
-      onToast("已安全更新该项目在 ~/.claude.json 中的 MCP 启用状态", "success");
+      onToast("已安全更新该项目在 ~/.claude.json 中的 MCP 启用状态", "success", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await api.setProjectDisabledMcpServers(projectId, prevDisabled);
+            await loadConfig(true);
+            onToast("已撤销 MCP 启用状态修改", "info");
+          } catch (e) {
+            onToast(`撤销失败: ${String(e)}`, "error");
+          }
+        },
+      });
     } catch (err) {
+      setConfig(prevConfig);
+      setCachedClaudeProfile(projectId, prevConfig);
       onToast(`更新全局 MCP 禁用列表失败: ${String(err)}`, "error");
     } finally {
       setSavingMcp(false);
@@ -500,18 +660,115 @@ export function ProjectAiConfigTab({
   };
 
   const togglePlugin = async (plugin: PluginItemView) => {
+    const nextEnabled = !plugin.effectiveEnabled;
+    const prevEnabled = plugin.effectiveEnabled;
+    const prevConfig = config;
+    const optimistic: ProjectAiProfile = {
+      ...config,
+      plugins: config.plugins.map((p) =>
+        p.id === plugin.id
+          ? {
+              ...p,
+              effectiveEnabled: nextEnabled,
+              effectiveSource: writeScope,
+              ...(writeScope === "local"
+                ? { localOverride: nextEnabled }
+                : { sharedOverride: nextEnabled }),
+            }
+          : p
+      ),
+    };
+    setConfig(optimistic);
+    setCachedClaudeProfile(projectId, optimistic);
     setBusy(`plugin:${plugin.id}`);
     try {
       const msg = await api.setProjectPluginEnabled(
         projectId,
         plugin.id,
-        !plugin.effectiveEnabled,
+        nextEnabled,
         writeScope
       );
       await loadConfig(true);
-      onToast(msg, "success");
+      onToast(msg, "success", {
+        label: "撤销",
+        onClick: async () => {
+          try {
+            await api.setProjectPluginEnabled(
+              projectId,
+              plugin.id,
+              prevEnabled,
+              writeScope
+            );
+            await loadConfig(true);
+            onToast(`已撤销插件「${plugin.name}」切换`, "info");
+          } catch (e) {
+            onToast(`撤销失败: ${String(e)}`, "error");
+          }
+        },
+      });
     } catch (err) {
+      setConfig(prevConfig);
+      setCachedClaudeProfile(projectId, prevConfig);
       onToast(`切换插件失败: ${String(err)}`, "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSyncParityToAgy = async () => {
+    if (!crossEngineParity || !agyParityProfile) return;
+    setBusy("parity-sync-agy");
+    const summaryParts: string[] = [];
+    try {
+      const missingMcpNames = new Set(
+        crossEngineParity.claudeOnlyProjectMcps.map((n) => n.toLowerCase())
+      );
+      const mcpSelections = agyParityProfile.claudeSyncableMcps
+        .filter(
+          (m) =>
+            m.supportedByAgy &&
+            !m.existsInAgyProject &&
+            !m.existsInAgyGlobal &&
+            missingMcpNames.has(m.name.toLowerCase())
+        )
+        .map((m) => ({ name: m.name, sourceScope: m.sourceScope }));
+
+      if (mcpSelections.length > 0) {
+        const rep = await api.syncSelectedClaudeMcpsToAgy(
+          projectPath,
+          "project",
+          mcpSelections
+        );
+        if (rep.syncedCount > 0) {
+          summaryParts.push(`MCP ${rep.syncedCount} 个`);
+        }
+      }
+
+      if (crossEngineParity.claudeOnlyProjectSkills.length > 0) {
+        const rep = await api.syncClaudeSkillsToAgy(projectPath);
+        if (rep.syncedCount > 0) {
+          summaryParts.push(`Skills ${rep.syncedCount} 个`);
+        }
+      }
+
+      if (crossEngineParity.missingGeminiLink) {
+        await api.createAgyRuleFile(projectPath, "gemini_md_link_claude");
+        summaryParts.push("GEMINI.md 链接");
+      }
+
+      const freshAgy = await api.getProjectAgyProfile(projectPath);
+      setCachedAgyProfile(projectPath, freshAgy);
+      setAgyParityProfile(freshAgy);
+      await loadConfig(true);
+
+      onToast(
+        summaryParts.length > 0
+          ? `已一键对齐到反重力 AGY：${summaryParts.join(" · ")}`
+          : "当前可自动同步的差异已全部对齐（SSE / 影子副本需手动处理）",
+        summaryParts.length > 0 ? "success" : "info"
+      );
+    } catch (err) {
+      onToast(`一键同步到反重力失败: ${String(err)}`, "error");
     } finally {
       setBusy(null);
     }
@@ -894,6 +1151,80 @@ export function ProjectAiConfigTab({
             反重力 AGY (.agents / GEMINI.md)
           </button>
         </div>
+
+        {crossEngineParity &&
+          (crossEngineParity.claudeOnlyProjectMcps.length > 0 ||
+            crossEngineParity.unsupportedSseMcps.length > 0 ||
+            crossEngineParity.claudeOnlyProjectSkills.length > 0 ||
+            crossEngineParity.agyShadowSkillCount > 0 ||
+            crossEngineParity.missingGeminiLink) && (
+            <div
+              data-testid="cross-engine-parity-strip"
+              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-500/25 bg-indigo-500/[0.05] px-2.5 py-1 text-[11px]"
+            >
+              <span className="font-medium text-indigo-700 dark:text-indigo-300">
+                双引擎差异：
+              </span>
+              {crossEngineParity.claudeOnlyProjectMcps.length > 0 && (
+                <span
+                  title={`仅在 Claude 启用的项目 MCP：${crossEngineParity.claudeOnlyProjectMcps.join(", ")}`}
+                  className="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                >
+                  AGY 缺 {crossEngineParity.claudeOnlyProjectMcps.length} 个 MCP
+                </span>
+              )}
+              {crossEngineParity.claudeOnlyProjectSkills.length > 0 && (
+                <span
+                  title={`仅在 Claude 的项目 Skill：${crossEngineParity.claudeOnlyProjectSkills.join(", ")}`}
+                  className="rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300"
+                >
+                  AGY 缺 {crossEngineParity.claudeOnlyProjectSkills.length} 个 Skill
+                </span>
+              )}
+              {crossEngineParity.unsupportedSseMcps.length > 0 && (
+                <span
+                  title={`AGY 不支持旧 SSE 传输：${crossEngineParity.unsupportedSseMcps.join(", ")}`}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  {crossEngineParity.unsupportedSseMcps.length} SSE 不兼容
+                </span>
+              )}
+              {crossEngineParity.agyShadowSkillCount > 0 && (
+                <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  {crossEngineParity.agyShadowSkillCount} 影子副本
+                </span>
+              )}
+              {crossEngineParity.missingGeminiLink && (
+                <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                  缺 GEMINI.md 链接
+                </span>
+              )}
+              {(crossEngineParity.claudeOnlyProjectMcps.length > 0 ||
+                crossEngineParity.claudeOnlyProjectSkills.length > 0 ||
+                crossEngineParity.missingGeminiLink) && (
+                <button
+                  type="button"
+                  data-testid="parity-sync-agy-btn"
+                  disabled={busy === "parity-sync-agy"}
+                  onClick={() => void handleSyncParityToAgy()}
+                  title="自动同步缺失的兼容 MCP（含密钥自动 .git/info/exclude）、项目 Skills 及 GEMINI.md 链接到反重力 AGY"
+                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                  {busy === "parity-sync-agy" ? "同步中..." : "一键同步差异到 AGY"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEngineView("agy")}
+                className="inline-flex items-center gap-0.5 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-indigo-600"
+              >
+                去反重力处理
+                <ArrowRight className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          )}
       </div>
       )}
 
@@ -1145,43 +1476,59 @@ export function ProjectAiConfigTab({
 
       {/* ---------------- Tab: Plugins & Marketplace ---------------- */}
       {workspaceTab === "plugins" && (
-        <PluginsMarketplacePane
-          projectId={projectId}
-          plugins={config.plugins}
-          writeScope={writeScope}
-          busy={busy}
-          onTogglePlugin={togglePlugin}
-          onRestorePluginInheritance={restorePluginInheritance}
-          onReloadProfile={() => loadConfig(true)}
-          onConfirm={onConfirm}
-          onToast={onToast}
-        />
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
+              正在加载插件与市场工作区...
+            </div>
+          }
+        >
+          <PluginsMarketplacePane
+            projectId={projectId}
+            plugins={config.plugins}
+            writeScope={writeScope}
+            busy={busy}
+            onTogglePlugin={togglePlugin}
+            onRestorePluginInheritance={restorePluginInheritance}
+            onReloadProfile={() => loadConfig(true)}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {/* ---------------- Tab: Skills & Abilities ---------------- */}
       {workspaceTab === "skills" && (
-        <SkillsAbilitiesPane
-          projectId={projectId}
-          config={config}
-          writeScope={writeScope}
-          onReloadProfile={() => loadConfig(true)}
-          onOpenImportGlobal={(kind) => {
-            setImportKind(kind);
-            setImportSearch("");
-          }}
-          onOpenCreator={(kind) =>
-            setCreator({
-              kind,
-              template: kind === "agent" ? "reviewer" : "pipeline",
-              name: "",
-              paths: "",
-            })
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
+              正在加载 Skills 与能力工作区...
+            </div>
           }
-          onRemoveProjectItem={removeProjectItem}
-          onJumpToPlugins={() => setWorkspaceTab("plugins")}
-          onConfirm={onConfirm}
-          onToast={onToast}
-        />
+        >
+          <SkillsAbilitiesPane
+            projectId={projectId}
+            config={config}
+            writeScope={writeScope}
+            onReloadProfile={() => loadConfig(true)}
+            onOpenImportGlobal={(kind) => {
+              setImportKind(kind);
+              setImportSearch("");
+            }}
+            onOpenCreator={(kind) =>
+              setCreator({
+                kind,
+                template: kind === "agent" ? "reviewer" : "pipeline",
+                name: "",
+                paths: "",
+              })
+            }
+            onRemoveProjectItem={removeProjectItem}
+            onJumpToPlugins={() => setWorkspaceTab("plugins")}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {/* ---------------- Tab: Behavior & Hooks ---------------- */}
@@ -1612,14 +1959,16 @@ export function ProjectAiConfigTab({
 
       {/* ---------------- Preset Manager Modal ---------------- */}
       {showPresets && (
-        <PresetManagerModal
-          projectId={projectId}
-          profile={config}
-          writeScope={writeScope}
-          onClose={() => setShowPresets(false)}
-          onApplied={() => loadConfig(true)}
-          onToast={onToast}
-        />
+        <Suspense fallback={null}>
+          <PresetManagerModal
+            projectId={projectId}
+            profile={config}
+            writeScope={writeScope}
+            onClose={() => setShowPresets(false)}
+            onApplied={() => loadConfig(true)}
+            onToast={onToast}
+          />
+        </Suspense>
       )}
 
       {/* ---------------- Template creator modal ---------------- */}

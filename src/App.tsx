@@ -10,8 +10,17 @@ import {
   SessionToProgressModal,
   type SessionProgressTarget,
 } from "./components/SessionToProgressModal";
+import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
+import type { DetailTab } from "./components/ProjectDetailPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { getEnabledEngines, resolveEffectiveEngine } from "./lib/aiEngine";
+import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
+import { invalidateT3OverviewCache } from "./lib/pageCache";
+import {
+  hasSessionSyncChanges,
+  stageSessionLinkageTarget,
+  undoSessionLinkageSync,
+} from "./lib/sessionLinkage";
 
 const SessionsCenterPage = lazy(() =>
   import("./components/SessionsCenterPage").then((m) => ({
@@ -59,6 +68,7 @@ import {
   projectTitle,
   type ActionJobEvent,
   type AgentStealthOverview,
+  type AiEngine,
   type AppSettings,
   type AutoHideRunInfo,
   type ChangeKind,
@@ -67,6 +77,8 @@ import {
   type ProjectKind,
   type ProjectView,
   type StealthActionReport,
+  type T3ProjectActivitySummary,
+  type UnmanagedT3ProjectCandidate,
   type VisualPreset,
 } from "./types";
 
@@ -92,6 +104,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   releaseKeepVersions: 3,
   stealthShortcutEnabled: true,
   visualPreset: "neutral",
+  autoSyncStageToSessions: false,
+  autoImportT3Projects: false,
+  promptProgressOnSessionClose: true,
 };
 
 export function App() {
@@ -100,6 +115,10 @@ export function App() {
     null
   );
   const [focusT3ThreadId, setFocusT3ThreadId] = useState<string | null>(null);
+  const [sessionsProjectFilter, setSessionsProjectFilter] =
+    useState<SessionsProjectFilter | null>(null);
+  const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
+  const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
@@ -111,6 +130,10 @@ export function App() {
     skippedLiveCount: number;
   } | null>(null);
   const [tmpCleaning, setTmpCleaning] = useState(false);
+
+  // Global desktop right-click guard: suppress WebView2 browser menu on blank/non-editable areas
+  // while preserving native copy/paste inside text inputs, selections, and Shift+RightClick escape hatch.
+  useEffect(() => installGlobalContextMenuGuard(), []);
 
   // Quietly inspect stopped jobs' tmp/ cache after startup; gently warn only when >= 2 GiB and not snoozed
   useEffect(() => {
@@ -138,6 +161,38 @@ export function App() {
   const [stealthOverview, setStealthOverview] =
     useState<AgentStealthOverview | null>(null);
   const [stealthLoading, setStealthLoading] = useState(false);
+  const [t3ActivityMap, setT3ActivityMap] = useState<
+    Record<string, T3ProjectActivitySummary>
+  >({});
+  const [unmanagedT3Projects, setUnmanagedT3Projects] = useState<
+    UnmanagedT3ProjectCandidate[]
+  >([]);
+  const [dismissedT3Keys, setDismissedT3Keys] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("ai-pm-dismissed-t3-projects-v1");
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((s): s is string => typeof s === "string" && s.length > 0));
+      }
+      return new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-dismissed-t3-projects-v1",
+        JSON.stringify(Array.from(dismissedT3Keys))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [dismissedT3Keys]);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const autoImportingT3Ref = useRef(false);
   const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
     () => {
       try {
@@ -289,16 +344,67 @@ export function App() {
     [pushToast]
   );
 
+  const refreshT3LinkageState = useCallback(async () => {
+    const curSettings = settingsRef.current;
+    const enabled = getEnabledEngines(curSettings);
+    if (!enabled.includes("t3")) {
+      setT3ActivityMap({});
+      setUnmanagedT3Projects([]);
+      return;
+    }
+    const home = curSettings.t3codeHomePath?.trim() || null;
+    try {
+      const [actMap, unmanaged] = await Promise.all([
+        api.listT3ProjectActivityMap(home).catch(() => ({})),
+        api.listUnmanagedT3Projects(home).catch(() => []),
+      ]);
+      setT3ActivityMap(actMap);
+      const cleanCandidates = unmanaged.filter(
+        (c) => !c.isUserHome && !c.managedParent
+      );
+      if (
+        curSettings.autoImportT3Projects &&
+        cleanCandidates.length > 0 &&
+        !autoImportingT3Ref.current
+      ) {
+        autoImportingT3Ref.current = true;
+        try {
+          const rep = await api.adoptT3ProjectsAsActive(
+            cleanCandidates.map((c) => c.path)
+          );
+          if (rep.succeeded > 0) {
+            await syncFastSnapshot();
+            pushToast(
+              `已自动纳管 ${rep.succeeded} 个 T3 Code 新会话项目到工作台`,
+              "success"
+            );
+            setUnmanagedT3Projects([]);
+            return;
+          }
+        } finally {
+          autoImportingT3Ref.current = false;
+        }
+      }
+      setUnmanagedT3Projects(cleanCandidates);
+    } catch {
+      // ignore transient T3 SQLite errors
+    }
+  }, [pushToast, syncFastSnapshot]);
+
   // Initial load: instant SQLite snapshot first, then background full scan
   useEffect(() => {
     api
       .getSettings()
-      .then((s) => setSettings(s))
+      .then((s) => {
+        setSettings(s);
+        settingsRef.current = s;
+        void refreshT3LinkageState();
+      })
       .catch(() => {});
     syncFastSnapshot();
     loadStealthOverview(true);
     scanAll(true);
-  }, [scanAll, syncFastSnapshot, loadStealthOverview]);
+  }, [scanAll, syncFastSnapshot, loadStealthOverview, refreshT3LinkageState]);
 
   // Auto silent refresh when returning to the app window:
   // Always refresh Agent Stealth / unread red-dots immediately on focus (no 15s throttle);
@@ -519,6 +625,7 @@ export function App() {
     let unlistenRefresh: (() => void) | null = null;
     let unlistenCapture: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
+    let unlistenOpenT3: (() => void) | null = null;
     listen("tray-refresh", () => {
       scanAll(false);
       setRefreshNonce((n) => n + 1);
@@ -541,11 +648,23 @@ export function App() {
       if (disposed) fn();
       else unlistenSettings = fn;
     });
+    listen<string>("floating-ball-open-t3-thread", (ev) => {
+      const tid = typeof ev.payload === "string" ? ev.payload : "";
+      if (tid) {
+        setFocusT3ThreadId(tid);
+      }
+      setActiveTab("sessions");
+      setSelectedProjectId(null);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenOpenT3 = fn;
+    });
     return () => {
       disposed = true;
       if (unlistenRefresh) unlistenRefresh();
       if (unlistenCapture) unlistenCapture();
       if (unlistenSettings) unlistenSettings();
+      if (unlistenOpenT3) unlistenOpenT3();
     };
   }, [scanAll]);
 
@@ -573,12 +692,26 @@ export function App() {
       if (disposed) fn();
       else unlistenErr = fn;
     });
+    let unlistenT3: (() => void) | null = null;
+    let t3Timer: number | null = null;
+    listen("t3-state-changed", () => {
+      invalidateT3OverviewCache();
+      if (t3Timer !== null) window.clearTimeout(t3Timer);
+      t3Timer = window.setTimeout(() => {
+        void refreshT3LinkageState();
+      }, 450);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenT3 = fn;
+    });
     return () => {
       disposed = true;
+      if (t3Timer !== null) window.clearTimeout(t3Timer);
       if (unlistenChanged) unlistenChanged();
       if (unlistenErr) unlistenErr();
+      if (unlistenT3) unlistenT3();
     };
-  }, [pushToast, loadStealthOverview]);
+  }, [pushToast, loadStealthOverview, refreshT3LinkageState]);
 
   // Listen to Rust background job events (codegraph init / index)
   useEffect(() => {
@@ -634,18 +767,174 @@ export function App() {
     };
   }, [pushToast, scanAll]);
 
+  const handleLinkageReport = useCallback(
+    async (
+      rep: Awaited<ReturnType<typeof api.syncProjectToSessions>>,
+      home: string | null,
+      silentIfNoop: boolean,
+      undoToastText = "已撤销本次会话中心联动变更"
+    ) => {
+      const hasErrs = (rep.errors?.length ?? 0) > 0;
+      if (hasSessionSyncChanges(rep)) {
+        invalidateT3OverviewCache();
+        await Promise.all([
+          loadStealthOverview(true),
+          refreshT3LinkageState(),
+        ]);
+        pushToast(rep.message, hasErrs ? "error" : "success", {
+          label: "撤销",
+          onClick: async () => {
+            await undoSessionLinkageSync(rep, home);
+            await Promise.all([
+              loadStealthOverview(true),
+              refreshT3LinkageState(),
+            ]);
+            pushToast(undoToastText, "info");
+          },
+        });
+      } else if (hasErrs) {
+        pushToast(rep.message, "error");
+      } else if (!silentIfNoop) {
+        pushToast(rep.message, "info");
+      }
+    },
+    [loadStealthOverview, pushToast, refreshT3LinkageState]
+  );
+
+  const runProjectSessionLinkage = useCallback(
+    async (
+      projectId: string,
+      silentIfNoop = false,
+      restoreClaudeOnActive = false
+    ) => {
+      const home = settingsRef.current.t3codeHomePath?.trim() || null;
+      try {
+        const rep = await api.syncProjectToSessions(
+          projectId,
+          home,
+          restoreClaudeOnActive
+        );
+        await handleLinkageReport(rep, home, silentIfNoop);
+      } catch (err) {
+        pushToast(`同步会话中心失败: ${String(err)}`, "error");
+      }
+    },
+    [handleLinkageReport, pushToast]
+  );
+
+  const runBatchProjectsSessionLinkage = useCallback(
+    async (
+      projectIds: string[],
+      opts: { stage?: LifecycleStage; isHidden?: boolean }
+    ) => {
+      if (!settingsRef.current.autoSyncStageToSessions || projectIds.length === 0) {
+        return;
+      }
+      const home = settingsRef.current.t3codeHomePath?.trim() || null;
+      const restoreClaude = opts.stage === "active" && !opts.isHidden;
+      try {
+        const rep = await api.syncProjectsBatchToSessions(
+          projectIds,
+          home,
+          restoreClaude
+        );
+        await handleLinkageReport(
+          rep,
+          home,
+          true,
+          "已撤销本次批量会话中心联动变更"
+        );
+      } catch (err) {
+        pushToast(`批量同步会话中心失败: ${String(err)}`, "error");
+      }
+    },
+    [handleLinkageReport, pushToast]
+  );
+
+  const handleRestoreProjectSessions = useCallback(
+    async (projectId: string) => {
+      const home = settingsRef.current.t3codeHomePath?.trim() || null;
+      try {
+        const rep = await api.restoreProjectSessions(projectId, home);
+        await handleLinkageReport(
+          rep,
+          home,
+          false,
+          "已撤销本次关联会话恢复"
+        );
+      } catch (err) {
+        pushToast(`恢复关联会话失败: ${String(err)}`, "error");
+      }
+    },
+    [handleLinkageReport, pushToast]
+  );
+
+  const notifyStageLinkage = useCallback(
+    (
+      projectId: string,
+      title: string,
+      nextStage: LifecycleStage,
+      prevStage: LifecycleStage | null,
+      isHidden: boolean
+    ) => {
+      const linkTarget = stageSessionLinkageTarget(nextStage, isHidden);
+      if (!linkTarget) return;
+      const shouldRestoreClaude =
+        nextStage === "active" &&
+        !isHidden &&
+        (prevStage === "archived" || prevStage === "paused");
+      if (settingsRef.current.autoSyncStageToSessions) {
+        void runProjectSessionLinkage(projectId, true, shouldRestoreClaude);
+      } else if (
+        linkTarget === "archive" ||
+        prevStage === "archived" ||
+        prevStage === "paused"
+      ) {
+        const verb =
+          linkTarget === "archive"
+            ? "同步归档 T3 / 隐身会话"
+            : shouldRestoreClaude
+            ? "恢复 T3 与 Claude 会话"
+            : "恢复关联 T3 项目";
+        pushToast(
+          `已切换「${title}」阶段（如需自动联动可在设置中开启）`,
+          "success",
+          {
+            label: verb,
+            onClick: () =>
+              void runProjectSessionLinkage(
+                projectId,
+                false,
+                shouldRestoreClaude
+              ),
+          }
+        );
+      }
+    },
+    [pushToast, runProjectSessionLinkage]
+  );
+
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
     let prevStage: LifecycleStage | null = null;
+    let targetProj: ProjectView | null = null;
     setProjects((prev) =>
       prev.map((p) => {
         if (p.id !== id) return p;
         prevStage = p.stage;
+        targetProj = p;
         return { ...p, stage };
       })
     );
     try {
       const updated = await api.updateProject({ id, stage });
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      notifyStageLinkage(
+        id,
+        projectTitle(targetProj ?? updated),
+        stage,
+        prevStage,
+        Boolean(updated.isHidden)
+      );
     } catch (err) {
       if (prevStage !== null) {
         const rollback = prevStage;
@@ -749,6 +1038,9 @@ export function App() {
         isPinned: nextPinned,
       });
       setProjects((prev) => prev.map((item) => (item.id === p.id ? updated : item)));
+      if (settingsRef.current.autoSyncStageToSessions) {
+        void runProjectSessionLinkage(p.id, true, false);
+      }
     } catch (err) {
       setProjects((prev) =>
         prev.map((item) =>
@@ -878,27 +1170,36 @@ export function App() {
       setProjects((prev) =>
         prev.map((item) => (item.id === p.id ? updated : item))
       );
+      if (settingsRef.current.autoSyncStageToSessions) {
+        const restoreClaude = !nextHidden && p.stage === "active";
+        void runProjectSessionLinkage(p.id, true, restoreClaude);
+      }
       pushToast(
         nextHidden
           ? `已将「${projectTitle(p)}」移入总览隐藏区`
           : `已恢复显示「${projectTitle(p)}」`,
         "info",
-        {
-          label: "撤销",
-          onClick: async () => {
-            try {
-              const reverted = await api.updateProject({
-                id: p.id,
-                isHidden: !nextHidden,
-              });
-              setProjects((prev) =>
-                prev.map((item) => (item.id === p.id ? reverted : item))
-              );
-            } catch (err) {
-              pushToast(`撤销失败: ${String(err)}`, "error");
+        nextHidden && !settingsRef.current.autoSyncStageToSessions
+          ? {
+              label: "同步归档/隐身会话",
+              onClick: () => void runProjectSessionLinkage(p.id, false),
             }
-          },
-        }
+          : {
+              label: "撤销",
+              onClick: async () => {
+                try {
+                  const reverted = await api.updateProject({
+                    id: p.id,
+                    isHidden: !nextHidden,
+                  });
+                  setProjects((prev) =>
+                    prev.map((item) => (item.id === p.id ? reverted : item))
+                  );
+                } catch (err) {
+                  pushToast(`撤销失败: ${String(err)}`, "error");
+                }
+              },
+            }
       );
     } catch (err) {
       setProjects((prev) =>
@@ -909,6 +1210,23 @@ export function App() {
       pushToast(`更新隐藏状态失败: ${String(err)}`, "error");
     }
   };
+
+  const handleOpenProjectInSessions = useCallback(
+    (
+      project: { path: string; displayName?: string | null; folderName: string },
+      engine?: AiEngine
+    ) => {
+      setSessionsProjectFilter({
+        engine,
+        projectPath: project.path,
+        projectName: project.displayName?.trim() || project.folderName,
+        nonce: Date.now(),
+      });
+      setSelectedProjectId(null);
+      setActiveTab("sessions");
+    },
+    []
+  );
 
   const handleContinueClaude = (path: string) => {
     const matched = projects.find(
@@ -1112,13 +1430,34 @@ export function App() {
               <ProjectDetailPage
                 projectId={selectedProjectId}
                 refreshNonce={refreshNonce}
+                initialTab={detailInitialTab}
+                initialTabNonce={detailInitialTabNonce}
                 allGroupNames={allGroupNames}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 enabledAiEngines={getEnabledEngines(settings)}
                 stealthOverview={stealthOverview}
+                t3ActivityMap={t3ActivityMap}
                 onStealthChanged={() => loadStealthOverview(true)}
-                onBack={() => setSelectedProjectId(null)}
+                onOpenInSessionsCenter={(proj, engine) =>
+                  handleOpenProjectInSessions(proj, engine)
+                }
+                onBack={() => {
+                  setSelectedProjectId(null);
+                  setDetailInitialTab(null);
+                }}
                 onProjectUpdated={() => refreshSingleProject(selectedProjectId)}
+                onStageChanged={(updatedProj, prevStage) => {
+                  setProjects((prev) =>
+                    prev.map((p) => (p.id === updatedProj.id ? updatedProj : p))
+                  );
+                  notifyStageLinkage(
+                    updatedProj.id,
+                    projectTitle(updatedProj),
+                    updatedProj.stage,
+                    prevStage,
+                    Boolean(updatedProj.isHidden)
+                  );
+                }}
                 onProjectRemoved={() => {
                   const removedId = selectedProjectId;
                   setSelectedProjectId(null);
@@ -1134,8 +1473,32 @@ export function App() {
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 enabledAiEngines={getEnabledEngines(settings)}
                 stealthOverview={stealthOverview}
+                t3ActivityMap={t3ActivityMap}
+                unmanagedT3Projects={unmanagedT3Projects.filter(
+                  (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
+                )}
+                onAdoptUnmanagedT3={async (paths) => {
+                  try {
+                    const rep = await api.adoptT3ProjectsAsActive(paths);
+                    await Promise.all([scanAll(true), refreshT3LinkageState()]);
+                    pushToast(
+                      `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
+                      rep.failed > 0 ? "error" : "success"
+                    );
+                  } catch (err) {
+                    pushToast(`导入失败: ${String(err)}`, "error");
+                  }
+                }}
+                onDismissUnmanagedT3={(paths) => {
+                  setDismissedT3Keys((prev) => {
+                    const next = new Set(prev);
+                    for (const p of paths) next.add(normalizeWinPathKey(p));
+                    return next;
+                  });
+                }}
                 onStealthChanged={() => loadStealthOverview(true)}
                 onOpenProject={(id) => setSelectedProjectId(id)}
+                onOpenProjectInSessions={handleOpenProjectInSessions}
                 onQuickChangeStage={handleQuickChangeStage}
                 onQuickChangePriority={handleQuickChangePriority}
                 onQuickChangeGroup={handleQuickChangeGroup}
@@ -1172,6 +1535,8 @@ export function App() {
                 onBatchDone={(fastOnly?: boolean) =>
                   fastOnly ? syncFastSnapshot() : scanAll(true)
                 }
+                onBatchProjectsLinked={runBatchProjectsSessionLinkage}
+                onRestoreProjectSessions={handleRestoreProjectSessions}
                 onToast={pushToast}
               />
             ) : activeTab === "pool" ? (
@@ -1195,6 +1560,8 @@ export function App() {
                 lastAutoHideRun={lastAutoHideRun}
                 initialFocusT3ThreadId={focusT3ThreadId}
                 onClearInitialFocusT3Thread={() => setFocusT3ThreadId(null)}
+                initialProjectFilter={sessionsProjectFilter}
+                onClearInitialProjectFilter={() => setSessionsProjectFilter(null)}
                 onSettingsSaved={(s) => setSettings(s)}
                 onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
@@ -1214,7 +1581,11 @@ export function App() {
             ) : (
               <SettingsPage
                 settings={settings}
-                onSettingsSaved={(s) => setSettings(s)}
+                onSettingsSaved={(s) => {
+                  setSettings(s);
+                  settingsRef.current = s;
+                  void refreshT3LinkageState();
+                }}
                 onRescanRequired={() => scanAll(false)}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
@@ -1267,9 +1638,13 @@ export function App() {
             target={sessionProgressTarget}
             projects={projects}
             onClose={() => setSessionProgressTarget(null)}
-            onSaved={(pid) => {
+            onSaved={(pid, opts) => {
               refreshSingleProject(pid);
               setRefreshNonce((n) => n + 1);
+              if (opts?.closedSession) {
+                void loadStealthOverview(true);
+                void refreshT3LinkageState();
+              }
             }}
             onToast={pushToast}
           />
@@ -1282,6 +1657,13 @@ export function App() {
             projects={projects}
             onOpenProject={(id) => {
               setActiveTab("overview");
+              setDetailInitialTab(null);
+              setSelectedProjectId(id);
+            }}
+            onOpenProjectTab={(id, tab) => {
+              setActiveTab("overview");
+              setDetailInitialTab(tab);
+              setDetailInitialTabNonce((n) => n + 1);
               setSelectedProjectId(id);
             }}
             onContinueClaude={handleContinueClaude}
@@ -1301,6 +1683,20 @@ export function App() {
               setShowOverviewHiddenSection((v) => !v);
             }}
             onCycleVisualPreset={handleCycleVisualPreset}
+            onToggleFloatingBall={() => {
+              const nextEnabled = !(settings.floatingBallEnabled ?? false);
+              const nextSettings = { ...settings, floatingBallEnabled: nextEnabled };
+              api
+                .saveSettings(nextSettings)
+                .then((saved) => {
+                  setSettings(saved);
+                  pushToast(
+                    nextEnabled ? "已开启桌面悬浮条" : "已隐藏桌面悬浮条",
+                    "success"
+                  );
+                })
+                .catch((e: unknown) => pushToast(String(e), "error"));
+            }}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
             onStealthChanged={() => {
               loadStealthOverview(true);
@@ -1330,6 +1726,7 @@ export function App() {
             onImported={async () => {
               await scanAll(true);
               await loadStealthOverview(true);
+              await refreshT3LinkageState();
             }}
             onToast={pushToast}
           />

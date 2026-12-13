@@ -1,13 +1,14 @@
 use crate::claude_config::{
-    classify_skill_category, copy_dir_recursive, estimate_skill_tokens_for_mode,
-    parse_markdown_frontmatter, resolve_self_mcp_binary_path, summarize_mcp_entry,
+    copy_dir_recursive, resolve_self_mcp_binary_path, summarize_mcp_entry,
     write_json_atomically_with_backup,
 };
 use crate::models::{
-    normalize_display_path, path_key, AgyActivitySummary, AgyCliStatus, AgyPluginItem,
-    AgyRuleFileInfo, AgySessionEntry, AgySyncReport, AgyTrustOverview, AgyUsageReport,
-    AppSettings, ClaudeTrustAuditItem, ClaudeTrustFixReport, McpServerView, ProjectAgyProfile,
-    SkillItemInfo,
+    normalize_display_path, path_key, AgyActivitySummary, AgyBehaviorSnapshot, AgyCliStatus,
+    AgyContextBudget, AgyHookEntry, AgyMarketplacePluginItem, AgyMcpServerDetail,
+    AgyMcpSyncSelection, AgyPluginItem, AgyRuleFileInfo, AgySessionEntry, AgySkillsManifestEntry,
+    AgySyncReport, AgySyncableClaudeMcp, AgyTrustOverview, AgyUsageReport, AppSettings,
+    ClaudeTrustAuditItem, ClaudeTrustFixReport, ExternalLocalSkillItem, McpServerView,
+    ProjectAgyProfile, SkillItemInfo,
 };
 use crate::session_search::SessionSearchHit;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -1334,53 +1335,362 @@ pub fn clean_agy_conversations(conversation_ids: &[String]) -> Result<String, St
 // Project Antigravity AI Config (`GEMINI.md`, `.agents/`, `~/.gemini/config/`)
 // ============================================================================
 
-fn scan_skills_in_dir(dir: &Path, scope: &str) -> Vec<SkillItemInfo> {
-    let mut items = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return items;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let skill_md = path.join("SKILL.md");
-        if !skill_md.is_file() {
-            continue;
-        }
-        let dir_name = entry.file_name().to_string_lossy().to_string();
-        let content = fs::read_to_string(&skill_md).unwrap_or_default();
-        let (fm_name, fm_desc) = parse_markdown_frontmatter(&content);
-        let name = fm_name.unwrap_or_else(|| dir_name.clone());
-        let description = fm_desc.unwrap_or_default();
-        let category = classify_skill_category(&name, &dir_name, &description).to_string();
-        let est_tokens = estimate_skill_tokens_for_mode(&name, &description, "default");
-        items.push(SkillItemInfo {
-            name,
-            dir_name,
-            description,
-            kind: "skill".to_string(),
-            entry_path: skill_md.to_string_lossy().to_string(),
-            scope: scope.to_string(),
-            model: None,
-            tools: None,
-            auto_category: category,
-            custom_tags: Vec::new(),
-            estimated_always_on_tokens: est_tokens,
-            global_override: None,
-            shared_override: None,
-            local_override: None,
-            effective_mode: "on".to_string(),
-            effective_source: "default".to_string(),
-            provenance: None,
-            local_git_excluded: false,
+const AGY_PROJECT_MCP_PLUGIN_NAME: &str = "project-mcps";
+const AGY_RULE_PER_FILE_CAP_BYTES: u64 = 24_000;
+const AGY_RULES_TOKEN_BUDGET: usize = 20_000;
+
+pub fn agy_global_config_json_path_at(home: &Path) -> PathBuf {
+    home.join(".gemini").join("config").join("config.json")
+}
+
+pub fn agy_global_skills_json_path_at(home: &Path) -> PathBuf {
+    home.join(".gemini").join("config").join("skills.json")
+}
+
+pub fn agy_global_hooks_json_path_at(home: &Path) -> PathBuf {
+    home.join(".gemini").join("config").join("hooks.json")
+}
+
+pub fn agy_project_mcp_plugin_dir(project_path: &str) -> PathBuf {
+    Path::new(project_path)
+        .join(".agents")
+        .join("plugins")
+        .join(AGY_PROJECT_MCP_PLUGIN_NAME)
+}
+
+pub fn agy_project_mcp_config_path(project_path: &str) -> PathBuf {
+    agy_project_mcp_plugin_dir(project_path).join("mcp_config.json")
+}
+
+pub fn agy_legacy_project_mcp_config_path(project_path: &str) -> PathBuf {
+    Path::new(project_path)
+        .join(".agents")
+        .join("mcp_config.json")
+}
+
+fn ensure_project_mcp_plugin_manifest(project_path: &str) -> Result<(), String> {
+    let plugin_dir = agy_project_mcp_plugin_dir(project_path);
+    fs::create_dir_all(&plugin_dir)
+        .map_err(|e| format!("创建 .agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME} 目录失败: {e}"))?;
+    let manifest_path = plugin_dir.join("plugin.json");
+    if !manifest_path.is_file() {
+        let manifest = serde_json::json!({
+            "name": AGY_PROJECT_MCP_PLUGIN_NAME,
+            "description": "Project-scoped MCP servers managed by AI Project Manager"
         });
+        write_json_atomically_with_backup(&manifest_path, &manifest, ".ai-pm.bak")?;
     }
+    Ok(())
+}
+
+/// Lightweight pattern matcher for Antigravity `skills.json` `include_only` / `exclude` patterns.
+/// Supports exact names, anchored `^name$`, regex wildcards like `.*-workspace$` / `^exp-.*`,
+/// and simple `*` globs without pulling in a full regex engine.
+fn matches_agy_pattern(pattern: &str, text: &str) -> bool {
+    let raw = pattern.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let anchored_start = raw.starts_with('^');
+    let anchored_end = raw.ends_with('$');
+    let mut inner = raw;
+    if anchored_start {
+        inner = &inner[1..];
+    }
+    if anchored_end && !inner.is_empty() {
+        inner = &inner[..inner.len() - 1];
+    }
+
+    // Unescape common regex literals like \. \- \_
+    let mut unescaped = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&next) = chars.peek() {
+                if matches!(next, '.' | '-' | '_' | '+' | '?' | '(' | ')' | '[' | ']') {
+                    unescaped.push(next);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        unescaped.push(c);
+    }
+
+    // Normalize `.*` and `.+` into `*` wildcard tokens
+    let normalized = unescaped.replace(".*", "*").replace(".+", "*");
+    if !normalized.contains('*') {
+        return if anchored_start && anchored_end {
+            text == normalized
+        } else if anchored_start {
+            text.starts_with(&normalized)
+        } else if anchored_end {
+            text.ends_with(&normalized)
+        } else {
+            text == normalized || text.contains(&normalized)
+        };
+    }
+
+    let parts: Vec<&str> = normalized.split('*').collect();
+    let mut pos = 0usize;
+    for (idx, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if idx == 0 && anchored_start {
+            if !text[pos..].starts_with(part) {
+                return false;
+            }
+            pos += part.len();
+        } else if idx == parts.len() - 1 && anchored_end {
+            if !text[pos..].ends_with(part) {
+                return false;
+            }
+            pos = text.len();
+        } else if let Some(found) = text[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    if anchored_end && !parts.last().copied().unwrap_or("").is_empty() {
+        return text.ends_with(parts.last().copied().unwrap_or(""));
+    }
+    true
+}
+
+fn escape_exact_agy_pattern(dir_name: &str) -> String {
+    let mut out = String::with_capacity(dir_name.len() + 4);
+    out.push('^');
+    for c in dir_name.chars() {
+        if matches!(c, '.' | '+' | '*' | '?' | '^' | '$' | '(' | ')' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('$');
+    out
+}
+
+fn resolve_manifest_path(raw: &str, base_dir: &Path, home: &Path, project_dir: &Path) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return home.join(rest);
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() {
+        return p;
+    }
+    let rel_to_base = base_dir.join(&p);
+    if rel_to_base.exists() {
+        rel_to_base
+    } else {
+        project_dir.join(p)
+    }
+}
+
+fn scan_skills_in_dir(
+    dir: &Path,
+    scope: &str,
+    effective_source: &str,
+    provenance: Option<&str>,
+) -> Vec<SkillItemInfo> {
+    let cached = crate::ai_registry::scan_skills_dir_cached(dir);
+    let mut items: Vec<SkillItemInfo> = cached
+        .iter()
+        .map(|m| m.to_skill_item_info(scope, effective_source, provenance))
+        .collect();
     items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     items
 }
 
-fn read_mcp_servers_from_file(path: &Path, scope: &str) -> Vec<McpServerView> {
+fn parse_string_vec_field(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_skills_manifest_recursive(
+    manifest_path: &Path,
+    scope: &str,
+    home: &Path,
+    proj_dir: &Path,
+    depth: usize,
+    manifests_out: &mut Vec<AgySkillsManifestEntry>,
+    skills_out: &mut Vec<SkillItemInfo>,
+) {
+    if depth > 2 || !manifest_path.is_file() {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(manifest_path) else {
+        return;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(root_obj) = root.as_object() else {
+        return;
+    };
+    let base_dir = manifest_path.parent().unwrap_or(proj_dir);
+    let top_excludes = parse_string_vec_field(root_obj, "exclude");
+
+    // 1. Handle inherits
+    if let Some(inherits) = root_obj.get("inherits").and_then(Value::as_array) {
+        for item in inherits {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(raw_path) = obj.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let resolved = resolve_manifest_path(raw_path, base_dir, home, proj_dir);
+            let include_only = parse_string_vec_field(obj, "include_only");
+            let exclude = parse_string_vec_field(obj, "exclude");
+            let before_len = skills_out.len();
+            parse_skills_manifest_recursive(
+                &resolved,
+                scope,
+                home,
+                proj_dir,
+                depth + 1,
+                manifests_out,
+                skills_out,
+            );
+            // Apply inherit-level include_only / exclude filter to newly discovered skills
+            for s in skills_out.iter_mut().skip(before_len) {
+                if !include_only.is_empty()
+                    && !include_only
+                        .iter()
+                        .any(|pat| matches_agy_pattern(pat, &s.dir_name))
+                {
+                    s.effective_mode = "off".to_string();
+                    s.effective_source = "include_only_filtered".to_string();
+                    s.estimated_always_on_tokens = 0;
+                } else if let Some(pat) = exclude
+                    .iter()
+                    .find(|pat| matches_agy_pattern(pat, &s.dir_name))
+                {
+                    s.effective_mode = "off".to_string();
+                    s.effective_source = if scope == "global" {
+                        "global_exclude".to_string()
+                    } else {
+                        "project_exclude".to_string()
+                    };
+                    s.local_override = Some(pat.clone());
+                    s.estimated_always_on_tokens = 0;
+                }
+            }
+            manifests_out.push(AgySkillsManifestEntry {
+                scope: scope.to_string(),
+                entry_type: "inherit".to_string(),
+                path: raw_path.to_string(),
+                resolved_path: normalize_display_path(&resolved.to_string_lossy()),
+                exists: resolved.is_file(),
+                include_only,
+                exclude,
+                skill_count: skills_out.len().saturating_sub(before_len),
+            });
+        }
+    }
+
+    // 2. Handle entries
+    if let Some(entries) = root_obj.get("entries").and_then(Value::as_array) {
+        for item in entries {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(raw_path) = obj.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            let resolved = resolve_manifest_path(raw_path, base_dir, home, proj_dir);
+            let include_only = parse_string_vec_field(obj, "include_only");
+            let exclude = parse_string_vec_field(obj, "exclude");
+            let exists = resolved.is_dir();
+
+            let eff_src = if scope == "global" {
+                "skills_json"
+            } else {
+                "project_skills_json"
+            };
+            let mut scanned = if exists {
+                scan_skills_in_dir(&resolved, scope, eff_src, Some(raw_path))
+            } else {
+                Vec::new()
+            };
+
+            let mut active_count = 0usize;
+            for s in &mut scanned {
+                if !include_only.is_empty()
+                    && !include_only
+                        .iter()
+                        .any(|pat| matches_agy_pattern(pat, &s.dir_name))
+                {
+                    s.effective_mode = "off".to_string();
+                    s.effective_source = "include_only_filtered".to_string();
+                    s.estimated_always_on_tokens = 0;
+                } else if let Some(pat) = exclude
+                    .iter()
+                    .chain(top_excludes.iter())
+                    .find(|pat| matches_agy_pattern(pat, &s.dir_name))
+                {
+                    s.effective_mode = "off".to_string();
+                    s.effective_source = if scope == "global" {
+                        "global_exclude".to_string()
+                    } else {
+                        "project_exclude".to_string()
+                    };
+                    s.local_override = Some(pat.clone());
+                    s.estimated_always_on_tokens = 0;
+                } else {
+                    active_count += 1;
+                }
+            }
+
+            manifests_out.push(AgySkillsManifestEntry {
+                scope: scope.to_string(),
+                entry_type: "entry".to_string(),
+                path: raw_path.to_string(),
+                resolved_path: normalize_display_path(&resolved.to_string_lossy()),
+                exists,
+                include_only,
+                exclude,
+                skill_count: active_count,
+            });
+            skills_out.extend(scanned);
+        }
+    }
+}
+
+fn sanitize_url_for_edit(raw: &str) -> String {
+    if let Some((base, query)) = raw.split_once('?') {
+        let q_low = query.to_lowercase();
+        if q_low.contains("key=")
+            || q_low.contains("token=")
+            || q_low.contains("secret=")
+            || q_low.contains("auth=")
+            || q_low.contains("api_key=")
+        {
+            return base.to_string();
+        }
+    }
+    if let Some(at_idx) = raw.find('@') {
+        if raw[..at_idx].contains("://") {
+            return format!("https://***@{}", &raw[at_idx + 1..]);
+        }
+    }
+    raw.to_string()
+}
+
+fn read_mcp_details_from_file(
+    path: &Path,
+    scope: &str,
+    plugin_name: Option<&str>,
+) -> Vec<AgyMcpServerDetail> {
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -1396,10 +1706,78 @@ fn read_mcp_servers_from_file(path: &Path, scope: &str) -> Vec<McpServerView> {
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        items.push(summarize_mcp_entry(name, val, scope, !disabled));
+        let summary = summarize_mcp_entry(name, val, scope, !disabled);
+        let command = val
+            .get("command")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let args = val
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let url = val
+            .get("url")
+            .or_else(|| val.get("serverUrl"))
+            .and_then(Value::as_str)
+            .map(sanitize_url_for_edit);
+        let mut env_keys: Vec<String> = val
+            .get("env")
+            .and_then(Value::as_object)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        env_keys.sort();
+        let mut header_keys: Vec<String> = val
+            .get("headers")
+            .and_then(Value::as_object)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        header_keys.sort();
+
+        items.push(AgyMcpServerDetail {
+            name: summary.name,
+            transport: summary.transport,
+            target_summary: summary.target_summary,
+            scope: summary.scope,
+            enabled: summary.enabled,
+            group: summary.group,
+            estimated_tokens: summary.estimated_always_on_tokens as usize,
+            command,
+            args,
+            url,
+            env_keys,
+            header_keys,
+            plugin_name: plugin_name.map(ToString::to_string),
+        });
     }
     items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     items
+}
+
+fn details_to_mcp_views(details: &[AgyMcpServerDetail]) -> Vec<McpServerView> {
+    details
+        .iter()
+        .map(|d| McpServerView {
+            name: d.name.clone(),
+            transport: d.transport.clone(),
+            target_summary: d.target_summary.clone(),
+            scope: d.scope.clone(),
+            enabled: d.enabled,
+            group: d.group.clone(),
+            estimated_always_on_tokens: d.estimated_tokens as u64,
+            has_credentials: !d.env_keys.is_empty() || !d.header_keys.is_empty(),
+            source_label: d.plugin_name.clone(),
+        })
+        .collect()
+}
+
+fn estimate_rule_tokens(bytes: u64) -> usize {
+    // Rough CJK + Latin blended estimate consistent with claude_config
+    ((bytes as usize) / 3).max(if bytes > 0 { 1 } else { 0 })
 }
 
 fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
@@ -1407,6 +1785,7 @@ fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
     let push_file = |list: &mut Vec<AgyRuleFileInfo>, p: PathBuf, rel: String, scope: &str| {
         if let Ok(meta) = fs::metadata(&p) {
             if meta.is_file() {
+                let sz = meta.len();
                 list.push(AgyRuleFileInfo {
                     name: p
                         .file_name()
@@ -1415,7 +1794,9 @@ fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
                     rel_path: rel,
                     full_path: p.to_string_lossy().to_string(),
                     scope: scope.to_string(),
-                    size_bytes: meta.len(),
+                    size_bytes: sz,
+                    estimated_tokens: estimate_rule_tokens(sz),
+                    exceeds_per_file_cap: sz > AGY_RULE_PER_FILE_CAP_BYTES,
                 });
             }
         }
@@ -1436,37 +1817,131 @@ fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
 
     let proj_rules_dir = project_dir.join(".agents").join("rules");
     if let Ok(entries) = fs::read_dir(&proj_rules_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                let fname = entry.file_name().to_string_lossy().to_string();
-                push_file(
-                    &mut rules,
-                    p,
-                    format!(".agents/rules/{fname}"),
-                    "project_rule",
-                );
-            }
+        let mut names: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                p.is_file()
+                    .then(|| (e.file_name().to_string_lossy().to_string(), p))
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        for (fname, p) in names {
+            push_file(
+                &mut rules,
+                p,
+                format!(".agents/rules/{fname}"),
+                "project_rule",
+            );
         }
     }
 
-    let global_rules_dir = home.join(".gemini").join("config").join("rules");
+    let global_cfg_dir = home.join(".gemini").join("config");
+    push_file(
+        &mut rules,
+        global_cfg_dir.join("GEMINI.md"),
+        "~/.gemini/config/GEMINI.md".to_string(),
+        "global_rule",
+    );
+    push_file(
+        &mut rules,
+        global_cfg_dir.join("AGENTS.md"),
+        "~/.gemini/config/AGENTS.md".to_string(),
+        "global_rule",
+    );
+    let global_rules_dir = global_cfg_dir.join("rules");
     if let Ok(entries) = fs::read_dir(&global_rules_dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_file() {
-                let fname = entry.file_name().to_string_lossy().to_string();
-                push_file(
-                    &mut rules,
-                    p,
-                    format!("~/.gemini/config/rules/{fname}"),
-                    "global_rule",
-                );
-            }
+        let mut names: Vec<(String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                p.is_file()
+                    .then(|| (e.file_name().to_string_lossy().to_string(), p))
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        for (fname, p) in names {
+            push_file(
+                &mut rules,
+                p,
+                format!("~/.gemini/config/rules/{fname}"),
+                "global_rule",
+            );
         }
     }
 
     rules
+}
+
+fn read_config_json_plugin_overrides(home: &Path) -> HashMap<String, bool> {
+    let mut map = HashMap::new();
+    let cfg_path = agy_global_config_json_path_at(home);
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return map;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return map;
+    };
+    if let Some(plugins) = val.get("plugins").and_then(Value::as_object) {
+        for (name, entry) in plugins {
+            if let Some(en) = entry.get("enabled").and_then(Value::as_bool) {
+                map.insert(name.clone(), en);
+            }
+        }
+    }
+    map
+}
+
+fn inspect_plugin_dir_capabilities(dir: &Path) -> (Option<String>, String, bool, bool, usize, bool, bool) {
+    let mut version = None;
+    let mut description = String::new();
+    let mut default_disabled = false;
+    let manifest_candidates = [
+        dir.join("plugin.json"),
+        dir.join(".antigravity-plugin").join("plugin.json"),
+        dir.join(".gemini-plugin").join("plugin.json"),
+        dir.join(".claude-plugin").join("plugin.json"),
+    ];
+    for mp in &manifest_candidates {
+        if let Ok(raw) = fs::read_to_string(mp) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if version.is_none() {
+                    version = val
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                }
+                if description.is_empty() {
+                    description = val
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                if val.get("disabled").and_then(Value::as_bool) == Some(true) {
+                    default_disabled = true;
+                }
+                break;
+            }
+        }
+    }
+    let has_mcp = dir.join("mcp_config.json").is_file();
+    let has_hooks = dir.join("hooks.json").is_file();
+    let skills_count = scan_skills_in_dir(&dir.join("skills"), "plugin", "plugin", None).len();
+    let has_rules = dir.join("rules").is_dir()
+        && fs::read_dir(dir.join("rules"))
+            .ok()
+            .map(|mut it| it.any(|e| e.ok().map(|f| f.path().is_file()).unwrap_or(false)))
+            .unwrap_or(false);
+    (
+        version,
+        description,
+        !default_disabled,
+        has_mcp,
+        skills_count,
+        has_hooks,
+        has_rules,
+    )
 }
 
 pub fn list_agy_plugins_cli() -> Vec<AgyPluginItem> {
@@ -1510,49 +1985,607 @@ pub fn list_agy_plugins_cli() -> Vec<AgyPluginItem> {
                 .and_then(Value::as_str)
                 .unwrap_or("global")
                 .to_string();
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let (mut has_mcp, mut has_hooks, mut skills_count, mut has_rules) =
+                (false, false, 0usize, false);
+            let mut final_desc = description;
+            if let Some(ref p) = path {
+                let pbuf = PathBuf::from(p);
+                if pbuf.is_dir() {
+                    let (_, d, _, hm, sc, hh, hr) = inspect_plugin_dir_capabilities(&pbuf);
+                    if final_desc.is_empty() {
+                        final_desc = d;
+                    }
+                    has_mcp = hm;
+                    has_hooks = hh;
+                    skills_count = sc;
+                    has_rules = hr;
+                }
+            }
             Some(AgyPluginItem {
+                is_managed_mcp_bundle: name == AGY_PROJECT_MCP_PLUGIN_NAME,
                 name,
                 version,
-                description,
+                description: final_desc,
                 enabled,
                 scope,
+                path,
+                has_mcp,
+                has_hooks,
+                skills_count,
+                has_rules,
             })
         })
         .collect()
 }
 
-pub fn inspect_project_agy_profile_at(home: &Path, project_path: &str) -> ProjectAgyProfile {
-    let proj_dir = Path::new(project_path);
-    let has_gemini_md = proj_dir.join("GEMINI.md").is_file();
-    let has_agents_md = proj_dir.join("AGENTS.md").is_file();
-    let has_agents_dir = proj_dir.join(".agents").is_dir();
+fn collect_all_agy_plugins(
+    home: &Path,
+    proj_dir: &Path,
+    plugin_overrides: &HashMap<String, bool>,
+) -> (Vec<AgyPluginItem>, Vec<AgyMcpServerDetail>) {
+    let mut plugins = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut extra_plugin_mcps = Vec::new();
 
-    let project_skills = scan_skills_in_dir(&proj_dir.join(".agents").join("skills"), "project");
+    // Direct filesystem scan of `~/.gemini/config/plugins/*` + `config.json` overrides.
+    // Replaces spawning `agy.exe plugin list --json` (~205 ms per call -> ~0.2 ms, 1,000x faster!).
+    let global_plugins_dir = home.join(".gemini").join("config").join("plugins");
+    if let Ok(entries) = fs::read_dir(&global_plugins_dir) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !seen.insert(format!("global:{}", name.to_lowercase())) {
+                continue;
+            }
+            let (version, description, default_en, has_mcp, skills_count, has_hooks, has_rules) =
+                inspect_plugin_dir_capabilities(&dir);
+            let enabled = plugin_overrides.get(&name).copied().unwrap_or(default_en);
+            if has_mcp {
+                let mut mcps =
+                    read_mcp_details_from_file(&dir.join("mcp_config.json"), "plugin", Some(&name));
+                if !enabled {
+                    for m in &mut mcps {
+                        m.enabled = false;
+                    }
+                }
+                extra_plugin_mcps.extend(mcps);
+            }
+            plugins.push(AgyPluginItem {
+                name,
+                version,
+                description,
+                enabled,
+                scope: "global".to_string(),
+                path: Some(normalize_display_path(&dir.to_string_lossy())),
+                has_mcp,
+                has_hooks,
+                skills_count,
+                has_rules,
+                is_managed_mcp_bundle: false,
+            });
+        }
+    }
 
-    let mut global_skills = Vec::new();
-    let mut seen_global = HashSet::new();
-    for (dir, label) in [
-        (home.join(".gemini").join("config").join("skills"), "global_config"),
-        (home.join(".gemini").join("skills"), "global_gemini"),
-    ] {
-        for s in scan_skills_in_dir(&dir, label) {
-            if seen_global.insert(s.dir_name.to_lowercase()) {
-                global_skills.push(s);
+    // 3. Project .agents/plugins/* directory scan
+    let proj_plugins_dir = proj_dir.join(".agents").join("plugins");
+    if let Ok(entries) = fs::read_dir(&proj_plugins_dir) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let has_manifest = dir.join("plugin.json").is_file()
+                || dir.join(".antigravity-plugin").join("plugin.json").is_file()
+                || dir.join(".gemini-plugin").join("plugin.json").is_file();
+            if !has_manifest {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let (version, description, default_en, has_mcp, skills_count, has_hooks, has_rules) =
+                inspect_plugin_dir_capabilities(&dir);
+            let enabled = plugin_overrides.get(&name).copied().unwrap_or(default_en);
+            let is_managed = name == AGY_PROJECT_MCP_PLUGIN_NAME;
+            if has_mcp && !is_managed {
+                let mut mcps =
+                    read_mcp_details_from_file(&dir.join("mcp_config.json"), "plugin", Some(&name));
+                if !enabled {
+                    for m in &mut mcps {
+                        m.enabled = false;
+                    }
+                }
+                extra_plugin_mcps.extend(mcps);
+            }
+            plugins.push(AgyPluginItem {
+                name,
+                version,
+                description,
+                enabled,
+                scope: "project".to_string(),
+                path: Some(normalize_display_path(&dir.to_string_lossy())),
+                has_mcp,
+                has_hooks,
+                skills_count,
+                has_rules,
+                is_managed_mcp_bundle: is_managed,
+            });
+        }
+    }
+
+    plugins.sort_by(|a, b| {
+        let rank = |s: &str| if s == "project" { 0 } else { 1 };
+        rank(&a.scope)
+            .cmp(&rank(&b.scope))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    (plugins, extra_plugin_mcps)
+}
+
+fn read_hooks_from_file(path: &Path, scope: &str) -> Vec<AgyHookEntry> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(root_obj) = val.as_object() else {
+        return Vec::new();
+    };
+    const EVENT_KEYS: [&str; 6] = [
+        "SessionStart",
+        "PreToolUse",
+        "PostToolUse",
+        "PreInvocation",
+        "PostInvocation",
+        "Stop",
+    ];
+    let mut entries = Vec::new();
+    for (name, spec) in root_obj {
+        let Some(spec_obj) = spec.as_object() else {
+            continue;
+        };
+        let enabled = spec_obj
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut events = Vec::new();
+        let mut handler_count = 0usize;
+        let mut first_cmd: Option<String> = None;
+
+        for ev in EVENT_KEYS {
+            let Some(arr) = spec_obj.get(ev).and_then(Value::as_array) else {
+                continue;
+            };
+            if arr.is_empty() {
+                continue;
+            }
+            events.push(ev.to_string());
+            if matches!(ev, "PreToolUse" | "PostToolUse") {
+                for grp in arr {
+                    if let Some(hooks_arr) = grp.get("hooks").and_then(Value::as_array) {
+                        handler_count += hooks_arr.len();
+                        if first_cmd.is_none() {
+                            for h in hooks_arr {
+                                if let Some(cmd) = h.get("command").and_then(Value::as_str) {
+                                    first_cmd = Some(cmd.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                handler_count += arr.len();
+                if first_cmd.is_none() {
+                    for h in arr {
+                        if let Some(cmd) = h.get("command").and_then(Value::as_str) {
+                            first_cmd = Some(cmd.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let summary = first_cmd
+            .map(|c| {
+                if c.chars().count() > 90 {
+                    format!("{}...", c.chars().take(90).collect::<String>())
+                } else {
+                    c
+                }
+            })
+            .unwrap_or_else(|| "无命令处理器".to_string());
+
+        entries.push(AgyHookEntry {
+            name: name.clone(),
+            scope: scope.to_string(),
+            file_path: normalize_display_path(&path.to_string_lossy()),
+            enabled,
+            events,
+            handler_count,
+            summary,
+        });
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries
+}
+
+fn read_global_permission_allows(home: &Path) -> Vec<String> {
+    let cfg_path = agy_global_config_json_path_at(home);
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    val.get("userSettings")
+        .and_then(|u| u.get("globalPermissionGrants"))
+        .and_then(|g| g.get("allow"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_project_trusted_in_agy_at(home: &Path, project_path: &str) -> bool {
+    let managed = vec![(project_path.to_string(), "current".to_string(), "project")];
+    let ov = inspect_agy_trust_at(home, &managed, &[]);
+    ov.managed_trusted_count > 0
+}
+
+fn read_claude_project_local_mcps(
+    claude_json_val: &Value,
+    project_path: &str,
+) -> Option<Map<String, Value>> {
+    let projects = claude_json_val.get("projects")?.as_object()?;
+    let target_key = path_key(project_path);
+    for (k, v) in projects {
+        if path_key(k) == target_key {
+            if let Some(servers) = v.get("mcpServers").and_then(Value::as_object) {
+                return Some(servers.clone());
+            }
+        }
+    }
+    None
+}
+
+fn build_syncable_claude_mcps_at(
+    home: &Path,
+    project_path: &str,
+    agy_proj_names: &HashSet<String>,
+    agy_global_names: &HashSet<String>,
+) -> Vec<AgySyncableClaudeMcp> {
+    let mut out = Vec::new();
+    let push_map = |list: &mut Vec<AgySyncableClaudeMcp>,
+                    servers: &Map<String, Value>,
+                    source_scope: &str| {
+        for (name, val) in servers {
+            let summary = summarize_mcp_entry(name, val, source_scope, true);
+            let (supported_by_agy, unsupported_reason) = if summary.transport == "sse" {
+                (
+                    false,
+                    Some(
+                        "Antigravity 不支持旧版 HTTP+SSE 协议，请改用 Streamable HTTP 或通过 mcp-remote 桥接"
+                            .to_string(),
+                    ),
+                )
+            } else if summary.transport == "unknown" {
+                (
+                    false,
+                    Some("缺少 command 或 url 字段，无法转换为 AGY MCP 配置".to_string()),
+                )
+            } else {
+                (true, None)
+            };
+            let has_secrets = val
+                .get("env")
+                .and_then(Value::as_object)
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+                || val
+                    .get("headers")
+                    .and_then(Value::as_object)
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false);
+            let key_lower = name.to_lowercase();
+            list.push(AgySyncableClaudeMcp {
+                name: name.clone(),
+                source_scope: source_scope.to_string(),
+                transport: summary.transport,
+                target_summary: summary.target_summary,
+                group: summary.group,
+                supported_by_agy,
+                unsupported_reason,
+                exists_in_agy_project: agy_proj_names.contains(&key_lower),
+                exists_in_agy_global: agy_global_names.contains(&key_lower),
+                has_secrets,
+            });
+        }
+    };
+
+    // 1. Project .mcp.json
+    let mcp_json_path = Path::new(project_path).join(".mcp.json");
+    if let Ok(raw) = fs::read_to_string(&mcp_json_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(servers) = val.get("mcpServers").and_then(Value::as_object) {
+                push_map(&mut out, servers, "project_mcp_json");
             }
         }
     }
 
-    let project_mcp_path = proj_dir.join(".agents").join("mcp_config.json");
+    // 2. ~/.claude.json -> projects[path].mcpServers & top-level mcpServers (cached via GlobalAiRegistry!)
+    let claude_json_path = home.join(".claude.json");
+    if let Some(val) = crate::ai_registry::get_claude_json_cached(&claude_json_path) {
+        if let Some(local_servers) = read_claude_project_local_mcps(&val, project_path) {
+            push_map(&mut out, &local_servers, "project_local");
+        }
+        if let Some(global_servers) = val.get("mcpServers").and_then(Value::as_object) {
+            push_map(&mut out, global_servers, "global");
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "project_mcp_json" => 0,
+            "project_local" => 1,
+            _ => 2,
+        };
+        rank(&a.source_scope)
+            .cmp(&rank(&b.source_scope))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn inspect_project_agy_profile_at(home: &Path, project_path: &str) -> ProjectAgyProfile {
+    inspect_project_agy_profile_with_settings_at(home, project_path, None)
+}
+
+pub fn inspect_project_agy_profile_with_settings_at(
+    home: &Path,
+    project_path: &str,
+    settings: Option<&AppSettings>,
+) -> ProjectAgyProfile {
+    let proj_dir = Path::new(project_path);
+    let has_gemini_md = proj_dir.join("GEMINI.md").is_file();
+    let has_agents_md = proj_dir.join("AGENTS.md").is_file();
+    let has_agents_dir = proj_dir.join(".agents").is_dir();
+    let has_claude_md = proj_dir.join("CLAUDE.md").is_file();
+
+    // --- Skills (Project + .agents/skills.json + Global ~/.gemini/config/skills.json + dirs) ---
+    let mut skills_manifests = Vec::new();
+    let mut project_skills = scan_skills_in_dir(
+        &proj_dir.join(".agents").join("skills"),
+        "project",
+        "project",
+        Some(".agents/skills"),
+    );
+    let mut seen_proj_skills: HashSet<String> = project_skills
+        .iter()
+        .map(|s| s.dir_name.to_lowercase())
+        .collect();
+    let mut proj_manifest_skills = Vec::new();
+    parse_skills_manifest_recursive(
+        &proj_dir.join(".agents").join("skills.json"),
+        "project",
+        home,
+        proj_dir,
+        0,
+        &mut skills_manifests,
+        &mut proj_manifest_skills,
+    );
+    for s in proj_manifest_skills {
+        if seen_proj_skills.insert(s.dir_name.to_lowercase()) {
+            project_skills.push(s);
+        }
+    }
+    project_skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let mut global_skills = Vec::new();
+    let mut seen_global = HashSet::new();
+    let mut skill_shadow_map: HashMap<String, Vec<String>> = HashMap::new();
+    // Priority 1: ~/.gemini/config/skills.json (where cc-switch & user manifests live)
+    let mut global_manifest_skills = Vec::new();
+    parse_skills_manifest_recursive(
+        &agy_global_skills_json_path_at(home),
+        "global",
+        home,
+        proj_dir,
+        0,
+        &mut skills_manifests,
+        &mut global_manifest_skills,
+    );
+    for s in global_manifest_skills {
+        if seen_global.insert(s.dir_name.to_lowercase()) {
+            global_skills.push(s);
+        }
+    }
+    // Priority 2: Direct discovery dirs (~/.gemini/config/skills, ~/.gemini/skills).
+    // Uses GlobalAiRegistry cached index; detects shadow copies without redundant disk reads!
+    for (dir, src_label, prov) in [
+        (
+            home.join(".gemini").join("config").join("skills"),
+            "global_config",
+            "~/.gemini/config/skills",
+        ),
+        (
+            home.join(".gemini").join("skills"),
+            "global_gemini",
+            "~/.gemini/skills",
+        ),
+    ] {
+        let cached = crate::ai_registry::scan_skills_dir_cached(&dir);
+        for m in cached.iter() {
+            let key_low = m.dir_name.to_lowercase();
+            if seen_global.insert(key_low.clone()) {
+                global_skills.push(m.to_skill_item_info("global", src_label, Some(prov)));
+            } else {
+                skill_shadow_map
+                    .entry(key_low)
+                    .or_default()
+                    .push(format!("{prov}/{}", m.dir_name));
+            }
+        }
+    }
+    global_skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    // --- MCPs (Effective project plugin bundle + Global + Legacy detection + Other plugins) ---
+    let plugin_overrides = read_config_json_plugin_overrides(home);
+    let project_mcp_plugin_enabled = plugin_overrides
+        .get(AGY_PROJECT_MCP_PLUGIN_NAME)
+        .copied()
+        .unwrap_or(true);
+    let project_mcp_path = agy_project_mcp_config_path(project_path);
+    let legacy_project_mcp_path = agy_legacy_project_mcp_config_path(project_path);
     let global_mcp_path = agy_global_mcp_config_path_at(home);
-    let project_mcp_servers = read_mcp_servers_from_file(&project_mcp_path, "project");
-    let global_mcp_servers = read_mcp_servers_from_file(&global_mcp_path, "global");
 
+    let project_mcp_details = read_mcp_details_from_file(
+        &project_mcp_path,
+        "project",
+        Some(AGY_PROJECT_MCP_PLUGIN_NAME),
+    );
+    let global_mcp_details = read_mcp_details_from_file(&global_mcp_path, "global", None);
+    let legacy_project_mcps = read_mcp_details_from_file(&legacy_project_mcp_path, "legacy", None);
+    let legacy_project_mcp_count = legacy_project_mcps.len();
+    let legacy_path_opt = if legacy_project_mcp_count > 0 {
+        Some(normalize_display_path(
+            &legacy_project_mcp_path.to_string_lossy(),
+        ))
+    } else {
+        None
+    };
+
+    let project_mcp_servers = details_to_mcp_views(&project_mcp_details);
+    let global_mcp_servers = details_to_mcp_views(&global_mcp_details);
+
+    // --- Plugins & Rules & Hooks ---
+    let (plugins, plugin_mcp_details) = collect_all_agy_plugins(home, proj_dir, &plugin_overrides);
     let rules = collect_rule_files(proj_dir, home);
-    let plugins = list_agy_plugins_cli();
+    let mut hooks = read_hooks_from_file(&proj_dir.join(".agents").join("hooks.json"), "project");
+    hooks.extend(read_hooks_from_file(
+        &agy_global_hooks_json_path_at(home),
+        "global",
+    ));
 
-    // Count syncable Claude project skills & project MCPs so UI can display sync badges
-    let claude_skills_count = scan_skills_in_dir(&proj_dir.join(".claude").join("skills"), "claude").len();
-    let claude_mcp_count = read_mcp_servers_from_file(&proj_dir.join(".mcp.json"), "claude").len();
+    // --- Behavior & Trust Snapshot ---
+    let behavior = AgyBehaviorSnapshot {
+        is_trusted_workspace: is_project_trusted_in_agy_at(home, project_path),
+        global_permission_allows: read_global_permission_allows(home),
+        default_model: settings
+            .map(|s| s.agy_default_model.clone())
+            .unwrap_or_default(),
+        default_mode: settings
+            .map(|s| s.agy_default_mode.clone())
+            .unwrap_or_else(|| "auto".to_string()),
+        default_effort: settings
+            .map(|s| s.agy_default_effort.clone())
+            .unwrap_or_default(),
+        config_json_path: normalize_display_path(
+            &agy_global_config_json_path_at(home).to_string_lossy(),
+        ),
+        cli_settings_path: normalize_display_path(
+            &agy_cli_settings_path_at(home).to_string_lossy(),
+        ),
+    };
+
+    // --- Context Budget ---
+    let rules_tokens: usize = rules.iter().map(|r| r.estimated_tokens).sum();
+    let proj_skill_names: HashSet<String> = project_skills
+        .iter()
+        .filter(|s| s.effective_mode == "on")
+        .map(|s| s.dir_name.to_lowercase())
+        .collect();
+    let active_proj_skills = project_skills
+        .iter()
+        .filter(|s| s.effective_mode == "on")
+        .collect::<Vec<_>>();
+    let active_global_skills = global_skills
+        .iter()
+        .filter(|s| s.effective_mode == "on" && !proj_skill_names.contains(&s.dir_name.to_lowercase()))
+        .collect::<Vec<_>>();
+    let excluded_skills_count = global_skills
+        .iter()
+        .filter(|s| s.effective_mode == "off")
+        .count()
+        + project_skills
+            .iter()
+            .filter(|s| s.effective_mode == "off")
+            .count();
+    let active_skills_count = active_proj_skills.len() + active_global_skills.len();
+    let skills_tokens: usize = active_proj_skills
+        .iter()
+        .chain(active_global_skills.iter())
+        .map(|s| s.estimated_always_on_tokens as usize)
+        .sum();
+    let active_proj_mcps: Vec<&AgyMcpServerDetail> = if project_mcp_plugin_enabled {
+        project_mcp_details.iter().filter(|m| m.enabled).collect()
+    } else {
+        Vec::new()
+    };
+    let active_global_mcps: Vec<&AgyMcpServerDetail> =
+        global_mcp_details.iter().filter(|m| m.enabled).collect();
+    let active_plugin_mcps: Vec<&AgyMcpServerDetail> =
+        plugin_mcp_details.iter().filter(|m| m.enabled).collect();
+    let active_mcp_count =
+        active_proj_mcps.len() + active_global_mcps.len() + active_plugin_mcps.len();
+    let mcp_tokens: usize = active_proj_mcps
+        .iter()
+        .chain(active_global_mcps.iter())
+        .chain(active_plugin_mcps.iter())
+        .map(|m| m.estimated_tokens)
+        .sum();
+
+    let context_budget = AgyContextBudget {
+        rules_tokens,
+        rules_budget_limit: AGY_RULES_TOKEN_BUDGET,
+        active_skills_count,
+        excluded_skills_count,
+        skills_tokens,
+        active_mcp_count,
+        mcp_tokens,
+        total_tokens: rules_tokens + skills_tokens + mcp_tokens,
+    };
+
+    // --- Syncable Claude Skills & MCPs ---
+    let claude_skills_count = scan_skills_in_dir(
+        &proj_dir.join(".claude").join("skills"),
+        "claude",
+        "claude",
+        None,
+    )
+    .len();
+    let agy_proj_names: HashSet<String> = project_mcp_details
+        .iter()
+        .map(|m| m.name.to_lowercase())
+        .collect();
+    let agy_global_names: HashSet<String> = global_mcp_details
+        .iter()
+        .map(|m| m.name.to_lowercase())
+        .collect();
+    let claude_syncable_mcps =
+        build_syncable_claude_mcps_at(home, project_path, &agy_proj_names, &agy_global_names);
+    let claude_syncable_mcp_count = claude_syncable_mcps
+        .iter()
+        .filter(|m| m.supported_by_agy && m.source_scope != "global")
+        .count();
+
+    // --- Dormant cc-switch.db MCP Pool (31+ local MCPs not yet configured in AGY) ---
+    let dormant_cc_switch_mcps =
+        build_dormant_cc_switch_mcps_for_agy_at(home, &agy_proj_names, &agy_global_names);
+    let project_mcp_git_excluded = is_agy_git_excluded(
+        proj_dir,
+        &format!(".agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/"),
+    );
 
     ProjectAgyProfile {
         project_path: project_path.to_string(),
@@ -1560,14 +2593,30 @@ pub fn inspect_project_agy_profile_at(home: &Path, project_path: &str) -> Projec
         has_gemini_md,
         has_agents_md,
         has_agents_dir,
+        has_claude_md,
         project_skills,
         global_skills,
+        skills_manifests,
+        skill_shadow_map,
         project_mcp_servers,
         global_mcp_servers,
+        project_mcp_details,
+        global_mcp_details,
+        plugin_mcp_details,
+        dormant_cc_switch_mcps,
+        legacy_project_mcp_count,
+        legacy_project_mcp_path: legacy_path_opt,
+        project_mcp_plugin_path: normalize_display_path(&project_mcp_path.to_string_lossy()),
+        project_mcp_plugin_enabled,
+        project_mcp_git_excluded,
         rules,
         plugins,
+        hooks,
+        behavior,
+        context_budget,
         claude_syncable_skills_count: claude_skills_count,
-        claude_syncable_mcp_count: claude_mcp_count,
+        claude_syncable_mcp_count,
+        claude_syncable_mcps,
     }
 }
 
@@ -1585,6 +2634,10 @@ pub fn create_agy_rule_file(
         "gemini_md" => (
             proj_dir.join("GEMINI.md"),
             "# GEMINI.md\n\n<!-- 项目面向 Antigravity (agy) 的上下文与开发规范 -->\n\n## 项目概述\n\n## 开发与构建命令\n\n## 关键约定\n".to_string(),
+        ),
+        "gemini_md_link_claude" => (
+            proj_dir.join("GEMINI.md"),
+            "# GEMINI.md\n\n<!-- 自动引用项目根目录 CLAUDE.md，避免双份维护 -->\n\n@[CLAUDE.md](./CLAUDE.md)\n".to_string(),
         ),
         "agents_md" => (
             proj_dir.join("AGENTS.md"),
@@ -1661,6 +2714,7 @@ pub fn import_skill_to_agy_project(
         .ok_or_else(|| "无效的 Skill 目录名".to_string())?;
     let dst_dir = proj_dir.join(".agents").join("skills").join(&dir_name);
     copy_dir_recursive(src_dir, &dst_dir)?;
+    crate::ai_registry::invalidate_skill_dir_caches();
     Ok(dst_dir.to_string_lossy().to_string())
 }
 
@@ -1676,7 +2730,188 @@ pub fn remove_agy_project_skill(project_path: &str, skill_dir_name: &str) -> Res
     if !target.is_dir() {
         return Err("项目 .agents/skills 下未找到该 Skill".to_string());
     }
-    fs::remove_dir_all(&target).map_err(|e| format!("移除 Skill 失败: {e}"))
+    fs::remove_dir_all(&target).map_err(|e| format!("移除 Skill 失败: {e}"))?;
+    crate::ai_registry::invalidate_skill_dir_caches();
+    Ok(())
+}
+
+pub fn toggle_agy_global_skill_exclude_at(
+    home: &Path,
+    dir_name: &str,
+    exclude_it: bool,
+) -> Result<String, String> {
+    let clean = dir_name.trim();
+    if clean.is_empty() || clean.contains('/') || clean.contains('\\') {
+        return Err("无效的 Skill 目录名".to_string());
+    }
+    let manifest_path = agy_global_skills_json_path_at(home);
+    if !manifest_path.is_file() {
+        return Err("未找到 ~/.gemini/config/skills.json，无法写入全局 exclude 规则".to_string());
+    }
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("读取 skills.json 失败: {e}"))?;
+    let mut root: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("skills.json 格式无效: {e}"))?;
+    let entries = root
+        .get_mut("entries")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| "skills.json 中缺少 entries 数组".to_string())?;
+    if entries.is_empty() {
+        return Err("skills.json 中没有已配置的 skills 目录条目".to_string());
+    }
+
+    let base_dir = manifest_path.parent().unwrap_or(home);
+    let exact_pat = escape_exact_agy_pattern(clean);
+
+    // Find entry whose directory contains this skill (fallback to first entry)
+    let mut target_idx = 0usize;
+    for (idx, item) in entries.iter().enumerate() {
+        if let Some(p_str) = item.get("path").and_then(Value::as_str) {
+            let resolved = resolve_manifest_path(p_str, base_dir, home, home);
+            if resolved.join(clean).join("SKILL.md").is_file() {
+                target_idx = idx;
+                break;
+            }
+        }
+    }
+
+    let entry_obj = entries[target_idx]
+        .as_object_mut()
+        .ok_or_else(|| "skills.json entry 不是有效对象".to_string())?;
+
+    if exclude_it {
+        let arr = entry_obj
+            .entry("exclude".to_string())
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| "exclude 字段不是数组".to_string())?;
+        let already = arr.iter().any(|v| {
+            v.as_str()
+                .map(|s| s == exact_pat || s == clean)
+                .unwrap_or(false)
+        });
+        if !already {
+            arr.push(Value::String(exact_pat));
+        }
+        write_json_atomically_with_backup(&manifest_path, &root, ".ai-pm.bak")?;
+        Ok(format!("已在全局 skills.json 中屏蔽 {clean}"))
+    } else {
+        let mut removed = false;
+        let mut remaining_blocker: Option<String> = None;
+        if let Some(arr) = entry_obj.get_mut("exclude").and_then(Value::as_array_mut) {
+            let before = arr.len();
+            arr.retain(|v| {
+                let Some(s) = v.as_str() else {
+                    return true;
+                };
+                s != exact_pat && s != clean
+            });
+            if arr.len() < before {
+                removed = true;
+            }
+            for v in arr.iter() {
+                if let Some(s) = v.as_str() {
+                    if matches_agy_pattern(s, clean) {
+                        remaining_blocker = Some(s.to_string());
+                        break;
+                    }
+                }
+            }
+            if arr.is_empty() {
+                entry_obj.remove("exclude");
+            }
+        }
+        if removed {
+            write_json_atomically_with_backup(&manifest_path, &root, ".ai-pm.bak")?;
+        }
+        if let Some(pat) = remaining_blocker {
+            return Err(format!(
+                "该 Skill 仍被通配正则「{pat}」匹配屏蔽，请直接编辑 skills.json 中的该规则"
+            ));
+        }
+        Ok(format!("已在全局 skills.json 中恢复启用 {clean}"))
+    }
+}
+
+pub fn add_agy_skills_manifest_entry_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+    dir_path: &str,
+) -> Result<String, String> {
+    let clean_path = dir_path.trim();
+    if clean_path.is_empty() {
+        return Err("技能目录路径不能为空".to_string());
+    }
+    let manifest_path = if scope == "global" {
+        agy_global_skills_json_path_at(home)
+    } else {
+        let proj = Path::new(project_path);
+        if !proj.is_dir() {
+            return Err("项目目录不存在".to_string());
+        }
+        proj.join(".agents").join("skills.json")
+    };
+    let mut root: Value = if manifest_path.is_file() {
+        let raw = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("读取 skills.json 失败: {e}"))?;
+        if raw.trim().is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str(&raw).map_err(|e| format!("skills.json 格式无效: {e}"))?
+        }
+    } else {
+        Value::Object(Map::new())
+    };
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "skills.json 根节点不是对象".to_string())?;
+    let entries = root_obj
+        .entry("entries".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| "entries 字段不是数组".to_string())?;
+    let normalized_new = clean_path.replace('\\', "/");
+    let exists = entries.iter().any(|e| {
+        e.get("path")
+            .and_then(Value::as_str)
+            .map(|p| p.replace('\\', "/").eq_ignore_ascii_case(&normalized_new))
+            .unwrap_or(false)
+    });
+    if exists {
+        return Err("该目录已在 skills.json 中挂载".to_string());
+    }
+    entries.push(serde_json::json!({ "path": normalized_new }));
+    write_json_atomically_with_backup(&manifest_path, &root, ".ai-pm.bak")?;
+    Ok(format!("已挂载技能目录：{normalized_new}"))
+}
+
+pub fn remove_agy_skills_manifest_entry_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+    dir_path: &str,
+) -> Result<(), String> {
+    let manifest_path = if scope == "global" {
+        agy_global_skills_json_path_at(home)
+    } else {
+        Path::new(project_path).join(".agents").join("skills.json")
+    };
+    if !manifest_path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&manifest_path).map_err(|e| format!("读取失败: {e}"))?;
+    let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 无效: {e}"))?;
+    let target = dir_path.trim().replace('\\', "/");
+    if let Some(entries) = root.get_mut("entries").and_then(Value::as_array_mut) {
+        entries.retain(|e| {
+            e.get("path")
+                .and_then(Value::as_str)
+                .map(|p| !p.replace('\\', "/").eq_ignore_ascii_case(&target))
+                .unwrap_or(true)
+        });
+    }
+    write_json_atomically_with_backup(&manifest_path, &root, ".ai-pm.bak")
 }
 
 fn agy_mcp_file_for_scope(home: &Path, project_path: &str, scope: &str) -> Result<PathBuf, String> {
@@ -1687,7 +2922,7 @@ fn agy_mcp_file_for_scope(home: &Path, project_path: &str, scope: &str) -> Resul
             if !proj.is_dir() {
                 return Err("项目目录不存在".to_string());
             }
-            Ok(proj.join(".agents").join("mcp_config.json"))
+            Ok(agy_project_mcp_config_path(project_path))
         }
         other => Err(format!("不支持的 MCP 作用域: {other}")),
     }
@@ -1703,6 +2938,9 @@ pub fn upsert_agy_mcp_server_at(
     let clean_name = name.trim();
     if clean_name.is_empty() {
         return Err("MCP 名称不能为空".to_string());
+    }
+    if scope == "project" {
+        ensure_project_mcp_plugin_manifest(project_path)?;
     }
     let cfg_path = agy_mcp_file_for_scope(home, project_path, scope)?;
     let mut root: Value = if cfg_path.is_file() {
@@ -1725,7 +2963,38 @@ pub fn upsert_agy_mcp_server_at(
     let servers_obj = servers
         .as_object_mut()
         .ok_or_else(|| "mcpServers 字段不是对象".to_string())?;
-    servers_obj.insert(clean_name.to_string(), config_json.clone());
+
+    // Preserve existing env / headers / disabled flags when updating an existing entry
+    // unless explicitly provided in config_json.
+    let mut next_val = config_json.clone();
+    if let (Some(old_obj), Some(new_obj)) = (
+        servers_obj.get(clean_name).and_then(Value::as_object),
+        next_val.as_object_mut(),
+    ) {
+        if !new_obj.contains_key("disabled") {
+            if let Some(d) = old_obj.get("disabled") {
+                new_obj.insert("disabled".to_string(), d.clone());
+            }
+        }
+        for secret_key in ["env", "headers"] {
+            match (
+                old_obj.get(secret_key).and_then(Value::as_object),
+                new_obj.get_mut(secret_key).and_then(Value::as_object_mut),
+            ) {
+                (Some(old_map), None) => {
+                    new_obj.insert(secret_key.to_string(), Value::Object(old_map.clone()));
+                }
+                (Some(old_map), Some(new_map)) => {
+                    for (k, v) in old_map {
+                        new_map.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    servers_obj.insert(clean_name.to_string(), next_val);
     write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
 }
 
@@ -1774,6 +3043,78 @@ pub fn toggle_agy_mcp_server_at(
     write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
 }
 
+pub fn migrate_legacy_agy_project_mcps_at(project_path: &str) -> Result<AgySyncReport, String> {
+    let legacy_path = agy_legacy_project_mcp_config_path(project_path);
+    if !legacy_path.is_file() {
+        return Ok(AgySyncReport {
+            synced_count: 0,
+            skipped_count: 0,
+            names: Vec::new(),
+            message: "未发现旧版 .agents/mcp_config.json".to_string(),
+        });
+    }
+    let raw = fs::read_to_string(&legacy_path)
+        .map_err(|e| format!("读取旧版 .agents/mcp_config.json 失败: {e}"))?;
+    let legacy_val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("旧版 mcp_config.json 无效: {e}"))?;
+    let Some(legacy_servers) = legacy_val.get("mcpServers").and_then(Value::as_object) else {
+        return Ok(AgySyncReport {
+            synced_count: 0,
+            skipped_count: 0,
+            names: Vec::new(),
+            message: "旧版 .agents/mcp_config.json 中没有 mcpServers 条目".to_string(),
+        });
+    };
+
+    ensure_project_mcp_plugin_manifest(project_path)?;
+    let dst_path = agy_project_mcp_config_path(project_path);
+    let mut dst_root: Value = if dst_path.is_file() {
+        let r = fs::read_to_string(&dst_path).unwrap_or_default();
+        serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
+    } else {
+        Value::Object(Map::new())
+    };
+    let dst_servers = dst_root
+        .as_object_mut()
+        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "目标 mcpServers 不是对象".to_string())?;
+
+    let mut synced = 0usize;
+    let mut skipped = 0usize;
+    let mut names = Vec::new();
+    for (name, val) in legacy_servers {
+        if dst_servers.contains_key(name) {
+            skipped += 1;
+            continue;
+        }
+        dst_servers.insert(name.clone(), val.clone());
+        synced += 1;
+        names.push(name.clone());
+    }
+    if synced > 0 || !dst_path.is_file() {
+        write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
+    }
+
+    let backup_path = Path::new(project_path)
+        .join(".agents")
+        .join("mcp_config.json.migrated.bak");
+    let _ = fs::remove_file(&backup_path);
+    fs::rename(&legacy_path, &backup_path)
+        .map_err(|e| format!("归档旧版 .agents/mcp_config.json 失败: {e}"))?;
+
+    Ok(AgySyncReport {
+        synced_count: synced,
+        skipped_count: skipped,
+        names,
+        message: format!(
+            "已迁移 {synced} 个项目 MCP 到有效插件包 .agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/（旧文件已备份为 .migrated.bak）"
+        ),
+    })
+}
+
 pub fn sync_claude_skills_to_agy(project_path: &str) -> Result<AgySyncReport, String> {
     let proj_dir = Path::new(project_path);
     let src_root = proj_dir.join(".claude").join("skills");
@@ -1807,6 +3148,9 @@ pub fn sync_claude_skills_to_agy(project_path: &str) -> Result<AgySyncReport, St
         synced += 1;
         names.push(dir_name);
     }
+    if synced > 0 {
+        crate::ai_registry::invalidate_skill_dir_caches();
+    }
     Ok(AgySyncReport {
         synced_count: synced,
         skipped_count: skipped,
@@ -1815,48 +3159,85 @@ pub fn sync_claude_skills_to_agy(project_path: &str) -> Result<AgySyncReport, St
     })
 }
 
-pub fn sync_claude_mcps_to_agy_at(
+fn sanitize_claude_mcp_to_agy_entry(val: &Value) -> Result<Value, String> {
+    let Some(obj) = val.as_object() else {
+        return Err("配置不是有效对象".to_string());
+    };
+    let explicit_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if explicit_type.eq_ignore_ascii_case("sse") {
+        return Err("Antigravity 不支持旧版 HTTP+SSE 协议".to_string());
+    }
+    let mut clean = Map::new();
+    if let Some(cmd) = obj.get("command").and_then(Value::as_str) {
+        clean.insert("command".to_string(), Value::String(cmd.to_string()));
+        if let Some(args) = obj.get("args") {
+            clean.insert("args".to_string(), args.clone());
+        }
+        if let Some(env) = obj.get("env") {
+            clean.insert("env".to_string(), env.clone());
+        }
+    } else if let Some(u) = obj
+        .get("url")
+        .or_else(|| obj.get("serverUrl"))
+        .and_then(Value::as_str)
+    {
+        clean.insert("url".to_string(), Value::String(u.to_string()));
+        if let Some(headers) = obj.get("headers") {
+            clean.insert("headers".to_string(), headers.clone());
+        }
+    } else {
+        return Err("缺少 command 或 url 字段".to_string());
+    }
+    Ok(Value::Object(clean))
+}
+
+pub fn sync_selected_claude_mcps_to_agy_at(
     home: &Path,
     project_path: &str,
-    scope: &str,
+    target_scope: &str,
+    selections: &[AgyMcpSyncSelection],
+    overwrite_existing: bool,
 ) -> Result<AgySyncReport, String> {
-    let proj_dir = Path::new(project_path);
-    let src_path = if scope == "global" {
-        home.join(".claude.json")
-    } else {
-        proj_dir.join(".mcp.json")
-    };
-    if !src_path.is_file() {
+    if selections.is_empty() {
         return Ok(AgySyncReport {
             synced_count: 0,
             skipped_count: 0,
             names: Vec::new(),
-            message: format!("未找到来源配置 {}", src_path.display()),
+            message: "未选择任何要同步的 MCP 服务".to_string(),
         });
     }
-    let raw = fs::read_to_string(&src_path).map_err(|e| format!("读取来源 MCP 配置失败: {e}"))?;
-    let src_val: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("来源 MCP JSON 无效: {e}"))?;
-    let Some(src_servers) = src_val.get("mcpServers").and_then(Value::as_object) else {
-        return Ok(AgySyncReport {
-            synced_count: 0,
-            skipped_count: 0,
-            names: Vec::new(),
-            message: "来源配置中没有 mcpServers 条目".to_string(),
-        });
-    };
+    if target_scope == "project" {
+        ensure_project_mcp_plugin_manifest(project_path)?;
+    }
 
-    let dst_path = agy_mcp_file_for_scope(home, project_path, scope)?;
+    // Load Claude source maps lazily
+    let proj_mcp_json: Map<String, Value> = fs::read_to_string(Path::new(project_path).join(".mcp.json"))
+        .ok()
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .and_then(|v| v.get("mcpServers").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    let claude_root_val: Value = fs::read_to_string(home.join(".claude.json"))
+        .ok()
+        .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+        .unwrap_or(Value::Null);
+    let proj_local_mcps =
+        read_claude_project_local_mcps(&claude_root_val, project_path).unwrap_or_default();
+    let global_mcps = claude_root_val
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
+    let dst_path = agy_mcp_file_for_scope(home, project_path, target_scope)?;
     let mut dst_root: Value = if dst_path.is_file() {
         let r = fs::read_to_string(&dst_path).unwrap_or_default();
         serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
     } else {
         Value::Object(Map::new())
     };
-    let dst_obj = dst_root
+    let dst_servers = dst_root
         .as_object_mut()
-        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?;
-    let dst_servers = dst_obj
+        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
         .entry("mcpServers".to_string())
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
@@ -1864,40 +3245,1013 @@ pub fn sync_claude_mcps_to_agy_at(
 
     let mut synced = 0usize;
     let mut skipped = 0usize;
+    let mut sse_skipped = 0usize;
     let mut names = Vec::new();
-    for (name, val) in src_servers {
-        if dst_servers.contains_key(name) {
+
+    for sel in selections {
+        let src_map = match sel.source_scope.as_str() {
+            "project_mcp_json" => &proj_mcp_json,
+            "project_local" => &proj_local_mcps,
+            "global" => &global_mcps,
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let Some(raw_entry) = src_map.get(&sel.name) else {
+            skipped += 1;
+            continue;
+        };
+        if !overwrite_existing && dst_servers.contains_key(&sel.name) {
             skipped += 1;
             continue;
         }
-        // Sanitize to Antigravity MCP schema (command/args/env or url/headers)
-        let mut clean = Map::new();
-        if let Some(obj) = val.as_object() {
-            for k in ["command", "args", "env", "url", "headers"] {
-                if let Some(v) = obj.get(k) {
-                    clean.insert(k.to_string(), v.clone());
+        match sanitize_claude_mcp_to_agy_entry(raw_entry) {
+            Ok(clean) => {
+                dst_servers.insert(sel.name.clone(), clean);
+                synced += 1;
+                names.push(sel.name.clone());
+            }
+            Err(reason) => {
+                if reason.contains("SSE") {
+                    sse_skipped += 1;
                 }
+                skipped += 1;
             }
         }
-        if clean.is_empty() {
-            skipped += 1;
-            continue;
-        }
-        dst_servers.insert(name.clone(), Value::Object(clean));
-        synced += 1;
-        names.push(name.clone());
     }
 
     if synced > 0 {
         write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
     }
 
+    let target_label = if target_scope == "project" {
+        format!("项目插件包 (.agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME})")
+    } else {
+        "全局 (~/.gemini/config/mcp_config.json)".to_string()
+    };
+    let sse_note = if sse_skipped > 0 {
+        format!("，其中 {sse_skipped} 个旧版 SSE 服务不兼容已跳过")
+    } else {
+        String::new()
+    };
+
     Ok(AgySyncReport {
         synced_count: synced,
         skipped_count: skipped,
         names,
-        message: format!("已同步 {synced} 个 MCP 服务到反重力（跳过已存在 {skipped} 个）"),
+        message: format!(
+            "已同步 {synced} 个 MCP 到{target_label}（跳过 {skipped} 个{sse_note}）"
+        ),
     })
+}
+
+pub fn sync_claude_mcps_to_agy_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+) -> Result<AgySyncReport, String> {
+    let agy_empty = HashSet::new();
+    let all = build_syncable_claude_mcps_at(home, project_path, &agy_empty, &agy_empty);
+    let selections: Vec<AgyMcpSyncSelection> = all
+        .into_iter()
+        .filter(|m| {
+            if scope == "global" {
+                m.source_scope == "global"
+            } else {
+                m.source_scope != "global"
+            }
+        })
+        .map(|m| AgyMcpSyncSelection {
+            name: m.name,
+            source_scope: m.source_scope,
+        })
+        .collect();
+    if selections.is_empty() {
+        return Ok(AgySyncReport {
+            synced_count: 0,
+            skipped_count: 0,
+            names: Vec::new(),
+            message: if scope == "global" {
+                "~/.claude.json 中没有可同步的全局 MCP 服务".to_string()
+            } else {
+                "当前项目在 .mcp.json 和 ~/.claude.json 中都没有可同步的 MCP 服务".to_string()
+            },
+        });
+    }
+    sync_selected_claude_mcps_to_agy_at(home, project_path, scope, &selections, false)
+}
+
+pub fn toggle_agy_plugin_config_at(
+    home: &Path,
+    plugin_name: &str,
+    enabled: bool,
+) -> Result<String, String> {
+    let clean = plugin_name.trim();
+    if clean.is_empty() {
+        return Err("插件名称不能为空".to_string());
+    }
+    let cfg_path = agy_global_config_json_path_at(home);
+    let mut root: Value = if cfg_path.is_file() {
+        let raw = fs::read_to_string(&cfg_path)
+            .map_err(|e| format!("读取 ~/.gemini/config/config.json 失败: {e}"))?;
+        if raw.trim().is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str(&raw).map_err(|e| format!("config.json 格式无效: {e}"))?
+        }
+    } else {
+        Value::Object(Map::new())
+    };
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "config.json 根节点不是对象".to_string())?;
+    let plugins_obj = root_obj
+        .entry("plugins".to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "config.json 中 plugins 字段不是对象".to_string())?;
+    let entry = plugins_obj
+        .entry(clean.to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("插件 {clean} 配置不是对象"))?;
+    entry.insert("enabled".to_string(), Value::Bool(enabled));
+    write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")?;
+    Ok(format!(
+        "已{}插件 {clean}（写入 ~/.gemini/config/config.json）",
+        if enabled { "启用" } else { "禁用" }
+    ))
+}
+
+fn agy_hooks_file_for_scope(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+) -> Result<PathBuf, String> {
+    match scope {
+        "global" => Ok(agy_global_hooks_json_path_at(home)),
+        "project" => {
+            let proj = Path::new(project_path);
+            if !proj.is_dir() {
+                return Err("项目目录不存在".to_string());
+            }
+            Ok(proj.join(".agents").join("hooks.json"))
+        }
+        other => Err(format!("不支持的 Hook 作用域: {other}")),
+    }
+}
+
+pub fn toggle_agy_hook_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+    hook_name: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let path = agy_hooks_file_for_scope(home, project_path, scope)?;
+    if !path.is_file() {
+        return Err("hooks.json 不存在".to_string());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("读取 hooks.json 失败: {e}"))?;
+    let mut root: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("hooks.json 格式无效: {e}"))?;
+    let entry = root
+        .as_object_mut()
+        .and_then(|m| m.get_mut(hook_name.trim()))
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| format!("未找到 Hook: {hook_name}"))?;
+    if enabled {
+        entry.remove("enabled");
+    } else {
+        entry.insert("enabled".to_string(), Value::Bool(false));
+    }
+    write_json_atomically_with_backup(&path, &root, ".ai-pm.bak")
+}
+
+pub fn create_agy_hook_template_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+    hook_name: &str,
+    template: &str,
+) -> Result<String, String> {
+    let clean: String = hook_name
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        return Err("Hook 名称仅支持字母、数字、连字符和下划线".to_string());
+    }
+    let path = agy_hooks_file_for_scope(home, project_path, scope)?;
+    let mut root: Value = if path.is_file() {
+        let raw = fs::read_to_string(&path).map_err(|e| format!("读取 hooks.json 失败: {e}"))?;
+        if raw.trim().is_empty() {
+            Value::Object(Map::new())
+        } else {
+            serde_json::from_str(&raw).map_err(|e| format!("hooks.json 格式无效: {e}"))?
+        }
+    } else {
+        Value::Object(Map::new())
+    };
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "hooks.json 根节点不是对象".to_string())?;
+    if root_obj.contains_key(&clean) {
+        return Err(format!("Hook「{clean}」已存在"));
+    }
+
+    let spec = match template {
+        "pre_cmd_guard" => serde_json::json!({
+            "PreToolUse": [
+                {
+                    "matcher": "run_command",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "echo {\"decision\":\"allow\"}",
+                            "timeout": 15
+                        }
+                    ]
+                }
+            ]
+        }),
+        "post_edit_lint" => serde_json::json!({
+            "PostToolUse": [
+                {
+                    "matcher": "edit_file|write_file",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "echo {}",
+                            "timeout": 30
+                        }
+                    ]
+                }
+            ]
+        }),
+        "session_context" => serde_json::json!({
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": "echo {\"injectSteps\":[]}",
+                    "timeout": 15
+                }
+            ]
+        }),
+        _ => serde_json::json!({
+            "Stop": [
+                {
+                    "type": "command",
+                    "command": "echo {}",
+                    "timeout": 15
+                }
+            ]
+        }),
+    };
+    root_obj.insert(clean.clone(), spec);
+    write_json_atomically_with_backup(&path, &root, ".ai-pm.bak")?;
+    Ok(normalize_display_path(&path.to_string_lossy()))
+}
+
+pub fn remove_agy_hook_at(
+    home: &Path,
+    project_path: &str,
+    scope: &str,
+    hook_name: &str,
+) -> Result<(), String> {
+    let path = agy_hooks_file_for_scope(home, project_path, scope)?;
+    if !path.is_file() {
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("读取失败: {e}"))?;
+    let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 无效: {e}"))?;
+    if let Some(obj) = root.as_object_mut() {
+        obj.remove(hook_name.trim());
+    }
+    write_json_atomically_with_backup(&path, &root, ".ai-pm.bak")
+}
+
+// ============================================================================
+// Phase 2: AGY Ecosystem Discovery (cc-switch MCP Pool, Local Vaults,
+//          Curated 1,244 Skills Cache, Online Install & 5 Plugin Marketplaces)
+// ============================================================================
+
+const AGY_GIT_EXCLUDE_START: &str = "# >>> ai-pm agy local";
+const AGY_GIT_EXCLUDE_END: &str = "# <<< ai-pm agy local";
+
+fn parse_agy_git_exclude(content: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut before = Vec::new();
+    let mut managed = Vec::new();
+    let mut after = Vec::new();
+    let mut state = 0u8;
+    for line in content.lines() {
+        let t = line.trim();
+        if state == 0 && t == AGY_GIT_EXCLUDE_START {
+            state = 1;
+            continue;
+        }
+        if state == 1 && t == AGY_GIT_EXCLUDE_END {
+            state = 2;
+            continue;
+        }
+        match state {
+            0 => before.push(line.to_string()),
+            1 => {
+                if !t.is_empty() {
+                    managed.push(t.to_string());
+                }
+            }
+            _ => after.push(line.to_string()),
+        }
+    }
+    (before, managed, after)
+}
+
+pub fn is_agy_git_excluded(project_dir: &Path, rule: &str) -> bool {
+    let Some(exclude_path) = crate::ai_discovery::resolve_git_info_exclude_path(project_dir) else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(&exclude_path) else {
+        return false;
+    };
+    let norm = rule.trim();
+    raw.lines().any(|l| l.trim() == norm)
+}
+
+pub fn add_agy_git_exclude_rule(project_dir: &Path, rule: &str) -> Result<bool, String> {
+    let Some(exclude_path) = crate::ai_discovery::resolve_git_info_exclude_path(project_dir) else {
+        return Ok(false);
+    };
+    if let Some(parent) = exclude_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 .git/info 目录失败: {e}"))?;
+    }
+    let raw = fs::read_to_string(&exclude_path).unwrap_or_default();
+    let (before, mut managed, after) = parse_agy_git_exclude(&raw);
+    let clean_rule = rule.trim().to_string();
+    if !managed.iter().any(|l| l == &clean_rule) {
+        managed.push(clean_rule);
+        managed.sort();
+        managed.dedup();
+        let mut lines = before;
+        if !lines.is_empty() && !lines.last().map(|s| s.is_empty()).unwrap_or(false) {
+            lines.push(String::new());
+        }
+        lines.push(AGY_GIT_EXCLUDE_START.to_string());
+        lines.extend(managed);
+        lines.push(AGY_GIT_EXCLUDE_END.to_string());
+        lines.extend(after);
+        while lines.last().map(|s| s.is_empty()).unwrap_or(false) {
+            lines.pop();
+        }
+        let mut out = lines.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        fs::write(&exclude_path, out).map_err(|e| format!("写入 .git/info/exclude 失败: {e}"))?;
+    }
+    Ok(true)
+}
+
+fn build_dormant_cc_switch_mcps_for_agy_at(
+    home: &Path,
+    agy_proj_names: &HashSet<String>,
+    agy_global_names: &HashSet<String>,
+) -> Vec<AgySyncableClaudeMcp> {
+    let all = crate::ai_registry::get_cc_switch_mcps_cached(home);
+    let mut out = Vec::new();
+    for (name, val) in all.iter() {
+        let key_lower = name.to_lowercase();
+        let exists_proj = agy_proj_names.contains(&key_lower);
+        let exists_global = agy_global_names.contains(&key_lower);
+        if exists_proj || exists_global {
+            continue;
+        }
+        let summary = summarize_mcp_entry(name, val, "cc_switch", true);
+        let (supported_by_agy, unsupported_reason) = if summary.transport == "sse" {
+            (
+                false,
+                Some(
+                    "Antigravity 不支持旧版 HTTP+SSE 协议，请改用 Streamable HTTP 或通过 mcp-remote 桥接"
+                        .to_string(),
+                ),
+            )
+        } else if summary.transport == "unknown" {
+            (
+                false,
+                Some("缺少 command 或 url 字段，无法转换为 AGY MCP 配置".to_string()),
+            )
+        } else {
+            (true, None)
+        };
+        out.push(AgySyncableClaudeMcp {
+            name: name.clone(),
+            source_scope: "cc_switch".to_string(),
+            transport: summary.transport,
+            target_summary: summary.target_summary,
+            group: summary.group,
+            supported_by_agy,
+            unsupported_reason,
+            exists_in_agy_project: false,
+            exists_in_agy_global: false,
+            has_secrets: summary.has_credentials,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn enable_cc_switch_mcps_for_agy_at(
+    home: &Path,
+    project_path: &str,
+    target_scope: &str,
+    names: &[String],
+) -> Result<AgySyncReport, String> {
+    if names.is_empty() {
+        return Ok(AgySyncReport {
+            synced_count: 0,
+            skipped_count: 0,
+            names: Vec::new(),
+            message: "未选择任何 cc-switch MCP 服务".to_string(),
+        });
+    }
+    if target_scope == "project" {
+        ensure_project_mcp_plugin_manifest(project_path)?;
+    }
+    let cc_map = crate::ai_registry::get_cc_switch_mcps_cached(home);
+    let dst_path = agy_mcp_file_for_scope(home, project_path, target_scope)?;
+    let mut dst_root: Value = if dst_path.is_file() {
+        let r = fs::read_to_string(&dst_path).unwrap_or_default();
+        serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
+    } else {
+        Value::Object(Map::new())
+    };
+    let dst_servers = dst_root
+        .as_object_mut()
+        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "目标 mcpServers 不是对象".to_string())?;
+
+    let mut synced = 0usize;
+    let mut skipped = 0usize;
+    let mut sse_skipped = 0usize;
+    let mut any_secrets = false;
+    let mut synced_names = Vec::new();
+
+    for raw_name in names {
+        let name = raw_name.trim();
+        let Some(raw_cfg) = cc_map.get(name) else {
+            skipped += 1;
+            continue;
+        };
+        match sanitize_claude_mcp_to_agy_entry(raw_cfg) {
+            Ok(clean) => {
+                if clean
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false)
+                    || clean
+                        .get("headers")
+                        .and_then(Value::as_object)
+                        .map(|m| !m.is_empty())
+                        .unwrap_or(false)
+                {
+                    any_secrets = true;
+                }
+                dst_servers.insert(name.to_string(), clean);
+                synced += 1;
+                synced_names.push(name.to_string());
+            }
+            Err(reason) => {
+                if reason.contains("SSE") {
+                    sse_skipped += 1;
+                }
+                skipped += 1;
+            }
+        }
+    }
+
+    let mut git_excluded = false;
+    if synced > 0 {
+        write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
+        if target_scope == "project" && any_secrets {
+            let rule = format!(".agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/");
+            git_excluded = add_agy_git_exclude_rule(Path::new(project_path), &rule).unwrap_or(false);
+        }
+    }
+
+    let target_label = if target_scope == "project" {
+        format!("项目插件包 (.agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME})")
+    } else {
+        "全局 (~/.gemini/config/mcp_config.json)".to_string()
+    };
+    let mut extras = Vec::new();
+    if git_excluded {
+        extras.push("含凭据已自动写入 .git/info/exclude 防泄漏".to_string());
+    }
+    if sse_skipped > 0 {
+        extras.push(format!("{sse_skipped} 个旧版 SSE 不兼容已跳过"));
+    }
+    let extra_str = if extras.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", extras.join("；"))
+    };
+
+    Ok(AgySyncReport {
+        synced_count: synced,
+        skipped_count: skipped,
+        names: synced_names,
+        message: format!("已从 cc-switch 启用 {synced} 个 MCP 到{target_label}{extra_str}"),
+    })
+}
+
+pub fn list_agy_external_local_skills_at(
+    home: &Path,
+    project_path: &str,
+    extra_dirs: &[String],
+) -> Vec<ExternalLocalSkillItem> {
+    let proj_dir = Path::new(project_path);
+    let profile = inspect_project_agy_profile_at(home, project_path);
+    let active_global_names: HashSet<String> = profile
+        .global_skills
+        .iter()
+        .filter(|s| s.effective_mode == "on")
+        .map(|s| s.dir_name.to_lowercase())
+        .collect();
+    let proj_names: HashSet<String> = profile
+        .project_skills
+        .iter()
+        .map(|s| s.dir_name.to_lowercase())
+        .collect();
+
+    let mut roots: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen_roots: HashSet<String> = HashSet::new();
+    for (dir, label) in [
+        (home.join(".claude").join("skills"), "Claude (~/.claude/skills)"),
+        (home.join(".codex").join("skills"), "Codex (~/.codex/skills)"),
+        (home.join(".agents").join("skills"), "通用 (~/.agents/skills)"),
+        (home.join(".cc-switch").join("skills"), "cc-switch (~/.cc-switch/skills)"),
+        (home.join(".gemini").join("skills"), "Gemini (~/.gemini/skills)"),
+    ] {
+        if dir.is_dir() {
+            let k = path_key(&dir.to_string_lossy());
+            if seen_roots.insert(k) {
+                roots.push((dir, label.to_string()));
+            }
+        }
+    }
+    for raw in extra_dirs {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let pb = PathBuf::from(t);
+        if pb.is_dir() {
+            let k = path_key(t);
+            if seen_roots.insert(k) {
+                let label = pb
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| format!("冷库 · {s}"))
+                    .unwrap_or_else(|| t.to_string());
+                roots.push((pb, label));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen_dir_source: HashSet<String> = HashSet::new();
+    for (root, source_label) in roots {
+        let cached = crate::ai_registry::scan_skills_dir_cached(&root);
+        let root_str = normalize_display_path(&root.to_string_lossy());
+        for m in cached.iter() {
+            let source_dir = Path::new(&m.entry_path)
+                .parent()
+                .map(|p| normalize_display_path(&p.to_string_lossy()))
+                .unwrap_or_default();
+            if !seen_dir_source.insert(path_key(&source_dir)) {
+                continue;
+            }
+            let lower = m.dir_name.to_lowercase();
+            out.push(ExternalLocalSkillItem {
+                name: m.name.clone(),
+                dir_name: m.dir_name.clone(),
+                description: m.description.clone(),
+                source_root: root_str.clone(),
+                source_label: source_label.clone(),
+                source_dir,
+                entry_path: m.entry_path.clone(),
+                auto_category: m.auto_category.clone(),
+                estimated_always_on_tokens: m.estimated_on_tokens,
+                in_global: active_global_names.contains(&lower),
+                installed_in_project: proj_names.contains(&lower),
+            });
+        }
+    }
+
+    let _ = proj_dir;
+    out.sort_by(|a, b| {
+        a.in_global
+            .cmp(&b.in_global)
+            .then_with(|| a.installed_in_project.cmp(&b.installed_in_project))
+            .then_with(|| a.dir_name.to_lowercase().cmp(&b.dir_name.to_lowercase()))
+    });
+    out
+}
+
+pub fn list_cc_switch_curated_skills_at(
+    home: &Path,
+    query: Option<&str>,
+    repo_filter: Option<&str>,
+    limit: usize,
+) -> Vec<crate::ai_registry::CuratedSkillItem> {
+    let all = crate::ai_registry::get_cc_switch_curated_skills_cached(home);
+    let q = query.unwrap_or("").trim().to_lowercase();
+    let rf = repo_filter.unwrap_or("").trim().to_lowercase();
+    let cap = limit.clamp(1, 400);
+    all.iter()
+        .filter(|it| {
+            if !rf.is_empty() && rf != "all" {
+                let full_repo = format!("{}/{}", it.repo_owner, it.repo_name).to_lowercase();
+                if full_repo != rf {
+                    return false;
+                }
+            }
+            if q.is_empty() {
+                return true;
+            }
+            it.name.to_lowercase().contains(&q)
+                || it.description.to_lowercase().contains(&q)
+                || it.repo_name.to_lowercase().contains(&q)
+                || it.repo_owner.to_lowercase().contains(&q)
+        })
+        .take(cap)
+        .cloned()
+        .collect()
+}
+
+pub fn install_local_skill_for_agy_at(
+    home: &Path,
+    project_path: &str,
+    source_dir: &str,
+    target_scope: &str,
+    git_exclude: bool,
+) -> Result<String, String> {
+    let src = Path::new(source_dir);
+    let src_dir = if src.is_file() {
+        src.parent().ok_or_else(|| "无法解析源 Skill 目录".to_string())?
+    } else if src.is_dir() {
+        src
+    } else {
+        return Err("源 Skill 目录不存在".to_string());
+    };
+    if !src_dir.join("SKILL.md").is_file() {
+        return Err("源目录缺少 SKILL.md".to_string());
+    }
+    let dir_name = src_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .ok_or_else(|| "无效的 Skill 目录名".to_string())?
+        .to_string();
+
+    let (dst_dir, excluded) = if target_scope == "global" {
+        let dst = home
+            .join(".gemini")
+            .join("config")
+            .join("skills")
+            .join(&dir_name);
+        if dst.exists() {
+            return Err(format!("全局 ~/.gemini/config/skills 已存在同名 Skill：{dir_name}"));
+        }
+        copy_dir_recursive(src_dir, &dst)?;
+        (dst, false)
+    } else {
+        let proj = Path::new(project_path);
+        if !proj.is_dir() {
+            return Err("项目目录不存在".to_string());
+        }
+        let dst = proj.join(".agents").join("skills").join(&dir_name);
+        if dst.exists() {
+            return Err(format!("项目 .agents/skills 已存在同名 Skill：{dir_name}"));
+        }
+        copy_dir_recursive(src_dir, &dst)?;
+        let ex = if git_exclude {
+            add_agy_git_exclude_rule(proj, &format!(".agents/skills/{dir_name}/")).unwrap_or(false)
+        } else {
+            false
+        };
+        (dst, ex)
+    };
+
+    crate::ai_registry::invalidate_skill_dir_caches();
+    let _ = dst_dir;
+    if target_scope == "global" {
+        Ok(format!("已安装到反重力全局 ~/.gemini/config/skills/{dir_name}"))
+    } else if excluded {
+        Ok(format!(
+            "已安装到项目 .agents/skills/{dir_name}（已自动写入 .git/info/exclude，不污染 Git）"
+        ))
+    } else {
+        Ok(format!("已安装到项目 .agents/skills/{dir_name}"))
+    }
+}
+
+pub fn install_online_skill_for_agy_at(
+    home: &Path,
+    project_path: &str,
+    package_spec: &str,
+    skill_name_hint: Option<&str>,
+    target_scope: &str,
+    git_exclude: bool,
+) -> Result<String, String> {
+    let spec = package_spec.trim();
+    if spec.is_empty()
+        || spec.len() > 240
+        || spec.contains("..")
+        || spec.contains(';')
+        || spec.contains('&')
+        || spec.contains('|')
+        || spec.chars().any(char::is_control)
+    {
+        return Err("无效的在线 Skill 包标识（支持 owner/repo 或 owner/repo@skill）".to_string());
+    }
+    if target_scope != "global" && !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+
+    let staging = std::env::temp_dir().join(format!("ai-pm-agy-skill-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging).map_err(|e| format!("创建隔离暂存目录失败: {e}"))?;
+
+    let (repo_part, explicit_skill) = match spec.split_once('@') {
+        Some((r, s)) if !r.is_empty() && !s.is_empty() => (r, Some(s)),
+        _ => (spec, skill_name_hint.map(str::trim).filter(|s| !s.is_empty())),
+    };
+
+    let mut cmd = {
+        #[cfg(windows)]
+        {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "npx", "--yes", "skills", "add", repo_part]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        }
+        #[cfg(not(windows))]
+        {
+            let mut c = Command::new("npx");
+            c.args(["--yes", "skills", "add", repo_part]);
+            c
+        }
+    };
+    if let Some(sk) = explicit_skill {
+        cmd.args(["--skill", sk]);
+    }
+    cmd.args(["-a", "claude-code", "-y"]);
+    cmd.current_dir(&staging);
+
+    let result = (|| -> Result<String, String> {
+        let output = cmd
+            .output()
+            .map_err(|e| format!("执行 npx skills add 失败（请确认 Node.js 可用）: {e}"))?;
+        if !output.status.success() {
+            let stderr = crate::ai_discovery::strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
+            let stdout = crate::ai_discovery::strip_ansi_codes(&String::from_utf8_lossy(&output.stdout));
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            };
+            return Err(format!("拉取在线 Skill 失败：{detail}"));
+        }
+
+        let mut extracted = Vec::new();
+        let mut seen = HashSet::new();
+        for rel in [".claude/skills", ".agents/skills"] {
+            let root = staging.join(rel);
+            let Ok(entries) = fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.join("SKILL.md").is_file() {
+                    if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                        if seen.insert(n.to_lowercase()) {
+                            extracted.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        if extracted.is_empty() {
+            return Err("拉取完成但未在暂存目录检测到有效的 SKILL.md".to_string());
+        }
+
+        let mut installed = Vec::new();
+        for src_dir in extracted {
+            let msg = install_local_skill_for_agy_at(
+                home,
+                project_path,
+                &src_dir.to_string_lossy(),
+                target_scope,
+                git_exclude,
+            )?;
+            installed.push(msg);
+        }
+        Ok(installed.join("；"))
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
+fn resolve_marketplace_plugin_local_dir(mp_dir: &Path, source_val: Option<&Value>) -> Option<PathBuf> {
+    let raw_rel = match source_val {
+        Some(Value::String(s)) => s.trim(),
+        _ => return None,
+    };
+    if raw_rel.is_empty() || raw_rel.contains("..") {
+        return None;
+    }
+    let cleaned = raw_rel.trim_start_matches("./").trim_start_matches(".\\");
+    let candidate = if cleaned.is_empty() || cleaned == "." {
+        mp_dir.to_path_buf()
+    } else {
+        mp_dir.join(cleaned)
+    };
+    if !candidate.is_dir() {
+        return None;
+    }
+    let canon_root = fs::canonicalize(mp_dir).ok()?;
+    let canon_cand = fs::canonicalize(&candidate).ok()?;
+    if !canon_cand.starts_with(&canon_root) {
+        return None;
+    }
+    Some(canon_cand)
+}
+
+pub fn list_agy_marketplace_plugins_at(home: &Path) -> Vec<AgyMarketplacePluginItem> {
+    let home_claude = home.join(".claude");
+    let mp_root = home_claude.join("plugins").join("marketplaces");
+    let Ok(entries) = fs::read_dir(&mp_root) else {
+        return Vec::new();
+    };
+    let catalog_stats = crate::ai_registry::get_plugin_catalog_stats_cached(&home_claude);
+
+    // Collect installed AGY plugin names directly from `~/.gemini/config/plugins/`
+    let mut installed_agy: HashSet<String> = HashSet::new();
+    if let Ok(p_entries) = fs::read_dir(home.join(".gemini").join("config").join("plugins")) {
+        for e in p_entries.flatten() {
+            if e.path().is_dir() {
+                if let Some(n) = e.file_name().to_str() {
+                    installed_agy.insert(n.to_lowercase());
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for entry in entries.flatten() {
+        let mp_dir = entry.path();
+        if !mp_dir.is_dir() {
+            continue;
+        }
+        let Some(mp_name) = mp_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let manifest_path = mp_dir.join(".claude-plugin").join("marketplace.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(plugins_arr) = manifest.get("plugins").and_then(Value::as_array) else {
+            continue;
+        };
+        let is_official = mp_name == "claude-plugins-official";
+        for item in plugins_arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(name) = obj.get("name").and_then(Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let id = format!("{name}@{mp_name}");
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let description: String = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(220)
+                .collect();
+            let author = obj.get("author").and_then(|v| {
+                v.as_str().map(ToString::to_string).or_else(|| {
+                    v.as_object()
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+            });
+            let version = obj
+                .get("version")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let local_dir = resolve_marketplace_plugin_local_dir(&mp_dir, obj.get("source"));
+            let stats = catalog_stats.get(&id);
+            out.push(AgyMarketplacePluginItem {
+                id,
+                name: name.to_string(),
+                marketplace: mp_name.to_string(),
+                description,
+                author,
+                version,
+                is_official,
+                installed_in_agy: installed_agy.contains(&name.to_lowercase()),
+                local_install_supported: local_dir.is_some(),
+                always_on_tokens: stats.and_then(|s| s.always_on_tokens),
+                on_invoke_tokens: stats.and_then(|s| s.on_invoke_tokens),
+                skills_count: stats.map(|s| s.skills_count).unwrap_or(0),
+                commands_count: stats.map(|s| s.commands_count).unwrap_or(0),
+                agents_count: stats.map(|s| s.agents_count).unwrap_or(0),
+                skill_names: stats.map(|s| s.skill_names.clone()).unwrap_or_default(),
+                command_names: stats.map(|s| s.command_names.clone()).unwrap_or_default(),
+                agent_names: stats.map(|s| s.agent_names.clone()).unwrap_or_default(),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        a.installed_in_agy
+            .cmp(&b.installed_in_agy)
+            .then_with(|| b.local_install_supported.cmp(&a.local_install_supported))
+            .then_with(|| b.is_official.cmp(&a.is_official))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+pub fn install_agy_marketplace_plugin_at(
+    home: &Path,
+    marketplace: &str,
+    plugin_name: &str,
+) -> Result<String, String> {
+    let mp_clean = marketplace.trim();
+    let pn_clean = plugin_name.trim();
+    if mp_clean.is_empty()
+        || pn_clean.is_empty()
+        || mp_clean.contains("..")
+        || mp_clean.contains('/')
+        || mp_clean.contains('\\')
+    {
+        return Err("无效的市场或插件名称".to_string());
+    }
+    let mp_dir = home
+        .join(".claude")
+        .join("plugins")
+        .join("marketplaces")
+        .join(mp_clean);
+    let manifest_path = mp_dir.join(".claude-plugin").join("marketplace.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("无法读取市场清单 {mp_clean}: {e}"))?;
+    let manifest: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("市场清单 JSON 无效: {e}"))?;
+    let plugin_obj = manifest
+        .get("plugins")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p.get("name").and_then(Value::as_str) == Some(pn_clean))
+        })
+        .ok_or_else(|| format!("市场 {mp_clean} 中未找到插件 {pn_clean}"))?;
+
+    let target_arg = if let Some(local_dir) =
+        resolve_marketplace_plugin_local_dir(&mp_dir, plugin_obj.get("source"))
+    {
+        let s = local_dir.to_string_lossy().to_string();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    } else {
+        format!("{pn_clean}@{mp_clean}")
+    };
+
+    run_agy_plugin_action("install", Some(&target_arg))
 }
 
 pub fn run_agy_plugin_action(action: &str, target: Option<&str>) -> Result<String, String> {
@@ -2174,11 +4528,94 @@ mod tests {
         let rep_m =
             sync_claude_mcps_to_agy_at(&home, &proj.to_string_lossy(), "project").unwrap();
         assert_eq!(rep_m.synced_count, 1);
+        assert!(proj
+            .join(".agents")
+            .join("plugins")
+            .join("project-mcps")
+            .join("plugin.json")
+            .is_file());
         let cfg: Value = serde_json::from_str(
-            &fs::read_to_string(proj.join(".agents").join("mcp_config.json")).unwrap(),
+            &fs::read_to_string(
+                proj.join(".agents")
+                    .join("plugins")
+                    .join("project-mcps")
+                    .join("mcp_config.json"),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(cfg["mcpServers"]["demo"]["command"], "node");
         assert!(cfg["mcpServers"]["demo"].get("claudeOnly").is_none());
+    }
+
+    #[test]
+    fn test_agy_skills_json_exclude_and_legacy_mcp_migration_and_hooks() {
+        let tmp = tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let proj = tmp.path().join("proj");
+        let shared_skills = tmp.path().join("shared-skills");
+        fs::create_dir_all(shared_skills.join("good-skill")).unwrap();
+        fs::create_dir_all(shared_skills.join("foo-workspace")).unwrap();
+        fs::write(
+            shared_skills.join("good-skill").join("SKILL.md"),
+            "---\nname: good-skill\ndescription: A helpful skill\n---\nbody\n",
+        )
+        .unwrap();
+        fs::write(
+            shared_skills.join("foo-workspace").join("SKILL.md"),
+            "---\nname: foo-workspace\ndescription: Workspace eval\n---\nbody\n",
+        )
+        .unwrap();
+
+        let cfg_dir = home.join(".gemini").join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("skills.json"),
+            serde_json::json!({
+                "entries": [{
+                    "path": shared_skills.to_string_lossy().replace('\\', "/"),
+                    "exclude": [".*-workspace$"]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Legacy ineffective .agents/mcp_config.json
+        fs::create_dir_all(proj.join(".agents")).unwrap();
+        fs::write(
+            proj.join(".agents").join("mcp_config.json"),
+            r#"{"mcpServers":{"legacy-one":{"command":"node","args":["a.js"]}}}"#,
+        )
+        .unwrap();
+
+        let prof = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
+        assert_eq!(prof.legacy_project_mcp_count, 1);
+        assert_eq!(prof.global_skills.len(), 2);
+        let good = prof.global_skills.iter().find(|s| s.dir_name == "good-skill").unwrap();
+        let ws = prof.global_skills.iter().find(|s| s.dir_name == "foo-workspace").unwrap();
+        assert_eq!(good.effective_mode, "on");
+        assert_eq!(ws.effective_mode, "off");
+
+        // Toggle global exclude on good-skill
+        toggle_agy_global_skill_exclude_at(&home, "good-skill", true).unwrap();
+        let prof2 = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
+        let good2 = prof2.global_skills.iter().find(|s| s.dir_name == "good-skill").unwrap();
+        assert_eq!(good2.effective_mode, "off");
+
+        // Migrate legacy project MCP
+        let mig = migrate_legacy_agy_project_mcps_at(&proj.to_string_lossy()).unwrap();
+        assert_eq!(mig.synced_count, 1);
+        let prof3 = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
+        assert_eq!(prof3.legacy_project_mcp_count, 0);
+        assert_eq!(prof3.project_mcp_details.len(), 1);
+        assert_eq!(prof3.project_mcp_details[0].name, "legacy-one");
+
+        // Create and toggle project hook
+        create_agy_hook_template_at(&home, &proj.to_string_lossy(), "project", "lint-check", "post_edit_lint").unwrap();
+        toggle_agy_hook_at(&home, &proj.to_string_lossy(), "project", "lint-check", false).unwrap();
+        let prof4 = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
+        assert_eq!(prof4.hooks.len(), 1);
+        assert!(!prof4.hooks[0].enabled);
     }
 }

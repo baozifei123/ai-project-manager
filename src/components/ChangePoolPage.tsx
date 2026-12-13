@@ -5,10 +5,13 @@ import {
   ChevronDown,
   Copy,
   Edit3,
+  Flag,
+  Layers,
   Play,
   Plus,
   Search,
   Send,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -20,11 +23,13 @@ import {
   launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
+import { getCachedChangePool, setCachedChangePool } from "../lib/pageCache";
 import { buildPromptBundle, formatRelativeTime } from "../lib/promptBundle";
 import {
   KIND_META,
   NEXT_PRIORITY,
   PRIORITY_META,
+  PRIORITY_ORDER,
   STATUS_META,
   projectTitle,
   type AiEngine,
@@ -35,6 +40,7 @@ import {
   type Priority,
   type ProjectView,
 } from "../types";
+import { ContextMenu, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { ChangeStatusBadge } from "./HealthBadges";
 
 export function ChangePoolPage({
@@ -56,8 +62,20 @@ export function ChangePoolPage({
     action?: { label: string; onClick: () => void }
   ) => void;
 }) {
-  const [items, setItems] = useState<GlobalChangeItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [includeClosed, setIncludeClosed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("ai-pm-pool-include-closed-v1") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [items, setItems] = useState<GlobalChangeItem[]>(
+    () => getCachedChangePool(includeClosed) ?? []
+  );
+  const [loading, setLoading] = useState(
+    () => getCachedChangePool(includeClosed) === null
+  );
+  const ctxMenu = useContextMenu<GlobalChangeItem>();
   const [batchMode, setBatchMode] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<{
@@ -68,13 +86,6 @@ export function ChangePoolPage({
     status: ChangeStatus;
     tagsStr: string;
   } | null>(null);
-  const [includeClosed, setIncludeClosed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("ai-pm-pool-include-closed-v1") === "1";
-    } catch {
-      return false;
-    }
-  });
   const [captureOpen, setCaptureOpen] = useState(false);
   const [useBgWorktree, setUseBgWorktree] = useState(false);
   const [bgBusyId, setBgBusyId] = useState<string | null>(null);
@@ -161,12 +172,14 @@ export function ChangePoolPage({
   }, [activeProjects, newProjectId]);
 
   const loadPool = async (silent = false) => {
-    if (!silent) setLoading(true);
+    const cached = getCachedChangePool(includeClosed);
+    if (!silent && cached === null) setLoading(true);
     try {
       const data = await api.listGlobalChangeItems(includeClosed);
       setItems(data);
+      setCachedChangePool(includeClosed, data);
     } catch (err) {
-      onToast(`加载全局待改池失败: ${String(err)}`, "error");
+      if (!silent) onToast(`加载全局待改池失败: ${String(err)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -699,6 +712,7 @@ export function ChangePoolPage({
                 <div
                   key={item.id}
                   data-testid={`pool-row-${item.id}`}
+                  onContextMenu={(e) => ctxMenu.open(e, item)}
                   className="group flex items-start gap-3 px-4 py-3 transition hover:bg-[var(--surface-subtle)]/45"
                 >
                   {batchMode ? (
@@ -1072,6 +1086,293 @@ export function ChangePoolPage({
           </div>
         )}
       </div>
+
+      {ctxMenu.state && (() => {
+        const item = ctxMenu.state.data;
+        const proj = projectById.get(item.projectId);
+        const prompt = proj
+          ? buildPromptBundle(proj, [item])
+          : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
+        const isUnfinished = item.status === "open" || item.status === "in_progress";
+        const isProjectNext = proj?.nextChange?.id === item.id;
+        const statusOrder: ChangeStatus[] = ["open", "in_progress", "done", "dropped"];
+
+        const dispatchToEngine = async (engine: AiEngine, background = false) => {
+          try {
+            if (background) {
+              const out = await launchEngineBackground(
+                engine,
+                item.projectPath,
+                prompt,
+                useBgWorktree && Boolean(proj?.health.git.initialized),
+                item.title,
+                proj?.health.git.branch || "HEAD"
+              );
+              await api.batchMarkInProgress([item.id]);
+              await loadPool(true);
+              onDataChanged();
+              onToast(
+                `已通过 ${engineDisplayName(engine)} 后台派发「${item.title}」· ${out.split(/\r?\n/)[0]}`,
+                "success"
+              );
+            } else {
+              await launchEngineWithPrompt(
+                engine,
+                item.projectPath,
+                prompt,
+                item.title
+              );
+              await api.batchMarkInProgress([item.id]);
+              await loadPool(true);
+              onDataChanged();
+              onToast(`已启动 ${engineDisplayName(engine)} 执行「${item.title}」`, "success");
+            }
+          } catch (err) {
+            onToast(`派发失败: ${String(err)}`, "error");
+          }
+        };
+
+        const menuItems: ContextMenuEntry[] = [
+          {
+            type: "header",
+            label: item.title,
+            badge: item.projectName,
+          },
+          { type: "separator" },
+        ];
+
+        if (isUnfinished) {
+          const dispatchEntries: ContextMenuEntry[] = [];
+          if (enabledAiEngines.includes("claude")) {
+            dispatchEntries.push({
+              type: "item",
+              id: "dispatch-claude",
+              label: "派发给 Claude Code 终端",
+              icon: <Play className="h-3.5 w-3.5" />,
+              tone: "accent",
+              onSelect: () => void dispatchToEngine("claude", false),
+            });
+            dispatchEntries.push({
+              type: "item",
+              id: "dispatch-claude-bg",
+              label: "Claude 后台静默执行 (--bg)",
+              icon: <Send className="h-3.5 w-3.5" />,
+              onSelect: () => void dispatchToEngine("claude", true),
+            });
+          }
+          if (enabledAiEngines.includes("agy")) {
+            dispatchEntries.push({
+              type: "item",
+              id: "dispatch-agy",
+              label: "派发给反重力 AGY",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              tone: "indigo",
+              onSelect: () => void dispatchToEngine("agy", false),
+            });
+          }
+          if (enabledAiEngines.includes("t3")) {
+            dispatchEntries.push({
+              type: "item",
+              id: "dispatch-t3",
+              label: "在 T3 Code 新建线程执行",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              onSelect: () => void dispatchToEngine("t3", true),
+            });
+          }
+          if (dispatchEntries.length > 0) {
+            menuItems.push({
+              type: "submenu",
+              id: "dispatch-ai",
+              label: "派发给 AI 执行",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              tone: "accent",
+              items: dispatchEntries,
+            });
+          }
+        }
+
+        menuItems.push(
+          {
+            type: "submenu",
+            id: "change-status",
+            label: "更改状态",
+            icon: <Layers className="h-3.5 w-3.5" />,
+            badge: STATUS_META[item.status].label,
+            items: statusOrder.map((st) => ({
+              type: "item" as const,
+              id: `status-${st}`,
+              label: STATUS_META[st].label,
+              checked: item.status === st,
+              onSelect: async () => {
+                if (st === item.status) return;
+                const prevStatus = item.status;
+                try {
+                  await api.updateChangeItem({ id: item.id, status: st });
+                  await loadPool(true);
+                  onDataChanged();
+                  onToast(
+                    `已将「${item.title}」设为 ${STATUS_META[st].label}`,
+                    "success",
+                    {
+                      label: "撤销",
+                      onClick: async () => {
+                        await api.updateChangeItem({ id: item.id, status: prevStatus });
+                        await loadPool(true);
+                        onDataChanged();
+                      },
+                    }
+                  );
+                } catch (err) {
+                  onToast(`更新状态失败: ${String(err)}`, "error");
+                }
+              },
+            })),
+          },
+          {
+            type: "submenu",
+            id: "change-priority",
+            label: "设置优先级",
+            icon: <Flag className="h-3.5 w-3.5" />,
+            badge: PRIORITY_META[item.priority].label,
+            items: PRIORITY_ORDER.map((pr) => ({
+              type: "item" as const,
+              id: `prio-${pr}`,
+              label: `${PRIORITY_META[pr].label}优先级`,
+              checked: item.priority === pr,
+              onSelect: async () => {
+                if (pr === item.priority) return;
+                const prevPriority = item.priority;
+                try {
+                  await api.updateChangeItem({ id: item.id, priority: pr });
+                  await loadPool(true);
+                  onDataChanged();
+                  onToast(
+                    `已将「${item.title}」设为${PRIORITY_META[pr].label}优先级`,
+                    "success",
+                    {
+                      label: "撤销",
+                      onClick: async () => {
+                        await api.updateChangeItem({ id: item.id, priority: prevPriority });
+                        await loadPool(true);
+                        onDataChanged();
+                      },
+                    }
+                  );
+                } catch (err) {
+                  onToast(`更新优先级失败: ${String(err)}`, "error");
+                }
+              },
+            })),
+          }
+        );
+
+        if (isUnfinished && !isProjectNext) {
+          menuItems.push({
+            type: "item",
+            id: "promote-next",
+            label: "置顶为项目「下一步」",
+            icon: <ArrowUpToLine className="h-3.5 w-3.5" />,
+            onSelect: async () => {
+              try {
+                await api.promoteChangeItemToNext(item.id);
+                await loadPool(true);
+                onDataChanged();
+                onToast(`已将「${item.title}」设为「${item.projectName}」的下一步`, "success");
+              } catch (err) {
+                onToast(`设为下一步失败: ${String(err)}`, "error");
+              }
+            },
+          });
+        }
+
+        menuItems.push(
+          { type: "separator" },
+          {
+            type: "item",
+            id: "copy-prompt",
+            label: "复制任务 Prompt 包",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              copyTextToClipboard(prompt)
+                .then(() => onToast("已复制任务 Prompt 包", "success"))
+                .catch((err) => onToast(String(err), "error"));
+            },
+          },
+          {
+            type: "item",
+            id: "open-project",
+            label: `前往所属项目：${item.projectName}`,
+            icon: <ArrowUpRight className="h-3.5 w-3.5" />,
+            onSelect: () => onOpenProject(item.projectId),
+          },
+          {
+            type: "item",
+            id: "edit-item",
+            label: "编辑待改项",
+            icon: <Edit3 className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              setEditingId(item.id);
+              setEditDraft({
+                title: item.title,
+                description: item.description,
+                kind: item.kind,
+                priority: item.priority,
+                status: item.status,
+                tagsStr: item.tags.join(", "),
+              });
+            },
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "delete-item",
+            label: "删除待改项（5 秒内可撤销）",
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            tone: "danger",
+            onSelect: async () => {
+              const snapshot: ChangeItem = {
+                id: item.id,
+                projectId: item.projectId,
+                title: item.title,
+                description: item.description,
+                kind: item.kind,
+                priority: item.priority,
+                status: item.status,
+                tags: [...item.tags],
+                sortOrder: item.sortOrder,
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+                completedAt: item.completedAt,
+              };
+              try {
+                await api.deleteChangeItem(item.id);
+                await loadPool(true);
+                onDataChanged();
+                onToast(`已删除「${item.title}」`, "info", {
+                  label: "撤销",
+                  onClick: async () => {
+                    await api.restoreChangeItem(snapshot);
+                    await loadPool(true);
+                    onDataChanged();
+                    onToast(`已恢复「${snapshot.title}」`, "success");
+                  },
+                });
+              } catch (err) {
+                onToast(`删除失败: ${String(err)}`, "error");
+              }
+            },
+          }
+        );
+
+        return (
+          <ContextMenu
+            x={ctxMenu.state.x}
+            y={ctxMenu.state.y}
+            items={menuItems}
+            onClose={ctxMenu.close}
+          />
+        );
+      })()}
     </div>
   );
 }

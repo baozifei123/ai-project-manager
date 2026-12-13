@@ -481,6 +481,35 @@ pub struct T3ExportMarkdownReport {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3FloatingBallSession {
+    pub thread_id: String,
+    pub project_id: String,
+    pub project_title: String,
+    pub workspace_root: String,
+    pub title: String,
+    pub provider: String,
+    /// `"blocked"` | `"working"` | `"completed"`
+    pub state: String,
+    pub is_live: bool,
+    pub is_unread: bool,
+    pub updated_at: String,
+    pub hosted_native_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3FloatingBallSnapshot {
+    pub server_online: bool,
+    pub live_count: usize,
+    pub working_count: usize,
+    pub blocked_count: usize,
+    pub unread_count: usize,
+    pub sessions: Vec<T3FloatingBallSession>,
+    pub hosted_native_ids: Vec<String>,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -4996,6 +5025,862 @@ pub fn extract_t3_thread_summary(
         assistant_message_at: last_assistant.map(|m| m.created_at.clone()),
         transcript_path: None,
     })
+}
+
+// ============================================================================
+// 8. Floating Ball Real-Time Snapshot & Win32 T3 Window Focus
+// ============================================================================
+
+pub fn get_t3_floating_ball_snapshot(
+    home_override: Option<&str>,
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+) -> Result<T3FloatingBallSnapshot, String> {
+    let env = get_t3_environment_status(home_override);
+    let t3_home = PathBuf::from(&env.t3_home);
+    if !env.state_db_exists {
+        return Ok(T3FloatingBallSnapshot {
+            server_online: env.server_online,
+            live_count: 0,
+            working_count: 0,
+            blocked_count: 0,
+            unread_count: 0,
+            sessions: Vec::new(),
+            hosted_native_ids: Vec::new(),
+        });
+    }
+
+    let conn = open_state_db_readonly(&t3_home)?;
+    if !table_exists(&conn, "orchestration_v2_projection_threads") {
+        return Ok(T3FloatingBallSnapshot {
+            server_online: env.server_online,
+            live_count: 0,
+            working_count: 0,
+            blocked_count: 0,
+            unread_count: 0,
+            sessions: Vec::new(),
+            hosted_native_ids: Vec::new(),
+        });
+    }
+
+    let now = Utc::now();
+    let cutoff_24h = (now - chrono::Duration::hours(24)).to_rfc3339();
+
+    // 1. Pending runtime requests (approvals / questions = blocked)
+    let mut blocked_threads: HashSet<String> = HashSet::new();
+    if env.server_online && table_exists(&conn, "orchestration_v2_projection_runtime_requests") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for tid in rows.flatten() {
+                    blocked_threads.insert(tid);
+                }
+            }
+        }
+    }
+
+    // 2. Latest run status per thread
+    let mut latest_run_status: HashMap<String, String> = HashMap::new();
+    if table_exists(&conn, "orchestration_v2_projection_runs") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT r.thread_id, r.status
+             FROM orchestration_v2_projection_runs r
+             INNER JOIN (
+                 SELECT thread_id, MAX(ordinal) AS max_ord
+                 FROM orchestration_v2_projection_runs
+                 GROUP BY thread_id
+             ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (tid, st) in rows.flatten() {
+                    latest_run_status.insert(tid, st);
+                }
+            }
+        }
+    }
+
+    // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication)
+    let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
+    if table_exists(&conn, "orchestration_v2_projection_provider_threads") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
+             FROM orchestration_v2_projection_provider_threads
+             WHERE thread_id IS NOT NULL
+               AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1)",
+        ) {
+            if let Ok(rows) = stmt.query_map([&cutoff_24h], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1).unwrap_or(None),
+                ))
+            }) {
+                for (tid, nid_opt) in rows.flatten() {
+                    if let Some(nid) = nid_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                        all_hosted_native_ids.insert(nid.to_lowercase());
+                        native_ids_by_thread.entry(tid).or_default().push(nid);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Query non-deleted, non-archived candidate threads (either recent 48h or live)
+    let cutoff_48h = (now - chrono::Duration::hours(48)).to_rfc3339();
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
+                    COALESCE(p.workspace_root, ''), t.title, t.default_provider,
+                    t.updated_at, t.payload_json
+             FROM orchestration_v2_projection_threads t
+             LEFT JOIN projection_projects p ON p.project_id = t.project_id
+             WHERE t.deleted_at IS NULL
+               AND t.archived_at IS NULL
+               AND (t.updated_at >= ?1 OR t.thread_id IN (
+                   SELECT thread_id FROM orchestration_v2_projection_runs
+                   WHERE status IN ('running', 'preparing', 'starting', 'queued', 'waiting')
+               ))
+             ORDER BY t.updated_at DESC
+             LIMIT 120",
+        )
+        .map_err(|e| format!("查询 T3 悬浮窗会话失败: {e}"))?;
+
+    let rows = stmt
+        .query_map([&cutoff_48h], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7).unwrap_or_default(),
+            ))
+        })
+        .map_err(|e| format!("读取 T3 悬浮窗会话失败: {e}"))?;
+
+    let mut sessions: Vec<T3FloatingBallSession> = Vec::new();
+    let mut live_count = 0usize;
+    let mut working_count = 0usize;
+    let mut blocked_count = 0usize;
+    let mut unread_count = 0usize;
+
+    for row in rows.flatten() {
+        let (
+            thread_id,
+            project_id,
+            project_title,
+            workspace_root_raw,
+            title,
+            default_provider,
+            updated_at,
+            payload_json,
+        ) = row;
+
+        let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+        let settled_at = payload.get("settledAt").and_then(|v| v.as_str()).unwrap_or("");
+        let unsettled_at = payload.get("unsettledAt").and_then(|v| v.as_str()).unwrap_or("");
+        let is_settled = !settled_at.is_empty() && (unsettled_at.is_empty() || settled_at > unsettled_at);
+        if is_settled {
+            continue;
+        }
+        // Skip subagent threads in floating ball
+        let is_subagent = payload
+            .get("lineage")
+            .and_then(|l| l.get("parentThreadId"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        if is_subagent {
+            continue;
+        }
+
+        let provider = payload
+            .get("modelSelection")
+            .and_then(|m| m.get("instanceId").or_else(|| m.get("provider")))
+            .and_then(|v| v.as_str())
+            .unwrap_or(&default_provider)
+            .to_string();
+
+        let run_st = latest_run_status
+            .get(&thread_id)
+            .map(|s| s.as_str())
+            .unwrap_or("idle");
+        let is_running = env.server_online
+            && matches!(
+                run_st,
+                "running" | "preparing" | "starting" | "queued" | "waiting"
+            );
+        let is_blocked = env.server_online && blocked_threads.contains(&thread_id);
+
+        let last_visited_at = payload
+            .get("lastVisitedAt")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let wm_key = format!("t3:{}", thread_id.to_lowercase());
+        let local_seen = watermarks.get(&wm_key).map(|s| s.as_str()).unwrap_or("");
+        let effective_seen = [baseline_at, last_visited_at, local_seen]
+            .into_iter()
+            .max()
+            .unwrap_or("");
+
+        let is_recent_24h = updated_at.as_str() >= cutoff_24h.as_str();
+        let is_unread = !is_blocked
+            && !is_running
+            && is_recent_24h
+            && updated_at.as_str() > effective_seen;
+
+        if !is_blocked && !is_running && !is_unread {
+            continue;
+        }
+
+        let (state, is_live) = if is_blocked {
+            blocked_count += 1;
+            live_count += 1;
+            ("blocked".to_string(), true)
+        } else if is_running {
+            working_count += 1;
+            live_count += 1;
+            ("working".to_string(), true)
+        } else {
+            unread_count += 1;
+            ("completed".to_string(), false)
+        };
+
+        let hosted = native_ids_by_thread.remove(&thread_id).unwrap_or_default();
+        for nid in &hosted {
+            all_hosted_native_ids.insert(nid.to_lowercase());
+        }
+
+        sessions.push(T3FloatingBallSession {
+            thread_id,
+            project_id,
+            project_title,
+            workspace_root: normalize_display_path(&workspace_root_raw),
+            title,
+            provider,
+            state,
+            is_live,
+            is_unread,
+            updated_at,
+            hosted_native_ids: hosted,
+        });
+    }
+
+    sessions.sort_by(|a, b| {
+        let rank = |s: &T3FloatingBallSession| {
+            if s.is_live && s.state == "blocked" {
+                0
+            } else if s.is_unread {
+                1
+            } else {
+                2
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+
+    Ok(T3FloatingBallSnapshot {
+        server_online: env.server_online,
+        live_count,
+        working_count,
+        blocked_count,
+        unread_count,
+        sessions,
+        hosted_native_ids: all_hosted_native_ids.into_iter().collect(),
+    })
+}
+
+#[cfg(windows)]
+fn bring_t3_desktop_window_to_front() -> bool {
+    use std::ffi::c_void;
+    const SW_RESTORE: i32 = 9;
+    const SW_SHOW: i32 = 5;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: extern "system" fn(*mut c_void, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn IsIconic(hwnd: *mut c_void) -> i32;
+        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+
+    struct SearchState {
+        found: *mut c_void,
+    }
+
+    extern "system" fn enum_proc(hwnd: *mut c_void, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len > 0 {
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.contains("T3 Code") {
+                    let state = &mut *(lparam as *mut SearchState);
+                    state.found = hwnd;
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+
+    let mut state = SearchState {
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(enum_proc, &mut state as *mut SearchState as isize);
+        if !state.found.is_null() {
+            if IsIconic(state.found) != 0 {
+                ShowWindow(state.found, SW_RESTORE);
+            } else {
+                ShowWindow(state.found, SW_SHOW);
+            }
+            SetForegroundWindow(state.found);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn bring_t3_desktop_window_to_front() -> bool {
+    false
+}
+
+pub fn focus_t3_app_window(
+    home_override: Option<&str>,
+    project_path: Option<&str>,
+) -> Result<String, String> {
+    let focused = bring_t3_desktop_window_to_front();
+    let env = get_t3_environment_status(home_override);
+
+    if env.server_online {
+        if let (Some(cli), Some(proj)) = (env.cli_path.as_deref(), project_path.filter(|s| !s.trim().is_empty())) {
+            let mut cmd = Command::new(cli);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.env("T3CODE_HOME", &env.t3_home);
+            cmd.args(["app", proj]);
+            let _ = cmd.spawn();
+            return Ok(format!("已前置 T3 Code 并定位项目：{proj}"));
+        }
+    }
+
+    if focused {
+        return Ok("已唤起并前置 T3 Code 窗口".to_string());
+    }
+
+    launch_t3_app(home_override, project_path)
+}
+
+// ============================================================================
+// Workbench <-> Sessions Center Linkage & T3 Auto-Discovery
+// ============================================================================
+
+fn parse_iso_to_epoch_secs(iso: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|dt| dt.timestamp())
+}
+
+fn is_noise_t3_dir(path: &str) -> bool {
+    let norm = path_key(path).replace('\\', "/");
+    if norm.is_empty() {
+        return true;
+    }
+    if norm.contains("/.t3/worktrees") || norm.contains("/appdata/local/temp") {
+        return true;
+    }
+    let temp_key = path_key(&std::env::temp_dir().to_string_lossy()).replace('\\', "/");
+    if !temp_key.is_empty() && (norm == temp_key || norm.starts_with(&format!("{temp_key}/"))) {
+        return true;
+    }
+    false
+}
+
+/// Fast per-project T3 Code live thread activity summary, keyed by normalized path_key.
+pub fn list_t3_project_activity_map(
+    home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+) -> Result<HashMap<String, crate::models::T3ProjectActivitySummary>, String> {
+    let overview = match get_t3_overview(home_override, ai_pm_projects) {
+        Ok(ov) => ov,
+        Err(_) => return Ok(HashMap::new()),
+    };
+
+    let mut out: HashMap<String, crate::models::T3ProjectActivitySummary> = HashMap::new();
+    for p in &overview.projects {
+        let key = path_key(&p.workspace_root);
+        if key.is_empty() {
+            continue;
+        }
+        out.entry(key)
+            .and_modify(|e| {
+                e.is_archived = e.is_archived || p.is_archived;
+            })
+            .or_insert_with(|| crate::models::T3ProjectActivitySummary {
+                workspace_root: p.workspace_root.clone(),
+                active_threads: 0,
+                running_threads: 0,
+                last_active_ts: None,
+                is_archived: p.is_archived,
+            });
+    }
+    for t in &overview.threads {
+        if t.is_archived || t.is_subagent {
+            continue;
+        }
+        let key = path_key(&t.workspace_root);
+        if key.is_empty() {
+            continue;
+        }
+        let ts = parse_iso_to_epoch_secs(&t.updated_at);
+        let entry = out
+            .entry(key)
+            .or_insert_with(|| crate::models::T3ProjectActivitySummary {
+                workspace_root: t.workspace_root.clone(),
+                active_threads: 0,
+                running_threads: 0,
+                last_active_ts: None,
+                is_archived: false,
+            });
+        entry.active_threads += 1;
+        if t.is_running {
+            entry.running_threads += 1;
+        }
+        if let Some(t_ts) = ts {
+            entry.last_active_ts = Some(entry.last_active_ts.map_or(t_ts, |cur| cur.max(t_ts)));
+        }
+    }
+    Ok(out)
+}
+
+/// Discover T3 Code projects whose workspace directories are not yet managed by AI Project Manager.
+pub fn list_unmanaged_t3_projects(
+    home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+    ignored_paths: &[String],
+) -> Result<Vec<crate::models::UnmanagedT3ProjectCandidate>, String> {
+    let overview = match get_t3_overview(home_override, ai_pm_projects) {
+        Ok(ov) => ov,
+        Err(_) => return Ok(Vec::new()),
+    };
+
+    let managed_map: HashMap<String, String> = ai_pm_projects
+        .iter()
+        .map(|p| (path_key(&p.path), p.path.clone()))
+        .collect();
+    let ignored_set: HashSet<String> = ignored_paths.iter().map(|p| path_key(p)).collect();
+    let home_key = dirs::home_dir()
+        .map(|h| path_key(&h.to_string_lossy()))
+        .unwrap_or_default();
+
+    // Precompute latest thread timestamp per T3 project
+    let mut latest_ts_by_proj: HashMap<String, i64> = HashMap::new();
+    for t in &overview.threads {
+        if let Some(ts) = parse_iso_to_epoch_secs(&t.updated_at) {
+            let cur = latest_ts_by_proj.entry(t.project_id.clone()).or_insert(ts);
+            if ts > *cur {
+                *cur = ts;
+            }
+        }
+    }
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut results: Vec<crate::models::UnmanagedT3ProjectCandidate> = Vec::new();
+
+    for proj in &overview.projects {
+        if proj.is_archived || !proj.path_exists {
+            continue;
+        }
+        let key = path_key(&proj.workspace_root);
+        if key.is_empty()
+            || !seen_keys.insert(key.clone())
+            || managed_map.contains_key(&key)
+            || ignored_set.contains(&key)
+            || is_noise_t3_dir(&proj.workspace_root)
+        {
+            continue;
+        }
+        // Only surface T3 projects that actually have at least 1 thread (or active session)
+        let total_threads = proj.active_thread_count + proj.archived_thread_count;
+        if total_threads == 0 {
+            continue;
+        }
+
+        let is_user_home = !home_key.is_empty() && key == home_key;
+        let slash_key = key.replace('\\', "/");
+        let mut managed_parent: Option<String> = None;
+        let mut best_len = 0usize;
+        for (pk, orig) in &managed_map {
+            let slash_pk = pk.replace('\\', "/");
+            if !slash_pk.is_empty()
+                && slash_key.starts_with(&format!("{slash_pk}/"))
+                && slash_pk.len() > best_len
+            {
+                best_len = slash_pk.len();
+                managed_parent = Some(orig.clone());
+            }
+        }
+
+        let folder_name = Path::new(&proj.workspace_root)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&proj.title)
+            .to_string();
+
+        results.push(crate::models::UnmanagedT3ProjectCandidate {
+            path: proj.workspace_root.clone(),
+            folder_name,
+            title: proj.title.clone(),
+            active_threads: proj.active_thread_count,
+            running_threads: proj.running_thread_count,
+            total_threads,
+            last_active_ts: latest_ts_by_proj.get(&proj.project_id).copied(),
+            is_user_home,
+            managed_parent,
+        });
+    }
+
+    results.sort_by(|a, b| {
+        b.last_active_ts
+            .unwrap_or(0)
+            .cmp(&a.last_active_ts.unwrap_or(0))
+            .then_with(|| b.active_threads.cmp(&a.active_threads))
+    });
+    Ok(results)
+}
+
+/// Losslessly align workbench project stage/hide/pin state with T3 Code & Claude Agent Stealth.
+/// Never deletes threads or AGY conversations, never mass-settles T3 threads (preserving
+/// each thread's original active/settled state across archive/unarchive), and always skips
+/// live/running sessions.
+pub fn sync_projects_to_sessions(
+    db: &crate::db::Database,
+    app: &tauri::AppHandle,
+    ai_pm_projects: &[ProjectRecord],
+    target_project_ids: Option<&[String]>,
+    restore_claude_on_active: bool,
+    home_override: Option<&str>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let mut rep = crate::models::SessionLinkageSyncReport::default();
+
+    let target_set: Option<HashSet<&str>> = target_project_ids
+        .map(|ids| ids.iter().map(|s| s.as_str()).collect());
+    let targets: Vec<&ProjectRecord> = ai_pm_projects
+        .iter()
+        .filter(|p| {
+            target_set
+                .as_ref()
+                .map_or(true, |set| set.contains(p.id.as_str()))
+        })
+        .collect();
+
+    if targets.is_empty() {
+        rep.message = "没有需要同步的项目".to_string();
+        return Ok(rep);
+    }
+
+    // 1. Inspect T3 Code overview if available
+    let t3_overview = get_t3_overview(home_override, ai_pm_projects).ok();
+    let mut t3_by_path: HashMap<String, &T3ProjectEntry> = HashMap::new();
+    if let Some(ref ov) = t3_overview {
+        for tp in &ov.projects {
+            t3_by_path.insert(path_key(&tp.workspace_root), tp);
+        }
+    }
+
+    let mut to_archive_t3: Vec<String> = Vec::new();
+    let mut to_unarchive_t3: Vec<String> = Vec::new();
+    let mut to_pin_t3: Vec<String> = Vec::new();
+    let mut to_unpin_t3: Vec<String> = Vec::new();
+    let mut claude_hide_paths: Vec<String> = Vec::new();
+    let mut claude_restore_paths: Vec<String> = Vec::new();
+
+    for proj in &targets {
+        let stage = proj.stage.as_str();
+        // Check is_hidden BEFORE skipping inbox/idea so hiding an inbox/idea project
+        // still archives its T3 project and hides its Claude sessions.
+        let should_archive = proj.is_hidden || stage == "paused" || stage == "archived";
+        if !should_archive && (stage == "inbox" || stage == "idea") {
+            continue;
+        }
+        let pk = path_key(&proj.path);
+
+        if should_archive {
+            claude_hide_paths.push(proj.path.clone());
+            if let Some(tp) = t3_by_path.get(&pk) {
+                if !tp.is_archived {
+                    to_archive_t3.push(tp.project_id.clone());
+                }
+                if tp.is_pinned {
+                    to_unpin_t3.push(tp.project_id.clone());
+                }
+            }
+        } else {
+            // active / maintained & visible
+            if let Some(tp) = t3_by_path.get(&pk) {
+                if tp.is_archived {
+                    to_unarchive_t3.push(tp.project_id.clone());
+                }
+                if proj.is_pinned && !tp.is_pinned {
+                    to_pin_t3.push(tp.project_id.clone());
+                } else if !proj.is_pinned && tp.is_pinned {
+                    to_unpin_t3.push(tp.project_id.clone());
+                }
+            }
+            // Only restore Claude sessions when explicitly requested for `active` projects
+            // (never pop sessions back for `maintained` projects or during routine full sync).
+            if restore_claude_on_active && stage == "active" {
+                claude_restore_paths.push(proj.path.clone());
+            }
+        }
+    }
+
+    let home_opt = home_override.map(|s| s.to_string());
+
+    // Execute T3 project actions (surface any RPC / item errors instead of swallowing!)
+    let mut run_proj_action = |ids: &[String], action: &str| -> Vec<String> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let req = T3ProjectBatchRequest {
+            home_override: home_opt.clone(),
+            project_ids: ids.to_vec(),
+            action: action.to_string(),
+            force_remove: false,
+            default_provider: None,
+            default_model: None,
+            default_thread_env_mode: None,
+            dry_run: false,
+        };
+        match run_t3_project_batch(Some(app), &req, ai_pm_projects) {
+            Ok(batch_rep) => {
+                let mut ok_ids = Vec::new();
+                for it in batch_rep.items {
+                    if it.status == "ok" {
+                        ok_ids.push(it.id);
+                    } else if it.status == "failed" {
+                        rep.errors.push(format!("T3 {action}「{}」失败: {}", it.label, it.detail));
+                    }
+                }
+                ok_ids
+            }
+            Err(e) => {
+                rep.errors.push(format!("T3 {action} 失败: {e}"));
+                Vec::new()
+            }
+        }
+    };
+
+    rep.t3_archived_ids = run_proj_action(&to_archive_t3, "archive");
+    rep.t3_archived = rep.t3_archived_ids.len();
+
+    rep.t3_unarchived_ids = run_proj_action(&to_unarchive_t3, "unarchive");
+    rep.t3_unarchived = rep.t3_unarchived_ids.len();
+
+    rep.t3_pinned_ids = run_proj_action(&to_pin_t3, "pin");
+    rep.t3_pinned = rep.t3_pinned_ids.len();
+
+    rep.t3_unpinned_ids = run_proj_action(&to_unpin_t3, "unpin");
+    rep.t3_unpinned = rep.t3_unpinned_ids.len();
+
+    // Execute Claude Agent Stealth hide (strictly non-running sessions only!)
+    // Snapshot up to 3 hidden session IDs per project for precise restore later.
+    for p_path in claude_hide_paths {
+        match crate::agent_stealth::hide_project_agent_sessions(&p_path, false) {
+            Ok(stealth_rep) => {
+                if !stealth_rep.succeeded.is_empty() {
+                    let _ = db.set_project_archive_stealth_snapshot(&p_path, &stealth_rep.succeeded);
+                    rep.claude_hidden += stealth_rep.succeeded.len();
+                    rep.claude_hidden_ids.extend(stealth_rep.succeeded);
+                }
+                rep.skipped_running += stealth_rep.skipped_working.len();
+                for f in stealth_rep.failed {
+                    rep.errors.push(format!("Claude 隐身失败: {f}"));
+                }
+            }
+            Err(e) => {
+                rep.errors.push(format!("Claude 隐身失败: {e}"));
+            }
+        }
+    }
+
+    // Execute Claude Agent Stealth bounded restore for reactivated `active` projects:
+    // restores snapshot IDs (max 3) or falls back to the single most recently hidden session,
+    // pinning restored sessions (`Some(true)`) so autoHide doesn't immediately re-hide them.
+    for p_path in claude_restore_paths {
+        let snap = db
+            .take_project_archive_stealth_snapshot(&p_path)
+            .unwrap_or_default();
+        match crate::agent_stealth::restore_recent_project_agent_sessions(
+            &p_path,
+            &snap,
+            3,
+            Some(true),
+        ) {
+            Ok(stealth_rep) => {
+                if !stealth_rep.succeeded.is_empty() {
+                    rep.claude_restored += stealth_rep.succeeded.len();
+                    rep.claude_restored_ids.extend(stealth_rep.succeeded);
+                }
+                for f in stealth_rep.failed {
+                    rep.errors.push(format!("Claude 恢复失败: {f}"));
+                }
+            }
+            Err(e) => {
+                rep.errors.push(format!("Claude 恢复失败: {e}"));
+            }
+        }
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if rep.t3_archived > 0 {
+        parts.push(format!("T3 归档 {} 个项目", rep.t3_archived));
+    }
+    if rep.t3_unarchived > 0 {
+        parts.push(format!("T3 恢复 {} 个项目", rep.t3_unarchived));
+    }
+    if rep.t3_pinned > 0 {
+        parts.push(format!("T3 置顶 {} 个", rep.t3_pinned));
+    }
+    if rep.t3_unpinned > 0 {
+        parts.push(format!("T3 取消置顶 {} 个", rep.t3_unpinned));
+    }
+    if rep.claude_hidden > 0 {
+        parts.push(format!("隐身 {} 条 Claude 会话", rep.claude_hidden));
+    }
+    if rep.claude_restored > 0 {
+        parts.push(format!("恢复 {} 条 Claude 会话", rep.claude_restored));
+    }
+    if rep.skipped_running > 0 {
+        parts.push(format!("跳过 {} 条运行中", rep.skipped_running));
+    }
+
+    rep.message = if !rep.errors.is_empty() && parts.is_empty() {
+        format!("会话中心同步失败：{}", rep.errors[0])
+    } else if !rep.errors.is_empty() {
+        format!(
+            "部分同步成功（{}），另有 {} 项失败：{}",
+            parts.join(" · "),
+            rep.errors.len(),
+            rep.errors[0]
+        )
+    } else if parts.is_empty() {
+        "会话中心已与工作台状态保持一致，无需变更".to_string()
+    } else {
+        format!("已同步会话中心：{}", parts.join(" · "))
+    };
+
+    Ok(rep)
+}
+
+/// Explicitly restore a single project's associated sessions on user request:
+/// unarchives its T3 Code project if archived, and restores its snapshotted Claude
+/// sessions (up to 3, or fallback to the single most recently hidden session) with pin=true.
+pub fn restore_project_sessions(
+    db: &crate::db::Database,
+    app: &tauri::AppHandle,
+    ai_pm_projects: &[ProjectRecord],
+    project_id: &str,
+    home_override: Option<&str>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let mut rep = crate::models::SessionLinkageSyncReport::default();
+    let Some(proj) = ai_pm_projects.iter().find(|p| p.id == project_id) else {
+        return Err("项目不存在".to_string());
+    };
+
+    let pk = path_key(&proj.path);
+    if let Ok(ov) = get_t3_overview(home_override, ai_pm_projects) {
+        if let Some(tp) = ov.projects.iter().find(|p| path_key(&p.workspace_root) == pk) {
+            if tp.is_archived {
+                let req = T3ProjectBatchRequest {
+                    home_override: home_override.map(|s| s.to_string()),
+                    project_ids: vec![tp.project_id.clone()],
+                    action: "unarchive".to_string(),
+                    force_remove: false,
+                    default_provider: None,
+                    default_model: None,
+                    default_thread_env_mode: None,
+                    dry_run: false,
+                };
+                match run_t3_project_batch(Some(app), &req, ai_pm_projects) {
+                    Ok(batch_rep) => {
+                        for it in batch_rep.items {
+                            if it.status == "ok" {
+                                rep.t3_unarchived_ids.push(it.id);
+                            } else if it.status == "failed" {
+                                rep.errors.push(format!("T3 unarchive「{}」失败: {}", it.label, it.detail));
+                            }
+                        }
+                        rep.t3_unarchived = rep.t3_unarchived_ids.len();
+                    }
+                    Err(e) => rep.errors.push(format!("T3 恢复项目失败: {e}")),
+                }
+            }
+        }
+    }
+
+    let snap = db
+        .take_project_archive_stealth_snapshot(&proj.path)
+        .unwrap_or_default();
+    match crate::agent_stealth::restore_recent_project_agent_sessions(
+        &proj.path,
+        &snap,
+        3,
+        Some(true),
+    ) {
+        Ok(stealth_rep) => {
+            if !stealth_rep.succeeded.is_empty() {
+                rep.claude_restored = stealth_rep.succeeded.len();
+                rep.claude_restored_ids = stealth_rep.succeeded;
+            }
+            for f in stealth_rep.failed {
+                rep.errors.push(format!("Claude 恢复失败: {f}"));
+            }
+        }
+        Err(e) => rep.errors.push(format!("Claude 恢复失败: {e}")),
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    if rep.t3_unarchived > 0 {
+        parts.push(format!("T3 恢复 {} 个项目", rep.t3_unarchived));
+    }
+    if rep.claude_restored > 0 {
+        parts.push(format!("恢复 {} 条 Claude 会话（已置顶防自动隐身）", rep.claude_restored));
+    }
+
+    rep.message = if !rep.errors.is_empty() && parts.is_empty() {
+        format!("恢复关联会话失败：{}", rep.errors[0])
+    } else if !rep.errors.is_empty() {
+        format!(
+            "部分恢复成功（{}），另有 {} 项失败：{}",
+            parts.join(" · "),
+            rep.errors.len(),
+            rep.errors[0]
+        )
+    } else if parts.is_empty() {
+        "该项目在 T3 与 Claude 中没有需要恢复的隐藏/归档会话".to_string()
+    } else {
+        format!("已恢复项目关联会话：{}", parts.join(" · "))
+    };
+
+    Ok(rep)
 }
 
 // ============================================================================

@@ -1530,6 +1530,8 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
             {
                 watching_any = true;
             }
+            let mut t3_userdata_watch_dir: Option<PathBuf> = None;
+            let mut ai_config_watch_dirs: Vec<PathBuf> = Vec::new();
             if let Some(home) = dirs::home_dir() {
                 let agy_cli_dir = home.join(".gemini").join("antigravity-cli");
                 if agy_cli_dir.is_dir()
@@ -1539,24 +1541,123 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 {
                     watching_any = true;
                 }
+                let t3_userdata_dir = crate::t3code::resolve_t3_home(None).join("userdata");
+                if t3_userdata_dir.is_dir()
+                    && watcher
+                        .watch(&t3_userdata_dir, RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    t3_userdata_watch_dir = Some(t3_userdata_dir);
+                    watching_any = true;
+                }
+                // Watch global AI config directories so external edits (cc-switch / CLI) invalidate caches
+                for cfg_dir in [
+                    home.join(".gemini").join("config"),
+                    home.join(".cc-switch"),
+                ] {
+                    if cfg_dir.is_dir()
+                        && watcher
+                            .watch(&cfg_dir, RecursiveMode::NonRecursive)
+                            .is_ok()
+                    {
+                        ai_config_watch_dirs.push(cfg_dir);
+                        watching_any = true;
+                    }
+                }
             }
             if !watching_any {
                 return;
             }
+
+            let is_ai_config_event = |ev: &Event| -> bool {
+                !ev.paths.is_empty()
+                    && ev
+                        .paths
+                        .iter()
+                        .any(|p| ai_config_watch_dirs.iter().any(|d| p.starts_with(d)))
+            };
+
+            let is_t3_event = |ev: &Event| -> bool {
+                if let Some(ref t3_dir) = t3_userdata_watch_dir {
+                    !ev.paths.is_empty() && ev.paths.iter().all(|p| p.starts_with(t3_dir))
+                } else {
+                    false
+                }
+            };
+
+            let is_relevant_event = |ev: &Event| -> bool {
+                if matches!(ev.kind, notify::EventKind::Access(_)) {
+                    return false;
+                }
+                if is_ai_config_event(ev) {
+                    return ev.paths.iter().any(|p| {
+                        matches!(
+                            p.file_name().and_then(|s| s.to_str()),
+                            Some(
+                                "mcp_config.json"
+                                    | "skills.json"
+                                    | "hooks.json"
+                                    | "config.json"
+                                    | "cc-switch.db"
+                                    | "cc-switch.db-wal"
+                                    | "skill-discovery-cache.json"
+                            )
+                        )
+                    });
+                }
+                if is_t3_event(ev) {
+                    return ev.paths.iter().any(|p| {
+                        matches!(
+                            p.file_name().and_then(|s| s.to_str()),
+                            Some(
+                                "statev2.sqlite"
+                                    | "statev2.sqlite-wal"
+                                    | "state.sqlite"
+                                    | "state.sqlite-wal"
+                                    | "server-runtime.json"
+                            )
+                        )
+                    });
+                }
+                true
+            };
 
             // Debounce burst file writes (350ms quiet window) so rapid JSONL appends coalesce into 1 emit
             while let Ok(first) = rx.recv() {
                 let Ok(ev) = first else {
                     continue;
                 };
-                if matches!(ev.kind, notify::EventKind::Access(_)) {
+                if !is_relevant_event(&ev) {
                     continue;
                 }
+                let mut saw_ai_cfg = is_ai_config_event(&ev);
+                let mut saw_t3 = is_t3_event(&ev);
+                let mut saw_stealth = !saw_ai_cfg;
                 while let Ok(next) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
-                    let _ = next;
+                    if let Ok(nev) = next {
+                        if is_relevant_event(&nev) {
+                            if is_ai_config_event(&nev) {
+                                saw_ai_cfg = true;
+                            } else {
+                                if is_t3_event(&nev) {
+                                    saw_t3 = true;
+                                }
+                                saw_stealth = true;
+                            }
+                        }
+                    }
                 }
-                invalidate_stealth_cache();
-                let _ = app.emit("agent-stealth-changed", ());
+                if saw_ai_cfg {
+                    crate::ai_registry::invalidate_all_ai_config_caches();
+                    let _ = app.emit("ai-config-changed", ());
+                }
+                if saw_t3 {
+                    let _ = app.emit("t3-state-changed", ());
+                }
+                if saw_stealth {
+                    invalidate_stealth_cache();
+                    let _ = app.emit("agent-stealth-changed", ());
+                }
             }
         });
 }
@@ -2266,6 +2367,83 @@ pub fn restore_project_agent_sessions(
 ) -> Result<StealthActionReport, String> {
     let paths = StealthPaths::default_user()?;
     restore_project_agent_sessions_at(&paths, project_path, pin_after)
+}
+
+/// Restore a bounded set of hidden Claude Agent sessions for a project:
+/// - If `preferred_ids` (from an archive snapshot) matches currently hidden sessions of
+///   this project, restore up to `max_count` of those exact IDs.
+/// - Otherwise (no snapshot or none left hidden), fall back to restoring ONLY the single
+///   most recently hidden session (`1`) so restoring an old project never floods the desktop.
+pub fn restore_recent_project_agent_sessions_at(
+    paths: &StealthPaths,
+    project_path: &str,
+    preferred_ids: &[String],
+    max_count: usize,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let target_key = path_key(project_path);
+    if target_key.is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    let mut match_set = HashSet::new();
+    match_set.insert(target_key);
+
+    let overview = inspect_agent_stealth_state_at(paths)?;
+    let mut matching: Vec<&HiddenAgentEntry> = overview
+        .hidden_agents
+        .iter()
+        .filter(|h| is_cwd_protected(h.record.cwd.as_deref(), &match_set))
+        .collect();
+
+    if matching.is_empty() {
+        return Ok(StealthActionReport {
+            action: "noop".to_string(),
+            succeeded: Vec::new(),
+            skipped_working: Vec::new(),
+            failed: Vec::new(),
+            stealth_active: overview.stealth_active,
+            hidden_count: overview.hidden_count,
+            global_hidden_count: overview.global_hidden_count,
+            message: "该项目当前没有已隐身的会话".to_string(),
+        });
+    }
+
+    let limit = max_count.max(1);
+    let hidden_id_set: HashSet<&str> = matching.iter().map(|h| h.record.id.as_str()).collect();
+    let mut chosen: Vec<String> = Vec::new();
+    for id in preferred_ids {
+        if hidden_id_set.contains(id.as_str()) && !chosen.contains(id) {
+            chosen.push(id.clone());
+            if chosen.len() >= limit {
+                break;
+            }
+        }
+    }
+
+    if chosen.is_empty() {
+        // Fallback: restore only the single most recently hidden session
+        matching.sort_by(|a, b| {
+            b.record
+                .hidden_at
+                .cmp(&a.record.hidden_at)
+                .then_with(|| b.record.id.cmp(&a.record.id))
+        });
+        if let Some(latest) = matching.first() {
+            chosen.push(latest.record.id.clone());
+        }
+    }
+
+    restore_agent_sessions_at(paths, &chosen, pin_after)
+}
+
+pub fn restore_recent_project_agent_sessions(
+    project_path: &str,
+    preferred_ids: &[String],
+    max_count: usize,
+    pin_after: Option<bool>,
+) -> Result<StealthActionReport, String> {
+    let paths = StealthPaths::default_user()?;
+    restore_recent_project_agent_sessions_at(&paths, project_path, preferred_ids, max_count, pin_after)
 }
 
 pub fn batch_hide_project_agent_sessions_at(

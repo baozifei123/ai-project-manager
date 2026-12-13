@@ -12,9 +12,12 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { getCachedT3Overview, setCachedT3Overview } from "../lib/pageCache";
+import { normalizeWinPathKey } from "../lib/stealthUtils";
 import { formatBytesCompact } from "../lib/t3codeUtils";
+import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type {
   AppSettings,
   T3BatchActionReport,
@@ -24,10 +27,19 @@ import type {
 } from "../types";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { BatchReportModal } from "./t3code/BatchReportModal";
-import { T3MigrationPane } from "./t3code/T3MigrationPane";
-import { T3ProjectsPane } from "./t3code/T3ProjectsPane";
-import { T3ThreadsPane } from "./t3code/T3ThreadsPane";
-import { T3WorktreesPane } from "./t3code/T3WorktreesPane";
+
+const T3MigrationPane = lazy(() =>
+  import("./t3code/T3MigrationPane").then((m) => ({ default: m.T3MigrationPane }))
+);
+const T3ProjectsPane = lazy(() =>
+  import("./t3code/T3ProjectsPane").then((m) => ({ default: m.T3ProjectsPane }))
+);
+const T3ThreadsPane = lazy(() =>
+  import("./t3code/T3ThreadsPane").then((m) => ({ default: m.T3ThreadsPane }))
+);
+const T3WorktreesPane = lazy(() =>
+  import("./t3code/T3WorktreesPane").then((m) => ({ default: m.T3WorktreesPane }))
+);
 
 type T3SubTab = "threads" | "projects" | "worktrees" | "migration";
 
@@ -42,6 +54,8 @@ export function T3CodePage({
   onSettingsSaved,
   initialPreviewThreadId,
   onClearInitialPreviewThread,
+  initialProjectFilter,
+  onClearInitialProjectFilter,
   onRecordSessionProgress,
   onAiPmProjectsChanged,
   onToast,
@@ -50,6 +64,8 @@ export function T3CodePage({
   onSettingsSaved: (next: AppSettings) => void;
   initialPreviewThreadId?: string | null;
   onClearInitialPreviewThread?: () => void;
+  initialProjectFilter?: SessionsProjectFilter | null;
+  onClearInitialProjectFilter?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onAiPmProjectsChanged?: () => Promise<void>;
   onToast: T3ToastFn;
@@ -62,30 +78,68 @@ export function T3CodePage({
     danger: boolean;
     confirmFn?: () => Promise<void>;
   } | null>(null);
-  const [overview, setOverview] = useState<T3Overview | null>(null);
-  const [loading, setLoading] = useState(true);
+  const homeOverride = settings.t3codeHomePath?.trim() || null;
+  const [overview, setOverview] = useState<T3Overview | null>(() =>
+    getCachedT3Overview(homeOverride)
+  );
+  const [loading, setLoading] = useState(() => !getCachedT3Overview(homeOverride));
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<T3BatchProgressEvent | null>(null);
   const [homeConfigOpen, setHomeConfigOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(settings.t3codeHomePath ?? "");
 
-  const homeOverride = settings.t3codeHomePath?.trim() || null;
-
-  const loadOverview = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.getT3Overview(homeOverride);
-      setOverview(res);
-    } catch (err) {
-      onToast(`加载 T3 Code 数据失败: ${String(err)}`, "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [homeOverride, onToast]);
+  const loadOverview = useCallback(
+    async (silent = false) => {
+      if (!silent && !getCachedT3Overview(homeOverride)) setLoading(true);
+      try {
+        const res = await api.getT3Overview(homeOverride);
+        setOverview(res);
+        setCachedT3Overview(homeOverride, res);
+      } catch (err) {
+        if (!silent) onToast(`加载 T3 Code 数据失败: ${String(err)}`, "error");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [homeOverride, onToast]
+  );
 
   useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
+    const cached = getCachedT3Overview(homeOverride);
+    if (cached) {
+      setOverview(cached);
+      setLoading(false);
+      void loadOverview(true);
+    } else {
+      void loadOverview(false);
+    }
+  }, [homeOverride, loadOverview]);
+
+  useEffect(() => {
+    if (!initialProjectFilter || !overview) return;
+    const targetKey = normalizeWinPathKey(initialProjectFilter.projectPath);
+    const matched = overview.projects.find(
+      (p) => normalizeWinPathKey(p.workspaceRoot) === targetKey
+    );
+    if (matched) {
+      setSubTab("threads");
+      setFocusProjectId(matched.projectId);
+    } else if (!loading) {
+      onToast(
+        `T3 Code 中暂无「${initialProjectFilter.projectName}」的关联项目`,
+        "info"
+      );
+    }
+    if (matched || !loading) {
+      onClearInitialProjectFilter?.();
+    }
+  }, [
+    initialProjectFilter,
+    overview,
+    loading,
+    onClearInitialProjectFilter,
+    onToast,
+  ]);
 
   useEffect(() => {
     const unlistenPromise = listen<T3BatchProgressEvent>(
@@ -105,6 +159,21 @@ export function T3CodePage({
       unlistenPromise.then((fn) => fn()).catch(() => {});
     };
   }, []);
+
+  // Auto-refresh when backend FS watcher detects T3 state.sqlite changes
+  useEffect(() => {
+    let timer: number | null = null;
+    const unlistenPromise = listen("t3-state-changed", () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void loadOverview(true);
+      }, 400);
+    });
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unlistenPromise.then((fn) => fn()).catch(() => {});
+    };
+  }, [loadOverview]);
 
   const handleLaunchT3 = async () => {
     try {
@@ -139,11 +208,20 @@ export function T3CodePage({
       .catch((err) => onToast(String(err), "error"));
   };
 
+  const retriedPreviewThreadRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (initialPreviewThreadId) {
-      setSubTab("threads");
+    if (!initialPreviewThreadId) return;
+    setSubTab("threads");
+    if (
+      overview &&
+      !overview.threads.some((t) => t.threadId === initialPreviewThreadId) &&
+      retriedPreviewThreadRef.current !== initialPreviewThreadId
+    ) {
+      retriedPreviewThreadRef.current = initialPreviewThreadId;
+      loadOverview();
     }
-  }, [initialPreviewThreadId]);
+  }, [initialPreviewThreadId, overview, loadOverview]);
 
   const handleRunProjectCleanup = async (
     ids: string[],
@@ -348,7 +426,7 @@ export function T3CodePage({
             </button>
             <button
               type="button"
-              onClick={loadOverview}
+              onClick={() => void loadOverview(false)}
               disabled={loading || busy}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-50"
             >
@@ -461,48 +539,68 @@ export function T3CodePage({
           <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
             未能读取 T3 Code 环境信息，请检查 T3CODE_HOME 设置
           </div>
-        ) : subTab === "threads" ? (
-          <T3ThreadsPane
-            overview={overview}
-            homeOverride={homeOverride}
-            initialProjectId={focusProjectId}
-            onClearInitialProject={() => setFocusProjectId(null)}
-            initialPreviewThreadId={initialPreviewThreadId}
-            onClearInitialPreviewThread={onClearInitialPreviewThread}
-            onRecordSessionProgress={onRecordSessionProgress}
-            onRunProjectCleanup={handleRunProjectCleanup}
-            busy={busy}
-            onBusyChange={setBusy}
-            onReload={loadOverview}
-            onToast={onToast}
-          />
-        ) : subTab === "projects" ? (
-          <T3ProjectsPane
-            overview={overview}
-            homeOverride={homeOverride}
-            busy={busy}
-            onBusyChange={setBusy}
-            onReload={loadOverview}
-            onAiPmProjectsChanged={onAiPmProjectsChanged}
-            onJumpToProjectThreads={handleJumpToProjectThreads}
-            onToast={onToast}
-          />
-        ) : subTab === "worktrees" ? (
-          <T3WorktreesPane
-            homeOverride={homeOverride}
-            busy={busy}
-            onBusyChange={setBusy}
-            onToast={onToast}
-          />
         ) : (
-          <T3MigrationPane
-            overview={overview}
-            homeOverride={homeOverride}
-            busy={busy}
-            onBusyChange={setBusy}
-            onReload={loadOverview}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+                正在加载 T3 Code 面板...
+              </div>
+            }
+          >
+            {subTab === "threads" ? (
+              <T3ThreadsPane
+                overview={overview}
+                homeOverride={homeOverride}
+                initialProjectId={focusProjectId}
+                onClearInitialProject={() => setFocusProjectId(null)}
+                initialPreviewThreadId={
+                  initialPreviewThreadId &&
+                  (overview.threads.some((t) => t.threadId === initialPreviewThreadId) ||
+                    (!loading && retriedPreviewThreadRef.current === initialPreviewThreadId))
+                    ? initialPreviewThreadId
+                    : null
+                }
+                onClearInitialPreviewThread={onClearInitialPreviewThread}
+                onRecordSessionProgress={onRecordSessionProgress}
+                promptProgressOnSessionClose={
+                  settings.promptProgressOnSessionClose ?? true
+                }
+                onAiPmProjectsChanged={onAiPmProjectsChanged}
+                onRunProjectCleanup={handleRunProjectCleanup}
+                busy={busy}
+                onBusyChange={setBusy}
+                onReload={() => loadOverview(true)}
+                onToast={onToast}
+              />
+            ) : subTab === "projects" ? (
+              <T3ProjectsPane
+                overview={overview}
+                homeOverride={homeOverride}
+                busy={busy}
+                onBusyChange={setBusy}
+                onReload={() => loadOverview(true)}
+                onAiPmProjectsChanged={onAiPmProjectsChanged}
+                onJumpToProjectThreads={handleJumpToProjectThreads}
+                onToast={onToast}
+              />
+            ) : subTab === "worktrees" ? (
+              <T3WorktreesPane
+                homeOverride={homeOverride}
+                busy={busy}
+                onBusyChange={setBusy}
+                onToast={onToast}
+              />
+            ) : (
+              <T3MigrationPane
+                overview={overview}
+                homeOverride={homeOverride}
+                busy={busy}
+                onBusyChange={setBusy}
+                onReload={() => loadOverview(true)}
+                onToast={onToast}
+              />
+            )}
+          </Suspense>
         )}
       </div>
 

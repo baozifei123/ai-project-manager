@@ -1154,6 +1154,15 @@ pub struct AppSettings {
     /// Active AI engines visible across the UI (`["claude", "agy", "t3"]` by default; always non-empty).
     #[serde(default = "default_enabled_ai_engines")]
     pub enabled_ai_engines: Vec<String>,
+    /// Auto-sync workbench project stage/hide/pin changes to T3 Code & Claude Agent Stealth.
+    #[serde(default)]
+    pub auto_sync_stage_to_sessions: bool,
+    /// Auto-adopt newly discovered T3 Code session projects into workbench (`active` stage).
+    #[serde(default)]
+    pub auto_import_t3_projects: bool,
+    /// Offer a Toast quick action to record project progress when settling/archiving/hiding a session.
+    #[serde(default = "default_true")]
+    pub prompt_progress_on_session_close: bool,
 }
 
 fn default_enabled_ai_engines() -> Vec<String> {
@@ -1216,8 +1225,57 @@ impl Default for AppSettings {
             t3_default_provider: String::new(),
             t3_default_model: String::new(),
             enabled_ai_engines: default_enabled_ai_engines(),
+            auto_sync_stage_to_sessions: false,
+            auto_import_t3_projects: false,
+            prompt_progress_on_session_close: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ProjectActivitySummary {
+    pub workspace_root: String,
+    pub active_threads: usize,
+    pub running_threads: usize,
+    pub last_active_ts: Option<i64>,
+    #[serde(default)]
+    pub is_archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnmanagedT3ProjectCandidate {
+    pub path: String,
+    pub folder_name: String,
+    pub title: String,
+    pub active_threads: usize,
+    pub running_threads: usize,
+    pub total_threads: usize,
+    pub last_active_ts: Option<i64>,
+    pub is_user_home: bool,
+    pub managed_parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLinkageSyncReport {
+    pub t3_archived: usize,
+    pub t3_unarchived: usize,
+    pub t3_pinned: usize,
+    pub t3_unpinned: usize,
+    pub claude_hidden: usize,
+    pub claude_restored: usize,
+    pub skipped_running: usize,
+    pub t3_archived_ids: Vec<String>,
+    pub t3_unarchived_ids: Vec<String>,
+    pub t3_pinned_ids: Vec<String>,
+    pub t3_unpinned_ids: Vec<String>,
+    pub claude_hidden_ids: Vec<String>,
+    pub claude_restored_ids: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1477,6 +1535,10 @@ pub struct AgyRuleFileInfo {
     /// `"project"` | `"project_rule"` | `"global_rule"`
     pub scope: String,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub estimated_tokens: usize,
+    #[serde(default)]
+    pub exceeds_per_file_cap: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1487,6 +1549,136 @@ pub struct AgyPluginItem {
     pub description: String,
     pub enabled: bool,
     pub scope: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub has_mcp: bool,
+    #[serde(default)]
+    pub has_hooks: bool,
+    #[serde(default)]
+    pub skills_count: usize,
+    #[serde(default)]
+    pub has_rules: bool,
+    #[serde(default)]
+    pub is_managed_mcp_bundle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyMcpServerDetail {
+    pub name: String,
+    pub transport: String,
+    pub target_summary: String,
+    /// `"project"` | `"global"` | `"plugin"`
+    pub scope: String,
+    pub enabled: bool,
+    pub group: String,
+    pub estimated_tokens: usize,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub url: Option<String>,
+    pub env_keys: Vec<String>,
+    pub header_keys: Vec<String>,
+    pub plugin_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySyncableClaudeMcp {
+    pub name: String,
+    /// `"project_mcp_json"` | `"project_local"` | `"global"`
+    pub source_scope: String,
+    pub transport: String,
+    pub target_summary: String,
+    pub group: String,
+    pub supported_by_agy: bool,
+    pub unsupported_reason: Option<String>,
+    pub exists_in_agy_project: bool,
+    pub exists_in_agy_global: bool,
+    pub has_secrets: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyMcpSyncSelection {
+    pub name: String,
+    /// `"project_mcp_json"` | `"project_local"` | `"global"`
+    pub source_scope: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgySkillsManifestEntry {
+    /// `"global"` | `"project"`
+    pub scope: String,
+    /// `"entry"` | `"inherit"`
+    pub entry_type: String,
+    pub path: String,
+    pub resolved_path: String,
+    pub exists: bool,
+    pub include_only: Vec<String>,
+    pub exclude: Vec<String>,
+    pub skill_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyHookEntry {
+    pub name: String,
+    /// `"global"` | `"project"`
+    pub scope: String,
+    pub file_path: String,
+    pub enabled: bool,
+    pub events: Vec<String>,
+    pub handler_count: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyBehaviorSnapshot {
+    pub is_trusted_workspace: bool,
+    pub global_permission_allows: Vec<String>,
+    pub default_model: String,
+    pub default_mode: String,
+    pub default_effort: String,
+    pub config_json_path: String,
+    pub cli_settings_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyContextBudget {
+    pub rules_tokens: usize,
+    pub rules_budget_limit: usize,
+    pub active_skills_count: usize,
+    pub excluded_skills_count: usize,
+    pub skills_tokens: usize,
+    pub active_mcp_count: usize,
+    pub mcp_tokens: usize,
+    pub total_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyMarketplacePluginItem {
+    pub id: String,
+    pub name: String,
+    pub marketplace: String,
+    pub description: String,
+    pub author: Option<String>,
+    pub version: Option<String>,
+    pub is_official: bool,
+    pub installed_in_agy: bool,
+    pub local_install_supported: bool,
+    pub always_on_tokens: Option<u64>,
+    pub on_invoke_tokens: Option<u64>,
+    pub skills_count: usize,
+    pub commands_count: usize,
+    pub agents_count: usize,
+    pub skill_names: Vec<String>,
+    pub command_names: Vec<String>,
+    pub agent_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1497,14 +1689,30 @@ pub struct ProjectAgyProfile {
     pub has_gemini_md: bool,
     pub has_agents_md: bool,
     pub has_agents_dir: bool,
+    pub has_claude_md: bool,
     pub project_skills: Vec<SkillItemInfo>,
     pub global_skills: Vec<SkillItemInfo>,
+    pub skills_manifests: Vec<AgySkillsManifestEntry>,
+    pub skill_shadow_map: std::collections::HashMap<String, Vec<String>>,
     pub project_mcp_servers: Vec<McpServerView>,
     pub global_mcp_servers: Vec<McpServerView>,
+    pub project_mcp_details: Vec<AgyMcpServerDetail>,
+    pub global_mcp_details: Vec<AgyMcpServerDetail>,
+    pub plugin_mcp_details: Vec<AgyMcpServerDetail>,
+    pub dormant_cc_switch_mcps: Vec<AgySyncableClaudeMcp>,
+    pub legacy_project_mcp_count: usize,
+    pub legacy_project_mcp_path: Option<String>,
+    pub project_mcp_plugin_path: String,
+    pub project_mcp_plugin_enabled: bool,
+    pub project_mcp_git_excluded: bool,
     pub rules: Vec<AgyRuleFileInfo>,
     pub plugins: Vec<AgyPluginItem>,
+    pub hooks: Vec<AgyHookEntry>,
+    pub behavior: AgyBehaviorSnapshot,
+    pub context_budget: AgyContextBudget,
     pub claude_syncable_skills_count: usize,
     pub claude_syncable_mcp_count: usize,
+    pub claude_syncable_mcps: Vec<AgySyncableClaudeMcp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -51,6 +51,13 @@ const ENGINE_TABS: {
   },
 ];
 
+export interface SessionsProjectFilter {
+  engine?: AiEngine;
+  projectPath: string;
+  projectName: string;
+  nonce: number;
+}
+
 export function SessionsCenterPage({
   projects,
   settings,
@@ -59,6 +66,8 @@ export function SessionsCenterPage({
   lastAutoHideRun = null,
   initialFocusT3ThreadId = null,
   onClearInitialFocusT3Thread,
+  initialProjectFilter = null,
+  onClearInitialProjectFilter,
   onSettingsSaved,
   onReloadStealth,
   onRecordSessionProgress,
@@ -73,6 +82,8 @@ export function SessionsCenterPage({
   lastAutoHideRun?: AutoHideRunInfo | null;
   initialFocusT3ThreadId?: string | null;
   onClearInitialFocusT3Thread?: () => void;
+  initialProjectFilter?: SessionsProjectFilter | null;
+  onClearInitialProjectFilter?: () => void;
   onSettingsSaved: (s: AppSettings) => void;
   onReloadStealth: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
@@ -98,6 +109,12 @@ export function SessionsCenterPage({
     if (initialFocusT3ThreadId && enabledEngines.includes("t3")) {
       return "t3";
     }
+    if (
+      initialProjectFilter?.engine &&
+      enabledEngines.includes(initialProjectFilter.engine)
+    ) {
+      return initialProjectFilter.engine;
+    }
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY) as AiEngine | null;
       if (saved && enabledEngines.includes(saved)) return saved;
@@ -116,6 +133,15 @@ export function SessionsCenterPage({
       setActiveEngine("t3");
     }
   }, [initialFocusT3ThreadId, enabledEngines]);
+
+  useEffect(() => {
+    if (
+      initialProjectFilter?.engine &&
+      enabledEngines.includes(initialProjectFilter.engine)
+    ) {
+      setActiveEngine(initialProjectFilter.engine);
+    }
+  }, [initialProjectFilter, enabledEngines]);
 
   useEffect(() => {
     if (!enabledEngines.includes(activeEngine)) {
@@ -207,6 +233,8 @@ export function SessionsCenterPage({
               onSettingsSaved={onSettingsSaved}
               initialPreviewThreadId={initialFocusT3ThreadId}
               onClearInitialPreviewThread={onClearInitialFocusT3Thread}
+              initialProjectFilter={initialProjectFilter}
+              onClearInitialProjectFilter={onClearInitialProjectFilter}
               onRecordSessionProgress={onRecordSessionProgress}
               onAiPmProjectsChanged={onAiPmProjectsChanged}
               onToast={onToast}
@@ -239,6 +267,8 @@ export function SessionsCenterPage({
                 <AgySessionsPane
                   sessions={stealthOverview?.agySessions ?? []}
                   projects={projects}
+                  initialProjectFilter={initialProjectFilter}
+                  onClearInitialProjectFilter={onClearInitialProjectFilter}
                   onReload={onReloadStealth}
                   onConfirm={onConfirm}
                   onToast={onToast}
@@ -252,8 +282,13 @@ export function SessionsCenterPage({
               loading={stealthLoading}
               lastAutoHideRun={lastAutoHideRun}
               hideAgyTab={true}
+              initialProjectFilter={initialProjectFilter}
+              onClearInitialProjectFilter={onClearInitialProjectFilter}
               onReloadOverview={onReloadStealth}
               onRecordSessionProgress={onRecordSessionProgress}
+              promptProgressOnSessionClose={
+                settings.promptProgressOnSessionClose ?? true
+              }
               onConfirm={onConfirm}
               onToast={onToast}
             />

@@ -1,8 +1,23 @@
-import { Check, FileText, Loader2, Sparkles, X } from "lucide-react";
+import {
+  Archive,
+  Check,
+  CheckCircle2,
+  EyeOff,
+  FileText,
+  ListChecks,
+  Loader2,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
-import type { ProjectView, SessionSummaryExtract } from "../types";
+import {
+  PRIORITY_META,
+  type ChangeItem,
+  type ProjectView,
+  type SessionSummaryExtract,
+} from "../types";
 
 export interface SessionProgressTarget {
   sessionId?: string | null;
@@ -12,6 +27,20 @@ export interface SessionProgressTarget {
   sessionName?: string | null;
   projectPath?: string | null;
   projectId?: string | null;
+  engine?: "claude" | "t3" | "agy";
+  isRunning?: boolean;
+}
+
+const CLOSE_SESSION_PREF_KEY = "ai-pm-progress-close-session-v1";
+const T3_CLOSE_MODE_PREF_KEY = "ai-pm-progress-t3-close-mode-v1";
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const v = window.localStorage.getItem(key);
+    if (v === "1") return true;
+    if (v === "0") return false;
+  } catch {}
+  return fallback;
 }
 
 export function SessionToProgressModal({
@@ -24,7 +53,7 @@ export function SessionToProgressModal({
   target: SessionProgressTarget | null;
   projects: ProjectView[];
   onClose: () => void;
-  onSaved: (projectId: string) => void;
+  onSaved: (projectId: string, opts?: { closedSession?: boolean }) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [loading, setLoading] = useState(false);
@@ -35,6 +64,22 @@ export function SessionToProgressModal({
   const [summaryText, setSummaryText] = useState("");
   const [updateFocus, setUpdateFocus] = useState(true);
   const [focusText, setFocusText] = useState("");
+
+  // Close-out workflow state: complete pending ChangeItems + close/settle/hide session
+  const [pendingChanges, setPendingChanges] = useState<ChangeItem[]>([]);
+  const [checkedChangeIds, setCheckedChangeIds] = useState<Set<string>>(new Set());
+  const [closeAfterSave, setCloseAfterSave] = useState<boolean>(() =>
+    readBoolPref(CLOSE_SESSION_PREF_KEY, true)
+  );
+  const [t3CloseMode, setT3CloseMode] = useState<"settle" | "archive">(() => {
+    try {
+      return window.localStorage.getItem(T3_CLOSE_MODE_PREF_KEY) === "archive"
+        ? "archive"
+        : "settle";
+    } catch {
+      return "settle";
+    }
+  });
 
   const resolveProjectId = useMemo(() => {
     return (explicitId?: string | null, cwd?: string | null): string => {
@@ -67,6 +112,7 @@ export function SessionToProgressModal({
     setSummaryText("");
     setFocusText("");
     setUpdateFocus(true);
+    setCheckedChangeIds(new Set());
     setSelectedProjectId(resolveProjectId(target.projectId, target.projectPath));
 
     const extractPromise = target.t3ThreadId
@@ -98,7 +144,57 @@ export function SessionToProgressModal({
     };
   }, [target, resolveProjectId]);
 
+  // Load pending change items whenever target project changes
+  useEffect(() => {
+    if (!target || !selectedProjectId) {
+      setPendingChanges([]);
+      setCheckedChangeIds(new Set());
+      return;
+    }
+    let active = true;
+    api
+      .getProjectDetail(selectedProjectId)
+      .then((detail) => {
+        if (!active) return;
+        const open = detail.changeItems.filter(
+          (c) => c.status === "in_progress" || c.status === "open"
+        );
+        setPendingChanges(open);
+        setCheckedChangeIds(new Set());
+      })
+      .catch(() => {
+        if (active) setPendingChanges([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [target, selectedProjectId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        CLOSE_SESSION_PREF_KEY,
+        closeAfterSave ? "1" : "0"
+      );
+      window.localStorage.setItem(T3_CLOSE_MODE_PREF_KEY, t3CloseMode);
+    } catch {}
+  }, [closeAfterSave, t3CloseMode]);
+
   if (!target) return null;
+
+  const isT3 = Boolean(target.t3ThreadId) || target.engine === "t3";
+  const isAgy = target.engine === "agy";
+  const claudeTargetId = !isT3 && !isAgy ? target.sessionId || target.jobId || null : null;
+  const canCloseSession = !target.isRunning && (Boolean(target.t3ThreadId) || Boolean(claudeTargetId));
+
+  const toggleChangeCheck = (id: string) => {
+    setCheckedChangeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const handleSave = async () => {
     const pid = selectedProjectId.trim();
@@ -124,13 +220,52 @@ export function SessionToProgressModal({
           currentFocus: focusText.trim(),
         });
       }
-      onToast(
-        updateFocus && focusText.trim()
-          ? "已写入进展日志并同步更新「当前聚焦」"
-          : "已写入项目进展日志",
-        "success"
-      );
-      onSaved(pid);
+
+      // 1. Mark checked ChangeItems as done
+      let doneCount = 0;
+      for (const cid of checkedChangeIds) {
+        try {
+          await api.updateChangeItem({ id: cid, status: "done" });
+          doneCount += 1;
+        } catch {}
+      }
+
+      // 2. Optionally close out the session (lossless Settle / Archive / Stealth Hide)
+      let closedLabel = "";
+      if (closeAfterSave && canCloseSession) {
+        if (target.t3ThreadId) {
+          try {
+            const rep = await api.runT3ThreadBatch({
+              homeOverride: target.t3HomeOverride ?? null,
+              threadIds: [target.t3ThreadId],
+              action: t3CloseMode,
+              skipRunning: true,
+              skipPinned: false,
+              dryRun: false,
+            });
+            if (rep.succeeded > 0) {
+              closedLabel =
+                t3CloseMode === "settle" ? "已 Settle 线程" : "已归档线程";
+            }
+          } catch {}
+        } else if (claudeTargetId) {
+          try {
+            const rep = await api.hideAgentSessions([claudeTargetId], false);
+            if (rep.succeeded.length > 0) {
+              closedLabel = "已隐身该 Claude 会话";
+            }
+          } catch {}
+        }
+      }
+
+      const parts = [
+        updateFocus && focusText.trim() ? "已写入进展并更新聚焦" : "已写入进展日志",
+      ];
+      if (doneCount > 0) parts.push(`完成 ${doneCount} 条待改项`);
+      if (closedLabel) parts.push(closedLabel);
+
+      onToast(parts.join(" · "), "success");
+      onSaved(pid, { closedSession: Boolean(closedLabel) });
       onClose();
     } catch (err) {
       onToast(`写入进展失败: ${String(err)}`, "error");
@@ -146,14 +281,14 @@ export function SessionToProgressModal({
     >
       <div
         data-testid="session-to-progress-modal"
-        className="w-full max-w-xl rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
+        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div className="flex items-center gap-2">
             <FileText className="h-4 w-4 text-emerald-500" />
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-              会话结论一键记入进展日志
+              会话结论记入进展 &amp; 收尾闭环
             </h3>
             <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
               <Sparkles className="h-2.5 w-2.5" />
@@ -169,7 +304,7 @@ export function SessionToProgressModal({
           </button>
         </div>
 
-        <div className="space-y-3.5 p-5">
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-5">
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
               目标项目
@@ -190,7 +325,7 @@ export function SessionToProgressModal({
           {loading ? (
             <div className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] py-10 text-xs text-[var(--text-muted)]">
               <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
-              正在从本地 .jsonl 抽取该会话最后一条有效结论…
+              正在从本地会话记录抽取有效结论…
             </div>
           ) : error ? (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-200">
@@ -213,7 +348,7 @@ export function SessionToProgressModal({
                 </div>
                 <textarea
                   data-testid="session-progress-textarea"
-                  rows={6}
+                  rows={5}
                   value={summaryText}
                   onChange={(e) => setSummaryText(e.target.value)}
                   placeholder="输入或编辑本轮会话的进展结论…"
@@ -242,6 +377,125 @@ export function SessionToProgressModal({
                   />
                 )}
               </div>
+
+              {/* Pending ChangeItems checklist */}
+              {pendingChanges.length > 0 && (
+                <div
+                  data-testid="session-progress-changes"
+                  className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3"
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                      <ListChecks className="h-3.5 w-3.5 text-sky-500" />
+                      顺手勾完已搞定的待改项（可选 · {checkedChangeIds.size}/{pendingChanges.length}）
+                    </span>
+                  </div>
+                  <div className="max-h-32 space-y-1 overflow-y-auto pr-1">
+                    {pendingChanges.slice(0, 12).map((item) => {
+                      const checked = checkedChangeIds.has(item.id);
+                      return (
+                        <label
+                          key={item.id}
+                          className={`flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs transition ${
+                            checked
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleChangeCheck(item.id)}
+                            className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-600"
+                          />
+                          <span
+                            className={`shrink-0 rounded px-1 py-0.5 text-[9.5px] font-medium ${PRIORITY_META[item.priority].badgeClass}`}
+                          >
+                            {PRIORITY_META[item.priority].label}
+                          </span>
+                          {item.status === "in_progress" && (
+                            <span className="shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] text-sky-600 dark:text-sky-300">
+                              进行中
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Close-out session checkbox (T3 Settle/Archive or Claude Stealth Hide; AGY excluded) */}
+              {(Boolean(target.t3ThreadId) || Boolean(claudeTargetId)) && (
+                <div
+                  data-testid="session-progress-close-box"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/20 bg-indigo-500/[0.04] px-3 py-2.5 text-xs"
+                >
+                  <label
+                    className={`flex items-center gap-2 font-medium ${
+                      target.isRunning
+                        ? "cursor-not-allowed text-[var(--text-muted)]"
+                        : "cursor-pointer text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={Boolean(target.isRunning)}
+                      checked={!target.isRunning && closeAfterSave}
+                      onChange={(e) => setCloseAfterSave(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded accent-indigo-600"
+                    />
+                    {target.t3ThreadId ? (
+                      <span className="inline-flex items-center gap-1">
+                        {t3CloseMode === "settle" ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Archive className="h-3.5 w-3.5 text-amber-500" />
+                        )}
+                        保存进展后顺手收口该 T3 线程
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1">
+                        <EyeOff className="h-3.5 w-3.5 text-violet-500" />
+                        保存进展后将该 Claude 会话收进隐身保险箱
+                      </span>
+                    )}
+                    {target.isRunning && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                        运行中，自动跳过
+                      </span>
+                    )}
+                  </label>
+
+                  {target.t3ThreadId && !target.isRunning && closeAfterSave && (
+                    <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setT3CloseMode("settle")}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          t3CloseMode === "settle"
+                            ? "bg-emerald-600 text-white"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        Settle 搞定
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setT3CloseMode("archive")}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          t3CloseMode === "archive"
+                            ? "bg-amber-600 text-white"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        归档
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

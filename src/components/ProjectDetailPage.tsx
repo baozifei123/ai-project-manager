@@ -12,10 +12,12 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Flag,
   FolderOpen,
   FolderSync,
   GitBranch,
   GripVertical,
+  Layers,
   LayoutDashboard,
   Network,
   Play,
@@ -40,7 +42,12 @@ import {
   formatLag,
   formatRelativeTime,
 } from "../lib/promptBundle";
+import {
+  buildChangeDraftFromT3Thread,
+  lookupT3ActivityForProject,
+} from "../lib/sessionLinkage";
 import { getProjectStealthStats } from "../lib/stealthUtils";
+import { ProjectSessionsStrip } from "./ProjectSessionsStrip";
 import { ProjectTokenStrip } from "./ProjectTokenStrip";
 import {
   engineDisplayName,
@@ -69,6 +76,7 @@ import {
   type ProjectDetail,
   type ProjectKind,
   type RunbookCommand,
+  type T3ProjectActivitySummary,
   type T3ThreadItem,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
@@ -79,6 +87,7 @@ import {
   KindBadge,
   PriorityBadge,
 } from "./HealthBadges";
+import { ContextMenu, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 const DeliveryPanel = lazy(() =>
   import("./DeliveryPanel").then((m) => ({ default: m.DeliveryPanel }))
 );
@@ -94,7 +103,7 @@ const ProjectGitTab = lazy(() =>
   import("./ProjectGitTab").then((m) => ({ default: m.ProjectGitTab }))
 );
 
-type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
+export type DetailTab = "overview" | "git_workflow" | "ai_profile" | "docs_memory";
 
 const DETAIL_TAB_KEY_PREFIX = "ai-pm-detail-tab:";
 
@@ -119,13 +128,18 @@ function loadDetailTab(projectId: string): DetailTab {
 export function ProjectDetailPage({
   projectId,
   refreshNonce,
+  initialTab,
+  initialTabNonce,
   allGroupNames = [],
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthOverview,
+  t3ActivityMap,
   onStealthChanged,
+  onOpenInSessionsCenter,
   onBack,
   onProjectUpdated,
+  onStageChanged,
   onProjectRemoved,
   onRecordSessionProgress,
   onConfirm,
@@ -133,13 +147,21 @@ export function ProjectDetailPage({
 }: {
   projectId: string;
   refreshNonce: number;
+  initialTab?: DetailTab | null;
+  initialTabNonce?: number;
   allGroupNames?: string[];
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
   onStealthChanged: () => void;
+  onOpenInSessionsCenter?: (
+    project: ProjectDetail["view"],
+    engine?: AiEngine
+  ) => void;
   onBack: () => void;
   onProjectUpdated: () => void;
+  onStageChanged?: (updated: ProjectDetail["view"], prevStage: LifecycleStage) => void;
   onProjectRemoved: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onConfirm: (cfg: ConfirmState) => void;
@@ -152,8 +174,9 @@ export function ProjectDetailPage({
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<DetailTab>(() =>
-    loadDetailTab(projectId)
+    initialTab ?? loadDetailTab(projectId)
   );
+  const changeCtxMenu = useContextMenu<ChangeItem>();
   const tabOwnerRef = useRef<string | null>(null);
   const [stealthBusy, setStealthBusy] = useState(false);
   const [healthExpanded, setHealthExpanded] = useState<boolean>(() => {
@@ -350,9 +373,15 @@ export function ProjectDetailPage({
     setBatchMode(false);
     setSelectedIds(new Set());
     setEditingItemId(null);
-    setActiveTab(loadDetailTab(projectId));
+    setActiveTab(initialTab ?? loadDetailTab(projectId));
     loadDetail();
   }, [projectId]);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabNonce]);
 
   // Remember the last sub-tab per project, so returning to a project restores context
   useEffect(() => {
@@ -458,10 +487,13 @@ export function ProjectDetailPage({
   };
 
   const changeStage = async (stage: LifecycleStage) => {
+    const prevStage = view.stage;
+    if (stage === prevStage) return;
     try {
       const updated = await api.updateProject({ id: view.id, stage });
       setDetail((d) => (d ? { ...d, view: updated } : d));
       onProjectUpdated();
+      onStageChanged?.(updated, prevStage);
     } catch (err) {
       onToast(`切换阶段失败: ${String(err)}`, "error");
     }
@@ -1583,24 +1615,70 @@ export function ProjectDetailPage({
                         {resumeT3Threads.length > 0 && (
                           <div className="mt-1 space-y-0.5 border-t border-[var(--border-hairline)]/60 pt-1">
                             {resumeT3Threads.map((t) => (
-                              <button
+                              <div
                                 key={t.threadId}
-                                type="button"
-                                onClick={() => {
-                                  setResumeMenuOpen(false);
-                                  api
-                                    .openT3Project(view.path, projectTitle(view))
-                                    .catch((e) => onToast(String(e), "error"));
-                                }}
-                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-left text-[11px] hover:bg-[var(--surface-subtle)]"
+                                className="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] hover:bg-[var(--surface-subtle)]"
                               >
-                                <span className="truncate text-[var(--text-primary)]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResumeMenuOpen(false);
+                                    api
+                                      .openT3Project(view.path, projectTitle(view))
+                                      .catch((e) => onToast(String(e), "error"));
+                                  }}
+                                  className="min-w-0 flex-1 truncate text-left text-[var(--text-primary)]"
+                                >
                                   {t.title}
-                                </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="将此 T3 线程导入为当前项目的进行中待改项"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    setResumeMenuOpen(false);
+                                    try {
+                                      let summary: string | null = null;
+                                      try {
+                                        const ext = await api.extractT3ThreadSummary(
+                                          t.threadId,
+                                          null
+                                        );
+                                        summary = ext.summary;
+                                      } catch {}
+                                      const draft = buildChangeDraftFromT3Thread(
+                                        t.title,
+                                        summary
+                                      );
+                                      const created = await api.createChangeItem({
+                                        projectId: view.id,
+                                        title: draft.title,
+                                        description: draft.description,
+                                        kind: "feature",
+                                        priority: "medium",
+                                      });
+                                      await api.updateChangeItem({
+                                        id: created.id,
+                                        status: "in_progress",
+                                      });
+                                      await loadDetail(true);
+                                      onProjectUpdated();
+                                      onToast(
+                                        `已将 T3 线程「${t.title}」导入为待改项`,
+                                        "success"
+                                      );
+                                    } catch (err) {
+                                      onToast(`导入失败: ${String(err)}`, "error");
+                                    }
+                                  }}
+                                  className="shrink-0 rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
+                                >
+                                  +待改
+                                </button>
                                 <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                                   {t.status}
                                 </span>
-                              </button>
+                              </div>
                             ))}
                           </div>
                         )}
@@ -1989,6 +2067,26 @@ export function ProjectDetailPage({
           <>
         {/* 30-day Project Token Usage Strip */}
         <ProjectTokenStrip projectId={view.id} refreshNonce={refreshNonce} />
+
+        {/* Collapsible Project Sessions Strip (collapsed by default, lazy-loaded on expand) */}
+        {!view.isMissing && (
+          <ProjectSessionsStrip
+            projectId={view.id}
+            projectName={projectTitle(view)}
+            projectPath={view.path}
+            enabledAiEngines={enabledAiEngines}
+            stealthOverview={stealthOverview}
+            t3Activity={lookupT3ActivityForProject(t3ActivityMap, view.path)}
+            onStealthChanged={onStealthChanged}
+            onRecordSessionProgress={onRecordSessionProgress}
+            onOpenInSessionsCenter={
+              onOpenInSessionsCenter
+                ? (engine) => onOpenInSessionsCenter(view, engine)
+                : undefined
+            }
+            onToast={onToast}
+          />
+        )}
 
         {/* Engineering Health: compact summary, details on demand */}
         {!view.isMissing && (
@@ -2745,6 +2843,9 @@ export function ProjectDetailPage({
                         key={item.id}
                         data-testid={`detail-change-row-${item.id}`}
                         draggable={rowDraggable}
+                        onContextMenu={(e) => {
+                          if (!isEditing) changeCtxMenu.open(e, item);
+                        }}
                         onDragStart={(e) => {
                           if (!rowDraggable) return;
                           setDraggingChangeId(item.id);
@@ -3366,6 +3467,254 @@ export function ProjectDetailPage({
           </>
         )}
       </div>
+
+      {changeCtxMenu.state && (() => {
+        const item = changeCtxMenu.state.data;
+        const prompt = buildPromptBundle(view, [item]);
+        const isUnfinished = item.status === "open" || item.status === "in_progress";
+        const isNextItem = item.id === firstOpenChangeId;
+        const statusOrder: ChangeStatus[] = ["open", "in_progress", "done", "dropped"];
+
+        const dispatchToEngine = async (engine: AiEngine, background = false) => {
+          try {
+            if (background) {
+              const out = await launchEngineBackground(
+                engine,
+                view.path,
+                prompt,
+                false,
+                item.title,
+                view.health.git.branch || "HEAD"
+              );
+              await api.batchMarkInProgress([item.id]);
+              await loadDetail(true);
+              onProjectUpdated();
+              onToast(
+                `已通过 ${engineDisplayName(engine)} 后台派发「${item.title}」· ${out.split(/\r?\n/)[0]}`,
+                "success"
+              );
+            } else {
+              await launchEngineWithPrompt(
+                engine,
+                view.path,
+                prompt,
+                item.title
+              );
+              await api.batchMarkInProgress([item.id]);
+              await loadDetail(true);
+              onProjectUpdated();
+              onToast(`已启动 ${engineDisplayName(engine)} 执行「${item.title}」`, "success");
+            }
+          } catch (err) {
+            onToast(`派发失败: ${String(err)}`, "error");
+          }
+        };
+
+        const menuItems: ContextMenuEntry[] = [
+          {
+            type: "header",
+            label: item.title,
+            badge: STATUS_META[item.status].label,
+          },
+          { type: "separator" },
+        ];
+
+        if (isUnfinished && !view.isMissing) {
+          const dispatchEntries: ContextMenuEntry[] = [];
+          if (enabledAiEngines.includes("claude")) {
+            dispatchEntries.push(
+              {
+                type: "item",
+                id: "detail-dispatch-claude",
+                label: "派发给 Claude Code 终端",
+                icon: <Play className="h-3.5 w-3.5" />,
+                tone: "accent",
+                onSelect: () => void dispatchToEngine("claude", false),
+              },
+              {
+                type: "item",
+                id: "detail-dispatch-claude-bg",
+                label: "Claude 后台静默执行 (--bg)",
+                icon: <Send className="h-3.5 w-3.5" />,
+                onSelect: () => void dispatchToEngine("claude", true),
+              }
+            );
+          }
+          if (enabledAiEngines.includes("agy")) {
+            dispatchEntries.push({
+              type: "item",
+              id: "detail-dispatch-agy",
+              label: "派发给反重力 AGY",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              tone: "indigo",
+              onSelect: () => void dispatchToEngine("agy", false),
+            });
+          }
+          if (enabledAiEngines.includes("t3")) {
+            dispatchEntries.push({
+              type: "item",
+              id: "detail-dispatch-t3",
+              label: "在 T3 Code 新建线程执行",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              onSelect: () => void dispatchToEngine("t3", true),
+            });
+          }
+          if (dispatchEntries.length > 0) {
+            menuItems.push({
+              type: "submenu",
+              id: "detail-dispatch-ai",
+              label: "派发给 AI 执行",
+              icon: <Sparkles className="h-3.5 w-3.5" />,
+              tone: "accent",
+              items: dispatchEntries,
+            });
+          }
+        }
+
+        menuItems.push(
+          {
+            type: "submenu",
+            id: "detail-change-status",
+            label: "更改状态",
+            icon: <Layers className="h-3.5 w-3.5" />,
+            badge: STATUS_META[item.status].label,
+            items: statusOrder.map((st) => ({
+              type: "item" as const,
+              id: `detail-st-${st}`,
+              label: STATUS_META[st].label,
+              checked: item.status === st,
+              onSelect: async () => {
+                if (st === item.status) return;
+                const prevStatus = item.status;
+                try {
+                  await api.updateChangeItem({ id: item.id, status: st });
+                  await loadDetail(true);
+                  onProjectUpdated();
+                  onToast(
+                    `已将「${item.title}」设为 ${STATUS_META[st].label}`,
+                    "success",
+                    {
+                      label: "撤销",
+                      onClick: async () => {
+                        await api.updateChangeItem({ id: item.id, status: prevStatus });
+                        await loadDetail(true);
+                        onProjectUpdated();
+                      },
+                    }
+                  );
+                } catch (err) {
+                  onToast(`更新状态失败: ${String(err)}`, "error");
+                }
+              },
+            })),
+          },
+          {
+            type: "submenu",
+            id: "detail-change-priority",
+            label: "设置优先级",
+            icon: <Flag className="h-3.5 w-3.5" />,
+            badge: PRIORITY_META[item.priority].label,
+            items: PRIORITY_ORDER.map((pr) => ({
+              type: "item" as const,
+              id: `detail-pr-${pr}`,
+              label: `${PRIORITY_META[pr].label}优先级`,
+              checked: item.priority === pr,
+              onSelect: async () => {
+                if (pr === item.priority) return;
+                const prevPriority = item.priority;
+                try {
+                  await api.updateChangeItem({ id: item.id, priority: pr });
+                  await loadDetail(true);
+                  onProjectUpdated();
+                  onToast(
+                    `已将「${item.title}」设为${PRIORITY_META[pr].label}优先级`,
+                    "success",
+                    {
+                      label: "撤销",
+                      onClick: async () => {
+                        await api.updateChangeItem({ id: item.id, priority: prevPriority });
+                        await loadDetail(true);
+                        onProjectUpdated();
+                      },
+                    }
+                  );
+                } catch (err) {
+                  onToast(`更新优先级失败: ${String(err)}`, "error");
+                }
+              },
+            })),
+          }
+        );
+
+        if (isUnfinished && !isNextItem) {
+          menuItems.push({
+            type: "item",
+            id: "detail-promote-next",
+            label: "置顶为项目「下一步」",
+            icon: <ArrowUpToLine className="h-3.5 w-3.5" />,
+            onSelect: async () => {
+              try {
+                await api.promoteChangeItemToNext(item.id);
+                await loadDetail(true);
+                onProjectUpdated();
+                onToast(`已将「${item.title}」设为下一步`, "success");
+              } catch (err) {
+                onToast(`设为下一步失败: ${String(err)}`, "error");
+              }
+            },
+          });
+        }
+
+        menuItems.push(
+          { type: "separator" },
+          {
+            type: "item",
+            id: "detail-copy-prompt",
+            label: "复制任务 Prompt 包",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              copyTextToClipboard(prompt)
+                .then(() => onToast("已复制任务 Prompt 包", "success"))
+                .catch((err) => onToast(String(err), "error"));
+            },
+          },
+          {
+            type: "item",
+            id: "detail-edit-change",
+            label: "编辑待改项",
+            icon: <Edit3 className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              setEditingItemId(item.id);
+              setEditItemDraft({
+                title: item.title,
+                description: item.description,
+                kind: item.kind,
+                priority: item.priority,
+                status: item.status,
+                tagsStr: item.tags.join(", "),
+              });
+            },
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "detail-delete-change",
+            label: "删除待改项",
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            tone: "danger",
+            onSelect: () => void handleDeleteChangeItem(item),
+          }
+        );
+
+        return (
+          <ContextMenu
+            x={changeCtxMenu.state.x}
+            y={changeCtxMenu.state.y}
+            items={menuItems}
+            onClose={changeCtxMenu.close}
+          />
+        );
+      })()}
     </div>
   );
 }

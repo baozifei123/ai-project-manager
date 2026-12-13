@@ -1,17 +1,23 @@
 import {
   CheckCircle2,
   ChevronRight,
+  Copy,
   Download,
+  Eye,
   Plus,
+  Power,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../../api";
+import { api, copyTextToClipboard } from "../../api";
 import { formatEstTokens } from "../../lib/aiConfigUtils";
 import type { MarketplacePluginItem, PluginItemView } from "../../types";
 import type { ConfirmState } from "../ConfirmModal";
+import { ContextMenu, useContextMenu, type ContextMenuEntry } from "../ContextMenu";
 import { AiDetailDrawer, type DetailDrawerTarget } from "./AiDetailDrawer";
 
 export function PluginsMarketplacePane({
@@ -44,6 +50,7 @@ export function PluginsMarketplacePane({
   const [onlyUninstalled, setOnlyUninstalled] = useState(true);
   const [showAddMarket, setShowAddMarket] = useState(false);
   const [newMarketSource, setNewMarketSource] = useState("");
+  const pluginCtxMenu = useContextMenu<PluginItemView>();
   const [drawerKey, setDrawerKey] = useState<
     | { kind: "installed-plugin"; id: string }
     | { kind: "market-plugin"; id: string }
@@ -367,6 +374,7 @@ export function PluginsMarketplacePane({
                     onClick={() =>
                       setDrawerKey({ kind: "installed-plugin", id: plugin.id })
                     }
+                    onContextMenu={(e) => pluginCtxMenu.open(e, plugin)}
                     className="group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-[var(--surface-base)]"
                   >
                     <div className="min-w-0 flex-1">
@@ -523,6 +531,83 @@ export function PluginsMarketplacePane({
         onInstallMarketPlugin={requestInstall}
         onToast={onToast}
       />
+
+      {pluginCtxMenu.state && (() => {
+        const plugin = pluginCtxMenu.state.data;
+        const isOverridden =
+          plugin.effectiveSource === "local" || plugin.effectiveSource === "shared";
+        const menuItems: ContextMenuEntry[] = [
+          {
+            type: "header",
+            label: plugin.name,
+            badge: plugin.effectiveEnabled ? "已启用" : "已禁用",
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "plugin-toggle",
+            label: plugin.effectiveEnabled ? "在此项目禁用" : "在此项目启用",
+            icon: <Power className="h-3.5 w-3.5" />,
+            tone: plugin.effectiveEnabled ? "warning" : "accent",
+            onSelect: () => onTogglePlugin(plugin),
+          },
+          ...(isOverridden
+            ? [
+                {
+                  type: "item" as const,
+                  id: "plugin-restore",
+                  label: "恢复继承全局设置",
+                  icon: <RotateCcw className="h-3.5 w-3.5" />,
+                  onSelect: () => onRestorePluginInheritance(plugin),
+                },
+              ]
+            : []),
+          {
+            type: "item",
+            id: "plugin-detail",
+            label: "查看插件组件详情",
+            icon: <Eye className="h-3.5 w-3.5" />,
+            onSelect: () =>
+              setDrawerKey({ kind: "installed-plugin", id: plugin.id }),
+          },
+          {
+            type: "item",
+            id: "plugin-update",
+            label: "检查更新",
+            icon: <RefreshCw className="h-3.5 w-3.5" />,
+            onSelect: () => void handleUpdatePlugin(plugin),
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "plugin-copy-id",
+            label: "复制插件 ID",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              copyTextToClipboard(plugin.id)
+                .then(() => onToast(`已复制「${plugin.id}」`, "success"))
+                .catch((err) => onToast(String(err), "error"));
+            },
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "plugin-uninstall",
+            label: "卸载插件...",
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            tone: "danger",
+            onSelect: () => void handleUninstallPlugin(plugin),
+          },
+        ];
+        return (
+          <ContextMenu
+            x={pluginCtxMenu.state.x}
+            y={pluginCtxMenu.state.y}
+            items={menuItems}
+            onClose={pluginCtxMenu.close}
+          />
+        );
+      })()}
     </div>
   );
 }

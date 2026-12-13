@@ -25,7 +25,22 @@ interface NotableBallSession {
   isLive: boolean;
   isUnread?: boolean;
   updatedAt: string | null;
-  engine: "claude" | "agy";
+  engine: "claude" | "agy" | "t3";
+  t3Provider?: string;
+}
+
+function t3ShortBadge(provider?: string): string {
+  switch (provider) {
+    case "antigravity":
+      return "T3·AGY";
+    case "claudeAgent":
+    case "claude":
+      return "T3·CC";
+    case "codex":
+      return "T3·CDX";
+    default:
+      return "T3";
+  }
 }
 
 const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
@@ -61,6 +76,8 @@ export function FloatingBallPage() {
   const [dragging, setDragging] = useState(false);
   const [displayMode, setDisplayMode] = useState<FloatingBallDisplayMode>("active");
   const [maxItems, setMaxItems] = useState<number>(4);
+  const [showT3, setShowT3] = useState<boolean>(true);
+  const showT3Ref = useRef<boolean>(true);
   const [listExpanded, setListExpanded] = useState(false);
   const lastAutoModeRef = useRef<"active" | "hover">("active");
   const [edge, setEdge] = useState<DockEdge>("right");
@@ -120,11 +137,21 @@ export function FloatingBallPage() {
         setMaxItems(normalizeMaxItems(n));
       })
       .catch(() => {});
+    api
+      .getFloatingBallShowT3()
+      .then((enabled) => {
+        if (!active) return;
+        const val = Boolean(enabled);
+        showT3Ref.current = val;
+        setShowT3(val);
+      })
+      .catch(() => {});
 
     let unVis: (() => void) | null = null;
     let unEdge: (() => void) | null = null;
     let unMode: (() => void) | null = null;
     let unMax: (() => void) | null = null;
+    let unShowT3: (() => void) | null = null;
     listen<boolean>("main-window-visibility", (ev) => {
       setMainVisible(Boolean(ev.payload));
     })
@@ -161,6 +188,16 @@ export function FloatingBallPage() {
         else unMax = fn;
       })
       .catch(() => {});
+    listen<boolean>("floating-ball-show-t3-changed", (ev) => {
+      const val = Boolean(ev.payload);
+      showT3Ref.current = val;
+      setShowT3(val);
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unShowT3 = fn;
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -168,6 +205,7 @@ export function FloatingBallPage() {
       if (unEdge) unEdge();
       if (unMode) unMode();
       if (unMax) unMax();
+      if (unShowT3) unShowT3();
     };
   }, []);
 
@@ -187,17 +225,44 @@ export function FloatingBallPage() {
         window.clearTimeout(pollTimer);
         pollTimer = null;
       }
-      api
-        .getAgentStealthOverview()
-        .then((ov) => {
+      Promise.all([
+        api.getAgentStealthOverview(),
+        showT3Ref.current
+          ? api.getT3FloatingBallSnapshot().catch(() => null)
+          : Promise.resolve(null),
+      ])
+        .then(([ov, t3Snap]) => {
           if (!active) return;
-          const agyList = ov.agySessions ?? [];
+          const hostedSet = new Set(
+            (t3Snap?.hostedNativeIds ?? []).map((id) => id.toLowerCase())
+          );
+
+          // Exact deduplication: hide underlying Claude / AGY entries hosted by T3 Code
+          const claudeVisible = ov.visibleAgents.filter((a) => {
+            if (hostedSet.size === 0) return true;
+            const sid = a.sessionId?.toLowerCase();
+            if (sid && hostedSet.has(sid)) return false;
+            if (hostedSet.has(a.id.toLowerCase())) return false;
+            return true;
+          });
+          const agyList = (ov.agySessions ?? []).filter(
+            (s) => !hostedSet.has(s.id.toLowerCase())
+          );
+          const t3Sessions = t3Snap?.sessions ?? [];
+
+          const claudeLive = claudeVisible.filter((a) => a.isLive).length;
+          const claudeWorking = claudeVisible.filter(
+            (a) => a.isLive && a.state === "working"
+          ).length;
           const agyLiveCount = agyList.filter((s) => s.isLive).length;
           const agyWorkingCount = agyList.filter(
             (s) => s.isLive && s.state === "working"
           ).length;
-          setLiveCount(ov.liveCount + agyLiveCount);
-          setWorkingCount(ov.workingLiveCount + agyWorkingCount);
+          const t3LiveCount = t3Snap?.liveCount ?? 0;
+          const t3WorkingCount = t3Snap?.workingCount ?? 0;
+
+          setLiveCount(claudeLive + agyLiveCount + t3LiveCount);
+          setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount);
           setHiddenCount(ov.hiddenCount);
           setGlobalHiddenCount(
             ov.globalHiddenCount ??
@@ -205,7 +270,7 @@ export function FloatingBallPage() {
           );
 
           const mergedNotable: NotableBallSession[] = [
-            ...ov.visibleAgents
+            ...claudeVisible
               .filter(
                 (a) =>
                   (a.isLive && a.state === "blocked") ||
@@ -241,6 +306,18 @@ export function FloatingBallPage() {
                 updatedAt: s.updatedAt,
                 engine: "agy" as const,
               })),
+            ...t3Sessions.map((t) => ({
+              id: t.threadId,
+              markReadId: `t3:${t.threadId}`,
+              name: t.title || t.projectTitle,
+              cwd: t.workspaceRoot || null,
+              state: t.state,
+              isLive: t.isLive,
+              isUnread: t.isUnread,
+              updatedAt: t.updatedAt,
+              engine: "t3" as const,
+              t3Provider: t.provider,
+            })),
           ].sort((a, b) => {
             const rank = (x: NotableBallSession) =>
               x.isLive && x.state === "blocked" ? 0 : x.isUnread ? 1 : 2;
@@ -256,7 +333,7 @@ export function FloatingBallPage() {
           let anyJustDone = false;
           const notifyOn = isDesktopNotifyEnabled();
 
-          for (const a of ov.visibleAgents) {
+          for (const a of claudeVisible) {
             const eff = a.isLive && a.state === "blocked" ? "live_blocked" : a.state;
             nextMap.set(a.id, eff);
             if (!initializedPollRef.current) continue;
@@ -312,6 +389,36 @@ export function FloatingBallPage() {
               }
             }
           }
+
+          for (const t of t3Sessions) {
+            const key = `t3:${t.threadId}`;
+            const eff = t.isLive && t.state === "blocked" ? "live_blocked" : t.state;
+            nextMap.set(key, eff);
+            if (!initializedPollRef.current) continue;
+            const prev = prevMap.get(key);
+            const title = t.title || t.projectTitle;
+            if (eff === "live_blocked" && prev !== "live_blocked") {
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "T3 Code 等待你的确认",
+                    `会话「${title}」正在等待审批或回答，点击悬浮球可一键切到 T3 Code`
+                  )
+                  .catch(() => {});
+              }
+            } else if (prev === "working" && eff === "completed") {
+              anyJustDone = true;
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "T3 Code 任务已完成",
+                    `会话「${title}」已完成本轮执行`
+                  )
+                  .catch(() => {});
+              }
+            }
+          }
+
           prevStateByIdRef.current = nextMap;
           initializedPollRef.current = true;
 
@@ -324,11 +431,14 @@ export function FloatingBallPage() {
           }
 
           const hasLiveActive =
-            ov.visibleAgents.some(
+            claudeVisible.some(
               (a) => a.isLive && (a.state === "working" || a.state === "blocked")
             ) ||
             agyList.some(
               (s) => s.isLive && (s.state === "working" || s.state === "blocked")
+            ) ||
+            t3Sessions.some(
+              (t) => t.isLive && (t.state === "working" || t.state === "blocked")
             );
           scheduleNextPoll(hasLiveActive);
         })
@@ -351,7 +461,7 @@ export function FloatingBallPage() {
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (unStealth) unStealth();
     };
-  }, []);
+  }, [showT3]);
 
   const blockedCount = notableSessions.filter(
     (a) => a.isLive && a.state === "blocked"
@@ -847,7 +957,12 @@ export function FloatingBallPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (s.engine === "agy") {
+                          if (s.engine === "t3") {
+                            api.focusT3AppWindow(null, s.cwd).catch(() => {});
+                            if (isUnread) {
+                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                            }
+                          } else if (s.engine === "agy") {
                             api
                               .openAgyResumeTerminal(s.cwd ?? "", s.id)
                               .catch(() => {});
@@ -858,7 +973,9 @@ export function FloatingBallPage() {
                           }
                         }}
                         title={
-                          s.engine === "agy"
+                          s.engine === "t3"
+                            ? `点击前置 T3 Code 窗口并定位项目（自动消红点）`
+                            : s.engine === "agy"
                             ? `点击执行 agy -r ${s.id} 接管反重力会话`
                             : isUnread
                             ? `点击查看刚完成的会话（自动消红点）`
@@ -873,11 +990,18 @@ export function FloatingBallPage() {
                                 ? "bg-amber-400 shadow-[0_0_6px_#f59e0b]"
                                 : isUnread
                                 ? "bg-rose-400 shadow-[0_0_6px_#f43f5e]"
+                                : s.engine === "t3"
+                                ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
                                 : s.engine === "agy"
                                 ? "bg-indigo-400 shadow-[0_0_6px_#818cf8]"
                                 : "bg-sky-400 shadow-[0_0_6px_#38bdf8]"
                             }`}
                           />
+                          {s.engine === "t3" && (
+                            <span className="shrink-0 rounded bg-emerald-500/25 px-1 font-mono text-[9px] font-semibold text-emerald-200">
+                              {t3ShortBadge(s.t3Provider)}
+                            </span>
+                          )}
                           {s.engine === "agy" && (
                             <span className="shrink-0 rounded bg-indigo-500/25 px-1 font-mono text-[9px] font-semibold text-indigo-200">
                               AGY
@@ -893,13 +1017,38 @@ export function FloatingBallPage() {
                               ? "text-amber-300"
                               : isUnread
                               ? "text-rose-300"
+                              : s.engine === "t3"
+                              ? "text-emerald-300"
                               : "text-sky-300"
                           }`}
                         >
                           <Terminal className="h-2.5 w-2.5" />
-                          {isBlocked ? "去确认" : isUnread ? "去查看" : "接入"}
+                          {isBlocked
+                            ? "去确认"
+                            : isUnread
+                            ? "去查看"
+                            : s.engine === "t3"
+                            ? "切窗口"
+                            : "接入"}
                         </span>
                       </button>
+                      {s.engine === "t3" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            api.floatingBallOpenT3ThreadPreview(s.id).catch(() => {});
+                            if (isUnread) {
+                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                            }
+                          }}
+                          title="在 AI 项目管理器中快速预览最近对话"
+                          aria-label="预览对话"
+                          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-75 transition hover:bg-sky-500/20 hover:text-sky-300 hover:opacity-100 focus:outline-none"
+                        >
+                          <Eye className="h-3 w-3" />
+                        </button>
+                      )}
                       {isUnread && (
                         <button
                           type="button"

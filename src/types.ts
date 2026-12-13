@@ -236,7 +236,7 @@ export interface SkillItemInfo {
   sharedOverride?: SkillOverrideMode | null;
   localOverride?: SkillOverrideMode | null;
   effectiveMode?: SkillOverrideMode;
-  effectiveSource?: "local" | "shared" | "global" | "default";
+  effectiveSource?: "local" | "shared" | "global" | "default" | string;
   provenance?: ProjectSkillProvenance | null;
   localGitExcluded?: boolean;
 }
@@ -792,6 +792,47 @@ export interface AppSettings {
   t3DefaultProvider?: string;
   t3DefaultModel?: string;
   enabledAiEngines?: AiEngine[];
+  autoSyncStageToSessions?: boolean;
+  autoImportT3Projects?: boolean;
+  promptProgressOnSessionClose?: boolean;
+}
+
+export interface T3ProjectActivitySummary {
+  workspaceRoot: string;
+  activeThreads: number;
+  runningThreads: number;
+  lastActiveTs: number | null;
+  isArchived?: boolean;
+}
+
+export interface UnmanagedT3ProjectCandidate {
+  path: string;
+  folderName: string;
+  title: string;
+  activeThreads: number;
+  runningThreads: number;
+  totalThreads: number;
+  lastActiveTs: number | null;
+  isUserHome: boolean;
+  managedParent: string | null;
+}
+
+export interface SessionLinkageSyncReport {
+  t3Archived: number;
+  t3Unarchived: number;
+  t3Pinned: number;
+  t3Unpinned: number;
+  claudeHidden: number;
+  claudeRestored: number;
+  skippedRunning: number;
+  t3ArchivedIds: string[];
+  t3UnarchivedIds: string[];
+  t3PinnedIds: string[];
+  t3UnpinnedIds: string[];
+  claudeHiddenIds: string[];
+  claudeRestoredIds: string[];
+  errors?: string[];
+  message: string;
 }
 
 export interface AgentSessionEntry {
@@ -1067,6 +1108,8 @@ export interface AgyRuleFileInfo {
   fullPath: string;
   scope: "project" | "project_rule" | "global_rule" | string;
   sizeBytes: number;
+  estimatedTokens: number;
+  exceedsPerFileCap: boolean;
 }
 
 export interface AgyPluginItem {
@@ -1075,6 +1118,121 @@ export interface AgyPluginItem {
   description: string;
   enabled: boolean;
   scope: string;
+  path?: string | null;
+  hasMcp: boolean;
+  hasHooks: boolean;
+  skillsCount: number;
+  hasRules: boolean;
+  isManagedMcpBundle: boolean;
+}
+
+export interface AgyMcpServerDetail {
+  name: string;
+  transport: "stdio" | "http" | "sse" | string;
+  targetSummary: string;
+  scope: "project" | "global" | "plugin" | string;
+  enabled: boolean;
+  group: "general" | "qcc" | "finance" | string;
+  estimatedTokens: number;
+  command: string | null;
+  args: string[];
+  url: string | null;
+  envKeys: string[];
+  headerKeys: string[];
+  pluginName: string | null;
+}
+
+export interface AgySyncableClaudeMcp {
+  name: string;
+  sourceScope: "project_mcp_json" | "project_local" | "global" | string;
+  transport: string;
+  targetSummary: string;
+  group: string;
+  supportedByAgy: boolean;
+  unsupportedReason: string | null;
+  existsInAgyProject: boolean;
+  existsInAgyGlobal: boolean;
+  hasSecrets: boolean;
+}
+
+export interface AgyMcpSyncSelection {
+  name: string;
+  sourceScope: string;
+}
+
+export interface AgySkillsManifestEntry {
+  scope: "global" | "project" | string;
+  entryType: "entry" | "inherit" | string;
+  path: string;
+  resolvedPath: string;
+  exists: boolean;
+  includeOnly: string[];
+  exclude: string[];
+  skillCount: number;
+}
+
+export interface AgyHookEntry {
+  name: string;
+  scope: "global" | "project" | string;
+  filePath: string;
+  enabled: boolean;
+  events: string[];
+  handlerCount: number;
+  summary: string;
+}
+
+export interface AgyBehaviorSnapshot {
+  isTrustedWorkspace: boolean;
+  globalPermissionAllows: string[];
+  defaultModel: string;
+  defaultMode: string;
+  defaultEffort: string;
+  configJsonPath: string;
+  cliSettingsPath: string;
+}
+
+export interface AgyContextBudget {
+  rulesTokens: number;
+  rulesBudgetLimit: number;
+  activeSkillsCount: number;
+  excludedSkillsCount: number;
+  skillsTokens: number;
+  activeMcpCount: number;
+  mcpTokens: number;
+  totalTokens: number;
+}
+
+export interface AgyMarketplacePluginItem {
+  id: string;
+  name: string;
+  marketplace: string;
+  description: string;
+  author: string | null;
+  version: string | null;
+  isOfficial: boolean;
+  installedInAgy: boolean;
+  localInstallSupported: boolean;
+  alwaysOnTokens: number | null;
+  onInvokeTokens: number | null;
+  skillsCount: number;
+  commandsCount: number;
+  agentsCount: number;
+  skillNames: string[];
+  commandNames: string[];
+  agentNames: string[];
+}
+
+export interface CuratedSkillItem {
+  key: string;
+  name: string;
+  description: string;
+  directory: string;
+  repoOwner: string;
+  repoName: string;
+  repoBranch: string;
+  readmeUrl: string | null;
+  packageSpec: string;
+  autoCategory: string;
 }
 
 export interface ProjectAgyProfile {
@@ -1083,14 +1241,30 @@ export interface ProjectAgyProfile {
   hasGeminiMd: boolean;
   hasAgentsMd: boolean;
   hasAgentsDir: boolean;
+  hasClaudeMd: boolean;
   projectSkills: SkillItemInfo[];
   globalSkills: SkillItemInfo[];
+  skillsManifests: AgySkillsManifestEntry[];
+  skillShadowMap: Record<string, string[]>;
   projectMcpServers: McpServerView[];
   globalMcpServers: McpServerView[];
+  projectMcpDetails: AgyMcpServerDetail[];
+  globalMcpDetails: AgyMcpServerDetail[];
+  pluginMcpDetails: AgyMcpServerDetail[];
+  dormantCcSwitchMcps: AgySyncableClaudeMcp[];
+  legacyProjectMcpCount: number;
+  legacyProjectMcpPath: string | null;
+  projectMcpPluginPath: string;
+  projectMcpPluginEnabled: boolean;
+  projectMcpGitExcluded: boolean;
   rules: AgyRuleFileInfo[];
   plugins: AgyPluginItem[];
+  hooks: AgyHookEntry[];
+  behavior: AgyBehaviorSnapshot;
+  contextBudget: AgyContextBudget;
   claudeSyncableSkillsCount: number;
   claudeSyncableMcpCount: number;
+  claudeSyncableMcps: AgySyncableClaudeMcp[];
 }
 
 export interface AgySyncReport {
@@ -1719,4 +1893,28 @@ export interface T3ExportMarkdownReport {
   exportedCount: number;
   writtenFiles: string[];
   summary: string;
+}
+
+export interface T3FloatingBallSession {
+  threadId: string;
+  projectId: string;
+  projectTitle: string;
+  workspaceRoot: string;
+  title: string;
+  provider: string;
+  state: "blocked" | "working" | "completed" | string;
+  isLive: boolean;
+  isUnread: boolean;
+  updatedAt: string;
+  hostedNativeIds: string[];
+}
+
+export interface T3FloatingBallSnapshot {
+  serverOnline: boolean;
+  liveCount: number;
+  workingCount: number;
+  blockedCount: number;
+  unreadCount: number;
+  sessions: T3FloatingBallSession[];
+  hostedNativeIds: string[];
 }

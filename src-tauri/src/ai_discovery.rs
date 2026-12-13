@@ -12,13 +12,12 @@ use crate::models::{
     BatchActionReport, ExternalLocalSkillItem, MarketplacePluginItem, McpServerView,
     OnlineSkillItem, PluginInstallResult, PresetApplyPreview, PresetDiffItem, ProjectAiProfile,
 };
-use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
@@ -1019,6 +1018,7 @@ pub fn enable_external_skill_for_project(
         return Err(format!("项目内已存在同名 Skill：{dir_name}"));
     }
     copy_dir_recursive(src, &dst)?;
+    crate::ai_registry::invalidate_skill_dir_caches();
 
     let scope_norm = if write_scope == "shared" {
         "shared"
@@ -1072,6 +1072,7 @@ pub fn sync_project_skill_from_source(
         fs::remove_dir_all(&dst).map_err(|e| format!("清理旧副本失败: {e}"))?;
     }
     copy_dir_recursive(src, &dst)?;
+    crate::ai_registry::invalidate_skill_dir_caches();
     let mtime = dir_latest_mtime_secs(src);
     let _ = db.upsert_project_skill_provenance(
         project_path,
@@ -1198,6 +1199,11 @@ pub fn search_online_skills(query: &str) -> Result<Vec<OnlineSkillItem>, String>
     }
     if q.len() > 160 || q.chars().any(char::is_control) {
         return Err("搜索关键词包含非法字符或过长".to_string());
+    }
+    // Fast path: direct pooled HTTP JSON API (~0.4-2s vs 12.2s `npx skills find`).
+    // Automatically falls back to `npx --yes skills find` if the direct endpoint fails.
+    if let Ok(items) = crate::ai_registry::search_skills_sh_direct(q, 30) {
+        return Ok(items);
     }
     let output = make_cli_command("npx", &["--yes", "skills", "find", q])
         .output()
@@ -1340,6 +1346,9 @@ pub fn install_online_skill_to_project(
             installed_names.push(dir_name);
         }
 
+        if !installed_names.is_empty() {
+            crate::ai_registry::invalidate_skill_dir_caches();
+        }
         Ok(format!(
             "已安全隔离拉取并启用到当前项目：{}{}",
             installed_names.join("、"),
@@ -1356,21 +1365,6 @@ pub fn install_online_skill_to_project(
 }
 
 // --- Dormant MCP Discovery (cc-switch.db read-only) & Per-Project Local MCP Activation ---
-
-fn cc_switch_db_path(home: Option<&Path>) -> Option<PathBuf> {
-    let h = home.map(PathBuf::from).or_else(home_dir)?;
-    Some(h.join(".cc-switch").join("cc-switch.db"))
-}
-
-fn open_cc_switch_readonly(path: &Path) -> Result<Connection, String> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("只读打开 cc-switch.db 失败: {e}"))?;
-    let _ = conn.busy_timeout(Duration::from_millis(2000));
-    Ok(conn)
-}
 
 /// Whitelist only Claude Code MCP server fields, stripping Codex/other-client-only keys
 /// such as `default_tools_approval_mode`, `env_vars`, `startup_timeout_sec`.
@@ -1422,44 +1416,12 @@ pub fn sanitize_claude_mcp_config(raw: &Value) -> Result<(Value, bool), String> 
 }
 
 fn load_cc_switch_mcp_configs(home: Option<&Path>) -> HashMap<String, Value> {
-    let mut map = HashMap::new();
-    let Some(db_path) = cc_switch_db_path(home) else {
-        return map;
+    let Some(h) = home.map(PathBuf::from).or_else(home_dir) else {
+        return HashMap::new();
     };
-    if !db_path.is_file() {
-        return map;
-    }
-    let Ok(conn) = open_cc_switch_readonly(&db_path) else {
-        return map;
-    };
-    let Ok(mut stmt) = conn.prepare("SELECT id, name, server_config FROM mcp_servers") else {
-        return map;
-    };
-    let Ok(rows) = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    }) else {
-        return map;
-    };
-    for row in rows.flatten() {
-        let (id, name_opt, cfg_raw) = row;
-        let key = name_opt
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id.trim())
-            .to_string();
-        if key.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(&cfg_raw) {
-            map.insert(key, val);
-        }
-    }
-    map
+    crate::ai_registry::get_cc_switch_mcps_cached(&h)
+        .as_ref()
+        .clone()
 }
 
 /// Discover MCP servers stored in `~/.cc-switch/cc-switch.db` that are NOT currently globally
@@ -1865,6 +1827,10 @@ pub fn list_global_ai_presets(db: &Database) -> Result<Vec<AiConfigPreset>, Stri
     Ok(presets)
 }
 
+/// High-throughput transactional batch preset apply:
+/// Loads global state (`cc-switch.db`, preset definition) ONCE, updates `~/.claude.json`
+/// in memory for all N projects and writes it atomically ONCE, then writes each project's
+/// `.claude/settings[.local].json` in parallel via `rayon`.
 pub fn batch_apply_ai_preset(
     db: &Database,
     project_ids: &[String],
@@ -1872,12 +1838,15 @@ pub fn batch_apply_ai_preset(
     write_scope: &str,
     align_mode: &str,
 ) -> Result<BatchActionReport, String> {
+    use rayon::prelude::*;
+
     let mut report = BatchActionReport {
         succeeded: 0,
         skipped: 0,
         failed: 0,
         errors: Vec::new(),
     };
+    let mut valid_projects: Vec<(String, String)> = Vec::new();
     for id in project_ids {
         let Ok(Some(proj)) = db.get_project(id) else {
             report.skipped += 1;
@@ -1887,14 +1856,259 @@ pub fn batch_apply_ai_preset(
             report.skipped += 1;
             continue;
         }
-        match apply_ai_preset_with_home(db, &proj.path, preset_id, write_scope, align_mode, None) {
-            Ok(_) => report.succeeded += 1,
+        valid_projects.push((proj.folder_name, proj.path));
+    }
+    if valid_projects.is_empty() {
+        return Ok(report);
+    }
+
+    // Resolve preset ONCE using the first project's profile (global skills/mcps/plugins are shared)
+    let first_profile = inspect_project_ai_profile_with_home(&valid_projects[0].1, None)?;
+    let preset = resolve_preset_by_id(db, &first_profile, preset_id)?;
+    let align = align_mode == "align";
+
+    // Phase A: Single-transaction update of `~/.claude.json` for all N projects
+    if preset.payload.include_mcp {
+        if let Some(home) = home_dir() {
+            let cj_path = home.join(".claude.json");
+            let cc_configs = crate::ai_registry::get_cc_switch_mcps_cached(&home);
+
+            let mut root: Value = if cj_path.exists() {
+                let raw = fs::read_to_string(&cj_path)
+                    .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
+                serde_json::from_str(&raw)
+                    .map_err(|e| format!("~/.claude.json 格式无效，已中止批量写入: {e}"))?
+            } else {
+                Value::Object(Map::new())
+            };
+            let root_obj = root
+                .as_object_mut()
+                .ok_or_else(|| "~/.claude.json 根节点不是 JSON 对象".to_string())?;
+            let global_mcp_names: HashSet<String> = root_obj
+                .get("mcpServers")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            let projects_obj = root_obj
+                .entry("projects".to_string())
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| "~/.claude.json projects 不是对象".to_string())?;
+
+            for (_, proj_path) in &valid_projects {
+                let target_key = path_key(proj_path);
+                let matching_keys: Vec<String> = projects_obj
+                    .keys()
+                    .filter(|k| path_key(k) == target_key)
+                    .cloned()
+                    .collect();
+                let target_keys = if matching_keys.is_empty() {
+                    vec![to_forward_slash(proj_path)]
+                } else {
+                    matching_keys
+                };
+
+                // Collect existing disabled + local MCPs across matching case-variants
+                let mut cur_disabled: HashSet<String> = HashSet::new();
+                let mut cur_local: HashSet<String> = HashSet::new();
+                for k in &target_keys {
+                    if let Some(p_obj) = projects_obj.get(k).and_then(Value::as_object) {
+                        if let Some(arr) = p_obj.get("disabledMcpServers").and_then(Value::as_array) {
+                            for v in arr {
+                                if let Some(s) = v.as_str() {
+                                    cur_disabled.insert(s.to_string());
+                                }
+                            }
+                        }
+                        if let Some(loc) = p_obj.get("mcpServers").and_then(Value::as_object) {
+                            for name in loc.keys() {
+                                cur_local.insert(name.clone());
+                            }
+                        }
+                    }
+                }
+
+                // 1. Compute target disabledMcpServers
+                let mut next_disabled: HashSet<String> = if align {
+                    HashSet::new()
+                } else {
+                    cur_disabled
+                };
+                for n in &preset.payload.disabled_global_mcps {
+                    next_disabled.insert(n.clone());
+                }
+                let mut disabled_vec: Vec<String> = next_disabled.into_iter().collect();
+                disabled_vec.sort();
+
+                // 2. Compute target local mcpServers (resolving dormant entries from cc-switch)
+                let resolvable_desired: Vec<String> = preset
+                    .payload
+                    .enabled_local_mcps
+                    .iter()
+                    .filter(|n| {
+                        cur_local.contains(*n)
+                            || (!global_mcp_names.contains(*n) && cc_configs.contains_key(*n))
+                    })
+                    .cloned()
+                    .collect();
+                let target_local = compute_target_local_mcps(&cur_local, &resolvable_desired, align);
+                let to_enable: Vec<String> = target_local
+                    .iter()
+                    .filter(|n| !cur_local.contains(*n))
+                    .cloned()
+                    .collect();
+                let to_remove: Vec<String> = cur_local
+                    .iter()
+                    .filter(|n| !target_local.contains(*n))
+                    .cloned()
+                    .collect();
+
+                for k in &target_keys {
+                    let entry = projects_obj
+                        .entry(k.clone())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    let Some(p_obj) = entry.as_object_mut() else {
+                        continue;
+                    };
+                    p_obj.insert(
+                        "disabledMcpServers".to_string(),
+                        Value::Array(
+                            disabled_vec
+                                .iter()
+                                .map(|s| Value::String(s.clone()))
+                                .collect(),
+                        ),
+                    );
+                    if !to_enable.is_empty() || !to_remove.is_empty() {
+                        let servers_map = p_obj
+                            .entry("mcpServers".to_string())
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(s_obj) = servers_map.as_object_mut() {
+                            for name in &to_enable {
+                                if let Some(raw_cfg) = cc_configs.get(name) {
+                                    if let Ok((clean_cfg, _)) = sanitize_claude_mcp_config(raw_cfg) {
+                                        s_obj.insert(name.clone(), clean_cfg);
+                                    }
+                                }
+                            }
+                            for name in &to_remove {
+                                s_obj.remove(name);
+                            }
+                        }
+                        prune_empty_map_key(p_obj, "mcpServers");
+                    }
+                }
+            }
+
+            write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
+        }
+    }
+
+    // Phase B: Write per-project `.claude/settings[.local].json` in parallel via rayon
+    let needs_settings = preset.payload.include_skills
+        || preset.payload.include_plugins
+        || preset.payload.include_behavior;
+
+    let results: Vec<(String, Result<(), String>)> = valid_projects
+        .par_iter()
+        .map(|(folder_name, proj_path)| {
+            if !needs_settings {
+                return (folder_name.clone(), Ok(()));
+            }
+            let res = (|| -> Result<(), String> {
+                let proj_dir = Path::new(proj_path);
+                let settings_path = settings_path_for_scope(proj_dir, write_scope)?;
+                if let Some(parent) = settings_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("创建 .claude 目录失败: {e}"))?;
+                }
+                let mut root = read_settings_object_strict(&settings_path)?;
+
+                if preset.payload.include_skills {
+                    let mut next_map: Map<String, Value> = if align {
+                        Map::new()
+                    } else {
+                        root.get("skillOverrides")
+                            .and_then(|v| v.as_object())
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    for (k, v) in &preset.payload.skill_overrides {
+                        if matches!(
+                            v.as_str(),
+                            "on" | "name-only" | "user-invocable-only" | "off"
+                        ) {
+                            next_map.insert(k.clone(), Value::String(v.clone()));
+                        }
+                    }
+                    if next_map.is_empty() {
+                        root.remove("skillOverrides");
+                    } else {
+                        root.insert("skillOverrides".to_string(), Value::Object(next_map));
+                    }
+                }
+
+                if preset.payload.include_plugins {
+                    let mut next_map: Map<String, Value> = if align {
+                        Map::new()
+                    } else {
+                        root.get("enabledPlugins")
+                            .and_then(|v| v.as_object())
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    for (k, v) in &preset.payload.plugin_overrides {
+                        next_map.insert(k.clone(), Value::Bool(*v));
+                    }
+                    if next_map.is_empty() {
+                        root.remove("enabledPlugins");
+                    } else {
+                        root.insert("enabledPlugins".to_string(), Value::Object(next_map));
+                    }
+                }
+
+                if preset.payload.include_behavior {
+                    let apply_opt_str =
+                        |obj: &mut Map<String, Value>, key: &str, desired: &Option<String>| {
+                            if let Some(v) = desired {
+                                obj.insert(key.to_string(), Value::String(v.clone()));
+                            } else if align {
+                                obj.remove(key);
+                            }
+                        };
+                    apply_opt_str(&mut root, "model", &preset.payload.model);
+                    apply_opt_str(&mut root, "outputStyle", &preset.payload.output_style);
+                    if preset.payload.default_mode.is_some() || align {
+                        let perms = root
+                            .entry("permissions".to_string())
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(perms_obj) = perms.as_object_mut() {
+                            apply_opt_str(perms_obj, "defaultMode", &preset.payload.default_mode);
+                        }
+                        prune_empty_map_key(&mut root, "permissions");
+                    }
+                }
+
+                write_json_atomically_with_backup(
+                    &settings_path,
+                    &Value::Object(root),
+                    ".ai-pm.bak",
+                )
+            })();
+            (folder_name.clone(), res)
+        })
+        .collect();
+
+    for (folder, res) in results {
+        match res {
+            Ok(()) => report.succeeded += 1,
             Err(e) => {
                 report.failed += 1;
-                report.errors.push(format!("{}: {e}", proj.folder_name));
+                report.errors.push(format!("{folder}: {e}"));
             }
         }
     }
+
     Ok(report)
 }
 
@@ -2677,7 +2891,7 @@ mod tests {
         .unwrap();
 
         let cc_db = home.path().join(".cc-switch").join("cc-switch.db");
-        let conn = Connection::open(&cc_db).unwrap();
+        let conn = rusqlite::Connection::open(&cc_db).unwrap();
         conn.execute_batch(
             "CREATE TABLE mcp_servers (
                 id TEXT PRIMARY KEY,

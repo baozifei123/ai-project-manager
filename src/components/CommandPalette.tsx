@@ -27,6 +27,7 @@ import {
   type SessionSearchHit,
   type T3MessageSearchHit,
 } from "../types";
+import type { DetailTab } from "./ProjectDetailPage";
 import type { NavTab } from "./Sidebar";
 
 interface PaletteItem {
@@ -37,7 +38,9 @@ interface PaletteItem {
   badge?: string;
   dotClass?: string;
   pinned?: boolean;
+  projectId?: string;
   projectPath?: string;
+  hasGit?: boolean;
   sessionHit?: SessionSearchHit;
   onSelect: () => void;
 }
@@ -81,6 +84,7 @@ export function CommandPalette({
   onClose,
   projects,
   onOpenProject,
+  onOpenProjectTab,
   onContinueClaude,
   onOpenEditor,
   onSelectTab,
@@ -90,6 +94,7 @@ export function CommandPalette({
   onSmartHideStale,
   onToggleOverviewHidden,
   onCycleVisualPreset,
+  onToggleFloatingBall,
   onOpenShortcuts,
   onStealthChanged,
   onOpenT3Thread,
@@ -99,6 +104,7 @@ export function CommandPalette({
   onClose: () => void;
   projects: ProjectView[];
   onOpenProject: (id: string) => void;
+  onOpenProjectTab?: (id: string, tab: DetailTab) => void;
   onContinueClaude?: (path: string) => void;
   onOpenEditor?: (path: string) => void;
   onSelectTab: (tab: NavTab) => void;
@@ -108,6 +114,7 @@ export function CommandPalette({
   onSmartHideStale?: () => void;
   onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
+  onToggleFloatingBall?: () => void;
   onOpenShortcuts?: () => void;
   onStealthChanged?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
@@ -216,7 +223,12 @@ export function CommandPalette({
           badge: pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
           dotClass: STAGE_META[p.stage].dotClass,
           pinned: p.isPinned,
+          projectId: p.id,
           projectPath: p.isMissing ? undefined : p.path,
+          hasGit:
+            !p.isMissing &&
+            p.projectKind !== "general" &&
+            p.health.git.initialized,
           onSelect: () => {
             onClose();
             onOpenProject(p.id);
@@ -277,6 +289,20 @@ export function CommandPalette({
               onSelect: () => {
                 onClose();
                 onCycleVisualPreset();
+              },
+            },
+          ]
+        : []),
+      ...(onToggleFloatingBall
+        ? [
+            {
+              id: "act:floating-ball",
+              kind: "action" as const,
+              title: "切换桌面悬浮条显示/隐藏",
+              subtitle: "一键呼出或收起桌面常驻 AI 进程监控悬浮条",
+              onSelect: () => {
+                onClose();
+                onToggleFloatingBall();
               },
             },
           ]
@@ -704,6 +730,45 @@ export function CommandPalette({
                         }`}
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {onOpenProjectTab && item.projectId && (
+                          <>
+                            <button
+                              type="button"
+                              title="直达该项目 AI 配置（Claude & 反重力 AGY）"
+                              onClick={() => {
+                                onClose();
+                                onOpenProjectTab(item.projectId!, "ai_profile");
+                              }}
+                              className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                            >
+                              AI配置
+                            </button>
+                            {item.hasGit && (
+                              <button
+                                type="button"
+                                title="直达该项目 Git 工作流"
+                                onClick={() => {
+                                  onClose();
+                                  onOpenProjectTab(item.projectId!, "git_workflow");
+                                }}
+                                className="rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                              >
+                                Git
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="直达该项目文档与记忆"
+                              onClick={() => {
+                                onClose();
+                                onOpenProjectTab(item.projectId!, "docs_memory");
+                              }}
+                              className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            >
+                              文档
+                            </button>
+                          </>
+                        )}
                         {onContinueClaude && (
                           <button
                             type="button"

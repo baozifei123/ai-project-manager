@@ -9,11 +9,14 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { useContextMenu } from "./ContextMenu";
+import { ProjectContextMenu } from "./ProjectContextMenu";
 import {
   buildKanbanLanes,
   type KanbanLane,
   type KanbanLaneMode,
 } from "../lib/overviewUtils";
+import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import {
   PRIORITY_META,
@@ -26,6 +29,7 @@ import {
   type Priority,
   type ProjectKind,
   type ProjectView,
+  type T3ProjectActivitySummary,
 } from "../types";
 import {
   DeliveryCompactIndicator,
@@ -39,6 +43,8 @@ export function OverviewKanbanView({
   showArchivedLane,
   onToggleShowArchived,
   stealthOverview,
+  t3ActivityMap,
+  onRestoreProjectSessions,
   onOpenProject,
   onTogglePin,
   onQuickChangeStage,
@@ -55,6 +61,8 @@ export function OverviewKanbanView({
   showArchivedLane: boolean;
   onToggleShowArchived: (next: boolean) => void;
   stealthOverview: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
+  onRestoreProjectSessions?: (projectId: string) => void;
   onOpenProject: (id: string) => void;
   onTogglePin: (p: ProjectView) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
@@ -74,6 +82,19 @@ export function OverviewKanbanView({
   const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const didDragRef = useRef(false);
+  const ctxMenu = useContextMenu<ProjectView>();
+
+  const allGroupNames = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          projects
+            .map((p) => p.groupName?.trim())
+            .filter((g): g is string => Boolean(g))
+        )
+      ).sort(),
+    [projects]
+  );
 
   const projectMap = useMemo(
     () => new Map(projects.map((p) => [p.id, p])),
@@ -340,6 +361,7 @@ export function OverviewKanbanView({
                           if (didDragRef.current) return;
                           onOpenProject(p.id);
                         }}
+                        onContextMenu={(e) => ctxMenu.open(e, p)}
                         className={`pm-card pm-card-interactive group cursor-grab rounded-xl border p-3 active:cursor-grabbing ${
                           isDragging
                             ? "border-[var(--accent)] opacity-45"
@@ -600,6 +622,34 @@ export function OverviewKanbanView({
           </div>
         )}
       </div>
+
+      {ctxMenu.state && (
+        <ProjectContextMenu
+          project={ctxMenu.state.data}
+          x={ctxMenu.state.x}
+          y={ctxMenu.state.y}
+          allGroupNames={allGroupNames}
+          hasRestorableSessions={
+            getProjectStealthStats(stealthOverview, ctxMenu.state.data.path)
+              .hidden.length > 0 ||
+            Boolean(
+              lookupT3ActivityForProject(
+                t3ActivityMap,
+                ctxMenu.state.data.path
+              )?.isArchived
+            )
+          }
+          onRestoreProjectSessions={onRestoreProjectSessions}
+          onClose={ctxMenu.close}
+          onOpenProject={onOpenProject}
+          onTogglePin={onTogglePin}
+          onQuickChangeStage={onQuickChangeStage}
+          onQuickChangePriority={onQuickChangePriority}
+          onQuickChangeGroup={onQuickChangeGroup}
+          onOpenEditor={onOpenEditor}
+          onOpenTerminal={onOpenTerminal}
+        />
+      )}
     </div>
   );
 }

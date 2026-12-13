@@ -9,6 +9,7 @@ import {
   Moon,
   Package,
   Plug,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
@@ -20,6 +21,8 @@ import {
 import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { getEnabledEngines } from "../lib/aiEngine";
+import { invalidateT3OverviewCache } from "../lib/pageCache";
+import { hasSessionSyncChanges, undoSessionLinkageSync } from "../lib/sessionLinkage";
 import type {
   AgyCliStatus,
   AiEngine,
@@ -46,7 +49,11 @@ export function SettingsPage({
   onSettingsSaved: (next: AppSettings) => void;
   onRescanRequired: () => void;
   onConfirm: (cfg: ConfirmState) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const [roots, setRoots] = useState<ScanRoot[]>([]);
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
@@ -56,6 +63,7 @@ export function SettingsPage({
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
+  const [syncingLinkage, setSyncingLinkage] = useState(false);
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [settingsTab, setSettingsTab] = useState<
     "engines" | "workspace" | "desktop" | "data"
@@ -1257,6 +1265,133 @@ export function SettingsPage({
               <Save className="h-3.5 w-3.5" />
               保存命令与阈值
             </button>
+          </div>
+        </section>
+        )}
+
+        {/* Workbench <-> Sessions Center Linkage Card (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (
+        <section
+          data-testid="settings-session-linkage-card"
+          className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                <RefreshCw className="h-4 w-4 text-cyan-500" />
+                工作台 ↔ 会话中心联动
+              </h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                无损联动项目阶段/隐藏/置顶与 T3 Code 侧栏归档及 Claude 隐身保险箱；始终跳过运行中会话，绝不删除历史对话。
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-sync-all-sessions-btn"
+              disabled={syncingLinkage}
+              onClick={async () => {
+                setSyncingLinkage(true);
+                const home = draft.t3codeHomePath?.trim() || null;
+                try {
+                  const rep = await api.syncAllProjectsToSessions(home);
+                  invalidateT3OverviewCache();
+                  const hasErrs = (rep.errors?.length ?? 0) > 0;
+                  if (hasSessionSyncChanges(rep)) {
+                    onToast(rep.message, hasErrs ? "error" : "success", {
+                      label: "撤销",
+                      onClick: async () => {
+                        await undoSessionLinkageSync(rep, home);
+                        onToast("已撤销本次全量会话对齐", "info");
+                      },
+                    });
+                  } else {
+                    onToast(rep.message, hasErrs ? "error" : "info");
+                  }
+                } catch (err) {
+                  onToast(`全量对齐失败: ${String(err)}`, "error");
+                } finally {
+                  setSyncingLinkage(false);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:opacity-40 dark:text-cyan-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingLinkage ? "animate-spin" : ""}`} />
+              {syncingLinkage ? "对齐中..." : "立即按项目阶段对齐全部会话"}
+            </button>
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.autoSyncStageToSessions)}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    autoSyncStageToSessions: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  工作台阶段 / 隐藏 / 置顶变更时自动同步到会话中心
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  关闭时在底部 Toast 提供一键同步按钮；开启后改为静默自动联动（带 5 秒撤销）。暂停/归档/隐藏自动归档 T3 项目并隐身 Claude 非运行会话；进行中/维护中自动恢复并同步置顶。
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.autoImportT3Projects)}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    autoImportT3Projects: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  自动静默导入 T3 Code 新会话项目（默认进入「进行中」）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  关闭时在工作台顶部弹出轻量发现条一键确认；开启后自动纳管 T3 新开目录（自动跳过主目录、Temp 临时目录与已忽略目录）。
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={draft.promptProgressOnSessionClose ?? true}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    promptProgressOnSessionClose: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-emerald-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  会话收口（T3 Settle / 归档、Claude 隐身）后 Toast 提示「记入项目进展」
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  单条会话收口时提供低打扰快捷入口直达进展摘要与待改项勾选闭环，不弹窗打断操作流。
+                </div>
+              </div>
+            </label>
           </div>
         </section>
         )}

@@ -4,6 +4,8 @@ import type {
   AgentSessionEntry,
   AgentStealthOverview,
   AgyCliStatus,
+  AgyMarketplacePluginItem,
+  AgyMcpSyncSelection,
   AgySessionEntry,
   AgySyncReport,
   AgyTrustOverview,
@@ -20,6 +22,7 @@ import type {
   ClaudeTrustFixReport,
   ClaudeTrustOverview,
   CleanTmpReport,
+  CuratedSkillItem,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
   FloatingBallDisplayMode,
@@ -55,6 +58,7 @@ import type {
   RunbookCommand,
   ScanRoot,
   SelfMcpStatus,
+  SessionLinkageSyncReport,
   SkillItemInfo,
   StealthActionReport,
   T3BatchActionReport,
@@ -63,6 +67,7 @@ import type {
   T3EnvironmentStatus,
   T3ExportMarkdownReport,
   T3ExportMarkdownRequest,
+  T3FloatingBallSnapshot,
   T3ImportProjectsRequest,
   T3MessageSearchHit,
   T3MigrationExecuteRequest,
@@ -71,6 +76,7 @@ import type {
   T3NativeImportCandidate,
   T3NativeImportRequest,
   T3Overview,
+  T3ProjectActivitySummary,
   T3ProjectBatchRequest,
   T3ThreadBatchRequest,
   T3ThreadItem,
@@ -78,6 +84,7 @@ import type {
   T3ThreadPreview,
   T3WorktreeCleanRequest,
   T3WorktreeScanReport,
+  UnmanagedT3ProjectCandidate,
   ExternalSessionItem,
   TokenCacheStats,
   TokenUsageOverview,
@@ -922,7 +929,7 @@ export const api = {
     invoke<ProjectAgyProfile>("get_project_agy_profile", { projectPath }),
   createAgyRuleFile: (
     projectPath: string,
-    target: "gemini_md" | "agents_md" | "rule",
+    target: "gemini_md" | "gemini_md_link_claude" | "agents_md" | "rule",
     name?: string | null,
     content?: string | null
   ) =>
@@ -971,6 +978,135 @@ export const api = {
     invoke<AgySyncReport>("sync_claude_skills_to_agy", { projectPath }),
   syncClaudeMcpsToAgy: (projectPath: string, scope: "project" | "global") =>
     invoke<AgySyncReport>("sync_claude_mcps_to_agy", { projectPath, scope }),
+  migrateLegacyAgyProjectMcps: (projectPath: string) =>
+    invoke<AgySyncReport>("migrate_legacy_agy_project_mcps", { projectPath }),
+  syncSelectedClaudeMcpsToAgy: (
+    projectPath: string,
+    targetScope: "project" | "global",
+    selections: AgyMcpSyncSelection[],
+    overwriteExisting = false
+  ) =>
+    invoke<AgySyncReport>("sync_selected_claude_mcps_to_agy", {
+      projectPath,
+      targetScope,
+      selections,
+      overwriteExisting,
+    }),
+  toggleAgyGlobalSkillExclude: (dirName: string, excludeIt: boolean) =>
+    invoke<string>("toggle_agy_global_skill_exclude", { dirName, excludeIt }),
+  addAgySkillsManifestEntry: (
+    projectPath: string,
+    scope: "project" | "global",
+    dirPath: string
+  ) =>
+    invoke<string>("add_agy_skills_manifest_entry", {
+      projectPath,
+      scope,
+      dirPath,
+    }),
+  removeAgySkillsManifestEntry: (
+    projectPath: string,
+    scope: "project" | "global",
+    dirPath: string
+  ) =>
+    invoke<void>("remove_agy_skills_manifest_entry", {
+      projectPath,
+      scope,
+      dirPath,
+    }),
+  toggleAgyPluginConfig: (pluginName: string, enabled: boolean) =>
+    invoke<string>("toggle_agy_plugin_config", { pluginName, enabled }),
+  toggleAgyHook: (
+    projectPath: string,
+    scope: "project" | "global",
+    hookName: string,
+    enabled: boolean
+  ) =>
+    invoke<void>("toggle_agy_hook", {
+      projectPath,
+      scope,
+      hookName,
+      enabled,
+    }),
+  createAgyHookTemplate: (
+    projectPath: string,
+    scope: "project" | "global",
+    hookName: string,
+    template: "post_edit_lint" | "pre_cmd_guard" | "session_context" | "stop_check"
+  ) =>
+    invoke<string>("create_agy_hook_template", {
+      projectPath,
+      scope,
+      hookName,
+      template,
+    }),
+  removeAgyHook: (
+    projectPath: string,
+    scope: "project" | "global",
+    hookName: string
+  ) =>
+    invoke<void>("remove_agy_hook", {
+      projectPath,
+      scope,
+      hookName,
+    }),
+  enableCcSwitchMcpsForAgy: (
+    projectPath: string,
+    targetScope: "project" | "global",
+    names: string[]
+  ) =>
+    invoke<AgySyncReport>("enable_cc_switch_mcps_for_agy", {
+      projectPath,
+      targetScope,
+      names,
+    }),
+  listAgyExternalLocalSkills: (projectPath: string) =>
+    invoke<ExternalLocalSkillItem[]>("list_agy_external_local_skills", {
+      projectPath,
+    }),
+  listCcSwitchCuratedSkills: (
+    query?: string | null,
+    repoFilter?: string | null,
+    limit?: number
+  ) =>
+    invoke<CuratedSkillItem[]>("list_cc_switch_curated_skills", {
+      query: query ?? null,
+      repoFilter: repoFilter ?? null,
+      limit: limit ?? 150,
+    }),
+  installLocalSkillForAgy: (
+    projectPath: string,
+    sourceDir: string,
+    targetScope: "project" | "global",
+    gitExclude = true
+  ) =>
+    invoke<string>("install_local_skill_for_agy", {
+      projectPath,
+      sourceDir,
+      targetScope,
+      gitExclude,
+    }),
+  installOnlineSkillForAgy: (
+    projectPath: string,
+    packageSpec: string,
+    skillNameHint: string | null,
+    targetScope: "project" | "global",
+    gitExclude = true
+  ) =>
+    invoke<string>("install_online_skill_for_agy", {
+      projectPath,
+      packageSpec,
+      skillNameHint,
+      targetScope,
+      gitExclude,
+    }),
+  listAgyMarketplacePlugins: () =>
+    invoke<AgyMarketplacePluginItem[]>("list_agy_marketplace_plugins"),
+  installAgyMarketplacePlugin: (marketplace: string, pluginName: string) =>
+    invoke<string>("install_agy_marketplace_plugin", {
+      marketplace,
+      pluginName,
+    }),
   runAgyPluginAction: (
     action: "import_claude" | "enable" | "disable" | "uninstall" | "install",
     target?: string | null
@@ -1076,6 +1212,66 @@ export const api = {
     invoke<SessionSummaryExtract>("extract_t3_thread_summary", {
       homeOverride: homeOverride ?? null,
       threadId,
+    }),
+  getT3FloatingBallSnapshot: (homeOverride?: string | null) =>
+    invoke<T3FloatingBallSnapshot>("get_t3_floating_ball_snapshot", {
+      homeOverride: homeOverride ?? null,
+    }),
+  focusT3AppWindow: (
+    homeOverride?: string | null,
+    projectPath?: string | null
+  ) =>
+    invoke<string>("focus_t3_app_window", {
+      homeOverride: homeOverride ?? null,
+      projectPath: projectPath ?? null,
+    }),
+  floatingBallOpenT3ThreadPreview: (threadId: string) =>
+    invoke<void>("floating_ball_open_t3_thread_preview", { threadId }),
+  getFloatingBallShowT3: () => invoke<boolean>("get_floating_ball_show_t3"),
+  setFloatingBallShowT3: (enabled: boolean) =>
+    invoke<boolean>("set_floating_ball_show_t3", { enabled }),
+  listT3ProjectActivityMap: (homeOverride?: string | null) =>
+    invoke<Record<string, T3ProjectActivitySummary>>(
+      "list_t3_project_activity_map",
+      { homeOverride: homeOverride ?? null }
+    ),
+  listUnmanagedT3Projects: (homeOverride?: string | null) =>
+    invoke<UnmanagedT3ProjectCandidate[]>("list_unmanaged_t3_projects", {
+      homeOverride: homeOverride ?? null,
+    }),
+  adoptT3ProjectsAsActive: (paths: string[]) =>
+    invoke<BatchActionReport>("adopt_t3_projects_as_active", { paths }),
+  syncProjectToSessions: (
+    projectId: string,
+    homeOverride?: string | null,
+    restoreClaudeOnActive?: boolean
+  ) =>
+    invoke<SessionLinkageSyncReport>("sync_project_to_sessions", {
+      projectId,
+      homeOverride: homeOverride ?? null,
+      restoreClaudeOnActive: restoreClaudeOnActive ?? false,
+    }),
+  syncProjectsBatchToSessions: (
+    projectIds: string[],
+    homeOverride?: string | null,
+    restoreClaudeOnActive?: boolean
+  ) =>
+    invoke<SessionLinkageSyncReport>("sync_projects_batch_to_sessions", {
+      projectIds,
+      homeOverride: homeOverride ?? null,
+      restoreClaudeOnActive: restoreClaudeOnActive ?? false,
+    }),
+  syncAllProjectsToSessions: (homeOverride?: string | null) =>
+    invoke<SessionLinkageSyncReport>("sync_all_projects_to_sessions", {
+      homeOverride: homeOverride ?? null,
+    }),
+  restoreProjectSessions: (
+    projectId: string,
+    homeOverride?: string | null
+  ) =>
+    invoke<SessionLinkageSyncReport>("restore_project_sessions", {
+      projectId,
+      homeOverride: homeOverride ?? null,
     }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({

@@ -1,16 +1,19 @@
 import {
   CheckCircle2,
   Code2,
+  Copy,
   Download,
   HelpCircle,
   Lock,
   Plus,
+  Power,
   Search,
   Settings2,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../../api";
+import { api, copyTextToClipboard } from "../../api";
 import {
   MCP_GROUP_LABELS,
   formatEstTokens,
@@ -18,6 +21,7 @@ import {
 } from "../../lib/aiConfigUtils";
 import type { McpServerView, ProjectAiProfile } from "../../types";
 import type { ConfirmState } from "../ConfirmModal";
+import { ContextMenu, useContextMenu, type ContextMenuEntry } from "../ContextMenu";
 
 // Form drafts may contain local details; keep strictly in memory, never storage.
 type McpDraft = {
@@ -60,6 +64,7 @@ export function McpWorkspacePane({
   const [subView, setSubView] = useState<"active" | "dormant">("active");
   const [search, setSearch] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const mcpCtxMenu = useContextMenu<McpServerView>();
   const [showAddMcp, setShowAddMcp] = useState(
     () => mcpDrafts.get(projectId)?.show ?? false
   );
@@ -198,6 +203,7 @@ export function McpWorkspacePane({
   ) => (
     <div
       key={`${srv.scope}:${srv.name}`}
+      onContextMenu={(e) => mcpCtxMenu.open(e, srv)}
       className={`flex items-center justify-between gap-3 px-4 py-2 text-xs transition hover:bg-[var(--surface-base)] ${
         srv.scope !== "dormant" && !srv.enabled ? "opacity-60" : ""
       }`}
@@ -688,6 +694,131 @@ export function McpWorkspacePane({
           )}
         </div>
       )}
+
+      {mcpCtxMenu.state && (() => {
+        const srv = mcpCtxMenu.state.data;
+        const isSse = srv.transport.toLowerCase() === "sse";
+        const agySourceScope =
+          srv.scope === "project"
+            ? "project_mcp_json"
+            : srv.scope === "local"
+            ? "project_local"
+            : "global";
+        const menuItems: ContextMenuEntry[] = [
+          {
+            type: "header",
+            label: srv.name,
+            badge: srv.transport,
+          },
+          { type: "separator" },
+        ];
+
+        if (srv.scope === "dormant") {
+          const alreadyLocal = localMcps.some((m) => m.name === srv.name);
+          menuItems.push(
+            alreadyLocal
+              ? {
+                  type: "item",
+                  id: "mcp-remove-local",
+                  label: "从本项目移除",
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  tone: "danger",
+                  onSelect: () => void handleRemoveLocal([srv.name], srv.name),
+                }
+              : {
+                  type: "item",
+                  id: "mcp-enable-dormant",
+                  label: "仅本项目开启",
+                  icon: <Download className="h-3.5 w-3.5" />,
+                  tone: "accent",
+                  onSelect: () => void handleEnableDormant([srv.name], srv.name),
+                }
+          );
+        } else if (srv.scope === "project") {
+          menuItems.push({
+            type: "item",
+            id: "mcp-toggle-project",
+            label: srv.enabled ? "禁用此项目 MCP" : "启用此项目 MCP",
+            icon: <Power className="h-3.5 w-3.5" />,
+            tone: srv.enabled ? "warning" : "accent",
+            onSelect: () => onToggleProjectMcp(srv),
+          });
+        } else {
+          menuItems.push({
+            type: "item",
+            id: "mcp-toggle-global",
+            label: srv.enabled ? "在当前项目禁用" : "在当前项目启用",
+            icon: <Power className="h-3.5 w-3.5" />,
+            tone: srv.enabled ? "warning" : "accent",
+            onSelect: () => onToggleSingleGlobalMcp(srv),
+          });
+        }
+
+        if (srv.scope !== "dormant") {
+          menuItems.push({
+            type: "item",
+            id: "mcp-sync-agy",
+            label: isSse ? "同步到反重力 AGY（不支持 SSE）" : "同步到反重力 AGY（项目插件）",
+            icon: <Sparkles className="h-3.5 w-3.5" />,
+            tone: "indigo",
+            disabled: isSse,
+            onSelect: async () => {
+              try {
+                const rep = await api.syncSelectedClaudeMcpsToAgy(
+                  projectPath,
+                  "project",
+                  [{ name: srv.name, sourceScope: agySourceScope }]
+                );
+                onToast(rep.message, rep.syncedCount > 0 ? "success" : "info");
+              } catch (err) {
+                onToast(`同步到反重力失败: ${String(err)}`, "error");
+              }
+            },
+          });
+        }
+
+        menuItems.push(
+          { type: "separator" },
+          {
+            type: "item",
+            id: "mcp-open-config",
+            label:
+              srv.scope === "project"
+                ? "在编辑器打开 .mcp.json"
+                : "在编辑器打开项目配置目录",
+            icon: <Code2 className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              const targetPath =
+                srv.scope === "project"
+                  ? `${projectPath}\\.mcp.json`
+                  : config.localSettings.fullPath || config.sharedSettings.fullPath || projectPath;
+              api
+                .openInEditor(targetPath)
+                .catch((err) => onToast(`打开配置失败: ${String(err)}`, "error"));
+            },
+          },
+          {
+            type: "item",
+            id: "mcp-copy-name",
+            label: "复制服务名称",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              copyTextToClipboard(srv.name)
+                .then(() => onToast(`已复制「${srv.name}」`, "success"))
+                .catch((err) => onToast(String(err), "error"));
+            },
+          }
+        );
+
+        return (
+          <ContextMenu
+            x={mcpCtxMenu.state.x}
+            y={mcpCtxMenu.state.y}
+            items={menuItems}
+            onClose={mcpCtxMenu.close}
+          />
+        );
+      })()}
     </div>
   );
 }

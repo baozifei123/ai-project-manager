@@ -1043,28 +1043,93 @@ impl Database {
     }
 
     /// Remove a project record from the manager without touching any files on disk.
-    /// If the directory is an immediate child of a configured Scan Root, also add it to
-    /// `ignored_directories` so auto-discovery won't immediately re-add it.
+    /// Always records the path in `ignored_directories` so neither Scan Roots nor
+    /// T3 Code auto-discovery immediately resurrects a project the user explicitly deleted.
+    /// Manually re-adding or adopting the project later automatically unignores it.
     pub fn remove_project_from_manager(&self, project_id: &str) -> Result<bool, String> {
-        let proj = self
-            .get_project(project_id)?
-            .ok_or_else(|| "项目不存在".to_string())?;
-        let roots = self.list_scan_roots()?;
-        let parent_key = Path::new(&proj.path)
-            .parent()
-            .map(|p| path_key(&p.to_string_lossy()));
-        let under_scan_root = parent_key
-            .as_deref()
-            .map(|pk| roots.iter().any(|r| path_key(&r.path) == pk))
-            .unwrap_or(false);
+        self.ignore_project(project_id, Some("用户从管理器删除".to_string()))?;
+        Ok(true)
+    }
 
-        if under_scan_root {
-            self.ignore_project(project_id, Some("用户从管理器删除".to_string()))?;
-            Ok(true)
-        } else {
-            self.delete_project(project_id)?;
-            Ok(false)
+    /// Persist up to 3 recently hidden Claude Agent session IDs for a project so
+    /// switching it back to `active` later restores the exact prior sessions instead
+    /// of flooding the desktop with all historical hidden sessions.
+    pub fn set_project_archive_stealth_snapshot(
+        &self,
+        project_path: &str,
+        ids: &[String],
+    ) -> Result<(), String> {
+        let key = path_key(project_path);
+        if key.is_empty() {
+            return Ok(());
         }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_stealth_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let trimmed: Vec<String> = ids
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .take(3)
+            .cloned()
+            .collect();
+        if trimmed.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, trimmed);
+        }
+        let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('project_stealth_archive_snapshots', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![serialized],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Read and consume the saved Claude Agent stealth snapshot for a project path.
+    pub fn take_project_archive_stealth_snapshot(
+        &self,
+        project_path: &str,
+    ) -> Result<Vec<String>, String> {
+        let key = path_key(project_path);
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_stealth_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let taken = map.remove(&key).unwrap_or_default();
+        if raw.is_some() {
+            let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('project_stealth_archive_snapshots', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(taken)
     }
 
     pub fn project_counts(&self) -> Result<HashMap<String, ProjectCounts>, String> {
@@ -1965,6 +2030,15 @@ impl Database {
                         }
                     }
                 }
+                "auto_sync_stage_to_sessions" => {
+                    settings.auto_sync_stage_to_sessions = v == "true" || v == "1";
+                }
+                "auto_import_t3_projects" => {
+                    settings.auto_import_t3_projects = v == "true" || v == "1";
+                }
+                "prompt_progress_on_session_close" => {
+                    settings.prompt_progress_on_session_close = v != "false" && v != "0";
+                }
                 _ => {}
             }
         }
@@ -2106,6 +2180,18 @@ impl Database {
                     serde_json::to_string(&clean)
                         .unwrap_or_else(|_| "[\"claude\",\"agy\",\"t3\"]".to_string())
                 },
+            ),
+            (
+                "auto_sync_stage_to_sessions",
+                settings.auto_sync_stage_to_sessions.to_string(),
+            ),
+            (
+                "auto_import_t3_projects",
+                settings.auto_import_t3_projects.to_string(),
+            ),
+            (
+                "prompt_progress_on_session_close",
+                settings.prompt_progress_on_session_close.to_string(),
             ),
         ];
         for (k, v) in pairs {
@@ -2462,6 +2548,33 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(normalized)
+    }
+
+    pub fn get_floating_ball_show_t3(&self) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return true;
+        };
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_show_t3'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.map(|v| v != "false" && v != "0").unwrap_or(true)
+    }
+
+    pub fn set_floating_ball_show_t3(&self, enabled: bool) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('floating_ball_show_t3', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![enabled.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(enabled)
     }
 
     /// Stored separately from `AppSettings` and intentionally excluded from `export_backup`
@@ -3022,6 +3135,18 @@ impl Database {
                         .unwrap_or_else(|_| "[\"claude\",\"agy\",\"t3\"]".to_string())
                 },
             ),
+            (
+                "auto_sync_stage_to_sessions",
+                payload.settings.auto_sync_stage_to_sessions.to_string(),
+            ),
+            (
+                "auto_import_t3_projects",
+                payload.settings.auto_import_t3_projects.to_string(),
+            ),
+            (
+                "prompt_progress_on_session_close",
+                payload.settings.prompt_progress_on_session_close.to_string(),
+            ),
         ];
         for (k, v) in setting_pairs {
             tx.execute(
@@ -3303,12 +3428,13 @@ mod tests {
         assert_eq!(db2.list_projects().unwrap().len(), 0);
         assert_eq!(db2.list_ignored_directories().unwrap().len(), 1);
 
-        // Removing a manual project outside scan roots deletes only the record
+        // Removing any project (including manual/T3-imported outside scan roots) also
+        // adds it to ignored_directories so T3 auto-discovery won't immediately resurrect it.
         let ext = db2.upsert_discovered_project("D:\\external\\side", true).unwrap();
         let ext_ignored = db2.remove_project_from_manager(&ext.id).unwrap();
-        assert!(!ext_ignored);
+        assert!(ext_ignored);
         assert_eq!(db2.list_projects().unwrap().len(), 0);
-        assert_eq!(db2.list_ignored_directories().unwrap().len(), 1);
+        assert_eq!(db2.list_ignored_directories().unwrap().len(), 2);
     }
 
     #[test]

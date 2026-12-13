@@ -2847,11 +2847,18 @@ pub async fn clean_agy_conversations(
 
 #[tauri::command]
 pub async fn get_project_agy_profile(
+    db: State<'_, Database>,
     project_path: String,
 ) -> Result<ProjectAgyProfile, String> {
+    let db = db.inner().clone();
     run_blocking(move || {
         let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-        Ok(antigravity::inspect_project_agy_profile_at(&home, &project_path))
+        let settings = db.get_settings().ok();
+        Ok(antigravity::inspect_project_agy_profile_with_settings_at(
+            &home,
+            &project_path,
+            settings.as_ref(),
+        ))
     })
     .await
 }
@@ -2947,6 +2954,215 @@ pub async fn run_agy_plugin_action(
     target: Option<String>,
 ) -> Result<String, String> {
     run_blocking(move || antigravity::run_agy_plugin_action(&action, target.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn migrate_legacy_agy_project_mcps(
+    project_path: String,
+) -> Result<AgySyncReport, String> {
+    run_blocking(move || antigravity::migrate_legacy_agy_project_mcps_at(&project_path)).await
+}
+
+#[tauri::command]
+pub async fn sync_selected_claude_mcps_to_agy(
+    project_path: String,
+    target_scope: String,
+    selections: Vec<crate::models::AgyMcpSyncSelection>,
+    overwrite_existing: bool,
+) -> Result<AgySyncReport, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::sync_selected_claude_mcps_to_agy_at(
+            &home,
+            &project_path,
+            &target_scope,
+            &selections,
+            overwrite_existing,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn toggle_agy_global_skill_exclude(
+    dir_name: String,
+    exclude_it: bool,
+) -> Result<String, String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::toggle_agy_global_skill_exclude_at(&home, &dir_name, exclude_it)
+}
+
+#[tauri::command]
+pub fn add_agy_skills_manifest_entry(
+    project_path: String,
+    scope: String,
+    dir_path: String,
+) -> Result<String, String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::add_agy_skills_manifest_entry_at(&home, &project_path, &scope, &dir_path)
+}
+
+#[tauri::command]
+pub fn remove_agy_skills_manifest_entry(
+    project_path: String,
+    scope: String,
+    dir_path: String,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::remove_agy_skills_manifest_entry_at(&home, &project_path, &scope, &dir_path)
+}
+
+#[tauri::command]
+pub fn toggle_agy_plugin_config(plugin_name: String, enabled: bool) -> Result<String, String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::toggle_agy_plugin_config_at(&home, &plugin_name, enabled)
+}
+
+#[tauri::command]
+pub fn toggle_agy_hook(
+    project_path: String,
+    scope: String,
+    hook_name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::toggle_agy_hook_at(&home, &project_path, &scope, &hook_name, enabled)
+}
+
+#[tauri::command]
+pub fn create_agy_hook_template(
+    project_path: String,
+    scope: String,
+    hook_name: String,
+    template: String,
+) -> Result<String, String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::create_agy_hook_template_at(&home, &project_path, &scope, &hook_name, &template)
+}
+
+#[tauri::command]
+pub fn remove_agy_hook(
+    project_path: String,
+    scope: String,
+    hook_name: String,
+) -> Result<(), String> {
+    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    antigravity::remove_agy_hook_at(&home, &project_path, &scope, &hook_name)
+}
+
+#[tauri::command]
+pub async fn enable_cc_switch_mcps_for_agy(
+    project_path: String,
+    target_scope: String,
+    names: Vec<String>,
+) -> Result<AgySyncReport, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::enable_cc_switch_mcps_for_agy_at(&home, &project_path, &target_scope, &names)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_agy_external_local_skills(
+    db: State<'_, Database>,
+    project_path: String,
+) -> Result<Vec<ExternalLocalSkillItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        let extra_dirs = db
+            .get_settings()
+            .map(|s| s.extra_skill_dirs)
+            .unwrap_or_default();
+        Ok(antigravity::list_agy_external_local_skills_at(
+            &home,
+            &project_path,
+            &extra_dirs,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_cc_switch_curated_skills(
+    query: Option<String>,
+    repo_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::ai_registry::CuratedSkillItem>, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        Ok(antigravity::list_cc_switch_curated_skills_at(
+            &home,
+            query.as_deref(),
+            repo_filter.as_deref(),
+            limit.unwrap_or(150),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_local_skill_for_agy(
+    project_path: String,
+    source_dir: String,
+    target_scope: String,
+    git_exclude: bool,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::install_local_skill_for_agy_at(
+            &home,
+            &project_path,
+            &source_dir,
+            &target_scope,
+            git_exclude,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_online_skill_for_agy(
+    project_path: String,
+    package_spec: String,
+    skill_name_hint: Option<String>,
+    target_scope: String,
+    git_exclude: bool,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::install_online_skill_for_agy_at(
+            &home,
+            &project_path,
+            &package_spec,
+            skill_name_hint.as_deref(),
+            &target_scope,
+            git_exclude,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_agy_marketplace_plugins() -> Result<Vec<crate::models::AgyMarketplacePluginItem>, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        Ok(antigravity::list_agy_marketplace_plugins_at(&home))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_agy_marketplace_plugin(
+    marketplace: String,
+    plugin_name: String,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+        antigravity::install_agy_marketplace_plugin_at(&home, &marketplace, &plugin_name)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3293,4 +3509,294 @@ pub async fn extract_t3_thread_summary(
         crate::t3code::extract_t3_thread_summary(eff.as_deref(), &thread_id)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn get_t3_floating_ball_snapshot(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::t3code::T3FloatingBallSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let (baseline_at, watermarks) = db.get_unread_watermarks()?;
+        crate::t3code::get_t3_floating_ball_snapshot(eff.as_deref(), &baseline_at, &watermarks)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn focus_t3_app_window(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+    project_path: Option<String>,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        crate::t3code::focus_t3_app_window(eff.as_deref(), project_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn floating_ball_open_t3_thread_preview(app: AppHandle, thread_id: String) {
+    crate::trigger_floating_ball_open_t3_thread(&app, &thread_id);
+}
+
+#[tauri::command]
+pub fn get_floating_ball_show_t3(app: AppHandle) -> bool {
+    crate::current_floating_ball_show_t3(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_show_t3(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    crate::set_floating_ball_show_t3_persisted(&app, enabled)
+}
+
+#[tauri::command]
+pub async fn list_t3_project_activity_map(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<std::collections::HashMap<String, crate::models::T3ProjectActivitySummary>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::list_t3_project_activity_map(eff.as_deref(), &projects)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_unmanaged_t3_projects(
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<Vec<crate::models::UnmanagedT3ProjectCandidate>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        let ignored: Vec<String> = db
+            .list_ignored_directories()?
+            .into_iter()
+            .map(|d| d.path)
+            .collect();
+        crate::t3code::list_unmanaged_t3_projects(eff.as_deref(), &projects, &ignored)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn adopt_t3_projects_as_active(
+    db: State<'_, Database>,
+    paths: Vec<String>,
+) -> Result<BatchActionReport, String> {
+    use crate::models::{path_key, LifecycleStage, UpdateProjectInput};
+    use std::collections::HashSet;
+
+    let existing: HashSet<String> = db
+        .list_projects()?
+        .into_iter()
+        .map(|p| path_key(&p.path))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut report = BatchActionReport {
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+
+    for raw in paths {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = path_key(&trimmed);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if !Path::new(&trimmed).is_dir() {
+            report.failed += 1;
+            report.errors.push(format!("{trimmed}: 目录不存在"));
+            continue;
+        }
+        if existing.contains(&key) {
+            report.skipped += 1;
+            continue;
+        }
+        let _ = db.unignore_path(&trimmed);
+        match db.upsert_discovered_project(&trimmed, true) {
+            Ok(rec) => {
+                let _ = db.update_project(UpdateProjectInput {
+                    id: rec.id,
+                    display_name: None,
+                    stage: Some(LifecycleStage::Active),
+                    project_kind: None,
+                    priority: None,
+                    group_name: None,
+                    current_focus: None,
+                    tags: None,
+                    is_pinned: None,
+                    is_hidden: None,
+                    skip_github_check: None,
+                    skip_version_check: None,
+                    skip_review_check: None,
+                    custom_commands: None,
+                    preferred_ai_engine: None,
+                });
+                report.succeeded += 1;
+            }
+            Err(e) => {
+                report.failed += 1;
+                report.errors.push(format!("{trimmed}: {e}"));
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn sync_project_to_sessions(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    home_override: Option<String>,
+    restore_claude_on_active: Option<bool>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let db = db.inner().clone();
+    let app_clone = app.clone();
+    let restore_claude = restore_claude_on_active.unwrap_or(false);
+    let rep = run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        let ids = vec![project_id];
+        crate::t3code::sync_projects_to_sessions(
+            &db,
+            &app_clone,
+            &projects,
+            Some(&ids),
+            restore_claude,
+            eff.as_deref(),
+        )
+    })
+    .await?;
+    if rep.claude_hidden > 0 || rep.claude_restored > 0 {
+        agent_stealth::invalidate_stealth_cache();
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    if rep.t3_archived > 0
+        || rep.t3_unarchived > 0
+        || rep.t3_pinned > 0
+        || rep.t3_unpinned > 0
+    {
+        let _ = app.emit("t3-state-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn sync_projects_batch_to_sessions(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    home_override: Option<String>,
+    restore_claude_on_active: Option<bool>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let db = db.inner().clone();
+    let app_clone = app.clone();
+    let restore_claude = restore_claude_on_active.unwrap_or(false);
+    let rep = run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::sync_projects_to_sessions(
+            &db,
+            &app_clone,
+            &projects,
+            Some(&project_ids),
+            restore_claude,
+            eff.as_deref(),
+        )
+    })
+    .await?;
+    if rep.claude_hidden > 0 || rep.claude_restored > 0 {
+        agent_stealth::invalidate_stealth_cache();
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    if rep.t3_archived > 0
+        || rep.t3_unarchived > 0
+        || rep.t3_pinned > 0
+        || rep.t3_unpinned > 0
+    {
+        let _ = app.emit("t3-state-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn sync_all_projects_to_sessions(
+    app: AppHandle,
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let db = db.inner().clone();
+    let app_clone = app.clone();
+    let rep = run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::sync_projects_to_sessions(
+            &db,
+            &app_clone,
+            &projects,
+            None,
+            false,
+            eff.as_deref(),
+        )
+    })
+    .await?;
+    if rep.claude_hidden > 0 || rep.claude_restored > 0 {
+        agent_stealth::invalidate_stealth_cache();
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    if rep.t3_archived > 0
+        || rep.t3_unarchived > 0
+        || rep.t3_pinned > 0
+        || rep.t3_unpinned > 0
+    {
+        let _ = app.emit("t3-state-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn restore_project_sessions(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+    home_override: Option<String>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let db = db.inner().clone();
+    let app_clone = app.clone();
+    let rep = run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::restore_project_sessions(
+            &db,
+            &app_clone,
+            &projects,
+            &project_id,
+            eff.as_deref(),
+        )
+    })
+    .await?;
+    if rep.claude_restored > 0 {
+        agent_stealth::invalidate_stealth_cache();
+        let _ = app.emit("agent-stealth-changed", ());
+    }
+    if rep.t3_unarchived > 0 {
+        let _ = app.emit("t3-state-changed", ());
+    }
+    Ok(rep)
 }

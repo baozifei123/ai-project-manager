@@ -9,22 +9,27 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import { projectTitle, type AgySessionEntry, type ProjectView } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
+import type { SessionsProjectFilter } from "./SessionsCenterPage";
 
 export function AgySessionsPane({
   sessions,
   projects,
+  initialProjectFilter = null,
+  onClearInitialProjectFilter,
   onReload,
   onConfirm,
   onToast,
 }: {
   sessions: AgySessionEntry[];
   projects: ProjectView[];
+  initialProjectFilter?: SessionsProjectFilter | null;
+  onClearInitialProjectFilter?: () => void;
   onReload: (silent?: boolean) => Promise<void> | void;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
@@ -34,6 +39,16 @@ export function AgySessionsPane({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+
+  useEffect(() => {
+    if (!initialProjectFilter) return;
+    const leaf =
+      initialProjectFilter.projectPath.split(/[\\/]/).filter(Boolean).pop() ||
+      initialProjectFilter.projectName;
+    setFilter("all");
+    setQuery(leaf);
+    onClearInitialProjectFilter?.();
+  }, [initialProjectFilter, onClearInitialProjectFilter]);
 
   const projectByPath = useMemo(() => {
     const map = new Map<string, ProjectView>();

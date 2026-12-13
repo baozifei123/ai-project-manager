@@ -2,20 +2,25 @@ import {
   ChevronRight,
   Code2,
   Compass,
+  Copy,
   Download,
   ExternalLink,
+  Eye,
+  FolderOpen,
   FolderSearch,
   Globe,
   Plug,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Sliders,
   Tag,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../../api";
+import { api, copyTextToClipboard } from "../../api";
 import {
   SKILL_CATEGORY_META,
   SKILL_CATEGORY_ORDER,
@@ -33,6 +38,7 @@ import type {
   WorkflowItemView,
 } from "../../types";
 import type { ConfirmState } from "../ConfirmModal";
+import { ContextMenu, useContextMenu, type ContextMenuEntry } from "../ContextMenu";
 import { AiDetailDrawer, type DetailDrawerTarget } from "./AiDetailDrawer";
 
 type AbilityKind = "skill" | "agent" | "command" | "workflow";
@@ -63,6 +69,7 @@ export function SkillsAbilitiesPane({
 }) {
   const [subView, setSubView] = useState<SubView>("global");
   const [otherKind, setOtherKind] = useState<"agent" | "command" | "workflow">("agent");
+  const skillCtxMenu = useContextMenu<{ kind: "global" | "project"; skill: SkillItemInfo }>();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [drawerKey, setDrawerKey] = useState<
     | { kind: "global-skill"; id: string }
@@ -596,6 +603,9 @@ export function SkillsAbilitiesPane({
                       onClick={() =>
                         setDrawerKey({ kind: "global-skill", id: skill.dirName })
                       }
+                      onContextMenu={(e) =>
+                        skillCtxMenu.open(e, { kind: "global", skill })
+                      }
                       className={`group flex cursor-pointer items-center justify-between gap-4 px-4 py-2 transition hover:bg-[var(--surface-base)] ${
                         effMode === "off" ? "opacity-60" : ""
                       }`}
@@ -690,6 +700,9 @@ export function SkillsAbilitiesPane({
                   key={item.dirName}
                   onClick={() =>
                     setDrawerKey({ kind: "project-skill", id: item.dirName })
+                  }
+                  onContextMenu={(e) =>
+                    skillCtxMenu.open(e, { kind: "project", skill: item })
                   }
                   className="group flex cursor-pointer items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-[var(--surface-base)]"
                 >
@@ -1181,6 +1194,133 @@ export function SkillsAbilitiesPane({
         onEnableExternalSkill={handleEnableExternal}
         onToast={onToast}
       />
+
+      {skillCtxMenu.state && (() => {
+        const { kind, skill } = skillCtxMenu.state.data;
+        const effMode: SkillOverrideMode = skill.effectiveMode ?? "on";
+        const effSrc = skill.effectiveSource ?? "default";
+        const isOverridden = effSrc === "local" || effSrc === "shared";
+        const skillDir = skill.entryPath.replace(/[\\/][^\\/]+$/, "");
+        const modes: SkillOverrideMode[] = [
+          "on",
+          "name-only",
+          "user-invocable-only",
+          "off",
+        ];
+
+        const menuItems: ContextMenuEntry[] = [
+          {
+            type: "header",
+            label: skill.name,
+            badge: kind === "project" ? "项目副本" : SKILL_MODE_META[effMode].label,
+          },
+          { type: "separator" },
+          {
+            type: "item",
+            id: "skill-detail",
+            label: "查看详情与安全审计",
+            icon: <Eye className="h-3.5 w-3.5" />,
+            tone: "accent",
+            onSelect: () =>
+              setDrawerKey({
+                kind: kind === "project" ? "project-skill" : "global-skill",
+                id: skill.dirName,
+              }),
+          },
+        ];
+
+        if (kind === "global") {
+          menuItems.push({
+            type: "submenu",
+            id: "skill-mode",
+            label: "切换常驻模式",
+            icon: <Sliders className="h-3.5 w-3.5" />,
+            badge: SKILL_MODE_META[effMode].label,
+            items: [
+              ...modes.map((m) => ({
+                type: "item" as const,
+                id: `skill-mode-${m}`,
+                label: `${SKILL_MODE_META[m].label} · ${SKILL_MODE_META[m].hint}`,
+                checked: effMode === m,
+                onSelect: () => void setSingleSkillMode(skill, m),
+              })),
+              ...(isOverridden
+                ? [
+                    { type: "separator" as const },
+                    {
+                      type: "item" as const,
+                      id: "skill-restore",
+                      label: "恢复继承全局默认",
+                      icon: <RotateCcw className="h-3.5 w-3.5" />,
+                      onSelect: () => void restoreSkillInheritance(skill),
+                    },
+                  ]
+                : []),
+            ],
+          });
+        }
+
+        menuItems.push(
+          { type: "separator" },
+          {
+            type: "item",
+            id: "skill-open-dir",
+            label: "在资源管理器打开目录",
+            icon: <FolderOpen className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              api
+                .openInExplorer(skillDir)
+                .catch((err) => onToast(`打开目录失败: ${String(err)}`, "error"));
+            },
+          },
+          {
+            type: "item",
+            id: "skill-open-md",
+            label: "在编辑器打开 SKILL.md",
+            icon: <Code2 className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              api
+                .openInEditor(skill.entryPath)
+                .catch((err) => onToast(`打开文件失败: ${String(err)}`, "error"));
+            },
+          },
+          {
+            type: "item",
+            id: "skill-copy-name",
+            label: "复制 Skill 名称",
+            icon: <Copy className="h-3.5 w-3.5" />,
+            onSelect: () => {
+              copyTextToClipboard(skill.dirName)
+                .then(() => onToast(`已复制「${skill.dirName}」`, "success"))
+                .catch((err) => onToast(String(err), "error"));
+            },
+          }
+        );
+
+        if (kind === "project") {
+          menuItems.push(
+            { type: "separator" },
+            {
+              type: "item",
+              id: "skill-remove-project",
+              label: "从项目移除副本...",
+              icon: <Trash2 className="h-3.5 w-3.5" />,
+              tone: "danger",
+              onSelect: () =>
+                onRemoveProjectItem("skill", skill.dirName, skill.dirName),
+            }
+          );
+        }
+
+        return (
+          <ContextMenu
+            x={skillCtxMenu.state.x}
+            y={skillCtxMenu.state.y}
+            items={menuItems}
+            onClose={skillCtxMenu.close}
+          />
+        );
+      })()}
     </div>
   );
 }

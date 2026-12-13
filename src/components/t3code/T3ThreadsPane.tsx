@@ -30,6 +30,7 @@ import {
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { api, copyTextToClipboard } from "../../api";
 import { formatRelativeTime } from "../../lib/promptBundle";
+import { buildChangeDraftFromT3Thread } from "../../lib/sessionLinkage";
 import {
   computeShiftRangeSelection,
   filterT3Threads,
@@ -73,6 +74,8 @@ export function T3ThreadsPane({
   initialPreviewThreadId,
   onClearInitialPreviewThread,
   onRecordSessionProgress,
+  promptProgressOnSessionClose = true,
+  onAiPmProjectsChanged,
   onRunProjectCleanup,
   busy,
   onBusyChange,
@@ -86,6 +89,8 @@ export function T3ThreadsPane({
   initialPreviewThreadId?: string | null;
   onClearInitialPreviewThread?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
+  promptProgressOnSessionClose?: boolean;
+  onAiPmProjectsChanged?: () => Promise<void>;
   onRunProjectCleanup?: (
     ids: string[],
     action: T3ProjectBatchAction,
@@ -347,7 +352,43 @@ export function T3ThreadsPane({
       t3HomeOverride: homeOverride,
       sessionName: t.title,
       projectPath: t.workspaceRoot || null,
+      engine: "t3",
+      isRunning: t.isRunning,
     });
+  };
+
+  const handleImportThreadAsChange = async (t: T3ThreadEntry) => {
+    const linkedProj = overview.projects.find(
+      (p) => p.projectId === t.projectId
+    );
+    const projectId = linkedProj?.linkedAiPmProjectId;
+    if (!projectId) {
+      onToast(
+        `「${t.projectTitle}」尚未纳管进 AI 项目管理器，请先在项目页将其纳管后再导入待改项`,
+        "info"
+      );
+      return;
+    }
+    try {
+      let summary: string | null = null;
+      try {
+        const ext = await api.extractT3ThreadSummary(t.threadId, homeOverride);
+        summary = ext.summary;
+      } catch {}
+      const draft = buildChangeDraftFromT3Thread(t.title, summary);
+      const created = await api.createChangeItem({
+        projectId,
+        title: draft.title,
+        description: draft.description,
+        kind: "feature",
+        priority: "medium",
+      });
+      await api.updateChangeItem({ id: created.id, status: "in_progress" });
+      await onAiPmProjectsChanged?.();
+      onToast(`已将线程「${t.title}」导入为项目进行中待改项`, "success");
+    } catch (err) {
+      onToast(`导入待改项失败: ${String(err)}`, "error");
+    }
   };
 
   // Keyboard shortcuts: Ctrl+A select all, Esc clear/close, Delete batch delete
@@ -445,21 +486,40 @@ export function T3ThreadsPane({
           });
           onToast(finalReport.summary, "error");
         } else if (okIds.length > 0 && meta) {
-          onToast(
-            `已${meta.verb} ${okIds.length} 条会话${
-              finalReport.skipped > 0 ? `（跳过 ${finalReport.skipped} 条）` : ""
-            }`,
-            "success",
-            {
-              label: "撤销",
-              onClick: () => {
-                executeThreadAction(okIds, meta.undo, `撤销${meta.verb}`, {
-                  forceSkipGuard: true,
-                  skipDryRun: true,
-                });
-              },
-            }
-          );
+          const singleClosedThread =
+            okIds.length === 1 &&
+            (action === "settle" || action === "archive") &&
+            promptProgressOnSessionClose &&
+            onRecordSessionProgress
+              ? overview.threads.find((t) => t.threadId === okIds[0]) ?? null
+              : null;
+
+          if (singleClosedThread && singleClosedThread.itemCount > 0) {
+            onToast(
+              `已${meta.verb}「${singleClosedThread.title}」`,
+              "success",
+              {
+                label: "记入项目进展",
+                onClick: () => triggerRecordProgress(singleClosedThread),
+              }
+            );
+          } else {
+            onToast(
+              `已${meta.verb} ${okIds.length} 条会话${
+                finalReport.skipped > 0 ? `（跳过 ${finalReport.skipped} 条）` : ""
+              }`,
+              "success",
+              {
+                label: "撤销",
+                onClick: () => {
+                  executeThreadAction(okIds, meta.undo, `撤销${meta.verb}`, {
+                    forceSkipGuard: true,
+                    skipDryRun: true,
+                  });
+                },
+              }
+            );
+          }
         } else {
           onToast(finalReport.summary, "info");
         }
@@ -535,7 +595,13 @@ export function T3ThreadsPane({
             icon: <PinOff className="h-3.5 w-3.5" />,
             onClick: () => executeThreadAction(ids, "unpin", "批量取消置顶"),
           },
-          { id: "d1", divider: true },
+          {
+          id: "s-import-change",
+          label: "导入为项目待改项",
+          icon: <PlusCircle className="h-3.5 w-3.5" />,
+          onClick: () => void handleImportThreadAsChange(t),
+        },
+        { id: "d1", divider: true },
           {
             id: "b-settle",
             label: "批量 Settle",
@@ -656,6 +722,12 @@ export function T3ThreadsPane({
               },
             ]
           : []),
+        {
+          id: "s-import-change",
+          label: "导入为项目待改项",
+          icon: <PlusCircle className="h-3.5 w-3.5" />,
+          onClick: () => void handleImportThreadAsChange(t),
+        },
         { id: "d1", divider: true },
         {
           id: "s-pin",

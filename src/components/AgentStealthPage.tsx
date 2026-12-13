@@ -49,6 +49,7 @@ import { AgySessionsPane } from "./AgySessionsPane";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
+import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 type StealthStatusTab = "visible" | "agy" | "hidden" | "deleted";
@@ -250,8 +251,11 @@ export function AgentStealthPage({
   loading,
   lastAutoHideRun = null,
   hideAgyTab = false,
+  initialProjectFilter = null,
+  onClearInitialProjectFilter,
   onReloadOverview,
   onRecordSessionProgress,
+  promptProgressOnSessionClose = true,
   onConfirm,
   onToast,
 }: {
@@ -260,10 +264,17 @@ export function AgentStealthPage({
   loading: boolean;
   lastAutoHideRun?: AutoHideRunInfo | null;
   hideAgyTab?: boolean;
+  initialProjectFilter?: SessionsProjectFilter | null;
+  onClearInitialProjectFilter?: () => void;
   onReloadOverview: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
+  promptProgressOnSessionClose?: boolean;
   onConfirm: (cfg: ConfirmState) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: (
+    msg: string,
+    tone?: "info" | "success" | "error",
+    action?: { label: string; onClick: () => void }
+  ) => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<StealthStatusTab>(() => {
@@ -440,6 +451,32 @@ export function AgentStealthPage({
       window.sessionStorage.setItem("ai-pm-stealth-query-v1", query);
     } catch {}
   }, [statusTab, layoutMode, visibleFilter, ageFilter, query]);
+
+  useEffect(() => {
+    if (!initialProjectFilter) return;
+    const targetKey = normalizeWinPathKey(initialProjectFilter.projectPath);
+    const leaf =
+      initialProjectFilter.projectPath.split(/[\\/]/).filter(Boolean).pop() ||
+      initialProjectFilter.projectName;
+    const hasVisible = (overview?.visibleAgents ?? []).some((a) =>
+      cwdMatchesProject(a.cwd, initialProjectFilter.projectPath)
+    );
+    const hasHidden = (overview?.hiddenAgents ?? []).some((h) =>
+      cwdMatchesProject(h.cwd, initialProjectFilter.projectPath)
+    );
+    setStatusTab(!hasVisible && hasHidden ? "hidden" : "visible");
+    setLayoutMode("projects");
+    setVisibleProjectFilter("all");
+    setQuery(leaf);
+    if (targetKey) {
+      setExpandedProjects((prev) => {
+        const next = new Set(prev);
+        next.add(targetKey);
+        return next;
+      });
+    }
+    onClearInitialProjectFilter?.();
+  }, [initialProjectFilter, overview, onClearInitialProjectFilter]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);
@@ -580,6 +617,23 @@ export function AgentStealthPage({
       const rep = await api.hideAgentSessions([entry.id], forceWorking);
       if (rep.failed.length > 0) {
         onToast(rep.failed.join("；"), "error");
+      } else if (
+        promptProgressOnSessionClose &&
+        onRecordSessionProgress &&
+        rep.succeeded.length > 0
+      ) {
+        onToast(rep.message, "success", {
+          label: "记入项目进展",
+          onClick: () =>
+            onRecordSessionProgress({
+              sessionId: entry.sessionId,
+              jobId: entry.id,
+              sessionName: entry.name || entry.id,
+              projectPath: entry.cwd,
+              engine: "claude",
+              isRunning: false,
+            }),
+        });
       } else {
         onToast(rep.message, "success");
       }
