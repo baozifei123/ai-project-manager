@@ -165,6 +165,15 @@ pub struct CodexTrustReport {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexTrustOverview {
+    pub managed_total: usize,
+    pub managed_trusted_count: usize,
+    pub managed_untrusted_count: usize,
+    pub config_path: String,
+}
+
 pub fn codex_home_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("CODEX_HOME") {
         let trimmed = custom.trim();
@@ -258,9 +267,10 @@ pub fn is_codex_available() -> bool {
     resolve_codex_exe().is_some()
 }
 
+type CodexVersionCacheEntry = (String, u128, Option<String>);
+
 pub fn get_codex_cli_status() -> CodexCliStatus {
-    static VERSION_CACHE: OnceLock<Mutex<Option<(String, u128, Option<String>)>>> =
-        OnceLock::new();
+    static VERSION_CACHE: OnceLock<Mutex<Option<CodexVersionCacheEntry>>> = OnceLock::new();
     let cache = VERSION_CACHE.get_or_init(|| Mutex::new(None));
 
     let codex_home = codex_home_dir();
@@ -785,6 +795,93 @@ pub fn ensure_codex_directory_trusted_quietly(project_path: &str) {
     let _ = trust_codex_directories(&[project_path.to_string()]);
 }
 
+pub fn get_codex_trust_overview(managed_paths: &[String]) -> CodexTrustOverview {
+    let cfg_path = codex_config_toml_path();
+    let doc = load_config_doc(&cfg_path).unwrap_or_default();
+    let mut managed_total = 0usize;
+    let mut managed_trusted_count = 0usize;
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in managed_paths {
+        let key = path_key(raw);
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        managed_total += 1;
+        let (trusted, _) = is_path_trusted_in_doc(&doc, raw);
+        if trusted {
+            managed_trusted_count += 1;
+        }
+    }
+    CodexTrustOverview {
+        managed_total,
+        managed_trusted_count,
+        managed_untrusted_count: managed_total.saturating_sub(managed_trusted_count),
+        config_path: normalize_display_path(&cfg_path.to_string_lossy()),
+    }
+}
+
+pub fn inspect_codex_self_mcp() -> (bool, Option<String>, String) {
+    let cfg_path = codex_config_toml_path();
+    let cfg_str = normalize_display_path(&cfg_path.to_string_lossy());
+    let Ok(doc) = load_config_doc(&cfg_path) else {
+        return (false, None, cfg_str);
+    };
+    let Some(entry) = doc
+        .get("mcp_servers")
+        .and_then(|i| i.as_table_like())
+        .and_then(|t| t.get("ai-project-manager"))
+        .and_then(|i| i.as_table_like())
+    else {
+        return (false, None, cfg_str);
+    };
+    let enabled = entry
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let cmd = entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (enabled && cmd.is_some(), cmd, cfg_str)
+}
+
+pub fn register_codex_self_mcp(db_path: &Path) -> Result<(), String> {
+    let bin_path = crate::claude_config::resolve_self_mcp_binary_path();
+    register_codex_self_mcp_with_bin(&bin_path, db_path)
+}
+
+pub fn register_codex_self_mcp_with_bin(bin_path: &Path, db_path: &Path) -> Result<(), String> {
+    if !bin_path.is_file() {
+        return Err(format!(
+            "未找到本地 MCP 二进制：{}（请先完成构建）",
+            bin_path.display()
+        ));
+    }
+    let _guard = config_lock()
+        .lock()
+        .map_err(|_| "获取 Codex 配置锁失败".to_string())?;
+    let cfg_path = codex_config_toml_path();
+    let mut doc = load_config_doc(&cfg_path)?;
+    if doc.get("mcp_servers").is_none() {
+        let mut tbl = Table::new();
+        tbl.set_implicit(true);
+        doc["mcp_servers"] = Item::Table(tbl);
+    }
+    let mut entry = Table::new();
+    entry["command"] = toml_edit::value(bin_path.to_string_lossy().to_string());
+    let mut args = Array::new();
+    args.push("--db");
+    args.push(db_path.to_string_lossy().to_string());
+    entry["args"] = Item::Value(TomlValue::Array(args));
+    if let Some(mcp_root) = doc
+        .get_mut("mcp_servers")
+        .and_then(|i| i.as_table_like_mut())
+    {
+        mcp_root.insert("ai-project-manager", Item::Table(entry));
+    }
+    write_config_doc_safely(&cfg_path, &doc)
+}
+
 pub fn update_codex_behavior(
     model: Option<&str>,
     sandbox_mode: Option<&str>,
@@ -1076,7 +1173,7 @@ fn scan_skills_in_dir(dir: &Path, scope_label: &str) -> Vec<SkillItemInfo> {
             local_git_excluded: false,
         });
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
@@ -1160,7 +1257,7 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
             });
         }
     }
-    mcp_servers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    mcp_servers.sort_by_key(|a| a.name.to_lowercase());
 
     let mut plugins: Vec<CodexPluginEntry> = Vec::new();
     if let Some(pl_tbl) = doc.get("plugins").and_then(|i| i.as_table_like()) {
@@ -1287,7 +1384,7 @@ fn load_session_index_names(codex_home: &Path) -> HashMap<String, String> {
     let Ok(file) = File::open(&idx_path) else {
         return map;
     };
-    for line in BufReader::new(file).lines().flatten() {
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -1579,7 +1676,7 @@ fn scan_sessions_from_jsonl(
             }
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
     files.truncate(150);
 
     let mut out = Vec::new();

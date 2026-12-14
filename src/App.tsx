@@ -13,10 +13,15 @@ import {
 import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { getEnabledEngines, resolveEffectiveEngine } from "./lib/aiEngine";
+import {
+  getEnabledEngines,
+  launchEngineInit,
+  resolveEffectiveEngine,
+} from "./lib/aiEngine";
 import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
 import { invalidateT3OverviewCache } from "./lib/pageCache";
 import {
+  hasReversibleSessionChanges,
   hasSessionSyncChanges,
   stageSessionLinkageTarget,
   undoSessionLinkageSync,
@@ -813,25 +818,29 @@ export function App() {
         await Promise.all([
           loadStealthOverview(true),
           refreshT3LinkageState(),
+          (rep.aiPmUpdated ?? 0) > 0 ? syncFastSnapshot() : Promise.resolve(),
         ]);
-        pushToast(rep.message, hasErrs ? "error" : "success", {
-          label: "撤销",
-          onClick: async () => {
-            await undoSessionLinkageSync(rep, home);
-            await Promise.all([
-              loadStealthOverview(true),
-              refreshT3LinkageState(),
-            ]);
-            pushToast(undoToastText, "info");
-          },
-        });
+        const undoAction = hasReversibleSessionChanges(rep)
+          ? {
+              label: "撤销",
+              onClick: async () => {
+                await undoSessionLinkageSync(rep, home);
+                await Promise.all([
+                  loadStealthOverview(true),
+                  refreshT3LinkageState(),
+                ]);
+                pushToast(undoToastText, "info");
+              },
+            }
+          : undefined;
+        pushToast(rep.message, hasErrs ? "error" : "success", undoAction);
       } else if (hasErrs) {
         pushToast(rep.message, "error");
       } else if (!silentIfNoop) {
         pushToast(rep.message, "info");
       }
     },
-    [loadStealthOverview, pushToast, refreshT3LinkageState]
+    [loadStealthOverview, pushToast, refreshT3LinkageState, syncFastSnapshot]
   );
 
   const runProjectSessionLinkage = useCallback(
@@ -1330,6 +1339,16 @@ export function App() {
     }
   };
 
+  const handleSyncAllSessionsFromPalette = async () => {
+    const home = settingsRef.current.t3codeHomePath?.trim() || null;
+    try {
+      const rep = await api.syncAllProjectsToSessions(home);
+      await handleLinkageReport(rep, home, false);
+    } catch (err) {
+      pushToast(`双向同步失败: ${String(err)}`, "error");
+    }
+  };
+
   const allGroupNames = Array.from(
     new Set(
       projects
@@ -1666,9 +1685,10 @@ export function App() {
                   .openInEditor(created.path)
                   .catch((e) => pushToast(String(e), "error"));
               } else if (openAfter === "claude") {
-                api
-                  .openClaudeInitTerminal(created.path)
-                  .catch((e) => pushToast(String(e), "error"));
+                const eff = resolveEffectiveEngine(created, settings);
+                launchEngineInit(eff, created.path, projectTitle(created)).catch(
+                  (e) => pushToast(String(e), "error")
+                );
               }
             }}
             onToast={pushToast}
@@ -1720,6 +1740,7 @@ export function App() {
             onAddManualProject={handleOpenBatchImport}
             onQuickCapture={() => setQuickCaptureOpen(true)}
             onSmartHideStale={handleSmartHideFromPalette}
+            onSyncAllSessions={handleSyncAllSessionsFromPalette}
             onToggleOverviewHidden={() => {
               setActiveTab("overview");
               setSelectedProjectId(null);

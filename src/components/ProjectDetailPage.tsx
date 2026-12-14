@@ -1025,19 +1025,27 @@ export function ProjectDetailPage({
 
   const handleLaunchClaudeWithPrompt = async () => {
     if (selectedItems.length === 0) return;
+    const engine = resolveEffectiveEngine(view, {
+      defaultAiEngine,
+      enabledAiEngines,
+    });
     try {
       const text = buildPromptBundle(view, selectedItems);
-      await api.openClaudeWithPromptTerminal(view.path, text);
+      const batchTitle =
+        selectedItems.length === 1
+          ? selectedItems[0].title
+          : `处理 ${selectedItems.length} 条待改项`;
+      await launchEngineWithPrompt(engine, view.path, text, batchTitle);
       await api.batchMarkInProgress(selectedItems.map((i) => i.id));
       await loadDetail(true);
       onProjectUpdated();
       setSelectedIds(new Set());
       onToast(
-        `已带上 ${selectedItems.length} 条任务直启 Claude，并标为「进行中」`,
+        `已带上 ${selectedItems.length} 条任务直启 ${engineDisplayName(engine)}，并标为「进行中」`,
         "success"
       );
     } catch (err) {
-      onToast(`直启 Claude 失败: ${String(err)}`, "error");
+      onToast(`直启 ${engineDisplayName(engine)} 失败: ${String(err)}`, "error");
     }
   };
 

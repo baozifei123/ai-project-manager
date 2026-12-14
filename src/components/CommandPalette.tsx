@@ -92,6 +92,7 @@ export function CommandPalette({
   onAddManualProject,
   onQuickCapture,
   onSmartHideStale,
+  onSyncAllSessions,
   onToggleOverviewHidden,
   onCycleVisualPreset,
   onToggleFloatingBall,
@@ -112,6 +113,7 @@ export function CommandPalette({
   onAddManualProject: () => void;
   onQuickCapture?: () => void;
   onSmartHideStale?: () => void;
+  onSyncAllSessions?: () => void;
   onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
   onToggleFloatingBall?: () => void;
@@ -265,6 +267,20 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onSyncAllSessions
+        ? [
+            {
+              id: "act:sync-sessions",
+              kind: "action" as const,
+              title: "双向同步工作台 ↔ T3 / Claude 会话",
+              subtitle: "按三方基线双向同步置顶与归档/恢复状态，跳过运行中会话",
+              onSelect: () => {
+                onClose();
+                onSyncAllSessions();
+              },
+            },
+          ]
+        : []),
       ...(onToggleOverviewHidden
         ? [
             {
@@ -344,7 +360,7 @@ export function CommandPalette({
       {
         id: "act:sessions",
         kind: "action",
-        title: "前往会话中心（T3 / Claude / 反重力）",
+        title: "前往会话中心（T3 / Claude / Codex / 反重力）",
         subtitle: "统一管理各 AI 引擎会话、隐身保险箱、Worktree 与清理迁移",
         onSelect: () => {
           onClose();
@@ -476,8 +492,10 @@ export function CommandPalette({
     onAddManualProject,
     onQuickCapture,
     onSmartHideStale,
+    onSyncAllSessions,
     onToggleOverviewHidden,
     onCycleVisualPreset,
+    onToggleFloatingBall,
     onOpenShortcuts,
     onStealthChanged,
     onToast,
@@ -531,6 +549,7 @@ export function CommandPalette({
   const renderActionIcon = (id: string) => {
     if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
+    if (id === "act:sync-sessions") return <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />;
     if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-indigo-500" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;

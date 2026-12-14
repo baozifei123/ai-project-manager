@@ -1002,7 +1002,7 @@ impl T3RpcSession {
         });
 
         self.socket
-            .send(Message::Text(frame.to_string().into()))
+            .send(Message::Text(frame.to_string()))
             .map_err(|e| format!("发送 RPC 指令失败: {e}"))?;
 
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -3652,7 +3652,7 @@ fn scan_claude_jsonl_sessions(
         }
     }
 
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
     files.truncate(120);
 
     let mut out = Vec::new();
@@ -3671,7 +3671,7 @@ fn scan_claude_jsonl_sessions(
         let mut last_msg: Option<String> = None;
         let mut turn_count = 0usize;
 
-        for line in reader.lines().take(500).flatten() {
+        for line in reader.lines().take(500).map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -3769,7 +3769,7 @@ fn scan_codex_jsonl_sessions(
         }
     }
 
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
     files.truncate(120);
 
     let mut out = Vec::new();
@@ -3788,7 +3788,7 @@ fn scan_codex_jsonl_sessions(
         let mut last_msg: Option<String> = None;
         let mut turn_count = 0usize;
 
-        for line in reader.lines().take(500).flatten() {
+        for line in reader.lines().take(500).map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
@@ -3820,7 +3820,7 @@ fn scan_codex_jsonl_sessions(
                 if !text.is_empty() && (role == "user" || role == "assistant" || kind == "event_msg")
                 {
                     turn_count += 1;
-                    if (role == "user" || first_user.is_none()) && first_user.is_none() {
+                    if first_user.is_none() {
                         first_user = Some(truncate_chars(text.lines().next().unwrap_or(&text), 80));
                     }
                     last_msg = Some(truncate_chars(&text, 140));
@@ -3920,7 +3920,7 @@ pub fn scan_external_sessions_for_t3(
         });
     }
 
-    all.sort_by(|a, b| b.updated_ts.unwrap_or(0).cmp(&a.updated_ts.unwrap_or(0)));
+    all.sort_by_key(|a| std::cmp::Reverse(a.updated_ts.unwrap_or(0)));
     Ok(all)
 }
 
@@ -3931,7 +3931,7 @@ fn extract_recent_turns_from_jsonl(file_path: &Path, source: &str, max_turns: us
     let reader = BufReader::new(file);
     let mut turns: Vec<(String, String)> = Vec::new();
 
-    for line in reader.lines().flatten() {
+    for line in reader.lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -6012,7 +6012,7 @@ pub fn sync_projects_to_sessions(
         .filter(|p| {
             target_set
                 .as_ref()
-                .map_or(true, |set| set.contains(p.id.as_str()))
+                .is_none_or(|set| set.contains(p.id.as_str()))
         })
         .collect();
 
@@ -6093,19 +6093,18 @@ pub fn sync_projects_to_sessions(
                     to_unpin_t3.push(tp.project_id.clone());
                 }
                 // Restore snapshotted T3 threads when unarchiving a project or explicitly reactivating to `active`
-                if (was_archived || (restore_claude_on_active && stage == "active"))
-                    && t3_overview.is_some()
-                {
-                    let snap = if dry_run {
-                        db.peek_project_t3_archive_snapshot(&proj.path)
-                            .unwrap_or_default()
-                    } else {
-                        db.take_project_t3_archive_snapshot(&proj.path)
-                            .unwrap_or_default()
-                    };
-                    let ov = t3_overview.as_ref().unwrap();
-                    let chosen = select_t3_threads_to_unarchive(ov, tp, &snap);
-                    to_unarchive_t3_threads.extend(chosen);
+                if was_archived || (restore_claude_on_active && stage == "active") {
+                    if let Some(ref ov) = t3_overview {
+                        let snap = if dry_run {
+                            db.peek_project_t3_archive_snapshot(&proj.path)
+                                .unwrap_or_default()
+                        } else {
+                            db.take_project_t3_archive_snapshot(&proj.path)
+                                .unwrap_or_default()
+                        };
+                        let chosen = select_t3_threads_to_unarchive(ov, tp, &snap);
+                        to_unarchive_t3_threads.extend(chosen);
+                    }
                 }
             }
             // Only restore Claude sessions when explicitly requested for `active` projects
@@ -6265,7 +6264,7 @@ pub fn sync_projects_to_sessions(
                     .hidden_agents
                     .iter()
                     .filter(|h| {
-                        h.record.cwd.as_deref().map_or(false, |cwd| {
+                        h.record.cwd.as_deref().is_some_and(|cwd| {
                             let ck = path_key(cwd);
                             ck == pk || ck.starts_with(&prefix)
                         })

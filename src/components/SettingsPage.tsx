@@ -1458,10 +1458,10 @@ export function SettingsPage({
               />
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
-                  工作台阶段 / 隐藏 / 置顶变更时自动同步到会话中心
+                  工作台 ↔ T3 Code / Claude 自动双向联动（推荐）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  关闭时在底部 Toast 提供一键同步按钮；开启后改为静默自动联动（带 5 秒撤销）。暂停/归档/隐藏自动归档 T3 项目并隐身 Claude 非运行会话；进行中/维护中自动恢复并同步置顶。
+                  开启后采用三路基线双向同步：工作台暂停/归档/隐藏自动归档 T3 项目及非运行线程并隐身 Claude 会话（全部写入精确快照可无损还原与撤销）；在 T3 Code 侧取消置顶、置顶、归档或恢复项目也会实时反向同步回工作台。
                 </div>
               </div>
             </label>
@@ -1527,8 +1527,9 @@ export function SettingsPage({
             </h2>
             <p className="mt-1 text-xs text-[var(--text-muted)]">
               管理器依据此标准对项目进行三源版本体检与旧包清理，并通过本地 MCP
-              按需透传给 Claude Code；需要发版的项目可在各自详情页一键写入项目级{" "}
-              <code className="font-mono">CLAUDE.md</code>，不污染非软件会话的全局上下文。
+              按需透传给各 AI CLI；需要发版的项目可在各自详情页一键写入项目级{" "}
+              <code className="font-mono">AGENTS.md</code>（自动保留{" "}
+              <code className="font-mono">CLAUDE.md</code> 兼容指针），不污染非软件会话的全局上下文。
             </p>
           </div>
 
@@ -1594,14 +1595,15 @@ export function SettingsPage({
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <Plug className="h-4 w-4 text-sky-500" />
-                本地 MCP 桥接（Claude Code + 反重力 CLI 双端读写待改项与进度）
+                本地 MCP 桥接（Claude Code + 反重力 CLI + Codex CLI 三端读写待改项与进度）
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
                 独立 stdio 二进制{" "}
                 <code className="font-mono">ai-pm-mcp.exe</code> 直连本机 SQLite
-                数据库（无需桌面端保持开启），同时支持注册到 Claude（
-                <code className="font-mono">~/.claude.json</code>）与反重力（
-                <code className="font-mono">~/.gemini/config/mcp_config.json</code>）。
+                数据库（无需桌面端保持开启），支持无损注册到 Claude（
+                <code className="font-mono">~/.claude.json</code>）、反重力（
+                <code className="font-mono">~/.gemini/config/mcp_config.json</code>）与 Codex（
+                <code className="font-mono">~/.codex/config.toml</code>）。
               </p>
             </div>
             {selfMcp && (
@@ -1625,6 +1627,16 @@ export function SettingsPage({
                 >
                   {selfMcp.agyRegistered && <CheckCircle2 className="h-3 w-3" />}
                   反重力: {selfMcp.agyRegistered ? "已注册" : "未注册"}
+                </span>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    selfMcp.codexRegistered
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : "bg-zinc-500/15 text-zinc-500"
+                  }`}
+                >
+                  {selfMcp.codexRegistered && <CheckCircle2 className="h-3 w-3" />}
+                  Codex: {selfMcp.codexRegistered ? "已注册" : "未注册"}
                 </span>
               </div>
             )}
@@ -1704,6 +1716,34 @@ export function SettingsPage({
             >
               <Sparkles className="h-3.5 w-3.5" />
               {selfMcp?.agyRegistered ? "更新反重力注册" : "注册到反重力 CLI"}
+            </button>
+
+            <button
+              disabled={!selfMcp?.binaryExists}
+              data-testid="register-self-mcp-codex-btn"
+              onClick={() =>
+                onConfirm({
+                  title: "注册本地 MCP 到 Codex CLI",
+                  description: `将以 toml_edit 无损方式在 ~/.codex/config.toml 的 [mcp_servers.ai-project-manager] 中写入本地 MCP 配置（自动保留注释并备份 .ai-pm.bak）。\n\n注册后新开 Codex 会话即可直接读写本管理器的项目进度与待改项。`,
+                  confirmLabel: "注册到 Codex",
+                  onConfirm: async () => {
+                    try {
+                      const next = await api.registerSelfMcpForCodex();
+                      setSelfMcp(next);
+                      onToast(
+                        "已无损注册 ai-project-manager MCP 到 Codex CLI",
+                        "success"
+                      );
+                    } catch (err) {
+                      onToast(`注册 Codex MCP 失败: ${String(err)}`, "error");
+                    }
+                  },
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              {selfMcp?.codexRegistered ? "更新 Codex 注册" : "注册到 Codex CLI"}
             </button>
 
             <button

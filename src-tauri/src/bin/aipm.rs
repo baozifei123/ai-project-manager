@@ -347,14 +347,15 @@ fn module_help(module: &str) -> &'static str {
   tokens  [--days 7] [--from YYYY-MM-DD] [--to YYYY-MM-DD]"#
         }
         "sync" => {
-            r#"aipm sync - 工作台 ↔ 会话中心无损联动
+            r#"aipm sync - 工作台 ↔ 会话中心双向无损联动
 
 用法:
-  aipm sync [<id|name|path>] [--all] [--restore-claude] [--dry-run]
+  aipm sync [<id|name|path>] [--all] [--pull] [--restore-claude] [--dry-run]
 
 说明:
-  将项目阶段/隐藏/置顶同步到 T3 Code 侧栏与 Claude Agent 隐身保险箱。
-  默认跳过运行中会话、绝不删除历史对话。建议批量执行前先加 --dry-run 预演。"#
+  - 默认：单项目或 --all 全量三方基线双向同步（AI-PM ↔ T3 Code 置顶/归档/解归档 + 级联 T3 线程快照 + Claude 隐身保险箱）。
+  - --pull：仅执行 T3 Code → AI-PM 的反向状态拉取（置顶与归档/恢复同步到 AI-PM，不写 T3）。
+  - 默认跳过运行中会话、绝不删除历史对话。建议批量执行前先加 --dry-run 预演。"#
         }
         "restore" => {
             r#"aipm restore - 恢复单个项目的关联会话
@@ -363,8 +364,9 @@ fn module_help(module: &str) -> &'static str {
   aipm restore [<id|name|path>]
 
 说明:
-  若项目在 T3 中已归档则恢复，并按归档快照恢复最多 3 条（无快照则兜底最近 1 条）
-  Claude 会话且自动置顶防 autoHide 复隐。"#
+  若项目在 T3 中已归档则恢复，并按 project_t3_archive_snapshots 快照精确解归档
+  其级联归档的 T3 线程，同时恢复最多 3 条（无快照则兜底最近 1 条）Claude 会话
+  且自动置顶防 autoHide 复隐。"#
         }
         "stealth" => {
             r#"aipm stealth - Claude Agent 隐身保险箱与缓存治理
@@ -501,7 +503,7 @@ fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                 let mut live = 0usize;
                 let mut hid = 0usize;
                 for a in &ov.visible_agents {
-                    if a.cwd.as_deref().map_or(false, |c| {
+                    if a.cwd.as_deref().is_some_and(|c| {
                         let ck = path_key(c);
                         ck == pk || ck.starts_with(&prefix)
                     }) {
@@ -512,7 +514,7 @@ fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                     }
                 }
                 for h in &ov.hidden_agents {
-                    if h.record.cwd.as_deref().map_or(false, |c| {
+                    if h.record.cwd.as_deref().is_some_and(|c| {
                         let ck = path_key(c);
                         ck == pk || ck.starts_with(&prefix)
                     }) {
@@ -521,6 +523,19 @@ fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                 }
                 json!({ "visible": vis, "live": live, "hidden": hid })
             });
+            let codex_active_count = ai_project_manager_lib::codex::list_codex_sessions(false)
+                .ok()
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|s| {
+                            s.cwd.as_deref().is_some_and(|c| {
+                                let ck = path_key(c);
+                                ck == pk || ck.starts_with(&prefix)
+                            })
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
 
             let label = project_label(p);
             let val = json!({
@@ -543,6 +558,7 @@ fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                 "recentProgress": recent_progress,
                 "claudeStealth": stealth_summary,
                 "t3Activity": t3_act,
+                "codexSessions": codex_active_count,
             });
             let focus_display = if p.current_focus.trim().is_empty() {
                 "未填写"
@@ -840,8 +856,8 @@ fn handle_todo(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Re
                     };
                     print_output(as_json, &val, &human);
                     return Ok(());
-                } else if target_arg.is_some() {
-                    return Err(format!("未找到匹配的项目：{}", target_arg.unwrap()));
+                } else if let Some(t) = target_arg {
+                    return Err(format!("未找到匹配的项目：{t}"));
                 }
             }
 
@@ -1085,7 +1101,7 @@ fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> R
                 if row.date.as_str() >= from.as_str() && row.date.as_str() <= to.as_str() {
                     let row_tokens = row.usage.total_tokens();
                     total_tokens += row_tokens;
-                    total_messages += row.usage.messages as u64;
+                    total_messages += row.usage.messages;
                     total_cost += row.usage.cost_usd;
                     let entry = by_project
                         .entry(row.project_name.clone())
@@ -1095,7 +1111,7 @@ fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> R
                 }
             }
             let mut top_projects: Vec<_> = by_project.into_iter().collect();
-            top_projects.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+            top_projects.sort_by_key(|a| std::cmp::Reverse(a.1 .0));
             top_projects.truncate(10);
             let top_json: Vec<Value> = top_projects
                 .iter()
@@ -1129,6 +1145,13 @@ fn handle_sync(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<(), St
     let t3_home = resolve_t3_home(db, args.get("t3-home"));
     let dry_run = args.has("dry-run");
     let restore_claude = args.has("restore-claude");
+
+    if args.has("pull") {
+        let rep = t3code::pull_t3_state_to_ai_pm(db, &projects, t3_home.as_deref(), dry_run)?;
+        let val = json!({ "ok": rep.errors.is_empty(), "dryRun": dry_run, "mode": "pull", "report": rep });
+        print_output(as_json, &val, &rep.message);
+        return Ok(());
+    }
 
     let target_ids: Option<Vec<String>> = if args.has("all") {
         None
@@ -1177,7 +1200,7 @@ fn handle_stealth(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                     .visible_agents
                     .iter()
                     .filter(|a| {
-                        a.cwd.as_deref().map_or(false, |c| {
+                        a.cwd.as_deref().is_some_and(|c| {
                             let ck = path_key(c);
                             ck == pk || ck.starts_with(&prefix)
                         })
@@ -1187,7 +1210,7 @@ fn handle_stealth(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                     .hidden_agents
                     .iter()
                     .filter(|h| {
-                        h.record.cwd.as_deref().map_or(false, |c| {
+                        h.record.cwd.as_deref().is_some_and(|c| {
                             let ck = path_key(c);
                             ck == pk || ck.starts_with(&prefix)
                         })
@@ -1274,7 +1297,7 @@ fn handle_stealth(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) ->
                     .visible_agents
                     .iter()
                     .filter(|a| {
-                        a.cwd.as_deref().map_or(false, |c| {
+                        a.cwd.as_deref().is_some_and(|c| {
                             let ck = path_key(c);
                             ck == pk || ck.starts_with(&prefix)
                         }) && (force || !(a.is_live && (a.state == "working" || a.state == "blocked")))
@@ -1497,7 +1520,7 @@ fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Resu
                     }
                 })
                 .filter(|t| {
-                    query.as_ref().map_or(true, |q| {
+                    query.as_ref().is_none_or(|q| {
                         t.title.to_lowercase().contains(q)
                             || t.project_title.to_lowercase().contains(q)
                             || t.thread_id.to_lowercase().contains(q)
@@ -1829,10 +1852,12 @@ mod codex_adversarial_tests {
         );
 
         // 2. Malicious model values starting with '-' or containing whitespace MUST be dropped
-        let mut s = AppSettings::default();
-        s.codex_default_model = "--dangerously-bypass-approvals-and-sandbox".to_string();
-        s.codex_default_sandbox = "workspace-write".to_string();
-        s.codex_default_approval = "never".to_string();
+        let mut s = AppSettings {
+            codex_default_model: "--dangerously-bypass-approvals-and-sandbox".to_string(),
+            codex_default_sandbox: "workspace-write".to_string(),
+            codex_default_approval: "never".to_string(),
+            ..AppSettings::default()
+        };
 
         let interactive = codex::build_codex_interactive_args(&s);
         assert!(!interactive.iter().any(|a| a == "--model"));
@@ -2607,6 +2632,257 @@ enabled = true
         let after3 = db.list_projects().unwrap();
         let a1_arch = after3.iter().find(|x| x.id == p1.id).unwrap();
         assert_eq!(a1_arch.stage, LifecycleStage::Archived);
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adv_10_codex_self_mcp_and_trust_overview_invariants() {
+        let _lock = ENV_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
+        let sb = Sandbox::new("self-mcp-trust");
+        let cfg_path = sb.dir.join("config.toml");
+        let sample = r#"# Top comment must survive
+model = "gpt-5.4"
+
+[plugins.custom]
+enabled = true
+
+[mcp_servers.existing_tool]
+command = "node"
+args = ["server.js"]
+
+[projects.'E:\code\trusted-root']
+trust_level = "trusted"
+"#;
+        fs::write(&cfg_path, sample).unwrap();
+
+        // 1. Before registration
+        let (reg0, cmd0, _) = codex::inspect_codex_self_mcp();
+        assert!(!reg0);
+        assert!(cmd0.is_none());
+
+        // 2. Non-existent binary must fail cleanly without touching config.toml
+        let missing_bin = sb.dir.join("missing-mcp.exe");
+        let fake_db = sb.dir.join("projects.db");
+        assert!(codex::register_codex_self_mcp_with_bin(&missing_bin, &fake_db).is_err());
+
+        // 3. Register with real file preserves comments, plugins, other MCP servers, and writes .ai-pm.bak
+        let fake_bin_1 = sb.dir.join("ai-pm-mcp-v1.exe");
+        fs::write(&fake_bin_1, b"stub").unwrap();
+        codex::register_codex_self_mcp_with_bin(&fake_bin_1, &fake_db).unwrap();
+
+        let (reg1, cmd1, _) = codex::inspect_codex_self_mcp();
+        assert!(reg1);
+        assert_eq!(cmd1.as_deref(), Some(fake_bin_1.to_string_lossy().as_ref()));
+        assert!(sb.dir.join("config.toml.ai-pm.bak").is_file());
+
+        let raw_after_1 = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw_after_1.contains("# Top comment must survive"));
+        assert!(raw_after_1.contains("[plugins.custom]"));
+        assert!(raw_after_1.contains("[mcp_servers.existing_tool]"));
+
+        // 4. Re-register with v2 updates idempotently
+        let fake_bin_2 = sb.dir.join("ai-pm-mcp-v2.exe");
+        fs::write(&fake_bin_2, b"stub2").unwrap();
+        codex::register_codex_self_mcp_with_bin(&fake_bin_2, &fake_db).unwrap();
+        let (reg2, cmd2, _) = codex::inspect_codex_self_mcp();
+        assert!(reg2);
+        assert_eq!(cmd2.as_deref(), Some(fake_bin_2.to_string_lossy().as_ref()));
+
+        // 5. Trust overview deduplicates paths case-insensitively and honors parent directory inheritance
+        let overview = codex::get_codex_trust_overview(&[
+            r"E:\code\trusted-root".to_string(),
+            r"e:/code/trusted-root/".to_string(), // duplicate
+            r"E:\code\trusted-root\child-repo".to_string(), // inherited trust
+            r"E:\code\untrusted-repo".to_string(), // untrusted
+        ]);
+        assert_eq!(overview.managed_total, 3);
+        assert_eq!(overview.managed_trusted_count, 2);
+        assert_eq!(overview.managed_untrusted_count, 1);
+    }
+
+    #[test]
+    fn adv_11_t3_3way_sync_neutral_and_paused_preservation() {
+        use ai_project_manager_lib::models::{LifecycleStage, UpdateProjectInput};
+        use ai_project_manager_lib::t3code;
+        use rusqlite::Connection;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-t3-neutral-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let userdata = dir.join("userdata");
+        let p_inbox_dir = dir.join("proj-inbox");
+        let p_paused_dir = dir.join("proj-paused");
+        fs::create_dir_all(&userdata).unwrap();
+        fs::create_dir_all(&p_inbox_dir).unwrap();
+        fs::create_dir_all(&p_paused_dir).unwrap();
+
+        let db = Database::open(&dir.join("ai-pm.db")).unwrap();
+        let t3_db_path = userdata.join("statev2.sqlite");
+
+        let p_inbox_raw = db
+            .upsert_discovered_project(&p_inbox_dir.to_string_lossy(), true)
+            .unwrap();
+        let p_inbox = db
+            .update_project(UpdateProjectInput {
+                id: p_inbox_raw.id,
+                display_name: None,
+                stage: Some(LifecycleStage::Inbox),
+                project_kind: None,
+                priority: None,
+                tags: None,
+                group_name: None,
+                is_pinned: Some(false),
+                is_hidden: Some(false),
+                current_focus: None,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })
+            .unwrap();
+
+        let p_paused_raw = db
+            .upsert_discovered_project(&p_paused_dir.to_string_lossy(), true)
+            .unwrap();
+        let p_paused = db
+            .update_project(UpdateProjectInput {
+                id: p_paused_raw.id,
+                display_name: None,
+                stage: Some(LifecycleStage::Paused),
+                project_kind: None,
+                priority: None,
+                tags: None,
+                group_name: None,
+                is_pinned: Some(false),
+                is_hidden: Some(false),
+                current_focus: None,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })
+            .unwrap();
+
+        {
+            let conn = Connection::open(&t3_db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE projection_projects (
+                    project_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    workspace_root TEXT NOT NULL,
+                    scripts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deleted_at TEXT,
+                    default_model_selection_json TEXT,
+                    default_thread_env_mode TEXT,
+                    auto_pull INTEGER NOT NULL DEFAULT 0,
+                    pinned_at TEXT,
+                    archived_at TEXT,
+                    tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE TABLE orchestration_v2_projection_threads (
+                    thread_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    default_provider TEXT NOT NULL,
+                    runtime_mode TEXT NOT NULL DEFAULT 'full-access',
+                    interaction_mode TEXT NOT NULL DEFAULT 'default',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived_at TEXT,
+                    deleted_at TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE TABLE orchestration_v2_projection_runs (
+                    run_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                    thread_id TEXT PRIMARY KEY,
+                    item_count INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+            // proj-inbox is active in T3 (not archived) -> MUST stay Inbox in AI-PM!
+            conn.execute(
+                "INSERT INTO projection_projects (project_id, title, workspace_root, pinned_at, archived_at, created_at, updated_at)
+                 VALUES ('t3-inbox', 'proj-inbox', ?1, NULL, NULL, '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+                [p_inbox_dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            // proj-paused is archived in T3 -> MUST stay Paused (not clobbered to Archived)!
+            conn.execute(
+                "INSERT INTO projection_projects (project_id, title, workspace_root, pinned_at, archived_at, created_at, updated_at)
+                 VALUES ('t3-paused', 'proj-paused', ?1, NULL, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+                [p_paused_dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+        }
+
+        let projects = db.list_projects().unwrap();
+        let pull_1 = t3code::pull_t3_state_to_ai_pm(
+            &db,
+            &projects,
+            Some(&dir.to_string_lossy()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(pull_1.ai_pm_updated, 0, "neither Inbox nor Paused should be clobbered: {pull_1:?}");
+
+        let after_1 = db.list_projects().unwrap();
+        assert_eq!(
+            after_1.iter().find(|x| x.id == p_inbox.id).unwrap().stage,
+            LifecycleStage::Inbox
+        );
+        assert_eq!(
+            after_1.iter().find(|x| x.id == p_paused.id).unwrap().stage,
+            LifecycleStage::Paused
+        );
+
+        // Now user explicitly archives proj-inbox in T3 -> pull should archive it in AI-PM
+        // And user unarchives proj-paused in T3 -> pull should restore it to Active in AI-PM
+        {
+            let conn = Connection::open(&t3_db_path).unwrap();
+            conn.execute(
+                "UPDATE projection_projects SET archived_at = '2099-02-01T00:00:00Z' WHERE project_id = 't3-inbox'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE projection_projects SET archived_at = NULL WHERE project_id = 't3-paused'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let pull_2 = t3code::pull_t3_state_to_ai_pm(
+            &db,
+            &after_1,
+            Some(&dir.to_string_lossy()),
+            false,
+        )
+        .unwrap();
+        assert_eq!(pull_2.ai_pm_updated, 2, "both transitions should apply: {pull_2:?}");
+        let after_2 = db.list_projects().unwrap();
+        assert_eq!(
+            after_2.iter().find(|x| x.id == p_inbox.id).unwrap().stage,
+            LifecycleStage::Archived
+        );
+        assert_eq!(
+            after_2.iter().find(|x| x.id == p_paused.id).unwrap().stage,
+            LifecycleStage::Active
+        );
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

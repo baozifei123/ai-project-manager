@@ -508,6 +508,9 @@ export interface SelfMcpStatus {
   agyRegistered?: boolean;
   agyRegisteredCommand?: string | null;
   agyConfigPath?: string;
+  codexRegistered?: boolean;
+  codexRegisteredCommand?: string | null;
+  codexConfigPath?: string;
 }
 
 export interface BatchActionReport {
@@ -2002,4 +2005,11 @@ export interface CodexTrustReport {
   alreadyTrustedCount: number;
   configPath: string;
   message: string;
+}
+
+export interface CodexTrustOverview {
+  managedTotal: number;
+  managedTrustedCount: number;
+  managedUntrustedCount: number;
+  configPath: string;
 }

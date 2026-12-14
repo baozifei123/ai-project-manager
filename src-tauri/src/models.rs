@@ -1034,6 +1034,12 @@ pub struct SelfMcpStatus {
     pub agy_registered_command: Option<String>,
     #[serde(default)]
     pub agy_config_path: String,
+    #[serde(default)]
+    pub codex_registered: bool,
+    #[serde(default)]
+    pub codex_registered_command: Option<String>,
+    #[serde(default)]
+    pub codex_config_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

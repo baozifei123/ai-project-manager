@@ -2719,6 +2719,12 @@ pub fn register_self_mcp_for_agy(paths: State<'_, AppPaths>) -> Result<SelfMcpSt
 }
 
 #[tauri::command]
+pub fn register_self_mcp_for_codex(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
+    crate::codex::register_codex_self_mcp(&paths.db_path)?;
+    Ok(claude_config::get_self_mcp_status(&paths.db_path))
+}
+
+#[tauri::command]
 pub async fn get_agy_trust_overview(
     db: State<'_, Database>,
 ) -> Result<AgyTrustOverview, String> {
@@ -3941,6 +3947,54 @@ pub async fn trust_codex_directories(
     paths: Vec<String>,
 ) -> Result<crate::codex::CodexTrustReport, String> {
     run_blocking(move || crate::codex::trust_codex_directories(&paths)).await
+}
+
+#[tauri::command]
+pub async fn get_codex_trust_overview(
+    db: State<'_, Database>,
+) -> Result<crate::codex::CodexTrustOverview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let mut paths: Vec<String> = db
+            .list_projects()?
+            .into_iter()
+            .filter(|p| !p.is_hidden)
+            .map(|p| p.path)
+            .collect();
+        if let Ok(roots) = db.list_scan_roots() {
+            for r in roots {
+                if r.enabled {
+                    paths.push(r.path);
+                }
+            }
+        }
+        Ok(crate::codex::get_codex_trust_overview(&paths))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn trust_all_managed_codex_directories(
+    db: State<'_, Database>,
+) -> Result<crate::codex::CodexTrustReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let mut paths: Vec<String> = db
+            .list_projects()?
+            .into_iter()
+            .filter(|p| !p.is_hidden)
+            .map(|p| p.path)
+            .collect();
+        if let Ok(roots) = db.list_scan_roots() {
+            for r in roots {
+                if r.enabled {
+                    paths.push(r.path);
+                }
+            }
+        }
+        crate::codex::trust_codex_directories(&paths)
+    })
+    .await
 }
 
 #[tauri::command]

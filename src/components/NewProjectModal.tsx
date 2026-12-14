@@ -101,7 +101,7 @@ export function NewProjectModal({
                 新建 AI 项目（一键配齐开发环境）
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">
-                自动建目录并完成 Git、.gitignore、bgIsolation 与项目 CLAUDE.md 初始化
+                自动建目录并完成 Git、.gitignore、bgIsolation 与项目 AGENTS.md 初始化
               </p>
             </div>
           </div>
@@ -238,7 +238,8 @@ export function NewProjectModal({
                 onChange={(e) => setWritePolicy(e.target.checked)}
                 className="rounded accent-emerald-600"
               />
-              创建项目 <code className="font-mono">CLAUDE.md</code> 并写入你的版本发布规范
+              创建项目 <code className="font-mono">AGENTS.md</code>（含{" "}
+              <code className="font-mono">CLAUDE.md</code> 指针）并写入你的版本发布规范
             </label>
           </div>
 
@@ -283,7 +284,7 @@ export function NewProjectModal({
               [
                 ["none", "进入项目详情"],
                 ["editor", "同时用编辑器打开"],
-                ["claude", "同时启动 Claude 终端"],
+                ["claude", "同时启动默认 AI 引擎"],
               ] as const
             ).map(([val, lbl]) => (
               <label key={val} className="flex cursor-pointer items-center gap-1.5">

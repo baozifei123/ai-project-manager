@@ -8,7 +8,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
-import type { AgyTrustOverview, ClaudeTrustOverview } from "../types";
+import type {
+  AgyTrustOverview,
+  ClaudeTrustOverview,
+  CodexTrustOverview,
+} from "../types";
 
 export function ClaudeTrustCard({
   autoTrustEnabled,
@@ -25,6 +29,9 @@ export function ClaudeTrustCard({
 }) {
   const [overview, setOverview] = useState<ClaudeTrustOverview | null>(null);
   const [agyOverview, setAgyOverview] = useState<AgyTrustOverview | null>(null);
+  const [codexOverview, setCodexOverview] = useState<CodexTrustOverview | null>(
+    null
+  );
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -35,12 +42,14 @@ export function ClaudeTrustCard({
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, agyOv] = await Promise.all([
+      const [ov, agyOv, codexOv] = await Promise.all([
         api.getClaudeTrustOverview(),
         api.getAgyTrustOverview().catch(() => null),
+        api.getCodexTrustOverview().catch(() => null),
       ]);
       setOverview(ov);
       setAgyOverview(agyOv);
+      setCodexOverview(codexOv);
       setSelectedExternal((prev) => {
         const valid = new Set(ov.untrustedExternalItems.map((i) => i.path));
         const next = new Set<string>();
@@ -63,15 +72,20 @@ export function ClaudeTrustCard({
   const handleTrustAllManaged = async () => {
     setBusy(true);
     try {
-      const [repClaude, repAgy] = await Promise.all([
+      const [repClaude, repAgy, repCodex] = await Promise.all([
         api.trustAllManagedClaudeDirectories(),
         api.trustAllManagedAgyDirectories().catch(() => null),
+        api.trustAllManagedCodexDirectories().catch(() => null),
       ]);
       const agyPart =
         repAgy && repAgy.updatedPaths > 0
           ? `；反重力新增 ${repAgy.updatedPaths} 个`
           : "";
-      onToast(`${repClaude.message}${agyPart}`, "success");
+      const codexPart =
+        repCodex && repCodex.addedCount > 0
+          ? `；Codex 新增 ${repCodex.addedCount} 个`
+          : "";
+      onToast(`${repClaude.message}${agyPart}${codexPart}`, "success");
       await loadOverview();
       onChanged?.();
     } catch (err) {
@@ -104,6 +118,7 @@ export function ClaudeTrustCard({
       const [rep] = await Promise.all([
         api.trustClaudeDirectories([path]),
         api.trustAgyDirectories([path]).catch(() => null),
+        api.trustCodexDirectories([path]).catch(() => null),
       ]);
       onToast(rep.message, "success");
       await loadOverview();
@@ -117,13 +132,16 @@ export function ClaudeTrustCard({
 
   const untrustedManaged = overview?.untrustedManagedCount ?? 0;
   const agyUntrustedManaged = agyOverview?.managedUntrustedCount ?? 0;
+  const codexUntrustedManaged = codexOverview?.managedUntrustedCount ?? 0;
   const caseConflicts = overview?.caseConflictCount ?? 0;
   const untrustedExt = overview?.untrustedExternalCount ?? 0;
-  const totalUntrustedManaged = untrustedManaged + agyUntrustedManaged;
+  const totalUntrustedManaged =
+    untrustedManaged + agyUntrustedManaged + codexUntrustedManaged;
   const allClean =
     overview !== null &&
     untrustedManaged === 0 &&
     agyUntrustedManaged === 0 &&
+    codexUntrustedManaged === 0 &&
     caseConflicts === 0 &&
     untrustedExt === 0;
 
@@ -145,13 +163,14 @@ export function ClaudeTrustCard({
               }`}
             />
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              双引擎文件夹信任治理（Claude Code + 反重力 CLI）
+              三引擎文件夹信任治理（Claude Code + 反重力 CLI + Codex CLI）
             </h2>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            同步修复 <code>~/.claude.json</code>（含 Windows 盘符大小写重复键）与{" "}
-            <code>~/.gemini/antigravity-cli/settings.json</code> 的{" "}
-            <code>trustedWorkspaces</code>，自动留存 <code>.ai-pm.bak</code> 备份。
+            同步修复 <code>~/.claude.json</code>（含 Windows 盘符大小写重复键）、
+            <code>~/.gemini/antigravity-cli/settings.json</code> 与{" "}
+            <code>~/.codex/config.toml</code>（无损 <code>toml_edit</code>），自动留存{" "}
+            <code>.ai-pm.bak</code> 备份。
           </p>
         </div>
 
@@ -167,7 +186,11 @@ export function ClaudeTrustCard({
               <ShieldCheck className="h-3.5 w-3.5" />
               {busy
                 ? "写入中..."
-                : `一键双端信任受管项目 (${Math.max(untrustedManaged, agyUntrustedManaged)})`}
+                : `一键三端信任受管项目 (${Math.max(
+                    untrustedManaged,
+                    agyUntrustedManaged,
+                    codexUntrustedManaged
+                  )})`}
             </button>
           )}
           <button
@@ -220,6 +243,23 @@ export function ClaudeTrustCard({
                     <CheckCircle2 className="h-3 w-3" />
                   )}
                   反重力待信任：{agyUntrustedManaged} / {agyOverview.managedTotal}
+                </span>
+              )}
+              {codexOverview && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ${
+                    codexUntrustedManaged > 0
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                  }`}
+                >
+                  {codexUntrustedManaged > 0 ? (
+                    <AlertTriangle className="h-3 w-3" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3" />
+                  )}
+                  Codex 待信任：{codexUntrustedManaged} /{" "}
+                  {codexOverview.managedTotal}
                 </span>
               )}
               {caseConflicts > 0 && (

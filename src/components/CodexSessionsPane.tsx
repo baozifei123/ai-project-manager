@@ -1,6 +1,9 @@
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
+  Check,
+  Copy,
   ExternalLink,
   FileText,
   GitBranch,
@@ -10,11 +13,12 @@ import {
   Terminal,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
   projectTitle,
+  type CodexCliStatus,
   type CodexSessionEntry,
   type ProjectView,
 } from "../types";
@@ -45,8 +49,18 @@ export function CodexSessionsPane({
   const [loading, setLoading] = useState(true);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [query, setQuery] = useState("");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [cliStatus, setCliStatus] = useState<CodexCliStatus | null>(null);
   const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    api
+      .getCodexCliStatus()
+      .then(setCliStatus)
+      .catch(() => {});
+  }, []);
 
   const loadSessions = useCallback(
     async (withArchived: boolean, silent = false) => {
@@ -116,22 +130,41 @@ export function CodexSessionsPane({
     [projectByPath]
   );
 
+  const projectOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; count: number }>();
+    for (const s of sessions) {
+      const proj = resolveProject(s.cwd);
+      const key = proj.id ?? `cwd:${proj.label}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { key, label: proj.label, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [sessions, resolveProject]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sessions.filter((s) => {
+      const proj = resolveProject(s.cwd);
+      if (projectFilter !== "all") {
+        const key = proj.id ?? `cwd:${proj.label}`;
+        if (key !== projectFilter) return false;
+      }
       if (!q) return true;
-      const proj = resolveProject(s.cwd).label.toLowerCase();
       return (
         s.name.toLowerCase().includes(q) ||
         s.preview.toLowerCase().includes(q) ||
         (s.cwd ?? "").toLowerCase().includes(q) ||
         (s.model ?? "").toLowerCase().includes(q) ||
         (s.gitBranch ?? "").toLowerCase().includes(q) ||
-        proj.includes(q) ||
+        proj.label.toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [sessions, query, resolveProject]);
+  }, [sessions, query, projectFilter, resolveProject]);
 
   const activeCount = useMemo(
     () => sessions.filter((s) => !s.archived).length,
@@ -209,6 +242,29 @@ export function CodexSessionsPane({
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-6">
+        {cliStatus && !cliStatus.available && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>
+                未检测到本机 <code className="font-mono font-semibold">codex</code> CLI（一键续聊与打开 Codex App 需要安装 CLI）。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                copyTextToClipboard("npm i -g @openai/codex")
+                  .then(() => onToast("已复制安装命令：npm i -g @openai/codex", "success"))
+                  .catch(() => onToast("复制失败", "error"));
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-[var(--surface-panel)] px-2 py-1 font-mono text-[11px] font-medium hover:bg-amber-500/15"
+            >
+              <Copy className="h-3 w-3" />
+              npm i -g @openai/codex
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/[0.04] px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -233,6 +289,21 @@ export function CodexSessionsPane({
             >
               含已归档 ({includeArchived ? `${activeCount}+${archivedCount}` : "查看全部"})
             </button>
+            {projectOptions.length > 1 && (
+              <select
+                value={projectFilter}
+                onChange={(e) => setProjectFilter(e.target.value)}
+                className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-amber-500"
+                title="按项目筛选 Codex 会话"
+              >
+                <option value="all">全部项目 ({sessions.length})</option>
+                {projectOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="relative">
@@ -328,6 +399,29 @@ export function CodexSessionsPane({
                     >
                       <Play className="h-3 w-3" />
                       续聊
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        copyTextToClipboard(s.id)
+                          .then(() => {
+                            setCopiedId(s.id);
+                            onToast(`已复制会话 ID：${s.id}`, "success");
+                            window.setTimeout(() => {
+                              setCopiedId((cur) => (cur === s.id ? null : cur));
+                            }, 1500);
+                          })
+                          .catch(() => onToast("复制会话 ID 失败", "error"));
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]"
+                      title={`复制会话 ID (${s.id})`}
+                    >
+                      {copiedId === s.id ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3 text-[var(--text-muted)]" />
+                      )}
+                      ID
                     </button>
                     {onRecordSessionProgress && (
                       <button

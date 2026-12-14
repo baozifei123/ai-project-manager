@@ -24,6 +24,7 @@ import type {
   CleanTmpReport,
   CodexCliStatus,
   CodexSessionEntry,
+  CodexTrustOverview,
   CodexTrustReport,
   CuratedSkillItem,
   DiscoveredAgentDir,
@@ -917,6 +918,8 @@ export const api = {
       conversationId: conversationId ?? null,
     }),
   registerSelfMcpForAgy: () => invoke<SelfMcpStatus>("register_self_mcp_for_agy"),
+  registerSelfMcpForCodex: () =>
+    invoke<SelfMcpStatus>("register_self_mcp_for_codex"),
   getAgyTrustOverview: () => invoke<AgyTrustOverview>("get_agy_trust_overview"),
   trustAgyDirectories: (paths: string[]) =>
     invoke<ClaudeTrustFixReport>("trust_agy_directories", { paths }),
@@ -1318,6 +1321,10 @@ export const api = {
     invoke<ProjectCodexProfile>("get_project_codex_profile", { projectPath }),
   trustCodexDirectories: (paths: string[]) =>
     invoke<CodexTrustReport>("trust_codex_directories", { paths }),
+  getCodexTrustOverview: () =>
+    invoke<CodexTrustOverview>("get_codex_trust_overview"),
+  trustAllManagedCodexDirectories: () =>
+    invoke<CodexTrustReport>("trust_all_managed_codex_directories"),
   updateCodexBehavior: (
     model?: string | null,
     sandboxMode?: string | null,

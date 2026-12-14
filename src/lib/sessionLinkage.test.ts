@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import {
   buildChangeDraftFromT3Thread,
+  hasReversibleSessionChanges,
   hasSessionSyncChanges,
   lookupT3ActivityForProject,
   stageSessionLinkageTarget,
@@ -45,6 +46,9 @@ describe("sessionLinkage", () => {
     expect(hasSessionSyncChanges({ ...empty, t3ThreadsUnarchived: 2 })).toBe(true);
     expect(hasSessionSyncChanges({ ...empty, claudeHidden: 3 })).toBe(true);
     expect(hasSessionSyncChanges({ ...empty, claudeRestored: 1 })).toBe(true);
+    expect(hasSessionSyncChanges({ ...empty, aiPmUpdated: 2 })).toBe(true);
+    expect(hasReversibleSessionChanges({ ...empty, aiPmUpdated: 2 })).toBe(false);
+    expect(hasReversibleSessionChanges({ ...empty, t3Unpinned: 1 })).toBe(true);
   });
 
   it("reverses exact Claude hidden & restored IDs on undo instead of bulk project restore", async () => {

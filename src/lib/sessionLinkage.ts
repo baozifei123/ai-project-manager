@@ -16,7 +16,7 @@ export function stageSessionLinkageTarget(
   return "active";
 }
 
-export function hasSessionSyncChanges(rep: SessionLinkageSyncReport): boolean {
+export function hasReversibleSessionChanges(rep: SessionLinkageSyncReport): boolean {
   return (
     rep.t3Archived > 0 ||
     rep.t3Unarchived > 0 ||
@@ -24,10 +24,13 @@ export function hasSessionSyncChanges(rep: SessionLinkageSyncReport): boolean {
     rep.t3Unpinned > 0 ||
     (rep.t3ThreadsArchived ?? 0) > 0 ||
     (rep.t3ThreadsUnarchived ?? 0) > 0 ||
-    (rep.aiPmUpdated ?? 0) > 0 ||
     rep.claudeHidden > 0 ||
     rep.claudeRestored > 0
   );
+}
+
+export function hasSessionSyncChanges(rep: SessionLinkageSyncReport): boolean {
+  return hasReversibleSessionChanges(rep) || (rep.aiPmUpdated ?? 0) > 0;
 }
 
 /**
