@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "ai-pm-mcp"
 path = "src/bin/ai-pm-mcp.rs"
 
+[[bin]]
+name = "aipm"
+path = "src/bin/aipm.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -39,6 +43,7 @@ tungstenite = { version = "0.24", default-features = false, features = ["native-
 url = "2"
 memchr = "2"
 notify = "7"
+toml_edit = "0.22"
 
 [dev-dependencies]
 tempfile = "3"

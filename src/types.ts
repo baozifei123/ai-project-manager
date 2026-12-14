@@ -39,7 +39,7 @@ export interface GitStatus {
   lastCommitSubject: string | null;
 }
 
-export type AiEngine = "claude" | "agy" | "t3";
+export type AiEngine = "claude" | "agy" | "t3" | "codex";
 
 export interface AiInitStatus {
   initialized: boolean;
@@ -57,6 +57,10 @@ export interface AiInitStatus {
   changedFilesSinceInit?: number | null;
   manifestChangedSinceInit?: boolean;
   initDocUpdatedTs?: number | null;
+  agentsMdUpdatedTs?: number | null;
+  claudeMdUpdatedTs?: number | null;
+  geminiMdUpdatedTs?: number | null;
+  claudeMdPointsToAgents?: boolean;
   initBaseCommit?: string | null;
 }
 
@@ -791,6 +795,9 @@ export interface AppSettings {
   t3codeHomePath?: string;
   t3DefaultProvider?: string;
   t3DefaultModel?: string;
+  codexDefaultModel?: string;
+  codexDefaultSandbox?: "" | "read-only" | "workspace-write" | "danger-full-access";
+  codexDefaultApproval?: "" | "on-request" | "never";
   enabledAiEngines?: AiEngine[];
   autoSyncStageToSessions?: boolean;
   autoImportT3Projects?: boolean;
@@ -822,6 +829,9 @@ export interface SessionLinkageSyncReport {
   t3Unarchived: number;
   t3Pinned: number;
   t3Unpinned: number;
+  t3ThreadsArchived?: number;
+  t3ThreadsUnarchived?: number;
+  aiPmUpdated?: number;
   claudeHidden: number;
   claudeRestored: number;
   skippedRunning: number;
@@ -829,6 +839,9 @@ export interface SessionLinkageSyncReport {
   t3UnarchivedIds: string[];
   t3PinnedIds: string[];
   t3UnpinnedIds: string[];
+  t3ThreadsArchivedIds?: string[];
+  t3ThreadsUnarchivedIds?: string[];
+  aiPmUpdatedIds?: string[];
   claudeHiddenIds: string[];
   claudeRestoredIds: string[];
   errors?: string[];
@@ -1917,4 +1930,76 @@ export interface T3FloatingBallSnapshot {
   unreadCount: number;
   sessions: T3FloatingBallSession[];
   hostedNativeIds: string[];
+}
+
+export interface CodexCliStatus {
+  available: boolean;
+  binaryPath: string | null;
+  version: string | null;
+  codexHome: string;
+  configPath: string;
+}
+
+export interface CodexSessionEntry {
+  id: string;
+  name: string;
+  preview: string;
+  cwd: string | null;
+  model: string | null;
+  gitBranch: string | null;
+  archived: boolean;
+  isPinned: boolean;
+  tokensUsed: number;
+  updatedAt: string | null;
+  updatedTs: number | null;
+  rolloutPath: string | null;
+}
+
+export interface CodexMcpServerDetail {
+  name: string;
+  transport: string;
+  command: string | null;
+  args: string[];
+  url: string | null;
+  enabled: boolean;
+  hasSecrets: boolean;
+  targetSummary: string;
+}
+
+export interface CodexPluginEntry {
+  id: string;
+  enabled: boolean;
+  marketplace: string | null;
+}
+
+export interface CodexBehaviorSnapshot {
+  model: string;
+  sandboxMode: string;
+  approvalPolicy: string;
+  personality: string;
+  isTrustedWorkspace: boolean;
+  trustedProjectCount: number;
+  configTomlPath: string;
+}
+
+export interface ProjectCodexProfile {
+  projectPath: string;
+  cliStatus: CodexCliStatus;
+  hasAgentsMd: boolean;
+  hasClaudeMd: boolean;
+  hasGlobalAgentsMd: boolean;
+  behavior: CodexBehaviorSnapshot;
+  mcpServers: CodexMcpServerDetail[];
+  globalSkills: SkillItemInfo[];
+  projectSkills: SkillItemInfo[];
+  hooksCount: number;
+  plugins: CodexPluginEntry[];
+  claudeSyncableMcps: AgySyncableClaudeMcp[];
+}
+
+export interface CodexTrustReport {
+  addedCount: number;
+  alreadyTrustedCount: number;
+  configPath: string;
+  message: string;
 }

@@ -161,6 +161,7 @@ pub fn add_manual_project(db: State<'_, Database>, path: String) -> Result<Proje
     {
         claude_config::ensure_claude_directory_trusted_quietly(&rec.path);
         antigravity::ensure_agy_directory_trusted_quietly(&rec.path);
+        crate::codex::ensure_codex_directory_trusted_quietly(&rec.path);
     }
     scanner::build_single_project_view(&db, &rec.id)
 }
@@ -705,6 +706,19 @@ pub fn remove_release_policy_from_project_claude_md(
         .get_project(&project_id)?
         .ok_or_else(|| "项目不存在".to_string())?;
     let msg = actions::remove_release_policy_from_project_claude_md(&proj.path)?;
+    let view = scanner::build_single_project_view(&db, &project_id)?;
+    Ok((msg, view))
+}
+
+#[tauri::command]
+pub fn migrate_claude_md_to_agents_md(
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(String, ProjectView), String> {
+    let proj = db
+        .get_project(&project_id)?
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let msg = actions::migrate_claude_md_to_agents_md(&proj.path)?;
     let view = scanner::build_single_project_view(&db, &project_id)?;
     Ok((msg, view))
 }
@@ -3328,7 +3342,7 @@ pub async fn run_t3_project_batch(
     run_blocking(move || {
         req.home_override = resolve_effective_t3_home(&db, req.home_override.take());
         let projects = db.list_projects()?;
-        crate::t3code::run_t3_project_batch(Some(&app), &req, &projects)
+        crate::t3code::run_t3_project_batch(Some(&db), Some(&app), &req, &projects)
     })
     .await
 }
@@ -3675,11 +3689,12 @@ pub async fn sync_project_to_sessions(
         let ids = vec![project_id];
         crate::t3code::sync_projects_to_sessions(
             &db,
-            &app_clone,
+            Some(&app_clone),
             &projects,
             Some(&ids),
             restore_claude,
             eff.as_deref(),
+            false,
         )
     })
     .await?;
@@ -3691,6 +3706,8 @@ pub async fn sync_project_to_sessions(
         || rep.t3_unarchived > 0
         || rep.t3_pinned > 0
         || rep.t3_unpinned > 0
+        || rep.t3_threads_archived > 0
+        || rep.t3_threads_unarchived > 0
     {
         let _ = app.emit("t3-state-changed", ());
     }
@@ -3713,11 +3730,12 @@ pub async fn sync_projects_batch_to_sessions(
         let projects = db.list_projects()?;
         crate::t3code::sync_projects_to_sessions(
             &db,
-            &app_clone,
+            Some(&app_clone),
             &projects,
             Some(&project_ids),
             restore_claude,
             eff.as_deref(),
+            false,
         )
     })
     .await?;
@@ -3729,6 +3747,8 @@ pub async fn sync_projects_batch_to_sessions(
         || rep.t3_unarchived > 0
         || rep.t3_pinned > 0
         || rep.t3_unpinned > 0
+        || rep.t3_threads_archived > 0
+        || rep.t3_threads_unarchived > 0
     {
         let _ = app.emit("t3-state-changed", ());
     }
@@ -3748,11 +3768,12 @@ pub async fn sync_all_projects_to_sessions(
         let projects = db.list_projects()?;
         crate::t3code::sync_projects_to_sessions(
             &db,
-            &app_clone,
+            Some(&app_clone),
             &projects,
             None,
             false,
             eff.as_deref(),
+            false,
         )
     })
     .await?;
@@ -3764,8 +3785,32 @@ pub async fn sync_all_projects_to_sessions(
         || rep.t3_unarchived > 0
         || rep.t3_pinned > 0
         || rep.t3_unpinned > 0
+        || rep.t3_threads_archived > 0
+        || rep.t3_threads_unarchived > 0
     {
         let _ = app.emit("t3-state-changed", ());
+    }
+    if rep.ai_pm_updated > 0 {
+        let _ = app.emit("db-external-changed", ());
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn pull_t3_state_to_projects(
+    app: AppHandle,
+    db: State<'_, Database>,
+    home_override: Option<String>,
+) -> Result<crate::models::SessionLinkageSyncReport, String> {
+    let db = db.inner().clone();
+    let rep = run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, home_override);
+        let projects = db.list_projects()?;
+        crate::t3code::pull_t3_state_to_ai_pm(&db, &projects, eff.as_deref(), false)
+    })
+    .await?;
+    if rep.ai_pm_updated > 0 {
+        let _ = app.emit("db-external-changed", ());
     }
     Ok(rep)
 }
@@ -3784,7 +3829,7 @@ pub async fn restore_project_sessions(
         let projects = db.list_projects()?;
         crate::t3code::restore_project_sessions(
             &db,
-            &app_clone,
+            Some(&app_clone),
             &projects,
             &project_id,
             eff.as_deref(),
@@ -3795,8 +3840,142 @@ pub async fn restore_project_sessions(
         agent_stealth::invalidate_stealth_cache();
         let _ = app.emit("agent-stealth-changed", ());
     }
-    if rep.t3_unarchived > 0 {
+    if rep.t3_unarchived > 0 || rep.t3_threads_unarchived > 0 {
         let _ = app.emit("t3-state-changed", ());
     }
     Ok(rep)
+}
+
+// ============================================================================
+// Codex CLI & Config Integration Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn get_codex_cli_status() -> Result<crate::codex::CodexCliStatus, String> {
+    run_blocking(move || Ok(crate::codex::get_codex_cli_status())).await
+}
+
+#[tauri::command]
+pub fn open_codex_init_terminal(db: State<'_, Database>, path: String) -> Result<(), String> {
+    let settings = db.get_settings().unwrap_or_default();
+    crate::codex::open_codex_init_terminal(&path, &settings)
+}
+
+#[tauri::command]
+pub fn open_codex_continue_terminal(db: State<'_, Database>, path: String) -> Result<(), String> {
+    let settings = db.get_settings().unwrap_or_default();
+    crate::codex::open_codex_continue_terminal(&path, &settings)
+}
+
+#[tauri::command]
+pub fn open_codex_resume_terminal(
+    db: State<'_, Database>,
+    path: String,
+    session_id: String,
+) -> Result<(), String> {
+    let settings = db.get_settings().unwrap_or_default();
+    crate::codex::open_codex_resume_terminal(&path, &session_id, &settings)
+}
+
+#[tauri::command]
+pub fn open_codex_with_prompt_terminal(
+    db: State<'_, Database>,
+    path: String,
+    prompt: String,
+) -> Result<(), String> {
+    let settings = db.get_settings().unwrap_or_default();
+    crate::codex::open_codex_with_prompt_terminal(&path, &prompt, &settings)
+}
+
+#[tauri::command]
+pub async fn launch_codex_background_task(
+    db: State<'_, Database>,
+    path: String,
+    prompt: String,
+) -> Result<String, String> {
+    let settings = db.get_settings().unwrap_or_default();
+    run_blocking(move || crate::codex::spawn_codex_background_task(&path, &prompt, &settings)).await
+}
+
+#[tauri::command]
+pub fn open_codex_app(path: Option<String>) -> Result<String, String> {
+    crate::codex::open_codex_app(path.as_deref())
+}
+
+#[tauri::command]
+pub async fn list_codex_sessions_cmd(
+    include_archived: Option<bool>,
+) -> Result<Vec<crate::codex::CodexSessionEntry>, String> {
+    let inc = include_archived.unwrap_or(false);
+    run_blocking(move || crate::codex::list_codex_sessions(inc)).await
+}
+
+#[tauri::command]
+pub async fn archive_codex_session_cmd(
+    session_id: String,
+    archive: bool,
+) -> Result<String, String> {
+    run_blocking(move || crate::codex::archive_codex_session(&session_id, archive)).await
+}
+
+#[tauri::command]
+pub async fn extract_codex_session_summary(
+    session_id: String,
+    rollout_path: Option<String>,
+) -> Result<SessionSummaryExtract, String> {
+    run_blocking(move || {
+        crate::codex::extract_codex_session_summary(&session_id, rollout_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_project_codex_profile(
+    project_path: String,
+) -> Result<crate::codex::ProjectCodexProfile, String> {
+    run_blocking(move || crate::codex::get_project_codex_profile(&project_path)).await
+}
+
+#[tauri::command]
+pub async fn trust_codex_directories(
+    paths: Vec<String>,
+) -> Result<crate::codex::CodexTrustReport, String> {
+    run_blocking(move || crate::codex::trust_codex_directories(&paths)).await
+}
+
+#[tauri::command]
+pub async fn update_codex_behavior(
+    model: Option<String>,
+    sandbox_mode: Option<String>,
+    approval_policy: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || {
+        crate::codex::update_codex_behavior(
+            model.as_deref(),
+            sandbox_mode.as_deref(),
+            approval_policy.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn toggle_codex_mcp_server(name: String, enabled: bool) -> Result<String, String> {
+    run_blocking(move || crate::codex::toggle_codex_mcp_server(&name, enabled)).await
+}
+
+#[tauri::command]
+pub async fn remove_codex_mcp_server(name: String) -> Result<String, String> {
+    run_blocking(move || crate::codex::remove_codex_mcp_server(&name)).await
+}
+
+#[tauri::command]
+pub async fn sync_selected_claude_mcps_to_codex(
+    project_path: String,
+    selections: Vec<crate::models::AgyMcpSyncSelection>,
+) -> Result<AgySyncReport, String> {
+    run_blocking(move || {
+        crate::codex::sync_selected_claude_mcps_to_codex(&project_path, &selections)
+    })
+    .await
 }

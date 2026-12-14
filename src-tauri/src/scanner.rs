@@ -611,11 +611,29 @@ pub fn probe_ai_init_with_global(
     project_dir: &Path,
     global_settings_path: Option<&Path>,
 ) -> AiInitStatus {
-    let has_claude_md = project_dir.join("CLAUDE.md").is_file();
-    let has_agents_md = project_dir.join("AGENTS.md").is_file();
+    let claude_md_path = project_dir.join("CLAUDE.md");
+    let agents_md_path = project_dir.join("AGENTS.md");
+    let gemini_md_path = project_dir.join("GEMINI.md");
+    let has_claude_md = claude_md_path.is_file();
+    let has_agents_md = agents_md_path.is_file();
     let has_claude_dir = project_dir.join(".claude").is_dir();
-    let has_gemini_md = project_dir.join("GEMINI.md").is_file();
+    let has_gemini_md = gemini_md_path.is_file();
     let has_agents_dir = project_dir.join(".agents").is_dir();
+
+    // Detect if CLAUDE.md is a thin pointer referencing `@AGENTS.md`
+    let claude_md_points_to_agents = if has_claude_md {
+        fs::read_to_string(&claude_md_path)
+            .ok()
+            .map(|raw| {
+                raw.lines().take(20).any(|line| {
+                    let t = line.trim();
+                    t.eq_ignore_ascii_case("@AGENTS.md") || t.eq_ignore_ascii_case("@./AGENTS.md")
+                })
+            })
+            .unwrap_or(false)
+    } else {
+        false
+    };
 
     // Claude Code precedence: .claude/settings.local.json > .claude/settings.json > ~/.claude/settings.json
     let local_rel = ".claude/settings.local.json";
@@ -631,14 +649,13 @@ pub fn probe_ai_init_with_global(
             (None, None)
         };
     let bg_isolation_none = bg_isolation.as_deref() == Some("none");
-    let init_doc_updated_ts = [
-        file_mtime_secs(&project_dir.join("CLAUDE.md")),
-        file_mtime_secs(&project_dir.join("AGENTS.md")),
-        file_mtime_secs(&project_dir.join("GEMINI.md")),
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+    let claude_md_updated_ts = file_mtime_secs(&claude_md_path);
+    let agents_md_updated_ts = file_mtime_secs(&agents_md_path);
+    let gemini_md_updated_ts = file_mtime_secs(&gemini_md_path);
+    let init_doc_updated_ts = [claude_md_updated_ts, agents_md_updated_ts, gemini_md_updated_ts]
+        .into_iter()
+        .flatten()
+        .max();
 
     AiInitStatus {
         initialized: has_claude_md || has_agents_md || has_gemini_md,
@@ -656,6 +673,10 @@ pub fn probe_ai_init_with_global(
         changed_files_since_init: None,
         manifest_changed_since_init: false,
         init_doc_updated_ts,
+        agents_md_updated_ts,
+        claude_md_updated_ts,
+        gemini_md_updated_ts,
+        claude_md_points_to_agents,
         init_base_commit: None,
     }
 }
@@ -966,6 +987,10 @@ pub fn empty_engineering_health() -> EngineeringHealth {
             changed_files_since_init: None,
             manifest_changed_since_init: false,
             init_doc_updated_ts: None,
+            agents_md_updated_ts: None,
+            claude_md_updated_ts: None,
+            gemini_md_updated_ts: None,
+            claude_md_points_to_agents: false,
             init_base_commit: None,
         },
         codegraph: CodeGraphStatus {
@@ -1272,13 +1297,17 @@ pub fn evaluate_review_need(
 }
 
 pub fn has_release_policy_in_claude_md(project_dir: &Path) -> bool {
-    let p = project_dir.join("CLAUDE.md");
-    fs::read_to_string(&p)
-        .map(|s| {
-            s.contains("<!-- ai-pm-release-policy:start -->")
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let p = project_dir.join(name);
+        if let Ok(s) = fs::read_to_string(&p) {
+            if s.contains("<!-- ai-pm-release-policy:start -->")
                 && s.contains("<!-- ai-pm-release-policy:end -->")
-        })
-        .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn detect_runbook_commands(project_dir: &Path) -> Vec<RunbookCommand> {

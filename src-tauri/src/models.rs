@@ -290,6 +290,14 @@ pub struct AiInitStatus {
     #[serde(default)]
     pub init_doc_updated_ts: Option<i64>,
     #[serde(default)]
+    pub agents_md_updated_ts: Option<i64>,
+    #[serde(default)]
+    pub claude_md_updated_ts: Option<i64>,
+    #[serde(default)]
+    pub gemini_md_updated_ts: Option<i64>,
+    #[serde(default)]
+    pub claude_md_points_to_agents: bool,
+    #[serde(default)]
     pub init_base_commit: Option<String>,
 }
 
@@ -1151,7 +1159,16 @@ pub struct AppSettings {
     /// Optional T3 Code default model slug for `t3 thread start` (empty = follow T3 default).
     #[serde(default)]
     pub t3_default_model: String,
-    /// Active AI engines visible across the UI (`["claude", "agy", "t3"]` by default; always non-empty).
+    /// Optional Codex CLI default `--model` (empty = follow ~/.codex/config.toml).
+    #[serde(default)]
+    pub codex_default_model: String,
+    /// Optional Codex CLI default `--sandbox` (`""` | `"read-only"` | `"workspace-write"` | `"danger-full-access"`).
+    #[serde(default)]
+    pub codex_default_sandbox: String,
+    /// Optional Codex CLI default `--ask-for-approval` (`""` | `"on-request"` | `"never"`).
+    #[serde(default)]
+    pub codex_default_approval: String,
+    /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex"]`; always non-empty).
     #[serde(default = "default_enabled_ai_engines")]
     pub enabled_ai_engines: Vec<String>,
     /// Auto-sync workbench project stage/hide/pin changes to T3 Code & Claude Agent Stealth.
@@ -1224,6 +1241,9 @@ impl Default for AppSettings {
             t3code_home_path: String::new(),
             t3_default_provider: String::new(),
             t3_default_model: String::new(),
+            codex_default_model: String::new(),
+            codex_default_sandbox: String::new(),
+            codex_default_approval: String::new(),
             enabled_ai_engines: default_enabled_ai_engines(),
             auto_sync_stage_to_sessions: false,
             auto_import_t3_projects: false,
@@ -1257,6 +1277,13 @@ pub struct UnmanagedT3ProjectCandidate {
     pub managed_parent: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct T3SyncBaseline {
+    pub pinned: bool,
+    pub archived: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLinkageSyncReport {
@@ -1264,6 +1291,12 @@ pub struct SessionLinkageSyncReport {
     pub t3_unarchived: usize,
     pub t3_pinned: usize,
     pub t3_unpinned: usize,
+    #[serde(default)]
+    pub t3_threads_archived: usize,
+    #[serde(default)]
+    pub t3_threads_unarchived: usize,
+    #[serde(default)]
+    pub ai_pm_updated: usize,
     pub claude_hidden: usize,
     pub claude_restored: usize,
     pub skipped_running: usize,
@@ -1271,6 +1304,12 @@ pub struct SessionLinkageSyncReport {
     pub t3_unarchived_ids: Vec<String>,
     pub t3_pinned_ids: Vec<String>,
     pub t3_unpinned_ids: Vec<String>,
+    #[serde(default)]
+    pub t3_threads_archived_ids: Vec<String>,
+    #[serde(default)]
+    pub t3_threads_unarchived_ids: Vec<String>,
+    #[serde(default)]
+    pub ai_pm_updated_ids: Vec<String>,
     pub claude_hidden_ids: Vec<String>,
     pub claude_restored_ids: Vec<String>,
     #[serde(default)]

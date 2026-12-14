@@ -1,7 +1,16 @@
 import { api } from "../api";
 import type { AiEngine, AppSettings, ProjectView } from "../types";
 
-export const ALL_AI_ENGINES: readonly AiEngine[] = ["claude", "agy", "t3"] as const;
+export const ALL_AI_ENGINES: readonly AiEngine[] = [
+  "claude",
+  "agy",
+  "t3",
+  "codex",
+] as const;
+
+function isKnownAiEngine(v: unknown): v is AiEngine {
+  return v === "claude" || v === "agy" || v === "t3" || v === "codex";
+}
 
 export function getEnabledEngines(
   settings?: Pick<AppSettings, "enabledAiEngines"> | null
@@ -12,10 +21,7 @@ export function getEnabledEngines(
   }
   const clean: AiEngine[] = [];
   for (const item of raw) {
-    if (
-      (item === "claude" || item === "agy" || item === "t3") &&
-      !clean.includes(item)
-    ) {
+    if (isKnownAiEngine(item) && !clean.includes(item)) {
       clean.push(item);
     }
   }
@@ -35,22 +41,16 @@ export function resolveEffectiveEngine(
 ): AiEngine {
   const enabled = getEnabledEngines(settings);
   if (
-    project?.preferredAiEngine === "agy" ||
-    project?.preferredAiEngine === "claude" ||
-    project?.preferredAiEngine === "t3"
+    isKnownAiEngine(project?.preferredAiEngine) &&
+    enabled.includes(project.preferredAiEngine)
   ) {
-    if (enabled.includes(project.preferredAiEngine)) {
-      return project.preferredAiEngine;
-    }
+    return project.preferredAiEngine;
   }
   if (
-    settings?.defaultAiEngine === "agy" ||
-    settings?.defaultAiEngine === "claude" ||
-    settings?.defaultAiEngine === "t3"
+    isKnownAiEngine(settings?.defaultAiEngine) &&
+    enabled.includes(settings.defaultAiEngine)
   ) {
-    if (enabled.includes(settings.defaultAiEngine)) {
-      return settings.defaultAiEngine;
-    }
+    return settings.defaultAiEngine;
   }
   return enabled[0];
 }
@@ -58,12 +58,14 @@ export function resolveEffectiveEngine(
 export function engineDisplayName(engine: AiEngine): string {
   if (engine === "agy") return "反重力 CLI";
   if (engine === "t3") return "T3 Code";
+  if (engine === "codex") return "Codex CLI";
   return "Claude Code";
 }
 
 export function engineShortTag(engine: AiEngine): string {
   if (engine === "agy") return "AGY";
   if (engine === "t3") return "T3";
+  if (engine === "codex") return "CDX";
   return "CC";
 }
 
@@ -74,6 +76,10 @@ export async function launchEngineInit(
 ): Promise<void> {
   if (engine === "t3") {
     await api.openT3Project(projectPath, projectTitle);
+    return;
+  }
+  if (engine === "codex") {
+    await api.openCodexInitTerminal(projectPath);
     return;
   }
   if (engine === "agy") {
@@ -90,6 +96,10 @@ export async function launchEngineContinue(
 ): Promise<void> {
   if (engine === "t3") {
     await api.openT3Project(projectPath, projectTitle);
+    return;
+  }
+  if (engine === "codex") {
+    await api.openCodexContinueTerminal(projectPath);
     return;
   }
   if (engine === "agy") {
@@ -109,6 +119,10 @@ export async function launchEngineWithPrompt(
   if (engine === "t3") {
     const rep = await api.startT3Thread(projectPath, prompt, title, worktreeBase);
     return { t3ThreadId: rep.threadId };
+  }
+  if (engine === "codex") {
+    await api.openCodexWithPromptTerminal(projectPath, prompt);
+    return {};
   }
   if (engine === "agy") {
     await api.openAgyWithPromptTerminal(projectPath, prompt);
@@ -134,6 +148,9 @@ export async function launchEngineBackground(
       useWorktree ? worktreeBase ?? "HEAD" : null
     );
     return `T3 线程已创建 (${rep.threadId.slice(0, 8)})`;
+  }
+  if (engine === "codex") {
+    return api.launchCodexBackgroundTask(projectPath, prompt);
   }
   if (engine === "agy") {
     return api.launchAgyBackgroundTask(projectPath, prompt, null);

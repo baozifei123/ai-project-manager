@@ -552,7 +552,7 @@ impl Database {
             preferred_ai_engine: row
                 .get::<_, Option<String>>(25)
                 .unwrap_or(None)
-                .filter(|s| matches!(s.as_str(), "claude" | "agy" | "t3")),
+                .filter(|s| matches!(s.as_str(), "claude" | "agy" | "t3" | "codex")),
             created_at: row.get(16)?,
             updated_at: row.get(17)?,
         })
@@ -816,6 +816,7 @@ impl Database {
                 "claude" => Some("claude".to_string()),
                 "agy" => Some("agy".to_string()),
                 "t3" => Some("t3".to_string()),
+                "codex" => Some("codex".to_string()),
                 _ => None,
             };
         }
@@ -1130,6 +1131,148 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         Ok(taken)
+    }
+
+    /// Persist (or merge) the exact T3 Code thread IDs archived when a project is
+    /// paused / archived / hidden, so reactivating or restoring the project later
+    /// unarchives ONLY those exact threads without resurrecting older historical archives.
+    pub fn add_project_t3_archive_snapshot(
+        &self,
+        project_path: &str,
+        ids: &[String],
+    ) -> Result<(), String> {
+        let key = path_key(project_path);
+        if key.is_empty() || ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_t3_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let entry = map.entry(key).or_default();
+        for id in ids {
+            let clean = id.trim();
+            if !clean.is_empty() && !entry.iter().any(|existing| existing == clean) {
+                entry.push(clean.to_string());
+            }
+        }
+        if entry.len() > 200 {
+            let drain_count = entry.len() - 200;
+            entry.drain(0..drain_count);
+        }
+        let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('project_t3_archive_snapshots', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![serialized],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Read and consume the saved T3 Code thread archive snapshot for a project path.
+    pub fn take_project_t3_archive_snapshot(
+        &self,
+        project_path: &str,
+    ) -> Result<Vec<String>, String> {
+        let key = path_key(project_path);
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_t3_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let taken = map.remove(&key).unwrap_or_default();
+        if raw.is_some() {
+            let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('project_t3_archive_snapshots', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(taken)
+    }
+
+    /// Read the saved T3 Code thread archive snapshot without consuming it (used for dry-run previews).
+    pub fn peek_project_t3_archive_snapshot(
+        &self,
+        project_path: &str,
+    ) -> Result<Vec<String>, String> {
+        let key = path_key(project_path);
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_read()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_t3_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        Ok(map.get(&key).cloned().unwrap_or_default())
+    }
+
+    /// Read the 3-way bidirectional sync baseline map (`path_key -> { pinned, archived }`)
+    /// used to detect whether AI Project Manager or T3 Code changed a project since last sync.
+    pub fn get_t3_sync_baselines(
+        &self,
+    ) -> Result<HashMap<String, crate::models::T3SyncBaseline>, String> {
+        let conn = self.lock_read()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_t3_sync_baselines'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default())
+    }
+
+    /// Persist the entire 3-way T3 sync baseline map atomically.
+    pub fn save_t3_sync_baselines(
+        &self,
+        map: &HashMap<String, crate::models::T3SyncBaseline>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let serialized = serde_json::to_string(map).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('project_t3_sync_baselines', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![serialized],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn project_counts(&self) -> Result<HashMap<String, ProjectCounts>, String> {
@@ -1978,6 +2121,7 @@ impl Database {
                     settings.default_ai_engine = match v.as_str() {
                         "agy" => "agy".to_string(),
                         "t3" => "t3".to_string(),
+                        "codex" => "codex".to_string(),
                         _ => "claude".to_string(),
                     };
                 }
@@ -2014,12 +2158,27 @@ impl Database {
                 "t3_default_model" => {
                     settings.t3_default_model = v.trim().to_string();
                 }
+                "codex_default_model" => {
+                    settings.codex_default_model = v.trim().to_string();
+                }
+                "codex_default_sandbox" => {
+                    settings.codex_default_sandbox = match v.as_str() {
+                        "read-only" | "workspace-write" | "danger-full-access" => v,
+                        _ => String::new(),
+                    };
+                }
+                "codex_default_approval" => {
+                    settings.codex_default_approval = match v.as_str() {
+                        "on-request" | "never" => v,
+                        _ => String::new(),
+                    };
+                }
                 "enabled_ai_engines" => {
                     if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&v) {
                         let mut clean: Vec<String> = Vec::new();
                         for e in parsed {
                             let norm = e.trim().to_ascii_lowercase();
-                            if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                            if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
                                 && !clean.contains(&norm)
                             {
                                 clean.push(norm);
@@ -2116,6 +2275,7 @@ impl Database {
                 match settings.default_ai_engine.as_str() {
                     "agy" => "agy".to_string(),
                     "t3" => "t3".to_string(),
+                    "codex" => "codex".to_string(),
                     _ => "claude".to_string(),
                 },
             ),
@@ -2159,12 +2319,32 @@ impl Database {
                 settings.t3_default_model.trim().to_string(),
             ),
             (
+                "codex_default_model",
+                settings.codex_default_model.trim().to_string(),
+            ),
+            (
+                "codex_default_sandbox",
+                match settings.codex_default_sandbox.as_str() {
+                    "read-only" | "workspace-write" | "danger-full-access" => {
+                        settings.codex_default_sandbox.clone()
+                    }
+                    _ => String::new(),
+                },
+            ),
+            (
+                "codex_default_approval",
+                match settings.codex_default_approval.as_str() {
+                    "on-request" | "never" => settings.codex_default_approval.clone(),
+                    _ => String::new(),
+                },
+            ),
+            (
                 "enabled_ai_engines",
                 {
                     let mut clean: Vec<String> = Vec::new();
                     for e in &settings.enabled_ai_engines {
                         let norm = e.trim().to_ascii_lowercase();
-                        if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                        if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
                             && !clean.contains(&norm)
                         {
                             clean.push(norm);
@@ -2204,6 +2384,46 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         self.get_settings()
+    }
+
+    /// One-time migration: if `codex` CLI is detected on this machine and we have not
+    /// already run this auto-enable check, append `"codex"` to `enabled_ai_engines` so
+    /// upgraded users see Codex immediately without needing to toggle it manually.
+    /// If the user later unchecks `"codex"` in Settings, it will never be re-enabled.
+    pub fn auto_enable_codex_once_if_detected(&self, codex_available: bool) -> Result<bool, String> {
+        if !codex_available {
+            return Ok(false);
+        }
+        let already_done: bool = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = 'codex_auto_enabled_done'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            == Some("1")
+        };
+        if already_done {
+            return Ok(false);
+        }
+        let mut s = self.get_settings()?;
+        let mut changed = false;
+        if !s.enabled_ai_engines.iter().any(|e| e == "codex") {
+            s.enabled_ai_engines.push("codex".to_string());
+            self.save_settings(&s)?;
+            changed = true;
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('codex_auto_enabled_done', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(changed)
     }
 
     // --- Antigravity Session Meta (Pins & Notes) ---
@@ -3113,12 +3333,32 @@ impl Database {
                 payload.settings.t3_default_model.trim().to_string(),
             ),
             (
+                "codex_default_model",
+                payload.settings.codex_default_model.trim().to_string(),
+            ),
+            (
+                "codex_default_sandbox",
+                match payload.settings.codex_default_sandbox.as_str() {
+                    "read-only" | "workspace-write" | "danger-full-access" => {
+                        payload.settings.codex_default_sandbox.clone()
+                    }
+                    _ => String::new(),
+                },
+            ),
+            (
+                "codex_default_approval",
+                match payload.settings.codex_default_approval.as_str() {
+                    "on-request" | "never" => payload.settings.codex_default_approval.clone(),
+                    _ => String::new(),
+                },
+            ),
+            (
                 "enabled_ai_engines",
                 {
                     let mut clean: Vec<String> = Vec::new();
                     for e in &payload.settings.enabled_ai_engines {
                         let norm = e.trim().to_ascii_lowercase();
-                        if matches!(norm.as_str(), "claude" | "agy" | "t3")
+                        if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
                             && !clean.contains(&norm)
                         {
                             clean.push(norm);

@@ -107,6 +107,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSyncStageToSessions: false,
   autoImportT3Projects: false,
   promptProgressOnSessionClose: true,
+  codexDefaultModel: "",
+  codexDefaultSandbox: "",
+  codexDefaultApproval: "",
 };
 
 export function App() {
@@ -193,6 +196,7 @@ export function App() {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const autoImportingT3Ref = useRef(false);
+  const pullingT3StateRef = useRef(false);
   const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
     () => {
       try {
@@ -354,6 +358,21 @@ export function App() {
     }
     const home = curSettings.t3codeHomePath?.trim() || null;
     try {
+      if (curSettings.autoSyncStageToSessions && !pullingT3StateRef.current) {
+        pullingT3StateRef.current = true;
+        try {
+          const pullRep = await api.pullT3StateToProjects(home);
+          if ((pullRep.aiPmUpdated ?? 0) > 0) {
+            await syncFastSnapshot();
+            setRefreshNonce((n) => n + 1);
+            pushToast(pullRep.message, "info");
+          }
+        } catch {
+          // ignore transient T3 SQLite errors during reverse pull
+        } finally {
+          pullingT3StateRef.current = false;
+        }
+      }
       const [actMap, unmanaged] = await Promise.all([
         api.listT3ProjectActivityMap(home).catch(() => ({})),
         api.listUnmanagedT3Projects(home).catch(() => []),
@@ -704,14 +723,28 @@ export function App() {
       if (disposed) fn();
       else unlistenT3 = fn;
     });
+    let unlistenDb: (() => void) | null = null;
+    let dbTimer: number | null = null;
+    listen("db-external-changed", () => {
+      if (dbTimer !== null) window.clearTimeout(dbTimer);
+      dbTimer = window.setTimeout(() => {
+        void syncFastSnapshot();
+        setRefreshNonce((n) => n + 1);
+      }, 450);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenDb = fn;
+    });
     return () => {
       disposed = true;
       if (t3Timer !== null) window.clearTimeout(t3Timer);
+      if (dbTimer !== null) window.clearTimeout(dbTimer);
       if (unlistenChanged) unlistenChanged();
       if (unlistenErr) unlistenErr();
       if (unlistenT3) unlistenT3();
+      if (unlistenDb) unlistenDb();
     };
-  }, [pushToast, loadStealthOverview, refreshT3LinkageState]);
+  }, [pushToast, loadStealthOverview, refreshT3LinkageState, syncFastSnapshot]);
 
   // Listen to Rust background job events (codegraph init / index)
   useEffect(() => {
@@ -1247,6 +1280,15 @@ export function App() {
         .catch((e) => pushToast(`启动反重力续聊失败: ${String(e)}`, "error"));
       return;
     }
+    if (engine === "codex") {
+      api
+        .openCodexContinueTerminal(path)
+        .then(() =>
+          pushToast("已启动 Codex CLI 续聊终端 (codex resume --last)", "success")
+        )
+        .catch((e) => pushToast(`启动 Codex 续聊失败: ${String(e)}`, "error"));
+      return;
+    }
     api
       .openClaudeContinueTerminal(path)
       .then(() => pushToast("已启动 Claude 续聊终端", "success"))
@@ -1644,6 +1686,7 @@ export function App() {
               if (opts?.closedSession) {
                 void loadStealthOverview(true);
                 void refreshT3LinkageState();
+                window.dispatchEvent(new Event("codex-sessions-changed"));
               }
             }}
             onToast={pushToast}

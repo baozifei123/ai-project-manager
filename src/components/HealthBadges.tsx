@@ -69,10 +69,15 @@ export function GitBadge({ git, compact = false }: { git: GitStatus; compact?: b
 
 export function InitBadge({ aiInit }: { aiInit: AiInitStatus }) {
   if (aiInit.initialized) {
-    const label = aiInit.hasClaudeMd ? "Init" : "AGENTS";
+    const label = aiInit.hasAgentsMd ? "AGENTS" : "Init";
     const tip = [
-      aiInit.hasClaudeMd ? "CLAUDE.md" : null,
       aiInit.hasAgentsMd ? "AGENTS.md" : null,
+      aiInit.hasClaudeMd
+        ? aiInit.claudeMdPointsToAgents
+          ? "CLAUDE.md (@AGENTS.md)"
+          : "CLAUDE.md"
+        : null,
+      aiInit.hasGeminiMd ? "GEMINI.md" : null,
       aiInit.hasClaudeDir ? ".claude/" : null,
     ]
       .filter(Boolean)
@@ -103,7 +108,7 @@ export function InitBadge({ aiInit }: { aiInit: AiInitStatus }) {
   if (aiInit.hasClaudeDir) {
     return (
       <span
-        title="仅存在 .claude/ 目录，尚未生成 CLAUDE.md 或 AGENTS.md"
+        title="仅存在 .claude/ 目录，尚未生成 AGENTS.md 或 CLAUDE.md"
         className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 font-mono text-[11px] text-amber-700 dark:text-amber-300"
       >
         <CircleDashed className="h-3 w-3 shrink-0" />
@@ -114,7 +119,7 @@ export function InitBadge({ aiInit }: { aiInit: AiInitStatus }) {
 
   return (
     <span
-      title="未初始化（缺少 CLAUDE.md / AGENTS.md）"
+      title="未初始化（缺少 AGENTS.md / CLAUDE.md）"
       className="inline-flex items-center gap-1 rounded-md border border-zinc-400/25 bg-zinc-500/10 px-1.5 py-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
     >
       <XCircle className="h-3 w-3 opacity-70" />
@@ -395,14 +400,19 @@ export function HealthIconStrip({
     ? aiInit.stale
       ? `AI Init 建议增量更新：${aiInit.staleReason ?? "近期变动较大"}`
       : `AI Init：已就绪（${[
-          aiInit.hasClaudeMd ? "CLAUDE.md" : null,
           aiInit.hasAgentsMd ? "AGENTS.md" : null,
+          aiInit.hasClaudeMd
+            ? aiInit.claudeMdPointsToAgents
+              ? "CLAUDE.md (@AGENTS.md)"
+              : "CLAUDE.md"
+            : null,
+          aiInit.hasGeminiMd ? "GEMINI.md" : null,
         ]
           .filter(Boolean)
           .join(" + ")}）`
     : aiInit.hasClaudeDir
-    ? "AI Init：仅有 .claude/ 目录，尚未生成 CLAUDE.md"
-    : "AI Init：未初始化（缺少 CLAUDE.md）";
+    ? "AI Init：仅有 .claude/ 目录，尚未生成 AGENTS.md / CLAUDE.md"
+    : "AI Init：未初始化（缺少 AGENTS.md / CLAUDE.md）";
 
   const graphTitle =
     codegraph.state === "missing"

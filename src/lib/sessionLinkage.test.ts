@@ -41,6 +41,8 @@ describe("sessionLinkage", () => {
     };
     expect(hasSessionSyncChanges(empty)).toBe(false);
     expect(hasSessionSyncChanges({ ...empty, t3Archived: 1 })).toBe(true);
+    expect(hasSessionSyncChanges({ ...empty, t3ThreadsArchived: 5 })).toBe(true);
+    expect(hasSessionSyncChanges({ ...empty, t3ThreadsUnarchived: 2 })).toBe(true);
     expect(hasSessionSyncChanges({ ...empty, claudeHidden: 3 })).toBe(true);
     expect(hasSessionSyncChanges({ ...empty, claudeRestored: 1 })).toBe(true);
   });
@@ -55,12 +57,17 @@ describe("sessionLinkage", () => {
     const batchSpy = vi
       .spyOn(api, "runT3ProjectBatch")
       .mockResolvedValue({} as never);
+    const threadBatchSpy = vi
+      .spyOn(api, "runT3ThreadBatch")
+      .mockResolvedValue({} as never);
 
     await undoSessionLinkageSync({
       t3Archived: 1,
       t3Unarchived: 0,
       t3Pinned: 0,
       t3Unpinned: 0,
+      t3ThreadsArchived: 2,
+      t3ThreadsUnarchived: 1,
       claudeHidden: 2,
       claudeRestored: 1,
       skippedRunning: 0,
@@ -68,6 +75,8 @@ describe("sessionLinkage", () => {
       t3UnarchivedIds: [],
       t3PinnedIds: [],
       t3UnpinnedIds: [],
+      t3ThreadsArchivedIds: ["th-1", "th-2"],
+      t3ThreadsUnarchivedIds: ["th-3"],
       claudeHiddenIds: ["job-a", "job-b"],
       claudeRestoredIds: ["job-c"],
       message: "",
@@ -79,12 +88,29 @@ describe("sessionLinkage", () => {
       action: "unarchive",
       dryRun: false,
     });
+    expect(threadBatchSpy).toHaveBeenCalledWith({
+      homeOverride: null,
+      threadIds: ["th-1", "th-2"],
+      action: "unarchive",
+      skipRunning: false,
+      skipPinned: false,
+      dryRun: false,
+    });
+    expect(threadBatchSpy).toHaveBeenCalledWith({
+      homeOverride: null,
+      threadIds: ["th-3"],
+      action: "archive",
+      skipRunning: true,
+      skipPinned: false,
+      dryRun: false,
+    });
     expect(restoreSpy).toHaveBeenCalledWith(["job-a", "job-b"], null);
     expect(hideSpy).toHaveBeenCalledWith(["job-c"], false);
 
     restoreSpy.mockRestore();
     hideSpy.mockRestore();
     batchSpy.mockRestore();
+    threadBatchSpy.mockRestore();
   });
 
   it("looks up T3 project activity case-insensitively across Windows and slash separators", () => {

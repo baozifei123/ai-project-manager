@@ -80,6 +80,7 @@ export function ProjectContextMenu({
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
   const t3Enabled = enabledAiEngines.includes("t3");
+  const codexEnabled = enabledAiEngines.includes("codex");
 
   const aiLaunchItems: ContextMenuEntry[] = [];
   if (!project.isMissing) {
@@ -128,20 +129,50 @@ export function ProjectContextMenu({
         },
       });
     }
+    if (codexEnabled) {
+      aiLaunchItems.push(
+        {
+          type: "item",
+          id: "launch-codex",
+          label: "打开 Codex CLI (codex)",
+          icon: <Terminal className="h-3.5 w-3.5" />,
+          tone: "warning",
+          onSelect: () => {
+            api
+              .openCodexContinueTerminal(project.path)
+              .then(() => onToast?.("已打开 Codex CLI 续聊终端", "success"))
+              .catch((e: unknown) => onToast?.(String(e), "error"));
+          },
+        },
+        {
+          type: "item",
+          id: "launch-codex-app",
+          label: "在 Codex App 中打开",
+          icon: <ArrowUpRight className="h-3.5 w-3.5" />,
+          onSelect: () => {
+            api
+              .openCodexApp(project.path)
+              .then((msg) => onToast?.(msg, "success"))
+              .catch((e: unknown) => onToast?.(String(e), "error"));
+          },
+        }
+      );
+    }
     aiLaunchItems.push({ type: "separator" });
     aiLaunchItems.push({
       type: "item",
       id: "trust-dir",
-      label: "信任此目录 (Claude + 反重力)",
+      label: "信任此目录 (Claude + 反重力 + Codex)",
       icon: <ShieldCheck className="h-3.5 w-3.5" />,
       tone: "warning",
       onSelect: () => {
         Promise.all([
           api.trustClaudeDirectories([project.path]),
           api.trustAgyDirectories([project.path]).catch(() => null),
+          api.trustCodexDirectories([project.path]).catch(() => null),
         ])
           .then(([rep]) =>
-            onToast?.(`${rep.message}（已同步反重力信任）`, "success")
+            onToast?.(`${rep.message}（已同步反重力与 Codex 信任）`, "success")
           )
           .catch((err) => onToast?.(String(err), "error"));
       },

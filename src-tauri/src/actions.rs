@@ -1504,28 +1504,82 @@ pub fn sync_release_policy_to_project_claude_md(
     if !dir.is_dir() {
         return Err("项目目录不存在".to_string());
     }
-    let path = dir.join("CLAUDE.md");
-    let existing = if path.is_file() {
-        fs::read_to_string(&path).map_err(|e| format!("读取 CLAUDE.md 失败: {e}"))?
+    let agents_path = dir.join("AGENTS.md");
+    let claude_path = dir.join("CLAUDE.md");
+    // Prefer AGENTS.md as the universal single source of truth; fall back to existing
+    // legacy CLAUDE.md if AGENTS.md does not exist yet.
+    let (target_name, target_path, create_claude_pointer) = if agents_path.is_file() {
+        ("AGENTS.md", agents_path, false)
+    } else if claude_path.is_file() {
+        ("CLAUDE.md", claude_path.clone(), false)
+    } else {
+        ("AGENTS.md", agents_path, true)
+    };
+
+    let existing = if target_path.is_file() {
+        fs::read_to_string(&target_path).map_err(|e| format!("读取 {target_name} 失败: {e}"))?
     } else {
         String::new()
     };
     let block = render_release_policy_markdown(keep_versions.clamp(1, 20));
     let updated = upsert_policy_block_in_markdown(&existing, &block);
-    fs::write(&path, updated).map_err(|e| format!("写入项目 CLAUDE.md 失败: {e}"))?;
-    Ok("已将发布规范写入本项目 CLAUDE.md".to_string())
+    fs::write(&target_path, updated).map_err(|e| format!("写入项目 {target_name} 失败: {e}"))?;
+    if create_claude_pointer && !claude_path.exists() {
+        let _ = fs::write(&claude_path, "@AGENTS.md\n");
+    }
+    Ok(format!("已将发布规范写入本项目 {target_name}"))
 }
 
 pub fn remove_release_policy_from_project_claude_md(project_path: &str) -> Result<String, String> {
     let dir = Path::new(project_path);
-    let path = dir.join("CLAUDE.md");
-    if !path.is_file() {
-        return Ok("项目根目录不存在 CLAUDE.md".to_string());
+    let mut removed_from: Vec<&str> = Vec::new();
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let path = dir.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let existing = fs::read_to_string(&path).map_err(|e| format!("读取 {name} 失败: {e}"))?;
+        if existing.contains("<!-- ai-pm-release-policy:start -->") {
+            let updated = remove_policy_block_in_markdown(&existing);
+            fs::write(&path, updated).map_err(|e| format!("写入项目 {name} 失败: {e}"))?;
+            removed_from.push(name);
+        }
     }
-    let existing = fs::read_to_string(&path).map_err(|e| format!("读取 CLAUDE.md 失败: {e}"))?;
-    let updated = remove_policy_block_in_markdown(&existing);
-    fs::write(&path, updated).map_err(|e| format!("写入项目 CLAUDE.md 失败: {e}"))?;
-    Ok("已从本项目 CLAUDE.md 移除发布规范区块".to_string())
+    if removed_from.is_empty() {
+        Ok("项目根目录未找到发布规范区块".to_string())
+    } else {
+        Ok(format!(
+            "已从本项目 {} 移除发布规范区块",
+            removed_from.join(" / ")
+        ))
+    }
+}
+
+/// Losslessly migrate a legacy CLAUDE.md-only repository to the universal AGENTS.md
+/// single-source-of-truth layout: copies CLAUDE.md verbatim to AGENTS.md and rewrites
+/// CLAUDE.md to a 1-line `@AGENTS.md` pointer so Claude Code still loads it automatically.
+pub fn migrate_claude_md_to_agents_md(project_path: &str) -> Result<String, String> {
+    let dir = Path::new(project_path);
+    if !dir.is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let claude_path = dir.join("CLAUDE.md");
+    let agents_path = dir.join("AGENTS.md");
+    if !claude_path.is_file() {
+        return Err("项目根目录不存在 CLAUDE.md，无需迁移".to_string());
+    }
+    if agents_path.exists() {
+        return Err("项目已存在 AGENTS.md，为避免覆盖已中止迁移".to_string());
+    }
+    let content = fs::read_to_string(&claude_path).map_err(|e| format!("读取 CLAUDE.md 失败: {e}"))?;
+    if content.trim().eq_ignore_ascii_case("@AGENTS.md")
+        || content.trim().eq_ignore_ascii_case("@./AGENTS.md")
+    {
+        return Err("CLAUDE.md 已是 @AGENTS.md 指针，无需迁移".to_string());
+    }
+    fs::write(&agents_path, &content).map_err(|e| format!("写入 AGENTS.md 失败: {e}"))?;
+    fs::write(&claude_path, "@AGENTS.md\n").map_err(|e| format!("更新 CLAUDE.md 指针失败: {e}"))?;
+    Ok("已将 CLAUDE.md 原文无损迁移至 AGENTS.md，并将 CLAUDE.md 更新为 @AGENTS.md 指针".to_string())
 }
 
 pub fn create_project_scaffold(
@@ -1566,8 +1620,10 @@ pub fn create_project_scaffold(
             .filter(|s| !s.is_empty())
             .unwrap_or(&clean_folder);
         let initial_md = format!("# {title}\n");
-        fs::write(target.join("CLAUDE.md"), initial_md)
-            .map_err(|e| format!("创建 CLAUDE.md 失败: {e}"))?;
+        fs::write(target.join("AGENTS.md"), initial_md)
+            .map_err(|e| format!("创建 AGENTS.md 失败: {e}"))?;
+        fs::write(target.join("CLAUDE.md"), "@AGENTS.md\n")
+            .map_err(|e| format!("创建 CLAUDE.md 指针失败: {e}"))?;
         let _ = sync_release_policy_to_project_claude_md(&target_str, keep_versions)?;
     }
 
@@ -2230,7 +2286,12 @@ mod tests {
         assert!(created_path.join(".git").exists());
         assert!(created_path.join(".gitignore").is_file());
         assert!(created_path.join(".claude/settings.json").is_file());
+        assert!(created_path.join("AGENTS.md").is_file());
         assert!(created_path.join("CLAUDE.md").is_file());
+        assert_eq!(
+            fs::read_to_string(created_path.join("CLAUDE.md")).unwrap().trim(),
+            "@AGENTS.md"
+        );
 
         // Add another key alongside worktree.bgIsolation, then remove bgIsolation and verify other key survives
         fs::write(

@@ -487,7 +487,7 @@ export function ProjectDocsMemoryTab({
 
           {planningArtifacts.length === 0 ? (
             <p className="py-5 text-center text-xs text-[var(--text-muted)]">
-              未探测到 task_plan.md、progress.md、CLAUDE.md、GLOSSARY.md 或
+              未探测到 AGENTS.md、CLAUDE.md、task_plan.md、progress.md、GLOSSARY.md 或
               openspec/ 文档
             </p>
           ) : (

@@ -22,6 +22,9 @@ export function hasSessionSyncChanges(rep: SessionLinkageSyncReport): boolean {
     rep.t3Unarchived > 0 ||
     rep.t3Pinned > 0 ||
     rep.t3Unpinned > 0 ||
+    (rep.t3ThreadsArchived ?? 0) > 0 ||
+    (rep.t3ThreadsUnarchived ?? 0) > 0 ||
+    (rep.aiPmUpdated ?? 0) > 0 ||
     rep.claudeHidden > 0 ||
     rep.claudeRestored > 0
   );
@@ -74,6 +77,30 @@ export async function undoSessionLinkageSync(
         homeOverride: home,
         projectIds: rep.t3UnpinnedIds,
         action: "pin",
+        dryRun: false,
+      })
+      .catch(() => {});
+  }
+  if ((rep.t3ThreadsArchivedIds?.length ?? 0) > 0) {
+    await api
+      .runT3ThreadBatch({
+        homeOverride: home,
+        threadIds: rep.t3ThreadsArchivedIds!,
+        action: "unarchive",
+        skipRunning: false,
+        skipPinned: false,
+        dryRun: false,
+      })
+      .catch(() => {});
+  }
+  if ((rep.t3ThreadsUnarchivedIds?.length ?? 0) > 0) {
+    await api
+      .runT3ThreadBatch({
+        homeOverride: home,
+        threadIds: rep.t3ThreadsUnarchivedIds!,
+        action: "archive",
+        skipRunning: true,
+        skipPinned: false,
         dryRun: false,
       })
       .catch(() => {});

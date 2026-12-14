@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildInitCreatePrompt,
   buildInitRefreshPrompt,
   buildPromptBundle,
   bumpSemver,
   formatLag,
   matchesHealthFilter,
+  resolvePrimaryInitDocName,
 } from "./promptBundle";
 import type { ChangeItem, ProjectView } from "../types";
 
@@ -216,6 +218,28 @@ describe("matchesHealthFilter", () => {
     expect(refreshPrompt).toContain("CLAUDE.md");
     expect(refreshPrompt).toContain("deadbeef1234..HEAD");
     expect(refreshPrompt).toContain("严禁删除或改写");
+
+    // AGENTS.md takes precedence when both AGENTS.md and CLAUDE.md exist
+    const dualProj = makeProject({
+      health: {
+        ...proj.health,
+        aiInit: {
+          ...proj.health.aiInit,
+          initialized: true,
+          hasAgentsMd: true,
+          hasClaudeMd: true,
+          claudeMdPointsToAgents: false,
+        },
+      },
+    });
+    expect(resolvePrimaryInitDocName(dualProj.health.aiInit)).toBe("AGENTS.md");
+    const dualRefresh = buildInitRefreshPrompt(dualProj);
+    expect(dualRefresh).toContain("AGENTS.md");
+    expect(dualRefresh).toContain("@AGENTS.md");
+
+    const createPrompt = buildInitCreatePrompt(uninitGeneral);
+    expect(createPrompt).toContain("AGENTS.md");
+    expect(createPrompt).toContain("@AGENTS.md");
     expect(matchesHealthFilter(uninitGeneral, "dirty_git")).toBe(false);
 
     const missingGeneral = makeProject({

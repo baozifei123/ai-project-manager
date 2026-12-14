@@ -7,15 +7,13 @@ fn main() {
     // Touching a placeholder when absent breaks the chicken-and-egg cycle; `pnpm build:installer`
     // always builds `--release --bin ai-pm-mcp` first to overwrite it with the real binary.
     if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        let mcp_res = PathBuf::from(manifest_dir)
-            .join("target")
-            .join("release")
-            .join("ai-pm-mcp.exe");
-        if !mcp_res.exists() {
-            if let Some(parent) = mcp_res.parent() {
-                let _ = fs::create_dir_all(parent);
+        let release_dir = PathBuf::from(manifest_dir).join("target").join("release");
+        let _ = fs::create_dir_all(&release_dir);
+        for bin_name in ["ai-pm-mcp.exe", "aipm.exe"] {
+            let res_path = release_dir.join(bin_name);
+            if !res_path.exists() {
+                let _ = fs::File::create(&res_path);
             }
-            let _ = fs::File::create(&mcp_res);
         }
     }
     println!("cargo:rerun-if-env-changed=AI_PM_AS_INVOKER");

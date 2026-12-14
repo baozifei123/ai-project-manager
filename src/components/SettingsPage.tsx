@@ -28,6 +28,7 @@ import type {
   AiEngine,
   AppSettings,
   AutostartStatus,
+  CodexCliStatus,
   IgnoredDirectory,
   ScanRoot,
   SelfMcpStatus,
@@ -60,6 +61,7 @@ export function SettingsPage({
   const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
   const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
   const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
+  const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -92,6 +94,7 @@ export function SettingsPage({
   const claudeEnabled = enabledEngines.includes("claude");
   const agyEnabled = enabledEngines.includes("agy");
   const t3Enabled = enabledEngines.includes("t3");
+  const codexEnabled = enabledEngines.includes("codex");
 
   const handleToggleEnabledEngine = (engine: AiEngine) => {
     const current = getEnabledEngines(draft);
@@ -119,15 +122,17 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt, tokStats, autostartSt, agySt, t3St] = await Promise.all([
-        api.listScanRoots(),
-        api.listIgnoredDirectories(),
-        api.getSelfMcpStatus(),
-        api.getTokenCacheStats().catch(() => null),
-        api.getAutostartStatus().catch(() => null),
-        api.getAgyCliStatus().catch(() => null),
-        api.getT3CliStatus().catch(() => null),
-      ]);
+      const [r, ig, mcpSt, tokStats, autostartSt, agySt, t3St, codexSt] =
+        await Promise.all([
+          api.listScanRoots(),
+          api.listIgnoredDirectories(),
+          api.getSelfMcpStatus(),
+          api.getTokenCacheStats().catch(() => null),
+          api.getAutostartStatus().catch(() => null),
+          api.getAgyCliStatus().catch(() => null),
+          api.getT3CliStatus().catch(() => null),
+          api.getCodexCliStatus().catch(() => null),
+        ]);
       setRoots(r);
       setIgnored(ig);
       setSelfMcp(mcpSt);
@@ -135,6 +140,7 @@ export function SettingsPage({
       setCacheStats(tokStats);
       setAgyCli(agySt);
       setT3Cli(t3St);
+      setCodexCli(codexSt);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -316,10 +322,24 @@ export function SettingsPage({
                     : "未检测到 T3 CLI"}
                 </span>
               )}
+              {codexCli && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
+                    codexCli.available
+                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                      : "bg-zinc-500/15 text-zinc-500"
+                  }`}
+                  title={codexCli.binaryPath ?? "未检测到 codex CLI"}
+                >
+                  {codexCli.available
+                    ? codexCli.version || "codex 已安装"
+                    : "未检测到 Codex"}
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {(
               [
                 {
@@ -336,6 +356,11 @@ export function SettingsPage({
                   id: "t3" as AiEngine,
                   title: "T3 Code",
                   desc: "一键 t3 app 聚焦桌面端 & t3 thread start 派发线程",
+                },
+                {
+                  id: "codex" as AiEngine,
+                  title: "Codex CLI",
+                  desc: "终端 codex / resume 续聊、无损 config.toml 与会话沉淀",
                 },
               ] as const
             ).map((opt) => {
@@ -393,7 +418,7 @@ export function SettingsPage({
             })}
           </div>
 
-          {(agyEnabled || t3Enabled) && (
+          {(agyEnabled || t3Enabled || codexEnabled) && (
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs sm:grid-cols-2">
             {agyEnabled && (
             <>
@@ -537,6 +562,81 @@ export function SettingsPage({
             </div>
             </>
             )}
+
+            {codexEnabled && (
+            <>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Codex 启动默认沙箱 (-s，留空跟随 config.toml)
+              </label>
+              <select
+                value={draft.codexDefaultSandbox ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    codexDefaultSandbox: e.target
+                      .value as AppSettings["codexDefaultSandbox"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 ~/.codex/config.toml</option>
+                <option value="read-only">read-only（只读）</option>
+                <option value="workspace-write">workspace-write（工作区可写）</option>
+                <option value="danger-full-access">danger-full-access（完全访问）</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Codex 交互式审批策略 (-a，仅交互终端生效，留空跟随 config.toml)
+              </label>
+              <select
+                value={draft.codexDefaultApproval ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    codexDefaultApproval: e.target
+                      .value as AppSettings["codexDefaultApproval"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 ~/.codex/config.toml</option>
+                <option value="on-request">on-request（按需确认）</option>
+                <option value="never">never（全自动免确认）</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Codex 启动覆盖模型 (-m，留空跟随 ~/.codex/config.toml)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={draft.codexDefaultModel ?? ""}
+                  onChange={(e) =>
+                    setDraft({ ...draft, codexDefaultModel: e.target.value })
+                  }
+                  placeholder="留空即跟随 config.toml 默认模型，如 gpt-5.4"
+                  className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveSettings(draft)}
+                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+            </>
+            )}
           </div>
           )}
 
@@ -580,6 +680,27 @@ export function SettingsPage({
               >
                 <Terminal className="h-3 w-3 text-indigo-500" />
                 打开 agy 登录 / 检查
+              </button>
+            </div>
+          )}
+
+          {codexEnabled && codexCli?.available && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span className="truncate font-mono">
+                Codex 路径：{codexCli.binaryPath}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  api
+                    .openCodexApp()
+                    .then((m) => onToast(m, "success"))
+                    .catch((e) => onToast(String(e), "error"))
+                }
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              >
+                <Terminal className="h-3 w-3 text-amber-500" />
+                打开 Codex App
               </button>
             </div>
           )}

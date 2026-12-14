@@ -24,10 +24,11 @@ export interface SessionProgressTarget {
   jobId?: string | null;
   t3ThreadId?: string | null;
   t3HomeOverride?: string | null;
+  codexRolloutPath?: string | null;
   sessionName?: string | null;
   projectPath?: string | null;
   projectId?: string | null;
-  engine?: "claude" | "t3" | "agy";
+  engine?: "claude" | "t3" | "agy" | "codex";
   isRunning?: boolean;
 }
 
@@ -117,6 +118,11 @@ export function SessionToProgressModal({
 
     const extractPromise = target.t3ThreadId
       ? api.extractT3ThreadSummary(target.t3ThreadId, target.t3HomeOverride ?? null)
+      : target.engine === "codex" && target.sessionId
+      ? api.extractCodexSessionSummary(
+          target.sessionId,
+          target.codexRolloutPath ?? null
+        )
       : api.extractSessionSummary(target.sessionId ?? null, target.jobId ?? null);
 
     extractPromise
@@ -184,8 +190,13 @@ export function SessionToProgressModal({
 
   const isT3 = Boolean(target.t3ThreadId) || target.engine === "t3";
   const isAgy = target.engine === "agy";
-  const claudeTargetId = !isT3 && !isAgy ? target.sessionId || target.jobId || null : null;
-  const canCloseSession = !target.isRunning && (Boolean(target.t3ThreadId) || Boolean(claudeTargetId));
+  const isCodex = target.engine === "codex";
+  const codexTargetId = isCodex ? target.sessionId || null : null;
+  const claudeTargetId =
+    !isT3 && !isAgy && !isCodex ? target.sessionId || target.jobId || null : null;
+  const canCloseSession =
+    !target.isRunning &&
+    (Boolean(target.t3ThreadId) || Boolean(claudeTargetId) || Boolean(codexTargetId));
 
   const toggleChangeCheck = (id: string) => {
     setCheckedChangeIds((prev) => {
@@ -247,6 +258,11 @@ export function SessionToProgressModal({
               closedLabel =
                 t3CloseMode === "settle" ? "已 Settle 线程" : "已归档线程";
             }
+          } catch {}
+        } else if (codexTargetId) {
+          try {
+            await api.archiveCodexSession(codexTargetId, true);
+            closedLabel = "已归档该 Codex 会话";
           } catch {}
         } else if (claudeTargetId) {
           try {
@@ -426,8 +442,8 @@ export function SessionToProgressModal({
                 </div>
               )}
 
-              {/* Close-out session checkbox (T3 Settle/Archive or Claude Stealth Hide; AGY excluded) */}
-              {(Boolean(target.t3ThreadId) || Boolean(claudeTargetId)) && (
+              {/* Close-out session checkbox (T3 Settle/Archive, Codex Archive, or Claude Stealth Hide; AGY excluded) */}
+              {(Boolean(target.t3ThreadId) || Boolean(claudeTargetId) || Boolean(codexTargetId)) && (
                 <div
                   data-testid="session-progress-close-box"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/20 bg-indigo-500/[0.04] px-3 py-2.5 text-xs"
@@ -454,6 +470,11 @@ export function SessionToProgressModal({
                           <Archive className="h-3.5 w-3.5 text-amber-500" />
                         )}
                         保存进展后顺手收口该 T3 线程
+                      </span>
+                    ) : codexTargetId ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Archive className="h-3.5 w-3.5 text-amber-500" />
+                        保存进展后归档该 Codex 会话
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1">

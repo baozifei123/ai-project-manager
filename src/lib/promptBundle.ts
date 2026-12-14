@@ -21,10 +21,12 @@ export function buildPromptBundle(
   }
 
   const contextHints: string[] = [];
-  if (project.health.aiInit.hasClaudeMd) {
-    contextHints.push("先遵循项目根目录的 `CLAUDE.md`");
-  } else if (project.health.aiInit.hasAgentsMd) {
+  if (project.health.aiInit.hasAgentsMd) {
     contextHints.push("先遵循项目根目录的 `AGENTS.md`");
+  } else if (project.health.aiInit.hasClaudeMd) {
+    contextHints.push("先遵循项目根目录的 `CLAUDE.md`");
+  } else if (project.health.aiInit.hasGeminiMd) {
+    contextHints.push("先遵循项目根目录的 `GEMINI.md`");
   }
   if (project.health.codegraph.exists) {
     contextHints.push("优先使用 CodeGraph (`codegraph_explore`) 定位代码与调用关系");
@@ -64,14 +66,32 @@ export function buildPromptBundle(
   return lines.join("\n");
 }
 
+export function resolvePrimaryInitDocName(
+  ai: ProjectView["health"]["aiInit"]
+): "AGENTS.md" | "CLAUDE.md" | "GEMINI.md" {
+  if (ai.hasAgentsMd) return "AGENTS.md";
+  if (ai.hasClaudeMd) return "CLAUDE.md";
+  if (ai.hasGeminiMd) return "GEMINI.md";
+  return "AGENTS.md";
+}
+
+export function buildInitCreatePrompt(project: ProjectView): string {
+  const name = projectTitle(project);
+  const lines: string[] = [
+    `请为本项目（${name}）初始化面向所有 AI 引擎通用的项目上下文文档 \`AGENTS.md\`：`,
+    "",
+    "1. 先扫描当前仓库目录结构、核心技术栈、包管理/构建/测试/运行命令与现有配置约定；",
+    "2. 在项目根目录生成精炼、高信息密度的 `AGENTS.md`（包含：项目定位、目录与模块地图、常用构建/检查/测试命令、开发规范与安全红线）；",
+    "3. 在项目根目录同时创建/维护薄指针文件 `CLAUDE.md`，内容仅需一行 `@AGENTS.md`（使 Claude Code 与 Codex / Antigravity / T3 共用同一份事实来源，避免双份文档漂移）；",
+    "4. 完成后简要总结生成的章节（不要自动 git commit，由我确认）。",
+  ];
+  return lines.join("\n");
+}
+
 export function buildInitRefreshPrompt(project: ProjectView): string {
   const name = projectTitle(project);
   const ai = project.health.aiInit;
-  const docName = ai.hasClaudeMd
-    ? "CLAUDE.md"
-    : ai.hasAgentsMd
-    ? "AGENTS.md"
-    : "CLAUDE.md";
+  const docName = resolvePrimaryInitDocName(ai);
   const lines: string[] = [];
 
   lines.push(`请对本项目（${name}）的 \`${docName}\` 进行一次**增量刷新**（不要从零覆盖重写）：`);
@@ -94,9 +114,18 @@ export function buildInitRefreshPrompt(project: ProjectView): string {
   lines.push(
     `3. **严禁删除或改写我手写的规则、偏好、发布规范与安全红线**，保留原有章节结构；`
   );
-  lines.push(
-    "4. 改完后简明列出具体更新了哪些条目（不要自动 git commit，由我确认）。"
-  );
+  if (ai.hasAgentsMd && ai.hasClaudeMd && !ai.claudeMdPointsToAgents) {
+    lines.push(
+      "4. 当前仓库同时存在 `AGENTS.md` 与非指针版 `CLAUDE.md`：请以 `AGENTS.md` 作为单一事实来源，如无特殊差异可建议将 `CLAUDE.md` 简化为 `@AGENTS.md`；"
+    );
+    lines.push(
+      "5. 改完后简明列出具体更新了哪些条目（不要自动 git commit，由我确认）。"
+    );
+  } else {
+    lines.push(
+      "4. 改完后简明列出具体更新了哪些条目（不要自动 git commit，由我确认）。"
+    );
+  }
 
   return lines.join("\n");
 }

@@ -36,11 +36,13 @@ import {
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
+  buildInitCreatePrompt,
   buildInitRefreshPrompt,
   buildPromptBundle,
   formatDateTime,
   formatLag,
   formatRelativeTime,
+  resolvePrimaryInitDocName,
 } from "../lib/promptBundle";
 import {
   buildChangeDraftFromT3Thread,
@@ -597,6 +599,32 @@ export function ProjectDetailPage({
     });
   };
 
+  const handleCreateAiInit = async () => {
+    const engine = resolveEffectiveEngine(view, {
+      defaultAiEngine,
+      enabledAiEngines,
+    });
+    const prompt = buildInitCreatePrompt(view);
+    try {
+      await launchEngineWithPrompt(
+        engine,
+        view.path,
+        prompt,
+        "初始化 AGENTS.md 项目上下文"
+      );
+      onToast(
+        `已通过 ${engineDisplayName(engine)} 下发 AGENTS.md 初始化指令（含 @AGENTS.md 指针）`,
+        "success"
+      );
+    } catch (err) {
+      await copyTextToClipboard(prompt).catch(() => {});
+      onToast(
+        `启动 ${engineDisplayName(engine)} 失败（已复制初始化指令到剪贴板）: ${String(err)}`,
+        "error"
+      );
+    }
+  };
+
   const handleClaudeInit = async () => {
     try {
       await copyTextToClipboard("/init");
@@ -608,27 +636,60 @@ export function ProjectDetailPage({
   };
 
   const handleRefreshClaudeInit = async () => {
+    const engine = resolveEffectiveEngine(view, {
+      defaultAiEngine,
+      enabledAiEngines,
+    });
+    const docName = resolvePrimaryInitDocName(view.health.aiInit);
+    const prompt = buildInitRefreshPrompt(view);
     try {
-      const prompt = buildInitRefreshPrompt(view);
-      await api.openClaudeWithPromptTerminal(view.path, prompt);
+      await launchEngineWithPrompt(
+        engine,
+        view.path,
+        prompt,
+        `增量刷新 ${docName}`
+      );
       onToast(
-        "已带上增量刷新指令启动 Claude（只更新过时部分，保留手写规则）",
+        `已通过 ${engineDisplayName(engine)} 下发 ${docName} 增量刷新指令（仅更新过时部分，保留手写规则）`,
         "success"
       );
     } catch (err) {
-      onToast(`启动增量刷新失败: ${String(err)}`, "error");
+      await copyTextToClipboard(prompt).catch(() => {});
+      onToast(
+        `启动 ${engineDisplayName(engine)} 增量刷新失败（已复制指令到剪贴板）: ${String(err)}`,
+        "error"
+      );
     }
   };
 
   const handleMarkInitChecked = async () => {
+    const docName = resolvePrimaryInitDocName(view.health.aiInit);
     try {
       const updated = await api.markProjectInitChecked(view.id);
       setDetail((d) => (d ? { ...d, view: updated } : d));
       onProjectUpdated();
-      onToast("已确认 CLAUDE.md 仍有效，已重置同步基准", "success");
+      onToast(`已确认 ${docName} 仍有效，已重置同步基准`, "success");
     } catch (err) {
       onToast(`标记同步失败: ${String(err)}`, "error");
     }
+  };
+
+  const handleMigrateToAgentsMd = () => {
+    onConfirm({
+      title: "将 CLAUDE.md 无损迁移至 AGENTS.md？",
+      description: `将把项目根目录现有的 CLAUDE.md 原文完整移为 AGENTS.md（全 AI 通用单一事实来源），并将 CLAUDE.md 更新为一行 \`@AGENTS.md\` 指针（Claude Code 依然自动加载）。\n\n目录：${view.path}`,
+      confirmLabel: "确认迁移",
+      onConfirm: async () => {
+        try {
+          const [msg, updated] = await api.migrateClaudeMdToAgentsMd(view.id);
+          setDetail((d) => (d ? { ...d, view: updated } : d));
+          onProjectUpdated();
+          onToast(msg, "success");
+        } catch (err) {
+          onToast(`迁移失败: ${String(err)}`, "error");
+        }
+      },
+    });
   };
 
   const handleSetBgIsolationNone = () => {
@@ -1497,11 +1558,16 @@ export function ProjectDetailPage({
                 >
                   <option value="">
                     默认 (
-                    {resolveEffectiveEngine(null, { defaultAiEngine, enabledAiEngines }) === "t3"
-                      ? "T3 Code"
-                      : resolveEffectiveEngine(null, { defaultAiEngine, enabledAiEngines }) === "agy"
-                      ? "反重力"
-                      : "Claude"}
+                    {(() => {
+                      const def = resolveEffectiveEngine(null, {
+                        defaultAiEngine,
+                        enabledAiEngines,
+                      });
+                      if (def === "t3") return "T3 Code";
+                      if (def === "agy") return "反重力";
+                      if (def === "codex") return "Codex";
+                      return "Claude";
+                    })()}
                     )
                   </option>
                   {enabledAiEngines.includes("claude") && (
@@ -1512,6 +1578,9 @@ export function ProjectDetailPage({
                   )}
                   {enabledAiEngines.includes("t3") && (
                     <option value="t3">T3 Code</option>
+                  )}
+                  {enabledAiEngines.includes("codex") && (
+                    <option value="codex">Codex CLI</option>
                   )}
                 </select>
                 )}
@@ -1524,6 +1593,7 @@ export function ProjectDetailPage({
                     });
                     const isAgy = effEngine === "agy";
                     const isT3 = effEngine === "t3";
+                    const isCodex = effEngine === "codex";
                     return (
                       <>
                         <button
@@ -1539,6 +1609,8 @@ export function ProjectDetailPage({
                                     ? `已在 T3 Code 打开「${projectTitle(view)}」`
                                     : isAgy
                                     ? "已启动终端执行 agy --continue"
+                                    : isCodex
+                                    ? "已启动终端执行 codex resume --last"
                                     : "已启动终端执行 claude --continue",
                                   "success"
                                 )
@@ -1550,6 +1622,8 @@ export function ProjectDetailPage({
                               ? "在 T3 Code 桌面端打开并聚焦该项目（t3 app）"
                               : isAgy
                               ? "打开终端续聊反重力最新对话（agy --continue）"
+                              : isCodex
+                              ? "打开终端续聊 Codex 最新对话（codex resume --last）"
                               : "打开终端续聊 Claude 最新对话（claude --continue）"
                           }
                           className={`inline-flex items-center gap-1.5 rounded-l-lg border px-2.5 py-1.5 text-xs font-medium ${
@@ -1557,15 +1631,25 @@ export function ProjectDetailPage({
                               ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                               : isAgy
                               ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              : isCodex
+                              ? "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
                               : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                           }`}
                         >
                           {isAgy ? (
                             <Sparkles className="h-3.5 w-3.5" />
+                          ) : isCodex ? (
+                            <Terminal className="h-3.5 w-3.5" />
                           ) : (
                             <Play className="h-3.5 w-3.5" />
                           )}
-                          {isT3 ? "T3 打开" : isAgy ? "反重力续聊" : "续聊"}
+                          {isT3
+                            ? "T3 打开"
+                            : isAgy
+                            ? "反重力续聊"
+                            : isCodex
+                            ? "Codex 续聊"
+                            : "续聊"}
                         </button>
                         <button
                           onClick={toggleResumeMenu}
@@ -1575,6 +1659,8 @@ export function ProjectDetailPage({
                               ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                               : isAgy
                               ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              : isCodex
+                              ? "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
                               : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                           }`}
                         >
@@ -1721,6 +1807,64 @@ export function ProjectDetailPage({
                           <span>续聊最新反重力对话</span>
                           <span className="font-mono text-[10px] text-[var(--text-muted)]">
                             agy -c
+                          </span>
+                        </button>
+                      </div>
+                      )}
+
+                      {enabledAiEngines.includes("codex") && (
+                      <div className="border-b border-[var(--border-hairline)] p-1.5">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                          Codex CLI
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openCodexInitTerminal(view.path)
+                              .then(() =>
+                                onToast("已在终端打开新 Codex 对话", "success")
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                        >
+                          <span>打开新对话 (Codex)</span>
+                          <span className="font-mono text-[10px] opacity-75">codex</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openCodexContinueTerminal(view.path)
+                              .then(() =>
+                                onToast("已启动终端执行 codex resume --last", "success")
+                              )
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <span>续聊最新 Codex 对话</span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            resume --last
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResumeMenuOpen(false);
+                            api
+                              .openCodexApp(view.path)
+                              .then((msg) => onToast(msg, "success"))
+                              .catch((e) => onToast(String(e), "error"));
+                          }}
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                        >
+                          <span>在 Codex App 中打开</span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            codex app
                           </span>
                         </button>
                       </div>
@@ -2106,8 +2250,8 @@ export function ProjectDetailPage({
                 {view.projectKind === "general" ? (
                   <span className="text-[11px] text-[var(--text-muted)]">
                     {view.health.aiInit.initialized
-                      ? "Claude 上下文已就绪"
-                      : "Claude 上下文未初始化"}
+                      ? `AI 上下文已就绪 (${resolvePrimaryInitDocName(view.health.aiInit)})`
+                      : "AI 上下文未初始化"}
                   </span>
                 ) : (
                   <HealthIconStrip health={view.health} />
@@ -2259,22 +2403,6 @@ export function ProjectDetailPage({
                 )}
                 <div className="mt-2.5 space-y-1 text-xs">
                   <div className="flex justify-between">
-                    <span className="font-mono text-[var(--text-muted)]">CLAUDE.md</span>
-                    <span
-                      className={
-                        view.health.aiInit.hasClaudeMd
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-[var(--text-muted)]"
-                      }
-                    >
-                      {view.health.aiInit.hasClaudeMd
-                        ? view.health.aiInit.initDocUpdatedTs
-                          ? `存在 · ${formatRelativeTime(view.health.aiInit.initDocUpdatedTs)}`
-                          : "存在"
-                        : "缺失"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
                     <span className="font-mono text-[var(--text-muted)]">AGENTS.md</span>
                     <span
                       className={
@@ -2283,9 +2411,61 @@ export function ProjectDetailPage({
                           : "text-[var(--text-muted)]"
                       }
                     >
-                      {view.health.aiInit.hasAgentsMd ? "存在" : "缺失"}
+                      {view.health.aiInit.hasAgentsMd
+                        ? view.health.aiInit.agentsMdUpdatedTs
+                          ? `主文档 · ${formatRelativeTime(view.health.aiInit.agentsMdUpdatedTs)}`
+                          : "存在"
+                        : "缺失"}
                     </span>
                   </div>
+                  <div className="flex justify-between">
+                    <span className="font-mono text-[var(--text-muted)]">CLAUDE.md</span>
+                    <span
+                      title={
+                        view.health.aiInit.claudeMdPointsToAgents
+                          ? "已通过 @AGENTS.md 引用主文档，Claude Code 与其他 AI 共用同一份规范"
+                          : undefined
+                      }
+                      className={
+                        view.health.aiInit.claudeMdPointsToAgents
+                          ? "text-cyan-600 dark:text-cyan-400"
+                          : view.health.aiInit.hasClaudeMd
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-[var(--text-muted)]"
+                      }
+                    >
+                      {view.health.aiInit.claudeMdPointsToAgents
+                        ? "→ @AGENTS.md"
+                        : view.health.aiInit.hasClaudeMd
+                        ? view.health.aiInit.claudeMdUpdatedTs ??
+                          view.health.aiInit.initDocUpdatedTs
+                          ? `存在 · ${formatRelativeTime(
+                              (view.health.aiInit.claudeMdUpdatedTs ??
+                                view.health.aiInit.initDocUpdatedTs)!
+                            )}`
+                          : "存在"
+                        : "缺失"}
+                    </span>
+                  </div>
+                  {(enabledAiEngines.includes("agy") ||
+                    view.health.aiInit.hasGeminiMd) && (
+                    <div className="flex justify-between">
+                      <span className="font-mono text-[var(--text-muted)]">GEMINI.md</span>
+                      <span
+                        className={
+                          view.health.aiInit.hasGeminiMd
+                            ? "text-indigo-600 dark:text-indigo-400"
+                            : "text-[var(--text-muted)]"
+                        }
+                      >
+                        {view.health.aiInit.hasGeminiMd
+                          ? view.health.aiInit.geminiMdUpdatedTs
+                            ? `存在 · ${formatRelativeTime(view.health.aiInit.geminiMdUpdatedTs)}`
+                            : "存在"
+                          : "无"}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span className="font-mono text-[var(--text-muted)]">.claude/</span>
                     <span
@@ -2328,52 +2508,93 @@ export function ProjectDetailPage({
                 </div>
               </div>
               <div className="mt-3 flex flex-col gap-1.5">
-                {!view.health.aiInit.initialized ? (
-                  <button
-                    onClick={handleClaudeInit}
-                    className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-                  >
-                    打开 Claude 去执行 /init
-                  </button>
-                ) : view.health.aiInit.stale ? (
-                  <>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        data-testid="detail-refresh-init-btn"
-                        onClick={handleRefreshClaudeInit}
-                        title="启动 Claude 并注入增量刷新指令，仅更新过时结构与命令，保留手写规则"
-                        className="flex-1 rounded-lg bg-amber-600 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-amber-700"
-                      >
-                        增量更新 CLAUDE.md
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="detail-mark-init-checked-btn"
-                        onClick={handleMarkInitChecked}
-                        title="确认当前 CLAUDE.md 依然准确，将当前 HEAD 记为新的同步基准"
-                        className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                      >
-                        确认仍有效
-                      </button>
-                    </div>
+                {(() => {
+                  const primaryDoc = resolvePrimaryInitDocName(view.health.aiInit);
+                  const effEngine = resolveEffectiveEngine(view, {
+                    defaultAiEngine,
+                    enabledAiEngines,
+                  });
+                  const effLabel = engineDisplayName(effEngine);
+                  if (!view.health.aiInit.initialized) {
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="detail-create-agents-init-btn"
+                          onClick={handleCreateAiInit}
+                          title={`使用当前默认引擎（${effLabel}）扫描仓库并生成通用的 AGENTS.md 与 @AGENTS.md 指针`}
+                          className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                        >
+                          用 {effLabel} 初始化 AGENTS.md
+                        </button>
+                        {enabledAiEngines.includes("claude") && (
+                          <button
+                            type="button"
+                            onClick={handleClaudeInit}
+                            className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                          >
+                            或打开 Claude 终端手动 /init
+                          </button>
+                        )}
+                      </>
+                    );
+                  }
+                  if (view.health.aiInit.stale) {
+                    return (
+                      <>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="detail-refresh-init-btn"
+                            onClick={handleRefreshClaudeInit}
+                            title={`使用 ${effLabel} 增量刷新 ${primaryDoc}，仅更新过时结构与命令，保留手写规则`}
+                            className="flex-1 rounded-lg bg-amber-600 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-amber-700"
+                          >
+                            增量更新 {primaryDoc}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="detail-mark-init-checked-btn"
+                            onClick={handleMarkInitChecked}
+                            title={`确认当前 ${primaryDoc} 依然准确，将当前 HEAD 记为新的同步基准`}
+                            className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            确认仍有效
+                          </button>
+                        </div>
+                        {enabledAiEngines.includes("claude") && (
+                          <button
+                            type="button"
+                            onClick={handleClaudeInit}
+                            className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                          >
+                            或打开空白终端手动 /init
+                          </button>
+                        )}
+                      </>
+                    );
+                  }
+                  return (
                     <button
                       type="button"
-                      onClick={handleClaudeInit}
-                      className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                      data-testid="detail-refresh-init-btn"
+                      onClick={handleRefreshClaudeInit}
+                      title={`使用 ${effLabel} 按最新代码增量同步更新 ${primaryDoc}`}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     >
-                      或打开空白终端手动 /init
+                      增量刷新 {primaryDoc}
                     </button>
-                  </>
-                ) : (
+                  );
+                })()}
+                {view.health.aiInit.hasClaudeMd && !view.health.aiInit.hasAgentsMd && (
                   <button
                     type="button"
-                    data-testid="detail-refresh-init-btn"
-                    onClick={handleRefreshClaudeInit}
-                    title="带上增量刷新指令启动 Claude，按最新代码同步更新 CLAUDE.md"
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    data-testid="detail-migrate-agents-btn"
+                    onClick={handleMigrateToAgentsMd}
+                    title="将现有 CLAUDE.md 无损迁移为 AGENTS.md，并将 CLAUDE.md 改为 @AGENTS.md 指针"
+                    className="w-full rounded-lg border border-cyan-500/35 bg-cyan-500/10 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                   >
-                    增量刷新 CLAUDE.md
+                    迁移至 AGENTS.md（全 AI 通用）
                   </button>
                 )}
                 <div className="flex gap-1.5">
@@ -3558,6 +3779,25 @@ export function ProjectDetailPage({
               icon: <Sparkles className="h-3.5 w-3.5" />,
               onSelect: () => void dispatchToEngine("t3", true),
             });
+          }
+          if (enabledAiEngines.includes("codex")) {
+            dispatchEntries.push(
+              {
+                type: "item",
+                id: "detail-dispatch-codex",
+                label: "派发给 Codex CLI",
+                icon: <Terminal className="h-3.5 w-3.5" />,
+                tone: "warning",
+                onSelect: () => void dispatchToEngine("codex", false),
+              },
+              {
+                type: "item",
+                id: "detail-dispatch-codex-bg",
+                label: "Codex 后台静默执行 (exec)",
+                icon: <Send className="h-3.5 w-3.5" />,
+                onSelect: () => void dispatchToEngine("codex", true),
+              }
+            );
           }
           if (dispatchEntries.length > 0) {
             menuItems.push({

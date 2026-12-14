@@ -15,6 +15,7 @@ import { cwdMatchesProject, getProjectStealthStats } from "../lib/stealthUtils";
 import type {
   AgentStealthOverview,
   AiEngine,
+  CodexSessionEntry,
   T3ProjectActivitySummary,
   T3ThreadItem,
 } from "../types";
@@ -52,7 +53,30 @@ const ENGINE_BADGE: Record<AiEngine, { label: string; cls: string }> = {
     label: "AGY",
     cls: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
   },
+  codex: {
+    label: "CDX",
+    cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  },
 };
+
+let codexSessionsCache: { ts: number; rows: CodexSessionEntry[] } | null = null;
+const CODEX_CACHE_TTL_MS = 10_000;
+
+async function fetchActiveCodexSessionsCached(
+  force = false
+): Promise<CodexSessionEntry[]> {
+  const now = Date.now();
+  if (
+    !force &&
+    codexSessionsCache &&
+    now - codexSessionsCache.ts < CODEX_CACHE_TTL_MS
+  ) {
+    return codexSessionsCache.rows;
+  }
+  const rows = await api.listCodexSessions(false);
+  codexSessionsCache = { ts: Date.now(), rows };
+  return rows;
+}
 
 export function ProjectSessionsStrip({
   projectId,
@@ -82,11 +106,14 @@ export function ProjectSessionsStrip({
   const [inactiveOpen, setInactiveOpen] = useState(false);
   const [t3Threads, setT3Threads] = useState<T3ThreadItem[]>([]);
   const [t3Loading, setT3Loading] = useState(false);
+  const [codexSessions, setCodexSessions] = useState<CodexSessionEntry[]>([]);
+  const [codexLoading, setCodexLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const t3Enabled = enabledAiEngines.includes("t3");
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
+  const codexEnabled = enabledAiEngines.includes("codex");
 
   const stealthStats = useMemo(
     () => getProjectStealthStats(stealthOverview, projectPath),
@@ -116,12 +143,34 @@ export function ProjectSessionsStrip({
     }
   }, [t3Enabled, projectPath]);
 
+  const loadCodexSessions = useCallback(
+    async (force = false) => {
+      if (!codexEnabled) {
+        setCodexSessions([]);
+        return;
+      }
+      setCodexLoading(true);
+      try {
+        const rows = await fetchActiveCodexSessionsCached(force);
+        setCodexSessions(
+          rows.filter((s) => cwdMatchesProject(s.cwd, projectPath))
+        );
+      } catch {
+        setCodexSessions([]);
+      } finally {
+        setCodexLoading(false);
+      }
+    },
+    [codexEnabled, projectPath]
+  );
+
   // Reset collapse & lazy data when switching projects
   useEffect(() => {
     setExpanded(false);
     setShowAllActive(false);
     setInactiveOpen(false);
     setT3Threads([]);
+    setCodexSessions([]);
   }, [projectId]);
 
   useEffect(() => {
@@ -135,6 +184,27 @@ export function ProjectSessionsStrip({
     t3Activity?.activeThreads,
     t3Activity?.lastActiveTs,
   ]);
+
+  // Eagerly load Codex sessions (fast cached SQLite read) so collapsed strip header
+  // accurately shows the `CDX N` badge even before expansion.
+  useEffect(() => {
+    if (codexEnabled) {
+      void loadCodexSessions(false);
+    } else {
+      setCodexSessions([]);
+    }
+  }, [codexEnabled, loadCodexSessions]);
+
+  useEffect(() => {
+    const onChanged = () => {
+      codexSessionsCache = null;
+      if (codexEnabled) {
+        void loadCodexSessions(true);
+      }
+    };
+    window.addEventListener("codex-sessions-changed", onChanged);
+    return () => window.removeEventListener("codex-sessions-changed", onChanged);
+  }, [codexEnabled, loadCodexSessions]);
 
   const activeT3Threads = useMemo(
     () => t3Threads.filter((t) => !t.settled),
@@ -249,6 +319,39 @@ export function ProjectSessionsStrip({
       }
     }
 
+    if (codexEnabled) {
+      for (const c of codexSessions) {
+        const label = c.name?.trim() || c.id;
+        rows.push({
+          key: `codex:${c.id}`,
+          engine: "codex",
+          title: label,
+          isRunning: false,
+          isLive: false,
+          isPinned: Boolean(c.isPinned),
+          ts: c.updatedTs ?? null,
+          statusLabel: c.model ? `Codex · ${c.model}` : "Codex",
+          onResume: () => {
+            api
+              .openCodexResumeTerminal(c.cwd || projectPath, c.id)
+              .then(() =>
+                onToast(`已通过 codex resume 续聊「${label}」`, "success")
+              )
+              .catch((e) => onToast(String(e), "error"));
+          },
+          progressTarget: {
+            sessionId: c.id,
+            codexRolloutPath: c.rolloutPath ?? null,
+            sessionName: label,
+            projectId,
+            projectPath,
+            engine: "codex",
+            isRunning: false,
+          },
+        });
+      }
+    }
+
     rows.sort((a, b) => {
       if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
       if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
@@ -260,9 +363,11 @@ export function ProjectSessionsStrip({
     t3Enabled,
     claudeEnabled,
     agyEnabled,
+    codexEnabled,
     activeT3Threads,
     stealthStats.visible,
     agyMatches,
+    codexSessions,
     projectId,
     projectName,
     projectPath,
@@ -278,16 +383,19 @@ export function ProjectSessionsStrip({
       return "claude";
     }
     if (agyEnabled && agyMatches.length > 0) return "agy";
+    if (codexEnabled && codexSessions.length > 0) return "codex";
     if (t3Enabled && t3Activity?.isArchived) return "t3";
     return undefined;
   }, [
     t3Enabled,
     claudeEnabled,
     agyEnabled,
+    codexEnabled,
     t3Activity,
     stealthStats.visible.length,
     stealthStats.hidden.length,
     agyMatches.length,
+    codexSessions.length,
   ]);
 
   const hiddenClaude = claudeEnabled ? stealthStats.hidden : [];
@@ -298,7 +406,8 @@ export function ProjectSessionsStrip({
       )) ||
     (claudeEnabled &&
       (stealthStats.visible.length > 0 || hiddenClaude.length > 0)) ||
-    agyMatches.length > 0;
+    agyMatches.length > 0 ||
+    codexSessions.length > 0;
 
   const visibleSlice = showAllActive ? activeRows : activeRows.slice(0, 6);
   const inactiveCount = hiddenClaude.length + settledT3Threads.length;
@@ -370,6 +479,11 @@ export function ProjectSessionsStrip({
                   AGY {agyMatches.length}
                 </span>
               )}
+              {codexEnabled && codexSessions.length > 0 && (
+                <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                  CDX {codexSessions.length}
+                </span>
+              )}
             </div>
           )}
         </button>
@@ -407,7 +521,7 @@ export function ProjectSessionsStrip({
 
       {expanded && (
         <div className="border-t border-[var(--border-hairline)] px-4 py-2.5 text-xs">
-          {t3Loading && activeRows.length === 0 ? (
+          {(t3Loading || codexLoading) && activeRows.length === 0 ? (
             <div className="py-3 text-center text-[11px] text-[var(--text-muted)]">
               正在加载该项目关联会话...
             </div>
@@ -624,11 +738,12 @@ export function ProjectSessionsStrip({
               onClick={() => {
                 onStealthChanged();
                 void loadT3Threads();
+                void loadCodexSessions(true);
               }}
               className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <RefreshCw
-                className={`h-3 w-3 ${t3Loading ? "animate-spin" : ""}`}
+                className={`h-3 w-3 ${t3Loading || codexLoading ? "animate-spin" : ""}`}
               />
               刷新列表
             </button>

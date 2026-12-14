@@ -1,4 +1,4 @@
-import { EyeOff, Layers, RefreshCw, Sparkles } from "lucide-react";
+import { EyeOff, Layers, RefreshCw, Sparkles, Terminal } from "lucide-react";
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { getEnabledEngines } from "../lib/aiEngine";
 import type {
@@ -9,6 +9,7 @@ import type {
   ProjectView,
 } from "../types";
 import { AgySessionsPane } from "./AgySessionsPane";
+import { CodexSessionsPane } from "./CodexSessionsPane";
 import type { ConfirmState } from "./ConfirmModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
@@ -48,6 +49,12 @@ const ENGINE_TABS: {
     label: "反重力会话",
     desc: "Antigravity CLI 会话检索与直连",
     icon: Sparkles,
+  },
+  {
+    id: "codex",
+    label: "Codex 会话",
+    desc: "Codex CLI 会话续聊、归档与摘要沉淀",
+    icon: Terminal,
   },
 ];
 
@@ -275,6 +282,14 @@ export function SessionsCenterPage({
                 />
               </div>
             </div>
+          ) : activeEngine === "codex" ? (
+            <CodexSessionsPane
+              projects={projects}
+              initialProjectFilter={initialProjectFilter}
+              onClearInitialProjectFilter={onClearInitialProjectFilter}
+              onRecordSessionProgress={onRecordSessionProgress}
+              onToast={onToast}
+            />
           ) : (
             <AgentStealthPage
               projects={projects}

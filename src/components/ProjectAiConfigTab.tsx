@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Terminal,
   Trash2,
   Webhook,
   X,
@@ -44,6 +45,11 @@ import { McpWorkspacePane } from "./ai-config/McpWorkspacePane";
 const AgyConfigWorkspace = lazy(() =>
   import("./ai-config/AgyConfigWorkspace").then((m) => ({
     default: m.AgyConfigWorkspace,
+  }))
+);
+const CodexConfigWorkspace = lazy(() =>
+  import("./ai-config/CodexConfigWorkspace").then((m) => ({
+    default: m.CodexConfigWorkspace,
   }))
 );
 const PluginsMarketplacePane = lazy(() =>
@@ -273,19 +279,30 @@ export function ProjectAiConfigTab({
 }) {
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
-  const [engineView, setEngineView] = useState<"claude" | "agy">(() => {
+  const codexEnabled = enabledAiEngines.includes("codex");
+  const configEngineCount =
+    (claudeEnabled ? 1 : 0) + (agyEnabled ? 1 : 0) + (codexEnabled ? 1 : 0);
+  const [engineView, setEngineView] = useState<"claude" | "agy" | "codex">(() => {
+    if (defaultEngine === "codex" && codexEnabled) return "codex";
     if (defaultEngine === "agy" && agyEnabled) return "agy";
-    if (!claudeEnabled && agyEnabled) return "agy";
+    if (claudeEnabled) return "claude";
+    if (agyEnabled) return "agy";
+    if (codexEnabled) return "codex";
     return "claude";
   });
 
   useEffect(() => {
-    if (engineView === "claude" && !claudeEnabled && agyEnabled) {
-      setEngineView("agy");
-    } else if (engineView === "agy" && !agyEnabled && claudeEnabled) {
-      setEngineView("claude");
+    if (engineView === "claude" && !claudeEnabled) {
+      if (agyEnabled) setEngineView("agy");
+      else if (codexEnabled) setEngineView("codex");
+    } else if (engineView === "agy" && !agyEnabled) {
+      if (claudeEnabled) setEngineView("claude");
+      else if (codexEnabled) setEngineView("codex");
+    } else if (engineView === "codex" && !codexEnabled) {
+      if (claudeEnabled) setEngineView("claude");
+      else if (agyEnabled) setEngineView("agy");
     }
-  }, [engineView, claudeEnabled, agyEnabled]);
+  }, [engineView, claudeEnabled, agyEnabled, codexEnabled]);
   const [config, setConfig] = useState<ProjectAiProfile | null>(() =>
     getCachedClaudeProfile(projectId)
   );
@@ -463,7 +480,7 @@ export function ProjectAiConfigTab({
     };
   }, [config]);
 
-  if (!claudeEnabled && !agyEnabled) {
+  if (!claudeEnabled && !agyEnabled && !codexEnabled) {
     return (
       <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-center">
         <Sparkles className="mx-auto h-6 w-6 text-cyan-500" />
@@ -471,8 +488,93 @@ export function ProjectAiConfigTab({
           当前仅启用了 T3 Code 引擎
         </p>
         <p className="mt-1 text-xs text-[var(--text-muted)]">
-          T3 Code 的全局 MCP（含 ai-project-manager）与模型配置由 T3 Code 自身管理；如需管理本项目的 .claude/ 或 .agents/ 配置，可在「设置 → AI 引擎与 MCP」中勾选对应引擎。
+          T3 Code 的全局 MCP（含 ai-project-manager）与模型配置由 T3 Code 自身管理；如需管理本项目的 .claude/、.agents/ 或 Codex config.toml 配置，可在「设置 → AI 引擎与 MCP」中勾选对应引擎。
         </p>
+      </div>
+    );
+  }
+
+  const renderEngineSwitcher = () => {
+    if (configEngineCount <= 1) return null;
+    return (
+      <div
+        data-testid="ai-config-engine-switcher"
+        className="inline-flex flex-wrap items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
+      >
+        {claudeEnabled && (
+          <button
+            type="button"
+            onClick={() => setEngineView("claude")}
+            className={`rounded-md px-3 py-1 font-medium transition ${
+              engineView === "claude"
+                ? "bg-sky-600 text-white shadow-xs"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            Claude Code (.claude)
+          </button>
+        )}
+        {agyEnabled && (
+          <button
+            type="button"
+            onClick={() => setEngineView("agy")}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium transition ${
+              engineView === "agy"
+                ? "bg-indigo-600 text-white shadow-xs"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Sparkles
+              className={`h-3 w-3 ${
+                engineView === "agy" ? "text-white" : "text-indigo-500"
+              }`}
+            />
+            反重力 AGY (.agents / GEMINI.md)
+          </button>
+        )}
+        {codexEnabled && (
+          <button
+            type="button"
+            onClick={() => setEngineView("codex")}
+            className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium transition ${
+              engineView === "codex"
+                ? "bg-amber-600 text-white shadow-xs"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Terminal
+              className={`h-3 w-3 ${
+                engineView === "codex" ? "text-white" : "text-amber-500"
+              }`}
+            />
+            Codex CLI (config.toml / AGENTS.md)
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  if (engineView === "codex") {
+    return (
+      <div className="space-y-4">
+        {configEngineCount > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderEngineSwitcher()}
+          </div>
+        )}
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
+              正在加载 Codex CLI 配置工作台...
+            </div>
+          }
+        >
+          <CodexConfigWorkspace
+            projectPath={projectPath}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -480,29 +582,10 @@ export function ProjectAiConfigTab({
   if (engineView === "agy") {
     return (
       <div className="space-y-4">
-        {claudeEnabled && agyEnabled && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            data-testid="ai-config-engine-switcher"
-            className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
-          >
-            <button
-              type="button"
-              onClick={() => setEngineView("claude")}
-              className="rounded-md px-3 py-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              Claude Code (.claude)
-            </button>
-            <button
-              type="button"
-              onClick={() => setEngineView("agy")}
-              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 font-medium text-white shadow-xs"
-            >
-              <Sparkles className="h-3 w-3" />
-              反重力 AGY (.agents / GEMINI.md)
-            </button>
+        {configEngineCount > 1 && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {renderEngineSwitcher()}
           </div>
-        </div>
         )}
         <Suspense
           fallback={
@@ -1129,28 +1212,9 @@ export function ProjectAiConfigTab({
 
   return (
     <div className="space-y-4">
-      {claudeEnabled && agyEnabled && (
+      {configEngineCount > 1 && (
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          data-testid="ai-config-engine-switcher"
-          className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => setEngineView("claude")}
-            className="rounded-md bg-sky-600 px-3 py-1 font-medium text-white shadow-xs"
-          >
-            Claude Code (.claude)
-          </button>
-          <button
-            type="button"
-            onClick={() => setEngineView("agy")}
-            className="inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <Sparkles className="h-3 w-3 text-indigo-500" />
-            反重力 AGY (.agents / GEMINI.md)
-          </button>
-        </div>
+        {renderEngineSwitcher()}
 
         {crossEngineParity &&
           (crossEngineParity.claudeOnlyProjectMcps.length > 0 ||

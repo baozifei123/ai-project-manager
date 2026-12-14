@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
   ArrowUpToLine,
   Check,
   CheckSquare,
@@ -398,6 +399,7 @@ export function OverviewPage({
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
   const t3Enabled = enabledAiEngines.includes("t3");
+  const codexEnabled = enabledAiEngines.includes("codex");
   const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
@@ -4442,7 +4444,7 @@ export function OverviewPage({
                 </span>
               </div>
 
-              {(t3Enabled || agyEnabled) && (
+              {(t3Enabled || agyEnabled || codexEnabled) && (
                 <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
                   {t3Enabled && (
                     <button
@@ -4504,6 +4506,48 @@ export function OverviewPage({
                           反重力续聊最新
                         </span>
                         <span className="font-mono text-[10px] opacity-70">agy -c</span>
+                      </button>
+                    </>
+                  )}
+                  {codexEnabled && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaudeMenu(null);
+                          api
+                            .openCodexInitTerminal(p.path)
+                            .then(() =>
+                              onToast(`已打开「${projectTitle(p)}」Codex 新对话`, "success")
+                            )
+                            .catch((err) => onToast(String(err), "error"));
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Terminal className="h-3.5 w-3.5" />
+                          Codex 新对话
+                        </span>
+                        <span className="font-mono text-[10px] opacity-70">codex</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClaudeMenu(null);
+                          api
+                            .openCodexContinueTerminal(p.path)
+                            .then(() =>
+                              onToast(`已续聊「${projectTitle(p)}」Codex 对话`, "success")
+                            )
+                            .catch((err) => onToast(String(err), "error"));
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-amber-600 hover:bg-amber-500/10 dark:text-amber-300"
+                      >
+                        <span className="inline-flex items-center gap-1.5 font-medium">
+                          <Play className="h-3.5 w-3.5" />
+                          Codex 续聊最新
+                        </span>
+                        <span className="font-mono text-[10px] opacity-70">resume</span>
                       </button>
                     </>
                   )}
@@ -4998,6 +5042,42 @@ export function OverviewPage({
                   打开反重力 CLI (agy)
                 </button>
               )}
+              {codexEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = contextMenu.project;
+                      setContextMenu(null);
+                      api
+                        .openCodexContinueTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」Codex CLI`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                  >
+                    <Terminal className="h-3.5 w-3.5" />
+                    打开 Codex CLI (codex)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const p = contextMenu.project;
+                      setContextMenu(null);
+                      api
+                        .openCodexApp(p.path)
+                        .then((msg) => onToast(msg, "success"))
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                    在 Codex App 中打开
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -5006,16 +5086,17 @@ export function OverviewPage({
                   Promise.all([
                     api.trustClaudeDirectories([p.path]),
                     api.trustAgyDirectories([p.path]).catch(() => null),
+                    api.trustCodexDirectories([p.path]).catch(() => null),
                   ])
                     .then(([rep]) =>
-                      onToast(`${rep.message}（已同步反重力信任）`, "success")
+                      onToast(`${rep.message}（已同步反重力与 Codex 信任）`, "success")
                     )
                     .catch((err) => onToast(String(err), "error"));
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                信任此目录 (Claude + 反重力)
+                信任此目录 (Claude + 反重力 + Codex)
               </button>
             </>
           )}

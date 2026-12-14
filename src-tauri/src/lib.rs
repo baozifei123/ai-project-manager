@@ -4,6 +4,7 @@ pub mod ai_discovery;
 pub mod ai_registry;
 pub mod antigravity;
 pub mod claude_config;
+pub mod codex;
 mod commands;
 pub mod db;
 pub mod git_ops;
@@ -906,6 +907,7 @@ pub fn run() {
             let db_path = app_data_dir.join("data.db");
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
+            let _ = database.auto_enable_codex_once_if_detected(codex::is_codex_available());
             let initial_settings = database.get_settings().unwrap_or_default();
             actions::repair_autostart_if_enabled(initial_settings.silent_launch_at_login);
 
@@ -1139,6 +1141,7 @@ pub fn run() {
             commands::ensure_release_gitignore,
             commands::sync_release_policy_to_project_claude_md,
             commands::remove_release_policy_from_project_claude_md,
+            commands::migrate_claude_md_to_agents_md,
             commands::delete_merged_branches,
             commands::mark_project_reviewed,
             commands::mark_project_init_checked,
@@ -1365,7 +1368,24 @@ pub fn run() {
             commands::sync_project_to_sessions,
             commands::sync_projects_batch_to_sessions,
             commands::sync_all_projects_to_sessions,
+            commands::pull_t3_state_to_projects,
             commands::restore_project_sessions,
+            commands::get_codex_cli_status,
+            commands::open_codex_init_terminal,
+            commands::open_codex_continue_terminal,
+            commands::open_codex_resume_terminal,
+            commands::open_codex_with_prompt_terminal,
+            commands::launch_codex_background_task,
+            commands::open_codex_app,
+            commands::list_codex_sessions_cmd,
+            commands::archive_codex_session_cmd,
+            commands::extract_codex_session_summary,
+            commands::get_project_codex_profile,
+            commands::trust_codex_directories,
+            commands::update_codex_behavior,
+            commands::toggle_codex_mcp_server,
+            commands::remove_codex_mcp_server,
+            commands::sync_selected_claude_mcps_to_codex,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

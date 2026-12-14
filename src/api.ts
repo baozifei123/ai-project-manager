@@ -22,6 +22,9 @@ import type {
   ClaudeTrustFixReport,
   ClaudeTrustOverview,
   CleanTmpReport,
+  CodexCliStatus,
+  CodexSessionEntry,
+  CodexTrustReport,
   CuratedSkillItem,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
@@ -43,6 +46,7 @@ import type {
   ProgressEntry,
   ProjectAgyProfile,
   ProjectAiProfile,
+  ProjectCodexProfile,
   ProjectDetail,
   ProjectDocsAndMemory,
   ProjectKind,
@@ -274,6 +278,10 @@ export const api = {
       "remove_release_policy_from_project_claude_md",
       { projectId }
     ),
+  migrateClaudeMdToAgentsMd: (projectId: string) =>
+    invoke<[string, ProjectView]>("migrate_claude_md_to_agents_md", {
+      projectId,
+    }),
   removeWorktreeBgIsolation: (projectId: string) =>
     invoke<[string, ProjectView]>("remove_worktree_bg_isolation", {
       projectId,
@@ -1265,6 +1273,10 @@ export const api = {
     invoke<SessionLinkageSyncReport>("sync_all_projects_to_sessions", {
       homeOverride: homeOverride ?? null,
     }),
+  pullT3StateToProjects: (homeOverride?: string | null) =>
+    invoke<SessionLinkageSyncReport>("pull_t3_state_to_projects", {
+      homeOverride: homeOverride ?? null,
+    }),
   restoreProjectSessions: (
     projectId: string,
     homeOverride?: string | null
@@ -1272,6 +1284,61 @@ export const api = {
     invoke<SessionLinkageSyncReport>("restore_project_sessions", {
       projectId,
       homeOverride: homeOverride ?? null,
+    }),
+
+  // Codex CLI & Config Integration
+  getCodexCliStatus: () => invoke<CodexCliStatus>("get_codex_cli_status"),
+  openCodexInitTerminal: (path: string) =>
+    invoke<void>("open_codex_init_terminal", { path }),
+  openCodexContinueTerminal: (path: string) =>
+    invoke<void>("open_codex_continue_terminal", { path }),
+  openCodexResumeTerminal: (path: string, sessionId: string) =>
+    invoke<void>("open_codex_resume_terminal", { path, sessionId }),
+  openCodexWithPromptTerminal: (path: string, prompt: string) =>
+    invoke<void>("open_codex_with_prompt_terminal", { path, prompt }),
+  launchCodexBackgroundTask: (path: string, prompt: string) =>
+    invoke<string>("launch_codex_background_task", { path, prompt }),
+  openCodexApp: (path?: string | null) =>
+    invoke<string>("open_codex_app", { path: path ?? null }),
+  listCodexSessions: (includeArchived = false) =>
+    invoke<CodexSessionEntry[]>("list_codex_sessions_cmd", {
+      includeArchived,
+    }),
+  archiveCodexSession: (sessionId: string, archive: boolean) =>
+    invoke<string>("archive_codex_session_cmd", { sessionId, archive }),
+  extractCodexSessionSummary: (
+    sessionId: string,
+    rolloutPath?: string | null
+  ) =>
+    invoke<SessionSummaryExtract>("extract_codex_session_summary", {
+      sessionId,
+      rolloutPath: rolloutPath ?? null,
+    }),
+  getProjectCodexProfile: (projectPath: string) =>
+    invoke<ProjectCodexProfile>("get_project_codex_profile", { projectPath }),
+  trustCodexDirectories: (paths: string[]) =>
+    invoke<CodexTrustReport>("trust_codex_directories", { paths }),
+  updateCodexBehavior: (
+    model?: string | null,
+    sandboxMode?: string | null,
+    approvalPolicy?: string | null
+  ) =>
+    invoke<string>("update_codex_behavior", {
+      model: model ?? null,
+      sandboxMode: sandboxMode ?? null,
+      approvalPolicy: approvalPolicy ?? null,
+    }),
+  toggleCodexMcpServer: (name: string, enabled: boolean) =>
+    invoke<string>("toggle_codex_mcp_server", { name, enabled }),
+  removeCodexMcpServer: (name: string) =>
+    invoke<string>("remove_codex_mcp_server", { name }),
+  syncSelectedClaudeMcpsToCodex: (
+    projectPath: string,
+    selections: AgyMcpSyncSelection[]
+  ) =>
+    invoke<AgySyncReport>("sync_selected_claude_mcps_to_codex", {
+      projectPath,
+      selections,
     }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({

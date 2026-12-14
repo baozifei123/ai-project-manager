@@ -1500,7 +1500,7 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
         .spawn(move || {
             use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
             use std::sync::mpsc;
-            use tauri::Emitter;
+            use tauri::{Emitter, Manager};
 
             let Ok(paths) = StealthPaths::default_user() else {
                 return;
@@ -1532,6 +1532,17 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
             }
             let mut t3_userdata_watch_dir: Option<PathBuf> = None;
             let mut ai_config_watch_dirs: Vec<PathBuf> = Vec::new();
+            let mut app_db_watch_dir: Option<PathBuf> = None;
+            if let Ok(app_data_dir) = app.path().app_data_dir() {
+                if app_data_dir.is_dir()
+                    && watcher
+                        .watch(&app_data_dir, RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    app_db_watch_dir = Some(app_data_dir);
+                    watching_any = true;
+                }
+            }
             if let Some(home) = dirs::home_dir() {
                 let agy_cli_dir = home.join(".gemini").join("antigravity-cli");
                 if agy_cli_dir.is_dir()
@@ -1554,6 +1565,7 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 for cfg_dir in [
                     home.join(".gemini").join("config"),
                     home.join(".cc-switch"),
+                    crate::codex::codex_home_dir(),
                 ] {
                     if cfg_dir.is_dir()
                         && watcher
@@ -1585,9 +1597,25 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 }
             };
 
+            let is_db_event = |ev: &Event| -> bool {
+                if let Some(ref db_dir) = app_db_watch_dir {
+                    !ev.paths.is_empty() && ev.paths.iter().all(|p| p.starts_with(db_dir))
+                } else {
+                    false
+                }
+            };
+
             let is_relevant_event = |ev: &Event| -> bool {
                 if matches!(ev.kind, notify::EventKind::Access(_)) {
                     return false;
+                }
+                if is_db_event(ev) {
+                    return ev.paths.iter().any(|p| {
+                        matches!(
+                            p.file_name().and_then(|s| s.to_str()),
+                            Some("data.db" | "data.db-wal")
+                        )
+                    });
                 }
                 if is_ai_config_event(ev) {
                     return ev.paths.iter().any(|p| {
@@ -1598,6 +1626,7 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                                     | "skills.json"
                                     | "hooks.json"
                                     | "config.json"
+                                    | "config.toml"
                                     | "cc-switch.db"
                                     | "cc-switch.db-wal"
                                     | "skill-discovery-cache.json"
@@ -1632,12 +1661,15 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 }
                 let mut saw_ai_cfg = is_ai_config_event(&ev);
                 let mut saw_t3 = is_t3_event(&ev);
-                let mut saw_stealth = !saw_ai_cfg;
+                let mut saw_db = is_db_event(&ev);
+                let mut saw_stealth = !saw_ai_cfg && !saw_db;
                 while let Ok(next) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
                     if let Ok(nev) = next {
                         if is_relevant_event(&nev) {
                             if is_ai_config_event(&nev) {
                                 saw_ai_cfg = true;
+                            } else if is_db_event(&nev) {
+                                saw_db = true;
                             } else {
                                 if is_t3_event(&nev) {
                                     saw_t3 = true;
@@ -1650,6 +1682,9 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 if saw_ai_cfg {
                     crate::ai_registry::invalidate_all_ai_config_caches();
                     let _ = app.emit("ai-config-changed", ());
+                }
+                if saw_db {
+                    let _ = app.emit("db-external-changed", ());
                 }
                 if saw_t3 {
                     let _ = app.emit("t3-state-changed", ());
@@ -2297,7 +2332,7 @@ pub fn hide_project_agent_sessions_at(
     let ids: Vec<String> = overview
         .visible_agents
         .iter()
-        .filter(|a| is_cwd_protected(a.cwd.as_deref(), &match_set))
+        .filter(|a| !a.is_protected && is_cwd_protected(a.cwd.as_deref(), &match_set))
         .map(|a| a.id.clone())
         .collect();
 
@@ -2464,7 +2499,7 @@ pub fn batch_hide_project_agent_sessions_at(
     let ids: Vec<String> = overview
         .visible_agents
         .iter()
-        .filter(|a| is_cwd_protected(a.cwd.as_deref(), &match_set))
+        .filter(|a| !a.is_protected && is_cwd_protected(a.cwd.as_deref(), &match_set))
         .map(|a| a.id.clone())
         .collect();
 

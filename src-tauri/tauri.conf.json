@@ -30,7 +30,8 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
-      "target/release/ai-pm-mcp.exe": "ai-pm-mcp.exe"
+      "target/release/ai-pm-mcp.exe": "ai-pm-mcp.exe",
+      "target/release/aipm.exe": "aipm.exe"
     },
     "windows": {
       "nsis": {

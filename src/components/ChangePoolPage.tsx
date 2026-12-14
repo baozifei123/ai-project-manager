@@ -12,6 +12,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -1178,6 +1179,25 @@ export function ChangePoolPage({
               icon: <Sparkles className="h-3.5 w-3.5" />,
               onSelect: () => void dispatchToEngine("t3", true),
             });
+          }
+          if (enabledAiEngines.includes("codex")) {
+            dispatchEntries.push(
+              {
+                type: "item",
+                id: "dispatch-codex",
+                label: "派发给 Codex CLI",
+                icon: <Terminal className="h-3.5 w-3.5" />,
+                tone: "warning",
+                onSelect: () => void dispatchToEngine("codex", false),
+              },
+              {
+                type: "item",
+                id: "dispatch-codex-bg",
+                label: "Codex 后台静默执行 (exec)",
+                icon: <Send className="h-3.5 w-3.5" />,
+                onSelect: () => void dispatchToEngine("codex", true),
+              }
+            );
           }
           if (dispatchEntries.length > 0) {
             menuItems.push({
