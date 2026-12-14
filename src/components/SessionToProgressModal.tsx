@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   EyeOff,
   FileText,
+  GitCommitHorizontal,
   ListChecks,
   Loader2,
+  Package,
+  Plus,
   Sparkles,
   X,
 } from "lucide-react";
@@ -14,7 +17,9 @@ import { api } from "../api";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
   PRIORITY_META,
+  PRIORITY_ORDER,
   type ChangeItem,
+  type Priority,
   type ProjectView,
   type SessionSummaryExtract,
 } from "../types";
@@ -66,9 +71,15 @@ export function SessionToProgressModal({
   const [updateFocus, setUpdateFocus] = useState(true);
   const [focusText, setFocusText] = useState("");
 
-  // Close-out workflow state: complete pending ChangeItems + close/settle/hide session
+  // Close-out workflow state: complete pending ChangeItems + optional follow-up + close/settle/hide session
   const [pendingChanges, setPendingChanges] = useState<ChangeItem[]>([]);
   const [checkedChangeIds, setCheckedChangeIds] = useState<Set<string>>(new Set());
+  const [followUpTitle, setFollowUpTitle] = useState("");
+  const [followUpPriority, setFollowUpPriority] = useState<Priority>("medium");
+  const [gitDirtyCount, setGitDirtyCount] = useState(0);
+  const [commitBarOpen, setCommitBarOpen] = useState(false);
+  const [commitMessage, setCommitMessage] = useState("");
+  const [gitActionBusy, setGitActionBusy] = useState<"commit" | "stash" | null>(null);
   const [closeAfterSave, setCloseAfterSave] = useState<boolean>(() =>
     readBoolPref(CLOSE_SESSION_PREF_KEY, true)
   );
@@ -114,6 +125,11 @@ export function SessionToProgressModal({
     setFocusText("");
     setUpdateFocus(true);
     setCheckedChangeIds(new Set());
+    setFollowUpTitle("");
+    setFollowUpPriority("medium");
+    setCommitBarOpen(false);
+    setCommitMessage("");
+    setGitActionBusy(null);
     setSelectedProjectId(resolveProjectId(target.projectId, target.projectPath));
 
     const extractPromise = target.t3ThreadId
@@ -150,7 +166,27 @@ export function SessionToProgressModal({
     };
   }, [target, resolveProjectId]);
 
-  // Load pending change items whenever target project changes
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId]
+  );
+
+  useEffect(() => {
+    setCommitBarOpen(false);
+    setCommitMessage("");
+    if (
+      selectedProject &&
+      !selectedProject.isMissing &&
+      selectedProject.health.git.initialized &&
+      selectedProject.health.git.state === "dirty"
+    ) {
+      setGitDirtyCount(Math.max(1, selectedProject.health.git.dirtyCount));
+    } else {
+      setGitDirtyCount(0);
+    }
+  }, [selectedProject]);
+
+  // Load pending change items whenever target project changes (auto-preselect `in_progress` items)
   useEffect(() => {
     if (!target || !selectedProjectId) {
       setPendingChanges([]);
@@ -166,7 +202,11 @@ export function SessionToProgressModal({
           (c) => c.status === "in_progress" || c.status === "open"
         );
         setPendingChanges(open);
-        setCheckedChangeIds(new Set());
+        setCheckedChangeIds(
+          new Set(
+            open.filter((c) => c.status === "in_progress").map((c) => c.id)
+          )
+        );
       })
       .catch(() => {
         if (active) setPendingChanges([]);
@@ -207,6 +247,65 @@ export function SessionToProgressModal({
     });
   };
 
+  const buildDefaultCommitMsg = () => {
+    const rawLine =
+      summaryText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^(目标|结论)[：:]\s*/, "").trim())
+        .find((l) => l.length > 0) ||
+      extracted?.sessionName ||
+      target.sessionName ||
+      "update";
+    const clipped = rawLine.length > 72 ? `${rawLine.slice(0, 72).trimEnd()}…` : rawLine;
+    return `chore: ${clipped}`;
+  };
+
+  const handleExplicitGitCommit = async () => {
+    if (!selectedProjectId || gitActionBusy) return;
+    const msg = commitMessage.trim();
+    if (!msg) {
+      onToast("请填写 Commit 信息", "error");
+      return;
+    }
+    setGitActionBusy("commit");
+    try {
+      const wf = await api.getGitWorkflow(selectedProjectId);
+      const files = wf.changedFiles.map((f) => f.path);
+      if (files.length === 0) {
+        setGitDirtyCount(0);
+        setCommitBarOpen(false);
+        onToast("工作区已干净，无需提交", "info");
+        return;
+      }
+      const [out] = await api.gitCommitChanges(selectedProjectId, files, msg, false);
+      setGitDirtyCount(0);
+      setCommitBarOpen(false);
+      onSaved(selectedProjectId, { closedSession: false });
+      onToast(out || `已提交 ${files.length} 处改动（未 Push）`, "success");
+    } catch (err) {
+      onToast(`提交失败: ${String(err)}`, "error");
+    } finally {
+      setGitActionBusy(null);
+    }
+  };
+
+  const handleExplicitGitStash = async () => {
+    if (!selectedProjectId || gitActionBusy) return;
+    setGitActionBusy("stash");
+    try {
+      const label = (extracted?.sessionName || target.sessionName || "会话收尾").slice(0, 48);
+      const [out] = await api.gitStashPush(selectedProjectId, `收尾暂存: ${label}`);
+      setGitDirtyCount(0);
+      setCommitBarOpen(false);
+      onSaved(selectedProjectId, { closedSession: false });
+      onToast(out || "已暂存当前未提交改动", "success");
+    } catch (err) {
+      onToast(`暂存失败: ${String(err)}`, "error");
+    } finally {
+      setGitActionBusy(null);
+    }
+  };
+
   const handleSave = async () => {
     const pid = selectedProjectId.trim();
     const content = summaryText.trim();
@@ -238,6 +337,21 @@ export function SessionToProgressModal({
         try {
           await api.updateChangeItem({ id: cid, status: "done" });
           doneCount += 1;
+        } catch {}
+      }
+
+      // 1b. Optionally create a follow-up ChangeItem for unfinished tail work
+      let createdFollowUp = false;
+      const cleanFollowUp = followUpTitle.trim();
+      if (cleanFollowUp) {
+        try {
+          await api.createChangeItem({
+            projectId: pid,
+            title: cleanFollowUp,
+            kind: "polish",
+            priority: followUpPriority,
+          });
+          createdFollowUp = true;
         } catch {}
       }
 
@@ -278,6 +392,7 @@ export function SessionToProgressModal({
         updateFocus && focusText.trim() ? "已写入进展并更新聚焦" : "已写入进展日志",
       ];
       if (doneCount > 0) parts.push(`完成 ${doneCount} 条待改项`);
+      if (createdFollowUp) parts.push("新增 1 条遗留待改");
       if (closedLabel) parts.push(closedLabel);
 
       onToast(parts.join(" · "), "success");
@@ -431,7 +546,7 @@ export function SessionToProgressModal({
                           </span>
                           {item.status === "in_progress" && (
                             <span className="shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] text-sky-600 dark:text-sky-300">
-                              进行中
+                              进行中 · 已预选
                             </span>
                           )}
                           <span className="min-w-0 flex-1 truncate">{item.title}</span>
@@ -439,6 +554,107 @@ export function SessionToProgressModal({
                       );
                     })}
                   </div>
+                </div>
+              )}
+
+              {/* Optional inline follow-up ChangeItem */}
+              <div className="flex items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs">
+                <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  data-testid="session-followup-change-input"
+                  value={followUpTitle}
+                  onChange={(e) => setFollowUpTitle(e.target.value)}
+                  placeholder="顺手记一条遗留待改（可选，保存收尾时一起入库）…"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+                {followUpTitle.trim().length > 0 && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {PRIORITY_ORDER.map((pr) => (
+                      <button
+                        key={pr}
+                        type="button"
+                        onClick={() => setFollowUpPriority(pr)}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          followUpPriority === pr
+                            ? PRIORITY_META[pr].badgeClass
+                            : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {PRIORITY_META[pr].label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Explicit dirty Git guardrail (never commits/stashes silently on Save) */}
+              {gitDirtyCount > 0 && (
+                <div
+                  data-testid="session-progress-git-guard"
+                  className="space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/[0.07] px-3 py-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-amber-800 dark:text-amber-200">
+                      仓库有 <strong className="font-mono">{gitDirtyCount}</strong> 处未提交改动
+                      <span className="ml-1 text-[10.5px] opacity-80">（仅显式点击才操作 Git）</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="session-git-open-commit"
+                        disabled={gitActionBusy !== null}
+                        onClick={() => {
+                          if (!commitBarOpen) {
+                            setCommitMessage(buildDefaultCommitMsg());
+                          }
+                          setCommitBarOpen((v) => !v);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
+                      >
+                        <GitCommitHorizontal className="h-3 w-3" />
+                        一键 Commit…
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="session-git-stash"
+                        disabled={gitActionBusy !== null}
+                        onClick={() => void handleExplicitGitStash()}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                        title="执行 git stash push 暂存未提交改动"
+                      >
+                        <Package className="h-3 w-3" />
+                        {gitActionBusy === "stash" ? "暂存中…" : "暂存"}
+                      </button>
+                    </div>
+                  </div>
+                  {commitBarOpen && (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <input
+                        type="text"
+                        data-testid="session-git-commit-input"
+                        value={commitMessage}
+                        onChange={(e) => setCommitMessage(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !gitActionBusy) {
+                            e.preventDefault();
+                            void handleExplicitGitCommit();
+                          }
+                        }}
+                        placeholder="输入 Commit Message（回车提交，绝不自动 Push）"
+                        className="min-w-0 flex-1 rounded-md border border-amber-500/40 bg-[var(--surface-panel)] px-2.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+                      />
+                      <button
+                        type="button"
+                        data-testid="session-git-commit-confirm"
+                        disabled={gitActionBusy !== null || !commitMessage.trim()}
+                        onClick={() => void handleExplicitGitCommit()}
+                        className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-amber-700 disabled:opacity-50"
+                      >
+                        {gitActionBusy === "commit" ? "提交中…" : "确认 Commit"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

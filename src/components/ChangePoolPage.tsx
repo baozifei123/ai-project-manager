@@ -25,7 +25,12 @@ import {
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
 import { getCachedChangePool, setCachedChangePool } from "../lib/pageCache";
-import { buildPromptBundle, formatRelativeTime } from "../lib/promptBundle";
+import {
+  buildEnrichedPromptBundle,
+  formatRelativeTime,
+  readIncludePromptContextPref,
+  writeIncludePromptContextPref,
+} from "../lib/promptBundle";
 import {
   KIND_META,
   NEXT_PRIORITY,
@@ -89,6 +94,9 @@ export function ChangePoolPage({
   } | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [useBgWorktree, setUseBgWorktree] = useState(false);
+  const [includePromptContext, setIncludePromptContext] = useState<boolean>(() =>
+    readIncludePromptContextPref()
+  );
   const [bgBusyId, setBgBusyId] = useState<string | null>(null);
   const [search, setSearch] = useState(() => {
     try {
@@ -253,7 +261,11 @@ export function ChangePoolPage({
       const proj = projects.find((p) => p.id === pid);
       const group = selectedItems.filter((i) => i.projectId === pid);
       if (proj) {
-        chunks.push(buildPromptBundle(proj, group));
+        chunks.push(
+          await buildEnrichedPromptBundle(proj, group, {
+            includeContext: includePromptContext,
+          })
+        );
       }
     }
     try {
@@ -379,6 +391,27 @@ export function ChangePoolPage({
             >
               {batchMode ? "退出批量" : "批量"}
             </button>
+            <label
+              title="派发任务或复制 Prompt 时，自动附带最近 2 条项目进展摘要及当前未提交 Git 文件清单"
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
+                includePromptContext
+                  ? "border-sky-500/45 bg-sky-500/10 font-medium text-sky-700 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <input
+                type="checkbox"
+                data-testid="pool-prompt-context-toggle"
+                checked={includePromptContext}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setIncludePromptContext(next);
+                  writeIncludePromptContextPref(next);
+                }}
+                className="rounded accent-sky-600"
+              />
+              附带近期进展与现场
+            </label>
             <label
               title="后台派发 (--bg) 时是否同时启用独立 Git Worktree 分支隔离 (-w)，便于同项目并发跑多条任务"
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
@@ -911,7 +944,9 @@ export function ChangePoolPage({
                               (p) => p.id === item.projectId
                             );
                             const prompt = proj
-                              ? buildPromptBundle(proj, [item])
+                              ? await buildEnrichedPromptBundle(proj, [item], {
+                                  includeContext: includePromptContext,
+                                })
                               : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
                             const wantWt =
                               useBgWorktree && Boolean(proj?.health.git.initialized);
@@ -970,7 +1005,9 @@ export function ChangePoolPage({
                               (p) => p.id === item.projectId
                             );
                             const prompt = proj
-                              ? buildPromptBundle(proj, [item])
+                              ? await buildEnrichedPromptBundle(proj, [item], {
+                                  includeContext: includePromptContext,
+                                })
                               : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
                             try {
                               const engine = resolveEffectiveEngine(proj, {
@@ -1091,15 +1128,19 @@ export function ChangePoolPage({
       {ctxMenu.state && (() => {
         const item = ctxMenu.state.data;
         const proj = projectById.get(item.projectId);
-        const prompt = proj
-          ? buildPromptBundle(proj, [item])
-          : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
+        const resolvePrompt = async () =>
+          proj
+            ? buildEnrichedPromptBundle(proj, [item], {
+                includeContext: includePromptContext,
+              })
+            : `项目：${item.projectName}\n路径：${item.projectPath}\n\n请协助完成以下任务：\n- ${item.title}${item.description ? `\n  ${item.description}` : ""}`;
         const isUnfinished = item.status === "open" || item.status === "in_progress";
         const isProjectNext = proj?.nextChange?.id === item.id;
         const statusOrder: ChangeStatus[] = ["open", "in_progress", "done", "dropped"];
 
         const dispatchToEngine = async (engine: AiEngine, background = false) => {
           try {
+            const prompt = await resolvePrompt();
             if (background) {
               const out = await launchEngineBackground(
                 engine,
@@ -1313,7 +1354,8 @@ export function ChangePoolPage({
             label: "复制任务 Prompt 包",
             icon: <Copy className="h-3.5 w-3.5" />,
             onSelect: () => {
-              copyTextToClipboard(prompt)
+              resolvePrompt()
+                .then((p) => copyTextToClipboard(p))
                 .then(() => onToast("已复制任务 Prompt 包", "success"))
                 .catch((err) => onToast(String(err), "error"));
             },

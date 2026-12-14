@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { api } from "../api";
 import {
+  buildEnrichedPromptBundle,
   buildInitCreatePrompt,
   buildInitRefreshPrompt,
   buildPromptBundle,
@@ -134,6 +136,110 @@ describe("buildPromptBundle", () => {
     expect(prompt).toContain("CodeGraph");
     expect(prompt).toContain("[修复 · 优先级:高] 修复通知弹窗闪烁");
     expect(prompt).toContain("   需要去重");
+  });
+
+  it("includes truncated recent progress (max 2, <=260 chars) and dirty files (max 15) when enabled", () => {
+    const proj = makeProject();
+    const items: ChangeItem[] = [
+      {
+        id: "c1",
+        projectId: "p1",
+        title: "补齐收尾流程",
+        description: "",
+        kind: "feature",
+        priority: "medium",
+        status: "in_progress",
+        tags: [],
+        createdAt: "2026-12-15T00:00:00Z",
+        updatedAt: "2026-12-15T00:00:00Z",
+        completedAt: null,
+      },
+    ];
+    const longText = "甲".repeat(320);
+    const dirtyFiles = Array.from({ length: 18 }, (_, i) => ({
+      status: "M",
+      path: `src/file-${i + 1}.ts`,
+    }));
+
+    const enriched = buildPromptBundle(proj, items, {
+      includeContext: true,
+      recentProgress: [
+        { content: longText, createdAt: "2026-12-14T10:00:00Z" },
+        { content: "第二条进展", createdAt: "2026-12-13T09:00:00Z" },
+        { content: "第三条不应出现", createdAt: "2026-12-12T08:00:00Z" },
+      ],
+      dirtyFiles,
+    });
+
+    expect(enriched).toContain("## 近期上下文与现场");
+    expect(enriched).toContain("### 最近进展");
+    expect(enriched).toContain(`${"甲".repeat(260)}…`);
+    expect(enriched).toContain("第二条进展");
+    expect(enriched).not.toContain("第三条不应出现");
+    expect(enriched).toContain("工作区未提交改动（共 18 处");
+    expect(enriched).toContain("`src/file-15.ts`");
+    expect(enriched).not.toContain("`src/file-16.ts`");
+    expect(enriched).toContain("其余 3 处未提交改动");
+
+    const pure = buildPromptBundle(proj, items, {
+      includeContext: false,
+      recentProgress: [{ content: "不应注入", createdAt: "2026-12-14T10:00:00Z" }],
+      dirtyFiles,
+    });
+    expect(pure).not.toContain("## 近期上下文与现场");
+    expect(pure).not.toContain("不应注入");
+  });
+
+  it("buildEnrichedPromptBundle skips git IPC for clean repos and reuses prefetchedProgress", async () => {
+    const cleanProj = makeProject({
+      health: {
+        ...makeProject().health,
+        git: {
+          ...makeProject().health.git,
+          state: "clean",
+          dirtyCount: 0,
+        },
+      },
+    });
+    const detailSpy = vi.spyOn(api, "getProjectDetail");
+    const gitSpy = vi.spyOn(api, "getGitWorkflow");
+
+    const text = await buildEnrichedPromptBundle(
+      cleanProj,
+      [
+        {
+          id: "c1",
+          projectId: "p1",
+          title: "快速验证",
+          description: "",
+          kind: "chore",
+          priority: "low",
+          status: "open",
+          tags: [],
+          createdAt: "2026-12-15T00:00:00Z",
+          updatedAt: "2026-12-15T00:00:00Z",
+          completedAt: null,
+        },
+      ],
+      {
+        includeContext: true,
+        prefetchedProgress: [
+          {
+            id: "pr1",
+            projectId: "p1",
+            content: "已预取的最近进展",
+            createdAt: "2026-12-15T00:10:00Z",
+            updatedAt: "2026-12-15T00:10:00Z",
+          },
+        ],
+      }
+    );
+
+    expect(detailSpy).not.toHaveBeenCalled();
+    expect(gitSpy).not.toHaveBeenCalled();
+    expect(text).toContain("已预取的最近进展");
+    detailSpy.mockRestore();
+    gitSpy.mockRestore();
   });
 });
 

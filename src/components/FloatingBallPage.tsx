@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  FileCheck2,
   Pin,
   Plus,
   Terminal,
@@ -18,6 +19,7 @@ import { BrandGlyph } from "./BrandLogo";
 
 interface NotableBallSession {
   id: string;
+  sessionId?: string | null;
   markReadId: string;
   name: string | null;
   cwd: string | null;
@@ -279,6 +281,7 @@ export function FloatingBallPage() {
               )
               .map((a) => ({
                 id: a.id,
+                sessionId: a.sessionId ?? null,
                 markReadId: a.id,
                 name: a.name,
                 cwd: a.cwd,
@@ -1047,6 +1050,51 @@ export function FloatingBallPage() {
                           className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-75 transition hover:bg-sky-500/20 hover:text-sky-300 hover:opacity-100 focus:outline-none"
                         >
                           <Eye className="h-3 w-3" />
+                        </button>
+                      )}
+                      {!(s.isLive && (s.state === "working" || s.state === "blocked")) && (
+                        <button
+                          type="button"
+                          data-testid={`floating-ball-closeout-${s.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isUnread) {
+                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                            }
+                            const payload =
+                              s.engine === "t3"
+                                ? {
+                                    t3ThreadId: s.id,
+                                    sessionName: s.name,
+                                    projectPath: s.cwd,
+                                    engine: "t3",
+                                    isRunning: false,
+                                  }
+                                : s.engine === "agy"
+                                ? {
+                                    sessionId: s.id,
+                                    sessionName: s.name,
+                                    projectPath: s.cwd,
+                                    engine: "agy",
+                                    isRunning: false,
+                                  }
+                                : {
+                                    sessionId: s.sessionId ?? null,
+                                    jobId: s.id,
+                                    sessionName: s.name,
+                                    projectPath: s.cwd,
+                                    engine: "claude",
+                                    isRunning: false,
+                                  };
+                            api
+                              .floatingBallOpenSessionProgress(payload)
+                              .catch(() => {});
+                          }}
+                          title="一键收尾：唤起主窗口记进展、勾待改并收口该会话（自动消红点）"
+                          aria-label="一键收尾"
+                          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-80 transition hover:bg-emerald-500/25 hover:text-emerald-300 hover:opacity-100 focus:outline-none"
+                        >
+                          <FileCheck2 className="h-3 w-3" />
                         </button>
                       )}
                       {isUnread && (

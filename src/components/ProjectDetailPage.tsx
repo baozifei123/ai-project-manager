@@ -36,13 +36,15 @@ import {
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
+  buildEnrichedPromptBundle,
   buildInitCreatePrompt,
   buildInitRefreshPrompt,
-  buildPromptBundle,
   formatDateTime,
   formatLag,
   formatRelativeTime,
+  readIncludePromptContextPref,
   resolvePrimaryInitDocName,
+  writeIncludePromptContextPref,
 } from "../lib/promptBundle";
 import {
   buildChangeDraftFromT3Thread,
@@ -213,6 +215,9 @@ export function ProjectDetailPage({
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [useBgWorktree, setUseBgWorktree] = useState(false);
+  const [includePromptContext, setIncludePromptContext] = useState<boolean>(() =>
+    readIncludePromptContextPref()
+  );
   const [bgLaunchBusy, setBgLaunchBusy] = useState(false);
 
   // Press Escape (when no modal/dropdown/input is focused) to exit batch mode or go back
@@ -880,7 +885,10 @@ export function ProjectDetailPage({
         defaultAiEngine,
         enabledAiEngines,
       });
-      const text = buildPromptBundle(view, [item]);
+      const text = await buildEnrichedPromptBundle(view, [item], {
+        includeContext: includePromptContext,
+        prefetchedProgress: progressEntries,
+      });
       const wtBase =
         engine === "t3" && useBgWorktree && view.health.git.initialized
           ? view.health.git.branch || "HEAD"
@@ -920,7 +928,10 @@ export function ProjectDetailPage({
         defaultAiEngine,
         enabledAiEngines,
       });
-      const text = buildPromptBundle(view, itemsToRun);
+      const text = await buildEnrichedPromptBundle(view, itemsToRun, {
+        includeContext: includePromptContext,
+        prefetchedProgress: progressEntries,
+      });
       const wantWt =
         (engine === "claude" || engine === "t3") &&
         useBgWorktree &&
@@ -1004,7 +1015,10 @@ export function ProjectDetailPage({
   const handleCopyPrompt = async (markInProgress: boolean) => {
     if (selectedItems.length === 0) return;
     try {
-      const text = buildPromptBundle(view, selectedItems);
+      const text = await buildEnrichedPromptBundle(view, selectedItems, {
+        includeContext: includePromptContext,
+        prefetchedProgress: progressEntries,
+      });
       await copyTextToClipboard(text);
       if (markInProgress) {
         await api.batchMarkInProgress(selectedItems.map((i) => i.id));
@@ -1030,7 +1044,10 @@ export function ProjectDetailPage({
       enabledAiEngines,
     });
     try {
-      const text = buildPromptBundle(view, selectedItems);
+      const text = await buildEnrichedPromptBundle(view, selectedItems, {
+        includeContext: includePromptContext,
+        prefetchedProgress: progressEntries,
+      });
       const batchTitle =
         selectedItems.length === 1
           ? selectedItems[0].title
@@ -2838,6 +2855,27 @@ export function ProjectDetailPage({
                       </button>
                     ))}
                   </div>
+                  <label
+                    title="派发任务或复制 Prompt 时，自动附带最近 2 条项目进展摘要及当前未提交 Git 文件清单"
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                      includePromptContext
+                        ? "border-sky-500/45 bg-sky-500/10 font-medium text-sky-700 dark:text-sky-300"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid="detail-prompt-context-toggle"
+                      checked={includePromptContext}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setIncludePromptContext(next);
+                        writeIncludePromptContextPref(next);
+                      }}
+                      className="rounded accent-sky-600"
+                    />
+                    带现场
+                  </label>
                   <button
                     type="button"
                     data-testid="detail-batch-toggle"
@@ -3699,13 +3737,18 @@ export function ProjectDetailPage({
 
       {changeCtxMenu.state && (() => {
         const item = changeCtxMenu.state.data;
-        const prompt = buildPromptBundle(view, [item]);
+        const resolvePrompt = () =>
+          buildEnrichedPromptBundle(view, [item], {
+            includeContext: includePromptContext,
+            prefetchedProgress: progressEntries,
+          });
         const isUnfinished = item.status === "open" || item.status === "in_progress";
         const isNextItem = item.id === firstOpenChangeId;
         const statusOrder: ChangeStatus[] = ["open", "in_progress", "done", "dropped"];
 
         const dispatchToEngine = async (engine: AiEngine, background = false) => {
           try {
+            const prompt = await resolvePrompt();
             if (background) {
               const out = await launchEngineBackground(
                 engine,
@@ -3921,7 +3964,8 @@ export function ProjectDetailPage({
             label: "复制任务 Prompt 包",
             icon: <Copy className="h-3.5 w-3.5" />,
             onSelect: () => {
-              copyTextToClipboard(prompt)
+              resolvePrompt()
+                .then((p) => copyTextToClipboard(p))
                 .then(() => onToast("已复制任务 Prompt 包", "success"))
                 .catch((err) => onToast(String(err), "error"));
             },

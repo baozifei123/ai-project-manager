@@ -1238,6 +1238,8 @@ export const api = {
     }),
   floatingBallOpenT3ThreadPreview: (threadId: string) =>
     invoke<void>("floating_ball_open_t3_thread_preview", { threadId }),
+  floatingBallOpenSessionProgress: (payload: Record<string, unknown>) =>
+    invoke<void>("floating_ball_open_session_progress", { payload }),
   getFloatingBallShowT3: () => invoke<boolean>("get_floating_ball_show_t3"),
   setFloatingBallShowT3: (enabled: boolean) =>
     invoke<boolean>("set_floating_ball_show_t3", { enabled }),

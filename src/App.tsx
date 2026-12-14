@@ -14,12 +14,15 @@ import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import {
+  engineDisplayName,
   getEnabledEngines,
   launchEngineInit,
+  launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "./lib/aiEngine";
 import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
 import { invalidateT3OverviewCache } from "./lib/pageCache";
+import { buildEnrichedPromptBundle } from "./lib/promptBundle";
 import {
   hasReversibleSessionChanges,
   hasSessionSyncChanges,
@@ -650,6 +653,7 @@ export function App() {
     let unlistenCapture: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
     let unlistenOpenT3: (() => void) | null = null;
+    let unlistenOpenProgress: (() => void) | null = null;
     listen("tray-refresh", () => {
       scanAll(false);
       setRefreshNonce((n) => n + 1);
@@ -683,12 +687,27 @@ export function App() {
       if (disposed) fn();
       else unlistenOpenT3 = fn;
     });
+    listen<SessionProgressTarget>("floating-ball-open-session-progress", (ev) => {
+      if (!ev.payload || typeof ev.payload !== "object") return;
+      const home = settingsRef.current.t3codeHomePath?.trim() || null;
+      setSessionProgressTarget({
+        ...ev.payload,
+        t3HomeOverride:
+          ev.payload.engine === "t3"
+            ? ev.payload.t3HomeOverride ?? home
+            : ev.payload.t3HomeOverride ?? null,
+      });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenOpenProgress = fn;
+    });
     return () => {
       disposed = true;
       if (unlistenRefresh) unlistenRefresh();
       if (unlistenCapture) unlistenCapture();
       if (unlistenSettings) unlistenSettings();
       if (unlistenOpenT3) unlistenOpenT3();
+      if (unlistenOpenProgress) unlistenOpenProgress();
     };
   }, [scanAll]);
 
@@ -952,8 +971,40 @@ export function App() {
           }
         );
       }
+      // Non-blocking dirty Git reminder when shelving/archiving a project
+      if (
+        (nextStage === "paused" || nextStage === "archived") &&
+        prevStage !== nextStage
+      ) {
+        const proj = projects.find((p) => p.id === projectId);
+        if (
+          proj &&
+          !proj.isMissing &&
+          proj.health.git.initialized &&
+          proj.health.git.state === "dirty"
+        ) {
+          const count = Math.max(1, proj.health.git.dirtyCount);
+          pushToast(
+            `「${title}」仍有 ${count} 处未提交 Git 改动`,
+            "info",
+            {
+              label: `暂存 ${count} 处改动`,
+              onClick: () => {
+                api
+                  .gitStashPush(projectId, `搁置项目暂存 (${nextStage})`)
+                  .then(([msg]) => {
+                    void refreshSingleProject(projectId);
+                    setRefreshNonce((n) => n + 1);
+                    pushToast(msg || `已暂存「${title}」未提交改动`, "success");
+                  })
+                  .catch((e) => pushToast(`暂存失败: ${String(e)}`, "error"));
+              },
+            }
+          );
+        }
+      }
     },
-    [pushToast, runProjectSessionLinkage]
+    [projects, pushToast, refreshSingleProject, runProjectSessionLinkage]
   );
 
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
@@ -1159,6 +1210,56 @@ export function App() {
       pushToast(`已新增待改项「${clean}」`, "success");
     } catch (err) {
       pushToast(`新增待改项失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleQuickAddAndDispatch = async (
+    projectId: string,
+    title: string,
+    priority: Priority = "medium",
+    kind: ChangeKind = "feature"
+  ) => {
+    const clean = title.trim();
+    if (!clean) return;
+    try {
+      const created = await api.createChangeItem({
+        projectId,
+        title: clean,
+        kind,
+        priority,
+      });
+      await api.updateChangeItem({ id: created.id, status: "in_progress" });
+      const proj = projects.find((p) => p.id === projectId) ?? null;
+      if (!proj) {
+        await refreshSingleProject(projectId);
+        pushToast(`已新增待改项「${clean}」`, "success");
+        return;
+      }
+      const engine = resolveEffectiveEngine(proj, settingsRef.current);
+      const prompt = await buildEnrichedPromptBundle(proj, [
+        { ...created, status: "in_progress" },
+      ]);
+      await launchEngineWithPrompt(engine, proj.path, prompt, clean);
+      await refreshSingleProject(projectId);
+      setRefreshNonce((n) => n + 1);
+      pushToast(
+        engine === "t3"
+          ? `已在 T3 Code 派发线程「${clean}」，并标为进行中`
+          : `已带上「${clean}」直启 ${engineDisplayName(engine)}，并标为进行中`,
+        "success",
+        engine === "t3"
+          ? {
+              label: "打开 T3 查看",
+              onClick: () => {
+                api
+                  .openT3Project(proj.path, projectTitle(proj))
+                  .catch((e) => pushToast(String(e), "error"));
+              },
+            }
+          : undefined
+      );
+    } catch (err) {
+      pushToast(`保存并派发失败: ${String(err)}`, "error");
     }
   };
 
@@ -1667,7 +1768,10 @@ export function App() {
         }}
         projects={projects}
         defaultProjectId={quickCaptureProjectId ?? selectedProjectId}
+        defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+        enabledAiEngines={getEnabledEngines(settings)}
         onSubmit={handleQuickAddChange}
+        onSubmitAndDispatch={handleQuickAddAndDispatch}
       />
 
       <Suspense fallback={null}>

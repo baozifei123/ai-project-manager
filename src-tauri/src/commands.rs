@@ -3565,6 +3565,11 @@ pub fn floating_ball_open_t3_thread_preview(app: AppHandle, thread_id: String) {
 }
 
 #[tauri::command]
+pub fn floating_ball_open_session_progress(app: AppHandle, payload: serde_json::Value) {
+    crate::trigger_floating_ball_open_session_progress(&app, payload);
+}
+
+#[tauri::command]
 pub fn get_floating_ball_show_t3(app: AppHandle) -> bool {
     crate::current_floating_ball_show_t3(&app)
 }

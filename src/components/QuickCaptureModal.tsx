@@ -1,10 +1,12 @@
-import { Plus, X } from "lucide-react";
+import { Play, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
 import {
   KIND_META,
   PRIORITY_META,
   PRIORITY_ORDER,
   projectTitle,
+  type AiEngine,
   type ChangeKind,
   type Priority,
   type ProjectView,
@@ -15,13 +17,24 @@ export function QuickCaptureModal({
   onClose,
   projects,
   defaultProjectId,
+  defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3", "codex"],
   onSubmit,
+  onSubmitAndDispatch,
 }: {
   open: boolean;
   onClose: () => void;
   projects: ProjectView[];
   defaultProjectId?: string | null;
+  defaultAiEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   onSubmit: (
+    projectId: string,
+    title: string,
+    priority: Priority,
+    kind: ChangeKind
+  ) => Promise<void> | void;
+  onSubmitAndDispatch?: (
     projectId: string,
     title: string,
     priority: Priority,
@@ -46,6 +59,31 @@ export function QuickCaptureModal({
   const [kind, setKind] = useState<ChangeKind>("feature");
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === projectId) ?? null,
+    [projects, projectId]
+  );
+  const effectiveEngine = useMemo(
+    () =>
+      resolveEffectiveEngine(selectedProject, {
+        defaultAiEngine,
+        enabledAiEngines,
+      }),
+    [selectedProject, defaultAiEngine, enabledAiEngines]
+  );
+
+  const runDispatch = async () => {
+    const clean = title.trim();
+    if (!clean || !projectId || saving || !onSubmitAndDispatch) return;
+    setSaving(true);
+    try {
+      await onSubmitAndDispatch(projectId, clean, priority, kind);
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -90,6 +128,14 @@ export function QuickCaptureModal({
           if (e.key === "Escape" && !saving) {
             e.preventDefault();
             onClose();
+          } else if (
+            e.key === "Enter" &&
+            (e.ctrlKey || e.metaKey) &&
+            onSubmitAndDispatch &&
+            !saving
+          ) {
+            e.preventDefault();
+            void runDispatch();
           }
         }}
         onSubmit={async (e) => {
@@ -200,10 +246,25 @@ export function QuickCaptureModal({
               type="submit"
               data-testid="global-capture-submit"
               disabled={!title.trim() || !projectId || saving}
-              className="rounded-lg bg-sky-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-sky-700 disabled:opacity-50"
+              className="rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
             >
-              {saving ? "保存中..." : "添加"}
+              {saving ? "保存中..." : "仅添加"}
             </button>
+            {onSubmitAndDispatch && (
+              <button
+                type="button"
+                data-testid="global-capture-dispatch"
+                disabled={!title.trim() || !projectId || saving}
+                onClick={() => void runDispatch()}
+                title="保存待改项、标为进行中，并带上最近进展与现场立即派发给默认引擎 (Ctrl+Enter)"
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Play className="h-3 w-3" />
+                {saving
+                  ? "派发中..."
+                  : `保存并派发 · ${engineShortTag(effectiveEngine)}`}
+              </button>
+            )}
           </div>
         </div>
       </form>

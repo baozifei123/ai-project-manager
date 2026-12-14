@@ -241,6 +241,14 @@ pub fn trigger_floating_ball_open_t3_thread(app: &tauri::AppHandle, thread_id: &
     let _ = app.emit("floating-ball-open-t3-thread", thread_id.to_string());
 }
 
+pub fn trigger_floating_ball_open_session_progress(
+    app: &tauri::AppHandle,
+    payload: serde_json::Value,
+) {
+    show_and_focus_main(app);
+    let _ = app.emit("floating-ball-open-session-progress", payload);
+}
+
 fn dock_floating_ball_geometry(
     app: &tauri::AppHandle,
     win: &tauri::WebviewWindow,
@@ -1361,6 +1369,7 @@ pub fn run() {
             commands::get_t3_floating_ball_snapshot,
             commands::focus_t3_app_window,
             commands::floating_ball_open_t3_thread_preview,
+            commands::floating_ball_open_session_progress,
             commands::get_floating_ball_show_t3,
             commands::set_floating_ball_show_t3,
             commands::list_t3_project_activity_map,

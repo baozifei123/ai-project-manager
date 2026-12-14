@@ -1,14 +1,49 @@
+import { api } from "../api";
 import {
   KIND_META,
   PRIORITY_META,
   projectTitle,
   type ChangeItem,
+  type ProgressEntry,
   type ProjectView,
 } from "../types";
 
+export const PROMPT_CONTEXT_PREF_KEY = "ai-pm-prompt-include-context-v1";
+const MAX_PROGRESS_ITEMS = 2;
+const MAX_PROGRESS_CHARS = 260;
+const MAX_DIRTY_FILES = 15;
+
+export interface PromptBundleContextOptions {
+  recentProgress?: Pick<ProgressEntry, "content" | "createdAt">[];
+  dirtyFiles?: { status: string; path: string }[];
+  includeContext?: boolean;
+}
+
+export function readIncludePromptContextPref(): boolean {
+  try {
+    const v = window.localStorage.getItem(PROMPT_CONTEXT_PREF_KEY);
+    if (v === "0") return false;
+    if (v === "1") return true;
+  } catch {}
+  return true;
+}
+
+export function writeIncludePromptContextPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(PROMPT_CONTEXT_PREF_KEY, enabled ? "1" : "0");
+  } catch {}
+}
+
+function truncatePromptText(raw: string, maxChars: number): string {
+  const compact = raw.replace(/\r?\n+/g, " / ").replace(/\s+/g, " ").trim();
+  if (compact.length <= maxChars) return compact;
+  return `${compact.slice(0, maxChars).trimEnd()}…`;
+}
+
 export function buildPromptBundle(
   project: ProjectView,
-  items: ChangeItem[]
+  items: ChangeItem[],
+  options?: PromptBundleContextOptions
 ): string {
   const name = projectTitle(project);
   const lines: string[] = [];
@@ -38,6 +73,39 @@ export function buildPromptBundle(
     lines.push(`- 工程上下文：${contextHints.join("；")}`);
   }
 
+  const includeContext = options?.includeContext !== false;
+  if (includeContext) {
+    const progressSlice = (options?.recentProgress ?? [])
+      .filter((p) => p.content.trim().length > 0)
+      .slice(0, MAX_PROGRESS_ITEMS);
+    const dirtyAll = options?.dirtyFiles ?? [];
+    const dirtySlice = dirtyAll.slice(0, MAX_DIRTY_FILES);
+
+    if (progressSlice.length > 0 || dirtySlice.length > 0) {
+      lines.push("");
+      lines.push("## 近期上下文与现场");
+      if (progressSlice.length > 0) {
+        lines.push("");
+        lines.push("### 最近进展");
+        for (const entry of progressSlice) {
+          const ts = entry.createdAt ? entry.createdAt.slice(0, 16).replace("T", " ") : "";
+          const prefix = ts ? `[${ts}] ` : "";
+          lines.push(`- ${prefix}${truncatePromptText(entry.content, MAX_PROGRESS_CHARS)}`);
+        }
+      }
+      if (dirtySlice.length > 0) {
+        lines.push("");
+        lines.push(`### 工作区未提交改动（共 ${dirtyAll.length} 处，请避免误覆盖）`);
+        for (const f of dirtySlice) {
+          lines.push(`- \`[${f.status.trim() || "M"}]\` \`${f.path}\``);
+        }
+        if (dirtyAll.length > MAX_DIRTY_FILES) {
+          lines.push(`- …其余 ${dirtyAll.length - MAX_DIRTY_FILES} 处未提交改动`);
+        }
+      }
+    }
+  }
+
   lines.push("");
   lines.push(`## 待处理事项（共 ${items.length} 项）`);
   lines.push("");
@@ -64,6 +132,44 @@ export function buildPromptBundle(
   lines.push("请先核对相关实现与影响范围，再按上述优先级逐项推进并验证。");
 
   return lines.join("\n");
+}
+
+export async function buildEnrichedPromptBundle(
+  project: ProjectView,
+  items: ChangeItem[],
+  opts?: {
+    includeContext?: boolean;
+    prefetchedProgress?: ProgressEntry[];
+  }
+): Promise<string> {
+  const includeContext = opts?.includeContext ?? readIncludePromptContextPref();
+  if (!includeContext) {
+    return buildPromptBundle(project, items, { includeContext: false });
+  }
+
+  const needGit = Boolean(
+    !project.isMissing &&
+      project.health.git.initialized &&
+      project.health.git.state === "dirty"
+  );
+  const [detailRes, gitRes] = await Promise.all([
+    opts?.prefetchedProgress
+      ? Promise.resolve(null)
+      : api.getProjectDetail(project.id).catch(() => null),
+    needGit ? api.getGitWorkflow(project.id).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const recentProgress = opts?.prefetchedProgress ?? detailRes?.progressEntries ?? [];
+  const dirtyFiles = (gitRes?.changedFiles ?? []).map((f) => ({
+    status: f.statusLabel || f.worktreeStatus || f.indexStatus || "M",
+    path: f.path,
+  }));
+
+  return buildPromptBundle(project, items, {
+    recentProgress,
+    dirtyFiles,
+    includeContext: true,
+  });
 }
 
 export function resolvePrimaryInitDocName(
