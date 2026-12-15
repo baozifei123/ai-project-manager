@@ -22,10 +22,12 @@ import type {
   ClaudeTrustFixReport,
   ClaudeTrustOverview,
   CleanTmpReport,
+  CliToolboxOverview,
   CodexCliStatus,
   CodexSessionEntry,
   CodexTrustOverview,
   CodexTrustReport,
+  CompanionCliConfig,
   CuratedSkillItem,
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
@@ -1388,6 +1390,16 @@ export const api = {
     });
     return typeof selected === "string" ? selected : null;
   },
+  getCliToolboxOverview: (probeVersions = false) =>
+    invoke<CliToolboxOverview>("get_cli_toolbox_overview", { probeVersions }),
+  setProjectCompanionCli: (
+    projectId: string,
+    companionCli: CompanionCliConfig | null
+  ) =>
+    invoke<ProjectView>("set_project_companion_cli", {
+      projectId,
+      companionCli,
+    }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

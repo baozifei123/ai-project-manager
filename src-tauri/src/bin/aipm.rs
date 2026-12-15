@@ -300,13 +300,15 @@ fn root_help() -> &'static str {
   restore   恢复项目的 T3 归档与 Claude 会话快照（自动置顶防复隐）
   stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
   t3        T3 Code 项目/线程/摘要/Worktree 深度治理
+  cli       本机项目伴生 CLI 与 ~/.local/bin 工具台账巡检
 
 查看子模块详细帮助:
   aipm project --help
   aipm todo --help
   aipm log --help
   aipm stealth --help
-  aipm t3 --help"#
+  aipm t3 --help
+  aipm cli --help"#
 }
 
 fn module_help(module: &str) -> &'static str {
@@ -391,6 +393,13 @@ fn module_help(module: &str) -> &'static str {
   summary         <thread-id>                    提取单条 T3 线程摘要
   worktrees scan                                 扫描孤立/陈旧 Worktree 目录
   worktrees clean --paths p1,p2 [--force-dirty] [--dry-run]"#
+        }
+        "cli" => {
+            r#"aipm cli - 项目伴生 CLI 与本机工具台账
+
+子命令:
+  list    [--probe]                              列出已绑定项目 CLI、陈旧状态、未归属 ~/.local/bin 工具及第三方 CLI Skill
+                                                 加 --probe 时并发实测各命令 --version（默认 0 子进程）"#
         }
         _ => root_help(),
     }
@@ -1709,6 +1718,51 @@ fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Resu
     }
 }
 
+fn handle_cli(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
+    match sub {
+        "list" | "ls" | "status" => {
+            let probe = args.has("probe");
+            let ov = ai_project_manager_lib::cli_toolbox::get_cli_toolbox_overview(db, probe)?;
+            let stale_count = ov.project_clis.iter().filter(|c| c.status == "stale").count();
+            let missing_count = ov
+                .project_clis
+                .iter()
+                .filter(|c| c.status == "missing")
+                .count();
+            let val = json!({
+                "ok": true,
+                "probedVersions": ov.probed_versions,
+                "staleCount": stale_count,
+                "missingCount": missing_count,
+                "overview": ov,
+            });
+            let mut lines = Vec::new();
+            lines.push(format!(
+                "项目伴生 CLI {} 个（落后源码 {} / 未安装 {}）· 待归属 ~/.local/bin {} 个 · 第三方 CLI Skill {} 个",
+                ov.project_clis.len(),
+                stale_count,
+                missing_count,
+                ov.unbound_custom_bins.len(),
+                ov.third_party_cli_skills.len()
+            ));
+            for c in &ov.project_clis {
+                let ver = c.version.as_deref().unwrap_or("-");
+                lines.push(format!(
+                    "  [{}] {} ({}) · ver={} · skill={}",
+                    c.status,
+                    c.config.command,
+                    c.project_name,
+                    ver,
+                    if c.skill_found { "ok" } else { "missing" }
+                ));
+            }
+            print_output(as_json, &val, &lines.join("\n"));
+            Ok(())
+        }
+        _ => Err(format!("未知 cli 子命令：{sub}\n\n{}", module_help("cli"))),
+    }
+}
+
 fn run() -> Result<(), (String, bool)> {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let global_json = raw_args.iter().any(|a| a == "--json");
@@ -1743,7 +1797,7 @@ fn run() -> Result<(), (String, bool)> {
     let result = match module {
         "sync" => handle_sync(&db, &parsed_all, as_json),
         "restore" => handle_restore(&db, &parsed_all, as_json),
-        "project" | "todo" | "log" | "stats" | "stealth" | "t3" => {
+        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" => {
             if rest.is_empty() {
                 println!("{}", module_help(module));
                 return Ok(());
@@ -1761,6 +1815,7 @@ fn run() -> Result<(), (String, bool)> {
                 "stats" => handle_stats(&db, sub, &sub_args, as_json),
                 "stealth" => handle_stealth(&db, sub, &sub_args, as_json),
                 "t3" => handle_t3(&db, sub, &sub_args, as_json),
+                "cli" => handle_cli(&db, sub, &sub_args, as_json),
                 _ => unreachable!(),
             }
         }
@@ -3070,6 +3125,126 @@ trust_level = "trusted"
         .unwrap();
         assert_eq!(cjk_codex_only.hits.len(), 1);
         assert_eq!(cjk_codex_only.hits[0].engine, "codex");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adv_13_cli_toolbox_discovery_staleness_and_db_roundtrip() {
+        use ai_project_manager_lib::cli_toolbox;
+        use ai_project_manager_lib::models::CompanionCliConfig;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-cli-tb-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let local_bin = dir.join("local_bin");
+        let skills_dir = dir.join("skills");
+        let proj_a_dir = dir.join("proj-a");
+        let proj_b_dir = dir.join("proj-b");
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::create_dir_all(&skills_dir).unwrap();
+        fs::create_dir_all(&proj_a_dir).unwrap();
+        fs::create_dir_all(&proj_b_dir).unwrap();
+
+        // Populate synthetic ~/.local/bin
+        fs::write(local_bin.join("mycli.cmd"), "@echo off\necho mycli 1.2.3\n").unwrap();
+        fs::write(local_bin.join("mycli"), "bare-wrapper").unwrap();
+        fs::write(local_bin.join("xocr.cmd"), "@echo off\n").unwrap();
+        fs::write(local_bin.join("xiaomi_ocr.py"), "# ignored").unwrap();
+        fs::write(local_bin.join("python3.12.exe"), b"sys").unwrap();
+        fs::write(local_bin.join("uv.exe"), b"sys").unwrap();
+        fs::write(local_bin.join("rg.exe"), b"sys").unwrap();
+        fs::write(local_bin.join("claude"), b"sys").unwrap();
+        fs::write(local_bin.join("mycli.cmd.bak"), b"ignored").unwrap();
+
+        // Populate synthetic skills
+        fs::create_dir_all(skills_dir.join("mycli-cli")).unwrap();
+        fs::write(skills_dir.join("mycli-cli").join("SKILL.md"), "# mycli").unwrap();
+        fs::create_dir_all(skills_dir.join("officecli")).unwrap();
+        fs::write(skills_dir.join("officecli").join("SKILL.md"), "# officecli").unwrap();
+        fs::create_dir_all(skills_dir.join("cli-hub-meta-skill")).unwrap();
+        fs::write(skills_dir.join("cli-hub-meta-skill").join("SKILL.md"), "# meta").unwrap();
+
+        // 1. DB roundtrip for companion_cli
+        let db = Database::open(&dir.join("cli.db")).unwrap();
+        let pa = db
+            .upsert_discovered_project(&proj_a_dir.to_string_lossy(), true)
+            .unwrap();
+        let pb = db
+            .upsert_discovered_project(&proj_b_dir.to_string_lossy(), true)
+            .unwrap();
+
+        let saved_a = db
+            .set_project_companion_cli(
+                &pa.id,
+                Some(CompanionCliConfig {
+                    command: " mycli ".to_string(),
+                    install_command: Some("pnpm build:cli".to_string()),
+                    skill_name: None,
+                    version_args: None,
+                }),
+            )
+            .unwrap();
+        assert_eq!(saved_a.companion_cli.as_ref().unwrap().command, "mycli");
+
+        db.set_project_companion_cli(
+            &pb.id,
+            Some(CompanionCliConfig {
+                command: "nonexistent_tool_xyz_999".to_string(),
+                install_command: None,
+                skill_name: None,
+                version_args: None,
+            }),
+        )
+        .unwrap();
+
+        // 2. Path traversal / injection rejection
+        assert!(cli_toolbox::resolve_command_binary("../evil", &local_bin).is_none());
+        assert!(cli_toolbox::resolve_command_binary("mycli; calc.exe", &local_bin).is_none());
+        assert!(cli_toolbox::resolve_command_binary("mycli", &local_bin).is_some());
+
+        // 3. Fast zero-subprocess inspect
+        let projects = db.list_projects().unwrap();
+        let ov = cli_toolbox::inspect_cli_toolbox_at(
+            &projects,
+            &local_bin,
+            std::slice::from_ref(&skills_dir),
+            false,
+        );
+        assert_eq!(ov.project_clis.len(), 2);
+        // Sorted missing first, then ready
+        assert_eq!(ov.project_clis[0].config.command, "nonexistent_tool_xyz_999");
+        assert_eq!(ov.project_clis[0].status, "missing");
+        assert!(!ov.project_clis[0].skill_found);
+
+        assert_eq!(ov.project_clis[1].config.command, "mycli");
+        assert_eq!(ov.project_clis[1].status, "ready");
+        assert!(ov.project_clis[1].skill_found, "must auto-match mycli-cli skill");
+        assert!(ov.project_clis[1].binary_path.as_deref().unwrap().ends_with("mycli.cmd"));
+
+        // Unbound custom bins should ONLY contain xocr (mycli is bound, python/uv/rg/claude are system, .py/.bak ignored)
+        let unbound_cmds: Vec<&str> = ov
+            .unbound_custom_bins
+            .iter()
+            .map(|b| b.command.as_str())
+            .collect();
+        assert_eq!(unbound_cmds, vec!["xocr"]);
+        assert_eq!(ov.system_bins.len(), 4);
+
+        // Third-party CLI skills should contain officecli, NOT cli-hub-meta-skill and NOT paired mycli-cli
+        let tp_names: Vec<&str> = ov
+            .third_party_cli_skills
+            .iter()
+            .map(|s| s.skill_name.as_str())
+            .collect();
+        assert_eq!(tp_names, vec!["officecli"]);
+
+        // 4. Clearing binding removes it cleanly
+        let cleared = db.set_project_companion_cli(&pb.id, None).unwrap();
+        assert!(cleared.companion_cli.is_none());
 
         drop(db);
         let _ = fs::remove_dir_all(&dir);

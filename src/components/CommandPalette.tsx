@@ -112,6 +112,7 @@ export function CommandPalette({
   onCycleVisualPreset,
   onToggleFloatingBall,
   onOpenShortcuts,
+  onOpenCliToolbox,
   onStealthChanged,
   onOpenT3Thread,
   t3HomeOverride,
@@ -134,6 +135,7 @@ export function CommandPalette({
   onCycleVisualPreset?: () => void;
   onToggleFloatingBall?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenCliToolbox?: () => void;
   onStealthChanged?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
@@ -345,6 +347,20 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenCliToolbox
+        ? [
+            {
+              id: "act:cli-toolbox",
+              kind: "action" as const,
+              title: "打开 CLI 工具箱（项目伴生 CLI 与本机工具台账）",
+              subtitle: "检查伴生 CLI 是否落后源码、一键重装与配套 Skill 状态",
+              onSelect: () => {
+                onClose();
+                onOpenCliToolbox();
+              },
+            },
+          ]
+        : []),
       ...(onOpenShortcuts
         ? [
             {
@@ -533,6 +549,7 @@ export function CommandPalette({
     onCycleVisualPreset,
     onToggleFloatingBall,
     onOpenShortcuts,
+    onOpenCliToolbox,
     onStealthChanged,
     onToast,
   ]);
@@ -586,6 +603,7 @@ export function CommandPalette({
     if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
     if (id === "act:sync-sessions") return <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />;
+    if (id === "act:cli-toolbox") return <Terminal className="h-3.5 w-3.5 text-sky-500" />;
     if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-indigo-500" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;

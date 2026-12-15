@@ -30,23 +30,37 @@ import type {
   AutostartStatus,
   CodexCliStatus,
   IgnoredDirectory,
+  ProjectView,
   ScanRoot,
   SelfMcpStatus,
   T3CliStatus,
   TokenCacheStats,
 } from "../types";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
+import { CliToolboxPane } from "./CliToolboxPane";
 import type { ConfirmState } from "./ConfirmModal";
 import { RemoteBotSettingsCard } from "./RemoteBotSettingsCard";
 
+export type SettingsTabId = "engines" | "cli" | "workspace" | "desktop" | "data";
+
 export function SettingsPage({
   settings,
+  projects = [],
+  initialTab,
+  initialTabNonce = 0,
+  onOpenProject,
+  onProjectUpdated,
   onSettingsSaved,
   onRescanRequired,
   onConfirm,
   onToast,
 }: {
   settings: AppSettings;
+  projects?: ProjectView[];
+  initialTab?: SettingsTabId | null;
+  initialTabNonce?: number;
+  onOpenProject?: (projectId: string) => void;
+  onProjectUpdated?: (projectId: string) => void;
   onSettingsSaved: (next: AppSettings) => void;
   onRescanRequired: () => void;
   onConfirm: (cfg: ConfirmState) => void;
@@ -67,13 +81,13 @@ export function SettingsPage({
   const [clearingCache, setClearingCache] = useState(false);
   const [syncingLinkage, setSyncingLinkage] = useState(false);
   const [draft, setDraft] = useState<AppSettings>(settings);
-  const [settingsTab, setSettingsTab] = useState<
-    "engines" | "workspace" | "desktop" | "data"
-  >(() => {
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId>(() => {
+    if (initialTab) return initialTab;
     try {
       const v = window.localStorage.getItem("ai-pm-settings-tab-v1");
       if (
         v === "engines" ||
+        v === "cli" ||
         v === "workspace" ||
         v === "desktop" ||
         v === "data"
@@ -83,6 +97,12 @@ export function SettingsPage({
     } catch {}
     return "engines";
   });
+
+  useEffect(() => {
+    if (initialTab) {
+      setSettingsTab(initialTab);
+    }
+  }, [initialTab, initialTabNonce]);
 
   useEffect(() => {
     try {
@@ -245,6 +265,7 @@ export function SettingsPage({
             {(
               [
                 ["engines", "AI 引擎与 MCP", Sparkles],
+                ["cli", "CLI 工具箱", Terminal],
                 ["workspace", "项目与扫描", FolderOpen],
                 ["desktop", "外观与桌面", Monitor],
                 ["data", "数据与维护", Database],
@@ -277,6 +298,17 @@ export function SettingsPage({
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-6">
+        {/* TAB: CLI Toolbox */}
+        {settingsTab === "cli" && (
+          <CliToolboxPane
+            projects={projects}
+            settings={draft}
+            onOpenProject={onOpenProject}
+            onProjectUpdated={onProjectUpdated}
+            onToast={onToast}
+          />
+        )}
+
         {/* TAB 1: AI Engines & MCP */}
         {settingsTab === "engines" && (
         <section

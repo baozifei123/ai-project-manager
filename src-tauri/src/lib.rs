@@ -4,6 +4,7 @@ pub mod ai_discovery;
 pub mod ai_registry;
 pub mod antigravity;
 pub mod claude_config;
+pub mod cli_toolbox;
 pub mod codex;
 mod commands;
 pub mod db;
@@ -1398,6 +1399,8 @@ pub fn run() {
             commands::toggle_codex_mcp_server,
             commands::remove_codex_mcp_server,
             commands::sync_selected_claude_mcps_to_codex,
+            commands::get_cli_toolbox_overview,
+            commands::set_project_companion_cli,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

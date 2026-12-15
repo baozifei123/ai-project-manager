@@ -92,6 +92,7 @@ import {
   PriorityBadge,
 } from "./HealthBadges";
 import { ContextMenu, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
+import { CompanionCliCard } from "./CompanionCliCard";
 const DeliveryPanel = lazy(() =>
   import("./DeliveryPanel").then((m) => ({ default: m.DeliveryPanel }))
 );
@@ -3728,6 +3729,19 @@ export function ProjectDetailPage({
                   </div>
                 )}
               </div>
+            )}
+
+            {!view.isMissing && (
+              <CompanionCliCard
+                view={view}
+                defaultAiEngine={defaultAiEngine}
+                enabledAiEngines={enabledAiEngines}
+                onViewUpdated={(updated) => {
+                  setDetail((d) => (d ? { ...d, view: updated } : d));
+                  onProjectUpdated();
+                }}
+                onToast={onToast}
+              />
             )}
           </div>
         </div>

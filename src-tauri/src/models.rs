@@ -194,6 +194,74 @@ fn default_custom_source() -> String {
     "custom".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionCliConfig {
+    pub command: String,
+    #[serde(default)]
+    pub install_command: Option<String>,
+    #[serde(default)]
+    pub skill_name: Option<String>,
+    #[serde(default)]
+    pub version_args: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCliEntry {
+    pub project_id: String,
+    pub project_name: String,
+    pub project_path: String,
+    pub config: CompanionCliConfig,
+    /// `"ready"` | `"stale"` | `"missing"`
+    pub status: String,
+    pub binary_path: Option<String>,
+    pub binary_mtime_ts: Option<i64>,
+    pub last_commit_ts: Option<i64>,
+    pub stale_seconds: Option<i64>,
+    pub version: Option<String>,
+    pub probe_error: Option<String>,
+    pub skill_found: bool,
+    pub skill_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredLocalBinEntry {
+    pub name: String,
+    pub command: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub mtime_ts: Option<i64>,
+    pub is_system_tool: bool,
+    pub matched_skill_name: Option<String>,
+    pub matched_skill_path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThirdPartyCliSkillEntry {
+    pub skill_name: String,
+    pub skill_path: String,
+    pub inferred_command: String,
+    pub available: bool,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliToolboxOverview {
+    pub local_bin_dir: String,
+    pub project_clis: Vec<ProjectCliEntry>,
+    pub unbound_custom_bins: Vec<DiscoveredLocalBinEntry>,
+    pub system_bins: Vec<DiscoveredLocalBinEntry>,
+    pub third_party_cli_skills: Vec<ThirdPartyCliSkillEntry>,
+    pub probed_versions: bool,
+    pub checked_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRecord {
@@ -239,6 +307,9 @@ pub struct ProjectRecord {
     /// Optional per-project CLI override: None = follow global default, Some("claude") | Some("agy").
     #[serde(default)]
     pub preferred_ai_engine: Option<String>,
+    /// Optional companion CLI binding for this project (command, install command, paired skill).
+    #[serde(default)]
+    pub companion_cli: Option<CompanionCliConfig>,
     pub created_at: String,
     pub updated_at: String,
 }

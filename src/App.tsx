@@ -12,6 +12,7 @@ import {
 } from "./components/SessionToProgressModal";
 import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
+import type { SettingsTabId } from "./components/SettingsPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import {
   engineDisplayName,
@@ -130,6 +131,8 @@ export function App() {
     useState<SessionsProjectFilter | null>(null);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | null>(null);
+  const [settingsInitialTabNonce, setSettingsInitialTabNonce] = useState(0);
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
@@ -1749,6 +1752,16 @@ export function App() {
             ) : (
               <SettingsPage
                 settings={settings}
+                projects={projects}
+                initialTab={settingsInitialTab}
+                initialTabNonce={settingsInitialTabNonce}
+                onOpenProject={(id) => {
+                  setActiveTab("overview");
+                  setSelectedProjectId(id);
+                }}
+                onProjectUpdated={(id) => {
+                  void refreshSingleProject(id);
+                }}
                 onSettingsSaved={(s) => {
                   setSettings(s);
                   settingsRef.current = s;
@@ -1872,6 +1885,12 @@ export function App() {
                 .catch((e: unknown) => pushToast(String(e), "error"));
             }}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
+            onOpenCliToolbox={() => {
+              setSettingsInitialTab("cli");
+              setSettingsInitialTabNonce((n) => n + 1);
+              setActiveTab("settings");
+              setSelectedProjectId(null);
+            }}
             onStealthChanged={() => {
               loadStealthOverview(true);
             }}

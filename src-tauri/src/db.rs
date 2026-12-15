@@ -1,6 +1,7 @@
 use crate::models::{
     normalize_display_path, path_key, AiConfigPreset, AiPresetPayload, AppSettings, BackupPayload,
-    ChangeItem, ChangeKind, ChangeStatus, CreateChangeItemInput, FloatingBallPosition,
+    ChangeItem, ChangeKind, ChangeStatus, CompanionCliConfig, CreateChangeItemInput,
+    FloatingBallPosition,
     GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
     ProjectKind, ProjectRecord, ProjectSkillProvenance, RemoteBotConfig, RunbookCommand,
     SaveAiPresetInput, ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
@@ -275,6 +276,7 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN last_init_checked_commit TEXT",
             "ALTER TABLE projects ADD COLUMN last_init_checked_at TEXT",
             "ALTER TABLE projects ADD COLUMN preferred_ai_engine TEXT",
+            "ALTER TABLE projects ADD COLUMN companion_cli TEXT",
             "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
@@ -490,7 +492,7 @@ impl Database {
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
                 commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden,
-                last_init_checked_commit, last_init_checked_at, sort_order, preferred_ai_engine
+                last_init_checked_commit, last_init_checked_at, sort_order, preferred_ai_engine, companion_cli
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -553,6 +555,11 @@ impl Database {
                 .get::<_, Option<String>>(25)
                 .unwrap_or(None)
                 .filter(|s| matches!(s.as_str(), "claude" | "agy" | "t3" | "codex")),
+            companion_cli: row
+                .get::<_, Option<String>>(26)
+                .unwrap_or(None)
+                .and_then(|raw| serde_json::from_str::<CompanionCliConfig>(&raw).ok())
+                .filter(|c| !c.command.trim().is_empty()),
             created_at: row.get(16)?,
             updated_at: row.get(17)?,
         })
@@ -636,6 +643,7 @@ impl Database {
             skip_review_check: false,
             custom_commands: Vec::new(),
             preferred_ai_engine: None,
+            companion_cli: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -851,6 +859,47 @@ impl Database {
                 proj.preferred_ai_engine,
                 proj.id
             ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(proj)
+    }
+
+    pub fn set_project_companion_cli(
+        &self,
+        id: &str,
+        cli: Option<CompanionCliConfig>,
+    ) -> Result<ProjectRecord, String> {
+        let mut proj = self
+            .get_project(id)?
+            .ok_or_else(|| format!("项目不存在: {id}"))?;
+        let cleaned = cli.and_then(|mut c| {
+            c.command = c.command.trim().to_string();
+            if c.command.is_empty() {
+                return None;
+            }
+            c.install_command = c
+                .install_command
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            c.skill_name = c
+                .skill_name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            c.version_args = c
+                .version_args
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(c)
+        });
+        let cli_json = cleaned
+            .as_ref()
+            .and_then(|c| serde_json::to_string(c).ok());
+        proj.companion_cli = cleaned;
+        proj.updated_at = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET companion_cli = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cli_json, proj.updated_at, proj.id],
         )
         .map_err(|e| e.to_string())?;
         Ok(proj)
@@ -3419,15 +3468,19 @@ impl Database {
             let tags_json = serde_json::to_string(&p.tags).unwrap_or_else(|_| "[]".to_string());
             let commands_json =
                 serde_json::to_string(&p.custom_commands).unwrap_or_else(|_| "[]".to_string());
+            let companion_cli_json = p
+                .companion_cli
+                .as_ref()
+                .and_then(|c| serde_json::to_string(c).ok());
             tx.execute(
                 "INSERT OR REPLACE INTO projects (
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
                     last_init_checked_commit, last_init_checked_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, is_hidden, sort_order, preferred_ai_engine, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, sort_order, preferred_ai_engine, companion_cli, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
                 params![
                     p.id,
                     norm,
@@ -3454,6 +3507,7 @@ impl Database {
                     if p.is_hidden { 1 } else { 0 },
                     p.sort_order,
                     p.preferred_ai_engine,
+                    companion_cli_json,
                     p.created_at,
                     p.updated_at
                 ],

@@ -164,6 +164,60 @@ export interface DeliveryStatus {
   alertsActive: boolean;
 }
 
+export interface CompanionCliConfig {
+  command: string;
+  installCommand?: string | null;
+  skillName?: string | null;
+  versionArgs?: string | null;
+}
+
+export interface ProjectCliEntry {
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  config: CompanionCliConfig;
+  status: "ready" | "stale" | "missing";
+  binaryPath: string | null;
+  binaryMtimeTs: number | null;
+  lastCommitTs: number | null;
+  staleSeconds: number | null;
+  version: string | null;
+  probeError: string | null;
+  skillFound: boolean;
+  skillPath: string | null;
+}
+
+export interface DiscoveredLocalBinEntry {
+  name: string;
+  command: string;
+  path: string;
+  sizeBytes: number;
+  mtimeTs: number | null;
+  isSystemTool: boolean;
+  matchedSkillName: string | null;
+  matchedSkillPath: string | null;
+  version: string | null;
+}
+
+export interface ThirdPartyCliSkillEntry {
+  skillName: string;
+  skillPath: string;
+  inferredCommand: string;
+  available: boolean;
+  binaryPath: string | null;
+  version: string | null;
+}
+
+export interface CliToolboxOverview {
+  localBinDir: string;
+  projectClis: ProjectCliEntry[];
+  unboundCustomBins: DiscoveredLocalBinEntry[];
+  systemBins: DiscoveredLocalBinEntry[];
+  thirdPartyCliSkills: ThirdPartyCliSkillEntry[];
+  probedVersions: boolean;
+  checkedAt: string;
+}
+
 export interface ProjectView {
   id: string;
   path: string;
@@ -189,6 +243,7 @@ export interface ProjectView {
   skipReviewCheck: boolean;
   customCommands: RunbookCommand[];
   preferredAiEngine?: AiEngine | null;
+  companionCli?: CompanionCliConfig | null;
   createdAt: string;
   updatedAt: string;
   health: EngineeringHealth;

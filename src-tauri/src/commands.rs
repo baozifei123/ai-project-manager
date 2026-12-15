@@ -4040,3 +4040,31 @@ pub async fn sync_selected_claude_mcps_to_codex(
     })
     .await
 }
+
+// ============================================================================
+// Companion CLI Toolbox Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn get_cli_toolbox_overview(
+    db: State<'_, Database>,
+    probe_versions: Option<bool>,
+) -> Result<crate::models::CliToolboxOverview, String> {
+    let db = db.inner().clone();
+    let probe = probe_versions.unwrap_or(false);
+    run_blocking(move || crate::cli_toolbox::get_cli_toolbox_overview(&db, probe)).await
+}
+
+#[tauri::command]
+pub async fn set_project_companion_cli(
+    db: State<'_, Database>,
+    project_id: String,
+    companion_cli: Option<crate::models::CompanionCliConfig>,
+) -> Result<ProjectView, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let rec = db.set_project_companion_cli(&project_id, companion_cli)?;
+        scanner::build_project_view_fast(&db, &rec.id)
+    })
+    .await
+}
