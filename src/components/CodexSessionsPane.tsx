@@ -21,7 +21,9 @@ import {
   type CodexCliStatus,
   type CodexSessionEntry,
   type ProjectView,
+  type SessionSearchHit,
 } from "../types";
+import { HighlightSnippet } from "./HighlightSnippet";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
@@ -53,6 +55,8 @@ export function CodexSessionsPane({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cliStatus, setCliStatus] = useState<CodexCliStatus | null>(null);
+  const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
+  const [ftsSearching, setFtsSearching] = useState(false);
   const reqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -61,6 +65,42 @@ export function CodexSessionsPane({
       .then(setCliStatus)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setFtsHits([]);
+      setFtsSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setFtsSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchClaudeSessions(q, 30, includeArchived, "codex")
+        .then((res) => {
+          if (!cancelled) setFtsHits(res.hits);
+        })
+        .catch(() => {
+          if (!cancelled) setFtsHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setFtsSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, includeArchived]);
+
+  const ftsHitById = useMemo(() => {
+    const map = new Map<string, SessionSearchHit>();
+    for (const h of ftsHits) {
+      map.set(h.sessionId.toLowerCase(), h);
+    }
+    return map;
+  }, [ftsHits]);
 
   const loadSessions = useCallback(
     async (withArchived: boolean, silent = false) => {
@@ -154,6 +194,7 @@ export function CodexSessionsPane({
         if (key !== projectFilter) return false;
       }
       if (!q) return true;
+      if (ftsHitById.has(s.id.toLowerCase())) return true;
       return (
         s.name.toLowerCase().includes(q) ||
         s.preview.toLowerCase().includes(q) ||
@@ -164,7 +205,21 @@ export function CodexSessionsPane({
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [sessions, query, projectFilter, resolveProject]);
+  }, [sessions, query, projectFilter, resolveProject, ftsHitById]);
+
+  const extraFtsHits = useMemo(() => {
+    if (query.trim().length < 2 || ftsHits.length === 0) return [];
+    const shownIds = new Set(filtered.map((s) => s.id.toLowerCase()));
+    return ftsHits.filter((h) => {
+      if (shownIds.has(h.sessionId.toLowerCase())) return false;
+      if (projectFilter !== "all") {
+        const proj = resolveProject(h.cwd);
+        const key = proj.id ?? `cwd:${proj.label}`;
+        if (key !== projectFilter) return false;
+      }
+      return true;
+    });
+  }, [query, ftsHits, filtered, projectFilter, resolveProject]);
 
   const activeCount = useMemo(
     () => sessions.filter((s) => !s.archived).length,
@@ -312,9 +367,14 @@ export function CodexSessionsPane({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索 Codex 会话标题、目录、分支、模型..."
-              className="w-64 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+              placeholder="搜索 Codex 标题、目录、分支或对话正文..."
+              className="w-72 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
             />
+            {ftsSearching && (
+              <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-amber-600 dark:text-amber-400">
+                搜正文…
+              </span>
+            )}
           </div>
         </div>
 
@@ -322,16 +382,19 @@ export function CodexSessionsPane({
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-12 text-center text-xs text-[var(--text-muted)]">
             正在读取本机 Codex 会话记录...
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filtered.length === 0 && extraFtsHits.length === 0 ? (
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-12 text-center text-xs text-[var(--text-muted)]">
             暂无匹配的 Codex 会话记录（来自 ~/.codex/state_5.sqlite 或 sessions/*.jsonl）。
           </div>
         ) : (
+          <>
+          {filtered.length > 0 && (
           <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
             {filtered.map((s) => {
               const proj = resolveProject(s.cwd);
               const tokLabel = formatTokens(s.tokensUsed);
               const isBusy = busyId === s.id;
+              const ftsHit = ftsHitById.get(s.id.toLowerCase());
               return (
                 <div
                   key={s.id}
@@ -374,11 +437,18 @@ export function CodexSessionsPane({
                       )}
                     </div>
 
-                    {s.preview && s.preview !== s.name && (
+                    {ftsHit?.snippet ? (
+                      <p className="line-clamp-2 rounded-md border border-amber-500/20 bg-amber-500/[0.06] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                        <span className="mr-1.5 rounded bg-amber-500/20 px-1 py-0.5 text-[9.5px] font-medium text-amber-700 dark:text-amber-300">
+                          正文命中
+                        </span>
+                        <HighlightSnippet text={ftsHit.snippet} query={query} />
+                      </p>
+                    ) : s.preview && s.preview !== s.name ? (
                       <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                         {s.preview}
                       </p>
-                    )}
+                    ) : null}
 
                     {s.cwd && (
                       <p
@@ -471,6 +541,81 @@ export function CodexSessionsPane({
               );
             })}
           </div>
+          )}
+          {extraFtsHits.length > 0 && (
+            <div
+              data-testid="codex-extra-fts-hits"
+              className="overflow-hidden rounded-xl border border-amber-500/25 bg-[var(--surface-panel)]"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-amber-500/[0.06] px-4 py-2 text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                <span>
+                  其他 / 已归档 Codex 记录中另有 {extraFtsHits.length} 条对话正文命中
+                </span>
+                {!includeArchived && (
+                  <button
+                    type="button"
+                    onClick={() => setIncludeArchived(true)}
+                    className="text-amber-700 underline underline-offset-2 hover:opacity-80 dark:text-amber-300"
+                  >
+                    显示全部已归档
+                  </button>
+                )}
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)]">
+                {extraFtsHits.slice(0, 10).map((h) => {
+                  const proj = resolveProject(h.cwd);
+                  return (
+                    <div
+                      key={h.sessionId}
+                      className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs hover:bg-[var(--surface-subtle)]/50"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-semibold text-[var(--text-primary)]">
+                            {h.name}
+                          </span>
+                          {h.cardState === "hidden" && (
+                            <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                              已归档
+                            </span>
+                          )}
+                          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                            {proj.label}
+                          </span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {formatRelativeTime(h.updatedTs)}
+                          </span>
+                        </div>
+                        {h.snippet && (
+                          <p className="line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                            <HighlightSnippet text={h.snippet} query={query} />
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          api
+                            .openCodexResumeTerminal(h.cwd ?? "", h.sessionId)
+                            .then(() =>
+                              onToast(`已通过 codex resume 续聊「${h.name}」`, "success")
+                            )
+                            .catch((e) =>
+                              onToast(`启动 Codex 续聊失败: ${String(e)}`, "error")
+                            );
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                      >
+                        <Play className="h-3 w-3" />
+                        续聊
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>

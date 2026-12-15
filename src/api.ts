@@ -804,12 +804,14 @@ export const api = {
   searchClaudeSessions: (
     query: string,
     limit?: number,
-    fullHistory?: boolean
+    fullHistory?: boolean,
+    engineFilter?: "claude" | "codex" | "agy" | "claude+agy" | null
   ) =>
     invoke<SessionSearchResponse>("search_claude_sessions", {
       query,
       limit: limit ?? 18,
       fullHistory: fullHistory ?? false,
+      engineFilter: engineFilter ?? null,
     }),
   rebuildSessionSearchIndex: (fullHistory: boolean) =>
     invoke<SessionIndexStats>("rebuild_session_search_index", { fullHistory }),

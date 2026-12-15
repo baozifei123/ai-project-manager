@@ -116,6 +116,7 @@ import {
   StageBadge,
 } from "./HealthBadges";
 import { TodayFocusStrip } from "./TodayFocusStrip";
+import { OverviewConversationHitsStrip } from "./OverviewConversationHitsStrip";
 import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
 
 const HEALTH_GROUPS: {
@@ -345,6 +346,8 @@ export function OverviewPage({
   onBatchDone,
   onBatchProjectsLinked,
   onRestoreProjectSessions,
+  onOpenT3Thread,
+  t3HomeOverride,
   onToast,
 }: {
   projects: ProjectView[];
@@ -390,6 +393,8 @@ export function OverviewPage({
     opts: { stage?: LifecycleStage; isHidden?: boolean }
   ) => void;
   onRestoreProjectSessions?: (projectId: string) => void;
+  onOpenT3Thread?: (threadId: string) => void;
+  t3HomeOverride?: string | null;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -1657,7 +1662,7 @@ export function OverviewPage({
                 data-search-input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索项目..."
+                placeholder="搜索项目或对话正文..."
                 className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-sky-500 focus:outline-none xl:w-56"
               />
               {search && (
@@ -3863,6 +3868,17 @@ export function OverviewPage({
             })}
           </div>
         )}
+
+        {/* Conversation full-text search hits strip (debounced >= 2 chars, non-intrusive) */}
+        <OverviewConversationHitsStrip
+          query={search}
+          projects={projects}
+          t3HomeOverride={t3HomeOverride}
+          onOpenProject={onOpenProject}
+          onOpenT3Thread={onOpenT3Thread}
+          onStealthChanged={onStealthChanged}
+          onToast={onToast}
+        />
 
         {/* Subtle bottom-of-list link to expand Hidden/Archived Zone when collapsed */}
         {viewMode !== "kanban" &&

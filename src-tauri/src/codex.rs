@@ -190,7 +190,7 @@ pub fn codex_config_toml_path() -> PathBuf {
     codex_home_dir().join("config.toml")
 }
 
-fn strip_win_verbatim(raw: &str) -> String {
+pub(crate) fn strip_win_verbatim(raw: &str) -> String {
     let trimmed = raw.trim();
     let stripped = trimmed
         .strip_prefix(r"\\?\UNC\")
@@ -1749,7 +1749,7 @@ fn scan_sessions_from_jsonl(
     out
 }
 
-fn extract_codex_text(payload: &Value) -> Option<String> {
+pub(crate) fn extract_codex_text(payload: &Value) -> Option<String> {
     if let Some(msg) = payload.get("message").and_then(|m| m.as_str()) {
         let t = msg.trim();
         if !t.is_empty() {
@@ -1778,7 +1778,7 @@ fn extract_codex_text(payload: &Value) -> Option<String> {
     None
 }
 
-fn is_codex_injected_user_boilerplate(text: &str) -> bool {
+pub(crate) fn is_codex_injected_user_boilerplate(text: &str) -> bool {
     let t = text.trim();
     t.is_empty()
         || t.starts_with("# AGENTS.md instructions")

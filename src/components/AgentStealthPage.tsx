@@ -49,6 +49,7 @@ import { AgySessionsPane } from "./AgySessionsPane";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
+import { HighlightSnippet } from "./HighlightSnippet";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
@@ -413,6 +414,51 @@ export function AgentStealthPage({
       return "";
     }
   });
+  const [ftsHits, setFtsHits] = useState<
+    import("../types").SessionSearchHit[]
+  >([]);
+  const [ftsSearching, setFtsSearching] = useState(false);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setFtsHits([]);
+      setFtsSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setFtsSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchClaudeSessions(q, 30, false, "claude+agy")
+        .then((res) => {
+          if (!cancelled) setFtsHits(res.hits);
+        })
+        .catch(() => {
+          if (!cancelled) setFtsHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setFtsSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
+  const ftsHitByKey = useMemo(() => {
+    const map = new Map<string, import("../types").SessionSearchHit>();
+    for (const h of ftsHits) {
+      if (h.sessionId) map.set(h.sessionId.toLowerCase(), h);
+      if (h.shortId) map.set(h.shortId.toLowerCase(), h);
+    }
+    return map;
+  }, [ftsHits]);
+
+  const findFtsHit = (id: string, sessionId?: string | null) =>
+    (sessionId ? ftsHitByKey.get(sessionId.toLowerCase()) : undefined) ??
+    ftsHitByKey.get(id.toLowerCase());
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(
     new Set()
   );
@@ -887,10 +933,11 @@ export function AgentStealthPage({
         (a) =>
           (a.name ?? "").toLowerCase().includes(q) ||
           (a.note ?? "").toLowerCase().includes(q) ||
-          a.id.toLowerCase().includes(q)
+          a.id.toLowerCase().includes(q) ||
+          Boolean(findFtsHit(a.id, a.sessionId))
       );
     });
-  }, [allProjectGroups, visibleProjectFilter, query]);
+  }, [allProjectGroups, visibleProjectFilter, query, ftsHitByKey]);
 
   const hiddenProjectGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -907,10 +954,11 @@ export function AgentStealthPage({
         (h) =>
           (h.name ?? "").toLowerCase().includes(q) ||
           (h.note ?? "").toLowerCase().includes(q) ||
-          h.id.toLowerCase().includes(q)
+          h.id.toLowerCase().includes(q) ||
+          Boolean(findFtsHit(h.id, h.sessionId))
       );
     });
-  }, [allProjectGroups, query]);
+  }, [allProjectGroups, query, ftsHitByKey]);
 
   const visibleProjectsCount = useMemo(
     () => allProjectGroups.filter((g) => g.visible.length > 0).length,
@@ -980,6 +1028,7 @@ export function AgentStealthPage({
         return false;
       }
       if (!q) return true;
+      if (findFtsHit(a.id, a.sessionId)) return true;
       const hay = [
         a.id,
         a.name ?? "",
@@ -1003,7 +1052,7 @@ export function AgentStealthPage({
       if (pr !== 0) return pr;
       return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
     });
-  }, [overview, visibleFilter, ageFilter, query, projectPriorityByCwd]);
+  }, [overview, visibleFilter, ageFilter, query, projectPriorityByCwd, ftsHitByKey]);
 
   const autoHideEnabled = overview?.autoHideEnabled ?? false;
   const autoHideHours = overview?.autoHideHours ?? 72;
@@ -1119,11 +1168,13 @@ export function AgentStealthPage({
     const all = overview?.hiddenAgents ?? [];
     const q = query.trim().toLowerCase();
     const matched = q
-      ? all.filter((h) =>
-          [h.id, h.name ?? "", h.note ?? "", h.cwd ?? ""]
-            .join(" ")
-            .toLowerCase()
-            .includes(q)
+      ? all.filter(
+          (h) =>
+            Boolean(findFtsHit(h.id, h.sessionId)) ||
+            [h.id, h.name ?? "", h.note ?? "", h.cwd ?? ""]
+              .join(" ")
+              .toLowerCase()
+              .includes(q)
         )
       : all;
     const cutoffMs = Date.now() - 7 * 86400_000;
@@ -1415,12 +1466,52 @@ export function AgentStealthPage({
     (overview?.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length ?? 0);
   const globalWillRestore = globalHiddenCount > 0;
 
+  const extraFtsHits = useMemo(() => {
+    if (query.trim().length < 2 || ftsHits.length === 0) return [];
+    const shownKeys = new Set<string>();
+    if (statusTab === "visible") {
+      const rows =
+        layoutMode === "projects"
+          ? visibleProjectGroups.flatMap((g) => g.visible)
+          : filteredVisibleFlat;
+      for (const a of rows) {
+        shownKeys.add(a.id.toLowerCase());
+        if (a.sessionId) shownKeys.add(a.sessionId.toLowerCase());
+      }
+    } else if (statusTab === "hidden") {
+      const rows =
+        layoutMode === "projects"
+          ? hiddenProjectGroups.flatMap((g) => g.hidden)
+          : [...recentHiddenAgents, ...olderHiddenAgents];
+      for (const h of rows) {
+        shownKeys.add(h.id.toLowerCase());
+        if (h.sessionId) shownKeys.add(h.sessionId.toLowerCase());
+      }
+    }
+    return ftsHits.filter(
+      (h) =>
+        !shownKeys.has(h.sessionId.toLowerCase()) &&
+        !shownKeys.has(h.shortId.toLowerCase())
+    );
+  }, [
+    query,
+    ftsHits,
+    statusTab,
+    layoutMode,
+    visibleProjectGroups,
+    filteredVisibleFlat,
+    hiddenProjectGroups,
+    recentHiddenAgents,
+    olderHiddenAgents,
+  ]);
+
   const renderVisibleSessionRow = (
     entry: AgentSessionEntry,
     showCwd: boolean
   ) => {
     const st = stateDot(entry);
     const isBusy = busyId === entry.id;
+    const ftsHit = query.trim().length >= 2 ? findFtsHit(entry.id, entry.sessionId) : undefined;
     return (
       <div
         key={entry.id}
@@ -1441,8 +1532,9 @@ export function AgentStealthPage({
             )
             .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
         }}
-        className="group flex items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
+        className="group px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
       >
+        <div className="flex items-center justify-between gap-3">
         {batchMode && (
           <input
             type="checkbox"
@@ -1640,18 +1732,30 @@ export function AgentStealthPage({
             <MoreHorizontal className="h-3.5 w-3.5" />
           </button>
         </div>
+        </div>
+        {ftsHit?.snippet && (
+          <div className="mt-1.5 ml-4.5 line-clamp-2 rounded-md border border-sky-500/20 bg-sky-500/[0.05] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <span className="mr-1.5 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+              正文命中
+            </span>
+            <HighlightSnippet text={ftsHit.snippet} query={query} />
+          </div>
+        )}
       </div>
     );
   };
 
-  const renderHiddenSessionRow = (h: HiddenAgentEntry, showCwd: boolean) => (
+  const renderHiddenSessionRow = (h: HiddenAgentEntry, showCwd: boolean) => {
+    const ftsHit = query.trim().length >= 2 ? findFtsHit(h.id, h.sessionId) : undefined;
+    return (
     <div
       key={h.id}
       onContextMenu={(e) =>
         openContextMenu(e, { kind: "hiddenSession", entry: h })
       }
-      className="flex items-center justify-between gap-3 bg-violet-500/5 px-4 py-2.5 text-xs transition hover:bg-violet-500/10"
+      className="bg-violet-500/5 px-4 py-2.5 text-xs transition hover:bg-violet-500/10"
     >
+      <div className="flex items-center justify-between gap-3">
       {batchMode && (
         <input
           type="checkbox"
@@ -1714,8 +1818,18 @@ export function AgentStealthPage({
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
       </div>
+      </div>
+      {ftsHit?.snippet && (
+        <div className="mt-1.5 ml-6 line-clamp-2 rounded-md border border-violet-500/20 bg-violet-500/[0.06] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          <span className="mr-1.5 rounded bg-violet-500/15 px-1 py-0.5 text-[9.5px] font-medium text-violet-700 dark:text-violet-300">
+            正文命中
+          </span>
+          <HighlightSnippet text={ftsHit.snippet} query={query} />
+        </div>
+      )}
     </div>
-  );
+    );
+  };
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -2162,9 +2276,14 @@ export function AgentStealthPage({
                   data-search-input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索项目或会话..."
+                  placeholder="搜索项目、标题或对话正文..."
                   className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
                 />
+                {ftsSearching && (
+                  <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-sky-600 dark:text-sky-400">
+                    搜正文…
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -3202,6 +3321,88 @@ export function AgentStealthPage({
                   olderHiddenAgents.map((h) => renderHiddenSessionRow(h, true))}
               </>
             )}
+          </div>
+        )}
+
+        {/* Cross-state / history full-text hits not in current tab */}
+        {extraFtsHits.length > 0 && statusTab !== "agy" && statusTab !== "deleted" && (
+          <div
+            data-testid="stealth-extra-fts-hits"
+            className="overflow-hidden rounded-xl border border-sky-500/25 bg-[var(--surface-panel)]"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-sky-500/[0.05] px-4 py-2 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+              <span>
+                其他状态 / 历史记录中另有 {extraFtsHits.length} 条对话正文命中
+              </span>
+            </div>
+            <div className="divide-y divide-[var(--border-hairline)]">
+              {extraFtsHits.slice(0, 10).map((h) => {
+                const isAgy = h.engine === "agy";
+                const leaf = h.cwd
+                  ? h.cwd.split(/[\\/]/).filter(Boolean).pop() ?? h.cwd
+                  : "未知目录";
+                return (
+                  <div
+                    key={`${h.engine ?? "claude"}:${h.sessionId}`}
+                    className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs hover:bg-[var(--surface-subtle)]/50"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {isAgy ? `[反重力] ${h.name}` : h.name}
+                        </span>
+                        <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          {isAgy
+                            ? "AGY"
+                            : h.cardState === "hidden"
+                            ? "已隐身"
+                            : h.cardState === "deleted"
+                            ? "已删卡片"
+                            : "其他视图"}
+                        </span>
+                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                          {leaf}
+                        </span>
+                      </div>
+                      {h.snippet && (
+                        <p className="line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                          <HighlightSnippet text={h.snippet} query={query} />
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isAgy) {
+                          api
+                            .openAgyResumeTerminal(h.cwd ?? "", h.sessionId)
+                            .then(() =>
+                              onToast(`已通过 agy -r 打开「${h.name}」`, "success")
+                            )
+                            .catch((e) => onToast(String(e), "error"));
+                          return;
+                        }
+                        api
+                          .openClaudeSessionSmart(h.cwd ?? "", h.sessionId, h.shortId)
+                          .then((openMode) => {
+                            if (openMode === "restored_and_attached") {
+                              void onReloadOverview(true);
+                              onToast(`已还原隐身并接入「${h.name}」`, "success");
+                            } else {
+                              onToast(`已打开会话「${h.name}」`, "success");
+                            }
+                          })
+                          .catch((e) => onToast(String(e), "error"));
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    >
+                      <Terminal className="h-3 w-3" />
+                      续聊
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

@@ -2264,6 +2264,7 @@ pub async fn search_claude_sessions(
     query: String,
     limit: Option<usize>,
     full_history: Option<bool>,
+    engine_filter: Option<String>,
 ) -> Result<SessionSearchResponse, String> {
     let db = db.inner().clone();
     run_blocking(move || {
@@ -2272,6 +2273,7 @@ pub async fn search_claude_sessions(
             &query,
             limit.unwrap_or(18),
             full_history.unwrap_or(false),
+            engine_filter.as_deref(),
         )
     })
     .await

@@ -1699,6 +1699,12 @@ export function App() {
                 }
                 onBatchProjectsLinked={runBatchProjectsSessionLinkage}
                 onRestoreProjectSessions={handleRestoreProjectSessions}
+                onOpenT3Thread={(threadId) => {
+                  setFocusT3ThreadId(threadId);
+                  setActiveTab("sessions");
+                  setSelectedProjectId(null);
+                }}
+                t3HomeOverride={settings.t3codeHomePath?.trim() || null}
                 onToast={pushToast}
               />
             ) : activeTab === "pool" ? (
@@ -1874,6 +1880,7 @@ export function App() {
               setActiveTab("sessions");
               setSelectedProjectId(null);
             }}
+            t3HomeOverride={settings.t3codeHomePath?.trim() || null}
             onToast={pushToast}
           />
         )}

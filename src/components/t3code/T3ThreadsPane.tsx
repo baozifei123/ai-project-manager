@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { api, copyTextToClipboard } from "../../api";
+import { HighlightSnippet } from "../HighlightSnippet";
 import { formatRelativeTime } from "../../lib/promptBundle";
 import { buildChangeDraftFromT3Thread } from "../../lib/sessionLinkage";
 import {
@@ -1387,7 +1388,7 @@ export function T3ThreadsPane({
                       <span className="mr-1.5 rounded bg-[var(--surface-subtle)] px-1 py-0.5 text-[9px] uppercase">
                         {hit.role === "user" ? "用户" : "助手"}
                       </span>
-                      {hit.snippet}
+                      <HighlightSnippet text={hit.snippet} query={filter.query} />
                     </div>
                   </div>
                 );

@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
+import { HighlightSnippet } from "./HighlightSnippet";
 import {
   PRIORITY_RANK,
   STAGE_META,
@@ -45,10 +46,24 @@ interface PaletteItem {
   onSelect: () => void;
 }
 
-function sessionStateMeta(state: SessionSearchHit["cardState"]): {
+function sessionStateMeta(
+  state: SessionSearchHit["cardState"],
+  engine?: SessionSearchHit["engine"]
+): {
   label: string;
   cls: string;
 } {
+  if (engine === "codex") {
+    return state === "hidden"
+      ? {
+          label: "Codex 已归档",
+          cls: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300",
+        }
+      : {
+          label: "Codex",
+          cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+        };
+  }
   switch (state) {
     case "blocked":
       return {
@@ -99,6 +114,7 @@ export function CommandPalette({
   onOpenShortcuts,
   onStealthChanged,
   onOpenT3Thread,
+  t3HomeOverride,
   onToast,
 }: {
   open: boolean;
@@ -120,6 +136,7 @@ export function CommandPalette({
   onOpenShortcuts?: () => void;
   onStealthChanged?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
+  t3HomeOverride?: string | null;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [query, setQuery] = useState("");
@@ -158,8 +175,13 @@ export function CommandPalette({
     setSessionSearching(true);
     const timer = window.setTimeout(() => {
       Promise.allSettled([
-        api.searchClaudeSessions(trimmed, mode === "sessions" ? 20 : 6, false),
-        api.searchT3Messages(trimmed, null, mode === "sessions" ? 12 : 4),
+        api.searchClaudeSessions(trimmed, mode === "sessions" ? 24 : 8, false, null),
+        api.searchT3Messages(
+          trimmed,
+          null,
+          mode === "sessions" ? 12 : 4,
+          t3HomeOverride ?? null
+        ),
       ])
         .then(([claudeRes, t3Res]) => {
           if (cancelled) return;
@@ -183,7 +205,7 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, mode]);
+  }, [open, query, mode, t3HomeOverride]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -420,10 +442,15 @@ export function CommandPalette({
         ? hit.cwd.split(/[\\/]/).filter(Boolean).pop() ?? hit.cwd
         : "未知目录";
       const isAgy = hit.engine === "agy";
+      const isCodex = hit.engine === "codex";
       return {
         id: `sess:${hit.engine ?? "claude"}:${hit.sessionId}`,
         kind: "session",
-        title: isAgy ? `[反重力] ${hit.name}` : hit.name,
+        title: isAgy
+          ? `[反重力] ${hit.name}`
+          : isCodex
+          ? `[Codex] ${hit.name}`
+          : hit.name,
         subtitle: `[${leaf}] ${hit.snippet || hit.shortId}`,
         badge: formatRelativeTime(hit.updatedTs),
         sessionHit: hit,
@@ -437,6 +464,15 @@ export function CommandPalette({
                 onToast?.(`已通过 agy -r 打开反重力会话「${hit.name}」`, "success");
               })
               .catch((e) => onToast?.(`打开反重力会话失败: ${String(e)}`, "error"));
+            return;
+          }
+          if (isCodex) {
+            api
+              .openCodexResumeTerminal(hit.cwd ?? "", hit.sessionId)
+              .then(() => {
+                onToast?.(`已通过 codex resume 续聊「${hit.name}」`, "success");
+              })
+              .catch((e) => onToast?.(`启动 Codex 续聊失败: ${String(e)}`, "error"));
             return;
           }
           api
@@ -665,7 +701,9 @@ export function CommandPalette({
             items.map((item, idx) => {
               const selected = idx === activeIdx;
               const hit = item.sessionHit;
-              const stateBadge = hit ? sessionStateMeta(hit.cardState) : null;
+              const stateBadge = hit
+                ? sessionStateMeta(hit.cardState, hit.engine)
+                : null;
               return (
                 <div
                   key={item.id}
@@ -709,12 +747,18 @@ export function CommandPalette({
                         )}
                       </div>
                       <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {item.subtitle}
+                        {item.kind === "session" && query.trim() ? (
+                          <HighlightSnippet text={item.subtitle} query={query} />
+                        ) : (
+                          item.subtitle
+                        )}
                       </div>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {hit && hit.cardState === "deleted" && (
+                    {hit &&
+                      (!hit.engine || hit.engine === "claude") &&
+                      hit.cardState === "deleted" && (
                       <button
                         type="button"
                         onClick={(e) => {

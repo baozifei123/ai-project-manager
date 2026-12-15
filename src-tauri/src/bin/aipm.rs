@@ -2887,4 +2887,191 @@ trust_level = "trusted"
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn adv_12_codex_and_long_tail_fts5_session_search() {
+        use ai_project_manager_lib::agent_stealth::StealthPaths;
+        use ai_project_manager_lib::session_search;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-fts-codex-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let claude_dir = dir.join(".claude");
+        let codex_dir = dir.join(".codex");
+        let paths = StealthPaths::from_claude_dir(&claude_dir);
+        let claude_proj = paths.projects_dir.join("E--code-Audit");
+        let codex_active = codex_dir.join("sessions").join("2026").join("12").join("15");
+        let codex_arch = codex_dir.join("archived_sessions");
+        fs::create_dir_all(&claude_proj).unwrap();
+        fs::create_dir_all(&codex_active).unwrap();
+        fs::create_dir_all(&codex_arch).unwrap();
+
+        // 1. Long Claude session with >50k filler + >1.2MB garbage line + unique tail conclusion
+        let mut long_claude = String::new();
+        long_claude.push_str(
+            r#"{"type":"user","sessionId":"cccc1111-0000-4000-8000-000000000001","cwd":"E:\\code\\Audit","message":{"content":"开始核对长期应收款账龄表"}}"#,
+        );
+        long_claude.push('\n');
+        let filler_msg = "x".repeat(1100);
+        for _ in 0..55 {
+            long_claude.push_str(&format!(
+                r#"{{"type":"assistant","sessionId":"cccc1111-0000-4000-8000-000000000001","message":{{"content":"{filler_msg}"}}}}"#
+            ));
+            long_claude.push('\n');
+        }
+        // Oversized > 1MB single line must be skipped cleanly without OOM or crash
+        let huge_blob = "B".repeat(1_150_000);
+        long_claude.push_str(&format!(
+            r#"{{"type":"assistant","sessionId":"cccc1111-0000-4000-8000-000000000001","message":{{"content":"HUGE_SKIP_TOKEN {huge_blob}"}}}}"#
+        ));
+        long_claude.push('\n');
+        // Late tail conclusion must STILL be indexed via tail rolling buffer!
+        long_claude.push_str(
+            r#"{"type":"assistant","sessionId":"cccc1111-0000-4000-8000-000000000001","message":{"content":"最终审计结论：已完成重分类调整 UNIQUE_TAIL_VERDICT_987"}}"#,
+        );
+        long_claude.push('\n');
+        fs::write(
+            claude_proj.join("cccc1111-0000-4000-8000-000000000001.jsonl"),
+            long_claude,
+        )
+        .unwrap();
+
+        // 2. Active Codex rollout with injected boilerplate + real user/assistant turns
+        let codex_active_jsonl = concat!(
+            r#"{"type":"session_meta","payload":{"id":"dddd2222-0000-4000-8000-000000000002","cwd":"\\\\?\\E:\\code\\DemoCodex"}}"#,
+            "\n",
+            r##"{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for E:\\code\\DemoCodex BOILERPLATE_SECRET_XYZ"}]}}"##,
+            "\n",
+            r#"{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"<environment_context>ENV_BOILERPLATE_999</environment_context>"}]}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"role":"user","content":[{"type":"input_text","text":"帮我排查 Codex 增量索引的账龄算法"}]}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"已定位到 FIFO 核销边界并修复 CODEX_ACTIVE_FIX_456"}}"#,
+            "\n"
+        );
+        fs::write(
+            codex_active.join("rollout-2026-12-15T10-00-00-dddd2222-0000-4000-8000-000000000002.jsonl"),
+            codex_active_jsonl,
+        )
+        .unwrap();
+
+        // 3. Archived Codex rollout
+        let codex_arch_jsonl = concat!(
+            r#"{"type":"session_meta","payload":{"id":"eeee3333-0000-4000-8000-000000000003","cwd":"E:\\code\\OldCodex"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"归档会话测试 ARCHIVED_CODEX_KEYWORD_777"}}"#,
+            "\n"
+        );
+        fs::write(
+            codex_arch.join("rollout-2026-12-10T10-00-00-eeee3333-0000-4000-8000-000000000003.jsonl"),
+            codex_arch_jsonl,
+        )
+        .unwrap();
+
+        let db = Database::open(&dir.join("search.db")).unwrap();
+
+        // A. Tail conclusion in ultra-long Claude session MUST be found
+        let tail_res = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "UNIQUE_TAIL_VERDICT_987",
+            10,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(tail_res.total_indexed, 3);
+        assert_eq!(tail_res.hits.len(), 1);
+        assert_eq!(tail_res.hits[0].engine, "claude");
+        assert!(tail_res.hits[0].snippet.contains("UNIQUE_TAIL_VERDICT_987"));
+
+        // B. Oversized >1MB line MUST be skipped
+        let huge_res = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "HUGE_SKIP_TOKEN",
+            10,
+            false,
+            None,
+        )
+        .unwrap();
+        assert!(huge_res.hits.is_empty(), ">1MB line must not be indexed");
+
+        // C. Codex injected boilerplate MUST NOT produce false hits
+        for noise in ["BOILERPLATE_SECRET_XYZ", "ENV_BOILERPLATE_999"] {
+            let r = session_search::search_sessions_at(
+                &db,
+                &paths,
+                Some(&codex_dir),
+                noise,
+                10,
+                false,
+                Some("codex"),
+            )
+            .unwrap();
+            assert!(r.hits.is_empty(), "boilerplate {noise} must never match");
+        }
+
+        // D. Active Codex hit has engine="codex", card_state="visible", stripped verbatim cwd
+        let codex_res = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "CODEX_ACTIVE_FIX_456",
+            10,
+            false,
+            Some("codex"),
+        )
+        .unwrap();
+        assert_eq!(codex_res.hits.len(), 1);
+        assert_eq!(codex_res.hits[0].engine, "codex");
+        assert_eq!(codex_res.hits[0].card_state, "visible");
+        assert_eq!(codex_res.hits[0].cwd.as_deref(), Some(r"E:\code\DemoCodex"));
+
+        // E. Archived Codex hit has card_state="hidden"
+        let arch_res = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "ARCHIVED_CODEX_KEYWORD_777",
+            10,
+            false,
+            Some("codex"),
+        )
+        .unwrap();
+        assert_eq!(arch_res.hits.len(), 1);
+        assert_eq!(arch_res.hits[0].card_state, "hidden");
+
+        // F. 2-char CJK query matches BOTH Claude and Codex when unfiltered, and isolates per engine_filter
+        let cjk_all = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "账龄",
+            10,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cjk_all.hits.len(), 2);
+        let cjk_codex_only = session_search::search_sessions_at(
+            &db,
+            &paths,
+            Some(&codex_dir),
+            "账龄",
+            10,
+            false,
+            Some("codex"),
+        )
+        .unwrap();
+        assert_eq!(cjk_codex_only.hits.len(), 1);
+        assert_eq!(cjk_codex_only.hits[0].engine, "codex");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

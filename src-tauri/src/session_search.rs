@@ -5,15 +5,20 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_CONTENT_CHARS: usize = 16_000;
-const MAX_LINES_PER_FILE: usize = 600;
+const MAX_CONTENT_CHARS: usize = 64_000;
+const HEAD_CONTENT_CHARS: usize = 44_000;
+const TAIL_CONTENT_CHARS: usize = 20_000;
+const MAX_LINES_PER_FILE: usize = 20_000;
+const MAX_JSON_LINE_BYTES: usize = 1_048_576;
+const MAX_SINGLE_MSG_CHARS: usize = 1_200;
 const DEFAULT_SYNC_DAYS: u32 = 90;
+const SESSION_SEARCH_SCHEMA_VERSION: &str = "v2-64k-codex";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,7 +32,7 @@ pub struct SessionSearchHit {
     pub updated_ts: i64,
     /// One of: "blocked" | "working" | "live" | "visible" | "hidden" | "deleted"
     pub card_state: String,
-    /// `"claude"` | `"agy"`
+    /// `"claude"` | `"agy"` | `"codex"`
     #[serde(default = "default_engine_claude")]
     pub engine: String,
 }
@@ -53,7 +58,11 @@ pub struct SessionIndexStats {
 
 pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS session_search_meta (
+        "CREATE TABLE IF NOT EXISTS session_search_info (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS session_search_meta (
             jsonl_path TEXT PRIMARY KEY,
             session_id TEXT NOT NULL,
             short_id TEXT NOT NULL,
@@ -61,14 +70,26 @@ pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
             name TEXT NOT NULL,
             updated_ts INTEGER NOT NULL,
             mtime_ns TEXT NOT NULL,
-            file_size INTEGER NOT NULL
+            file_size INTEGER NOT NULL,
+            engine TEXT NOT NULL DEFAULT 'claude',
+            archived INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_session_search_meta_updated
             ON session_search_meta(updated_ts DESC);",
     )
     .map_err(|e| format!("初始化会话搜索元数据表失败: {e}"))?;
 
-    // Migrate legacy unicode61 / UNINDEXED jsonl_path FTS table to rowid-linked trigram FTS5
+    // Ensure new columns exist on existing DBs before checking schema version
+    let _ = conn.execute(
+        "ALTER TABLE session_search_meta ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE session_search_meta ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+
+    // Migrate legacy unicode61 / v1 16k-only FTS table to v2 64k+Codex rowid-linked trigram FTS5
     let existing_sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_search_fts'",
@@ -76,8 +97,18 @@ pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
             |r| r.get(0),
         )
         .ok();
+    let current_ver: Option<String> = conn
+        .query_row(
+            "SELECT value FROM session_search_info WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
     let needs_rebuild = match existing_sql {
-        Some(ref sql) => !sql.to_ascii_lowercase().contains("trigram"),
+        Some(ref sql) => {
+            !sql.to_ascii_lowercase().contains("trigram")
+                || current_ver.as_deref() != Some(SESSION_SEARCH_SCHEMA_VERSION)
+        }
         None => true,
     };
     if needs_rebuild {
@@ -92,39 +123,97 @@ pub fn init_session_search_schema(conn: &Connection) -> Result<(), String> {
              );",
         )
         .map_err(|e| format!("初始化会话搜索 FTS5 索引表失败: {e}"))?;
+        conn.execute(
+            "INSERT INTO session_search_info (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SESSION_SEARCH_SCHEMA_VERSION],
+        )
+        .map_err(|e| format!("记录会话搜索索引版本失败: {e}"))?;
     }
     Ok(())
 }
 
 fn file_mtime_secs_and_ns(meta: &fs::Metadata) -> (i64, String) {
-    match meta.modified().and_then(|t| t.duration_since(UNIX_EPOCH).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))) {
+    match meta.modified().and_then(|t| t.duration_since(UNIX_EPOCH).map_err(std::io::Error::other)) {
         Ok(d) => (d.as_secs() as i64, d.as_nanos().to_string()),
         Err(_) => (0, "0".to_string()),
     }
 }
 
-fn push_bounded(buf: &mut String, char_count: &mut usize, piece: &str) {
-    if *char_count >= MAX_CONTENT_CHARS {
-        return;
+/// Bounded head + tail text accumulator:
+/// - Keeps up to `HEAD_CONTENT_CHARS` from the start of the conversation.
+/// - Once head is full, retains the most recent `TAIL_CONTENT_CHARS` in a rolling window
+///   so late conclusions in ultra-long sessions remain searchable without bloating SQLite.
+struct HeadTailContent {
+    head: String,
+    head_chars: usize,
+    tail: VecDeque<(String, usize)>,
+    tail_chars: usize,
+}
+
+impl HeadTailContent {
+    fn new() -> Self {
+        Self {
+            head: String::new(),
+            head_chars: 0,
+            tail: VecDeque::new(),
+            tail_chars: 0,
+        }
     }
-    let cleaned: String = piece
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if cleaned.is_empty() {
-        return;
+
+    fn push(&mut self, piece: &str) {
+        let cleaned: String = piece.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() {
+            return;
+        }
+        let clipped: String = cleaned.chars().take(MAX_SINGLE_MSG_CHARS).collect();
+        let len = clipped.chars().count();
+        if self.head_chars < HEAD_CONTENT_CHARS {
+            if !self.head.is_empty() {
+                self.head.push('\n');
+                self.head_chars += 1;
+            }
+            let remaining = HEAD_CONTENT_CHARS.saturating_sub(self.head_chars);
+            if len <= remaining {
+                self.head.push_str(&clipped);
+                self.head_chars += len;
+            } else {
+                for ch in clipped.chars().take(remaining) {
+                    self.head.push(ch);
+                }
+                self.head_chars += remaining;
+            }
+            return;
+        }
+        self.tail.push_back((clipped, len));
+        self.tail_chars += len + 1;
+        while self.tail_chars > TAIL_CONTENT_CHARS && self.tail.len() > 1 {
+            if let Some((_, dropped_len)) = self.tail.pop_front() {
+                self.tail_chars = self.tail_chars.saturating_sub(dropped_len + 1);
+            }
+        }
     }
-    if !buf.is_empty() {
-        buf.push('\n');
-        *char_count += 1;
+
+    fn finish(mut self) -> String {
+        if self.tail.is_empty() {
+            return self.head;
+        }
+        if !self.head.is_empty() {
+            self.head.push('\n');
+        }
+        for (i, (seg, _)) in self.tail.into_iter().enumerate() {
+            if i > 0 {
+                self.head.push('\n');
+            }
+            self.head.push_str(&seg);
+        }
+        // Final safety guard against exceeding MAX_CONTENT_CHARS
+        if self.head.chars().count() > MAX_CONTENT_CHARS {
+            self.head.chars().take(MAX_CONTENT_CHARS).collect()
+        } else {
+            self.head
+        }
     }
-    let remaining = MAX_CONTENT_CHARS.saturating_sub(*char_count);
-    let mut added = 0usize;
-    for ch in cleaned.chars().take(remaining) {
-        buf.push(ch);
-        added += 1;
-    }
-    *char_count += added;
 }
 
 fn extract_message_text(msg: &Value) -> Option<String> {
@@ -157,29 +246,33 @@ struct ExtractedSession {
     cwd: Option<String>,
     name: String,
     content: String,
+    engine: &'static str,
+    archived: bool,
 }
 
-fn extract_session_for_index(path: &Path) -> Option<ExtractedSession> {
+fn extract_claude_session_for_index(path: &Path) -> Option<ExtractedSession> {
     let stem = path.file_stem()?.to_str()?.trim();
     if stem.is_empty() || stem.starts_with("agent-") {
         return None;
     }
     let file = File::open(path).ok()?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
 
     let mut session_id = stem.to_string();
     let mut cwd: Option<String> = None;
     let mut custom_title: Option<String> = None;
     let mut first_user_prompt: Option<String> = None;
-    let mut content = String::new();
-    let mut content_chars = 0usize;
+    let mut content = HeadTailContent::new();
+    let mut line = String::new();
 
-    for (idx, line_res) in reader.lines().enumerate() {
-        if idx >= MAX_LINES_PER_FILE || content_chars >= MAX_CONTENT_CHARS {
-            break;
-        }
-        let Ok(line) = line_res else { continue };
-        if line.len() > 250_000 {
+    for _ in 0..MAX_LINES_PER_FILE {
+        line.clear();
+        let n = match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n > MAX_JSON_LINE_BYTES {
             continue;
         }
         let trimmed = line.trim();
@@ -224,9 +317,7 @@ fn extract_session_for_index(path: &Path) -> Option<ExtractedSession> {
                     if typ == "user" && first_user_prompt.is_none() {
                         first_user_prompt = Some(t.chars().take(64).collect::<String>());
                     }
-                    // Cap single message contribution to avoid one huge dump crowding out the rest
-                    let slice: String = t.chars().take(600).collect();
-                    push_bounded(&mut content, &mut content_chars, &slice);
+                    content.push(t);
                 }
             }
         }
@@ -242,11 +333,166 @@ fn extract_session_for_index(path: &Path) -> Option<ExtractedSession> {
         short_id,
         cwd,
         name,
-        content,
+        content: content.finish(),
+        engine: "claude",
+        archived: false,
     })
 }
 
-fn collect_project_jsonl_files(projects_dir: &Path, max_days: Option<u32>) -> Vec<(PathBuf, i64, String, i64)> {
+fn infer_codex_session_id_from_stem(stem: &str) -> String {
+    // Typical Codex rollout stem: rollout-2026-03-14T10-20-30-<uuid>
+    if stem.len() >= 36 {
+        let tail = &stem[stem.len() - 36..];
+        if tail.chars().filter(|&c| c == '-').count() == 4
+            && tail.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        {
+            return tail.to_string();
+        }
+    }
+    stem.to_string()
+}
+
+fn extract_codex_session_for_index(path: &Path, archived: bool) -> Option<ExtractedSession> {
+    let stem = path.file_stem()?.to_str()?.trim();
+    if stem.is_empty() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+
+    let mut session_id = infer_codex_session_id_from_stem(stem);
+    let mut cwd: Option<String> = None;
+    let mut first_user_prompt: Option<String> = None;
+    let mut content = HeadTailContent::new();
+    let mut line = String::new();
+
+    for _ in 0..MAX_LINES_PER_FILE {
+        line.clear();
+        let n = match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n > MAX_JSON_LINE_BYTES {
+            continue;
+        }
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        // Fast string pre-filter to skip tool calls / function outputs / token telemetry
+        let interesting = trimmed.contains("\"session_meta\"")
+            || trimmed.contains("\"role\":\"user\"")
+            || trimmed.contains("\"role\": \"user\"")
+            || trimmed.contains("\"role\":\"assistant\"")
+            || trimmed.contains("\"role\": \"assistant\"")
+            || trimmed.contains("\"user_message\"")
+            || trimmed.contains("\"agent_message\"")
+            || trimmed.contains("\"task_complete\"");
+        if !interesting {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let Some(payload) = v.get("payload") else {
+            continue;
+        };
+
+        if kind == "session_meta" {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                let id = id.trim();
+                if !id.is_empty() {
+                    session_id = id.to_string();
+                }
+            }
+            if cwd.is_none() {
+                if let Some(c) = payload.get("cwd").and_then(Value::as_str) {
+                    if !c.trim().is_empty() {
+                        cwd = Some(crate::codex::strip_win_verbatim(c));
+                    }
+                }
+            }
+        } else if kind == "response_item" {
+            let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
+            if role != "user" && role != "assistant" {
+                continue;
+            }
+            if let Some(text) = crate::codex::extract_codex_text(payload) {
+                let t = text.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if role == "user" && crate::codex::is_codex_injected_user_boilerplate(t) {
+                    continue;
+                }
+                if role == "user" && first_user_prompt.is_none() {
+                    first_user_prompt = Some(t.chars().take(64).collect::<String>());
+                }
+                content.push(t);
+            }
+        } else if kind == "event_msg" {
+            let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+            if ptype == "user_message" {
+                if let Some(text) = crate::codex::extract_codex_text(payload) {
+                    let t = text.trim();
+                    if !t.is_empty() && !crate::codex::is_codex_injected_user_boilerplate(t) {
+                        if first_user_prompt.is_none() {
+                            first_user_prompt = Some(t.chars().take(64).collect::<String>());
+                        }
+                        content.push(t);
+                    }
+                }
+            } else if ptype == "agent_message" {
+                if let Some(text) = crate::codex::extract_codex_text(payload) {
+                    let t = text.trim();
+                    if !t.is_empty() {
+                        content.push(t);
+                    }
+                }
+            } else if ptype == "task_complete" {
+                if let Some(msg) = payload
+                    .get("last_agent_message")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    content.push(msg);
+                }
+            }
+        }
+    }
+
+    let finished = content.finish();
+    if finished.is_empty() && first_user_prompt.is_none() {
+        return None;
+    }
+
+    let short_id: String = session_id.chars().take(8).collect();
+    let name = first_user_prompt.unwrap_or_else(|| format!("Codex 会话 {short_id}"));
+
+    Some(ExtractedSession {
+        session_id,
+        short_id,
+        cwd,
+        name,
+        content: finished,
+        engine: "codex",
+        archived,
+    })
+}
+
+struct DiscoveredJsonl {
+    path: PathBuf,
+    mtime_ts: i64,
+    mtime_ns: String,
+    file_size: i64,
+    engine: &'static str,
+    archived: bool,
+}
+
+fn collect_project_jsonl_files(projects_dir: &Path, max_days: Option<u32>) -> Vec<DiscoveredJsonl> {
     let Ok(proj_entries) = fs::read_dir(projects_dir) else {
         return Vec::new();
     };
@@ -289,18 +535,82 @@ fn collect_project_jsonl_files(projects_dir: &Path, max_days: Option<u32>) -> Ve
                     continue;
                 }
             }
-            out.push((fp, mtime_ts, mtime_ns, meta.len() as i64));
+            out.push(DiscoveredJsonl {
+                path: fp,
+                mtime_ts,
+                mtime_ns,
+                file_size: meta.len() as i64,
+                engine: "claude",
+                archived: false,
+            });
         }
     }
     out
 }
 
-pub fn sync_session_search_index_at(
+fn collect_codex_jsonl_files(codex_home: &Path, max_days: Option<u32>) -> Vec<DiscoveredJsonl> {
+    let cutoff_ts = max_days.map(|d| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|x| x.as_secs() as i64)
+            .unwrap_or(0);
+        now - (d as i64) * 86_400
+    });
+
+    let mut out = Vec::new();
+    for (root, archived) in [
+        (codex_home.join("sessions"), false),
+        (codex_home.join("archived_sessions"), true),
+    ] {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let fp = entry.path();
+                if fp.is_dir() {
+                    stack.push(fp);
+                } else if fp.is_file()
+                    && fp.extension().and_then(|s| s.to_str()) == Some("jsonl")
+                {
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    let (mtime_ts, mtime_ns) = file_mtime_secs_and_ns(&meta);
+                    if let Some(cut) = cutoff_ts {
+                        if mtime_ts < cut {
+                            continue;
+                        }
+                    }
+                    out.push(DiscoveredJsonl {
+                        path: fp,
+                        mtime_ts,
+                        mtime_ns,
+                        file_size: meta.len() as i64,
+                        engine: "codex",
+                        archived,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn sync_session_search_index_with_codex(
     db: &Database,
     projects_dir: &Path,
+    codex_home: Option<&Path>,
     max_days: Option<u32>,
 ) -> Result<SessionIndexStats, String> {
-    let files = collect_project_jsonl_files(projects_dir, max_days);
+    let mut files = collect_project_jsonl_files(projects_dir, max_days);
+    if let Some(ch) = codex_home {
+        files.extend(collect_codex_jsonl_files(ch, max_days));
+    }
     let existing: HashMap<String, (String, i64)> = db.with_conn(|conn| {
         let mut stmt = conn
             .prepare("SELECT jsonl_path, mtime_ns, file_size FROM session_search_meta")
@@ -321,24 +631,29 @@ pub fn sync_session_search_index_at(
     })?;
 
     let mut seen_paths: HashSet<String> = HashSet::with_capacity(files.len());
-    let mut pending_extract: Vec<(PathBuf, String, i64, String, i64)> = Vec::new();
+    let mut pending_extract: Vec<(DiscoveredJsonl, String)> = Vec::new();
 
-    for (fp, mtime_ts, mtime_ns, file_size) in files {
-        let key = normalize_display_path(&fp.to_string_lossy());
+    for f in files {
+        let key = normalize_display_path(&f.path.to_string_lossy());
         seen_paths.insert(key.clone());
         if let Some((old_ns, old_size)) = existing.get(&key) {
-            if old_ns == &mtime_ns && *old_size == file_size {
+            if old_ns == &f.mtime_ns && *old_size == f.file_size {
                 continue;
             }
         }
-        pending_extract.push((fp, key, mtime_ts, mtime_ns, file_size));
+        pending_extract.push((f, key));
     }
 
     // Parallelize JSONL extraction across CPU cores via Rayon
     let to_upsert: Vec<(String, i64, String, i64, ExtractedSession)> = pending_extract
         .into_par_iter()
-        .filter_map(|(fp, key, mtime_ts, mtime_ns, file_size)| {
-            extract_session_for_index(&fp).map(|ex| (key, mtime_ts, mtime_ns, file_size, ex))
+        .filter_map(|(f, key)| {
+            let ex = if f.engine == "codex" {
+                extract_codex_session_for_index(&f.path, f.archived)
+            } else {
+                extract_claude_session_for_index(&f.path)
+            };
+            ex.map(|e| (key, f.mtime_ts, f.mtime_ns, f.file_size, e))
         })
         .collect();
 
@@ -358,8 +673,8 @@ pub fn sync_session_search_index_at(
         for (key, mtime_ts, mtime_ns, file_size, ex) in &to_upsert {
             tx.execute(
                 "INSERT INTO session_search_meta
-                 (jsonl_path, session_id, short_id, cwd, name, updated_ts, mtime_ns, file_size)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 (jsonl_path, session_id, short_id, cwd, name, updated_ts, mtime_ns, file_size, engine, archived)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(jsonl_path) DO UPDATE SET
                     session_id = excluded.session_id,
                     short_id = excluded.short_id,
@@ -367,7 +682,9 @@ pub fn sync_session_search_index_at(
                     name = excluded.name,
                     updated_ts = excluded.updated_ts,
                     mtime_ns = excluded.mtime_ns,
-                    file_size = excluded.file_size",
+                    file_size = excluded.file_size,
+                    engine = excluded.engine,
+                    archived = excluded.archived",
                 params![
                     key,
                     ex.session_id,
@@ -376,7 +693,9 @@ pub fn sync_session_search_index_at(
                     ex.name,
                     mtime_ts,
                     mtime_ns,
-                    file_size
+                    file_size,
+                    ex.engine,
+                    if ex.archived { 1i64 } else { 0i64 }
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -439,6 +758,14 @@ pub fn sync_session_search_index_at(
     })
 }
 
+pub fn sync_session_search_index_at(
+    db: &Database,
+    projects_dir: &Path,
+    max_days: Option<u32>,
+) -> Result<SessionIndexStats, String> {
+    sync_session_search_index_with_codex(db, projects_dir, None, max_days)
+}
+
 fn build_snippet(content: &str, name: &str, terms: &[String]) -> String {
     let source = if content.is_empty() { name } else { content };
     let chars: Vec<char> = source.chars().collect();
@@ -479,19 +806,33 @@ fn build_snippet(content: &str, name: &str, terms: &[String]) -> String {
     out
 }
 
-pub fn search_claude_sessions_at(
+type RawSearchRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    String,
+    i64,
+);
+
+pub fn search_sessions_at(
     db: &Database,
     paths: &StealthPaths,
+    codex_home: Option<&Path>,
     query: &str,
     limit: usize,
     full_history: bool,
+    engine_filter: Option<&str>,
 ) -> Result<SessionSearchResponse, String> {
     let max_days = if full_history {
         None
     } else {
         Some(DEFAULT_SYNC_DAYS)
     };
-    let stats = sync_session_search_index_at(db, &paths.projects_dir, max_days)?;
+    let stats = sync_session_search_index_with_codex(db, &paths.projects_dir, codex_home, max_days)?;
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(SessionSearchResponse {
@@ -515,133 +856,162 @@ pub fn search_claude_sessions_at(
         });
     }
 
-    let capped_limit = limit.clamp(1, 50) as i64;
-    let raw_hits: Vec<(String, String, String, Option<String>, String, i64, String)> =
-        db.with_conn(|conn| {
-            // Use genuine FTS5 trigram MATCH for all terms with >= 3 chars (O(log N) inverted index!),
-            // and refine any 1-2 char terms via LIKE on the narrowed candidate set.
-            let fts_terms: Vec<String> = terms
-                .iter()
-                .filter(|t| t.chars().count() >= 3)
-                .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-                .collect();
-            let short_terms: Vec<&String> = terms
-                .iter()
-                .filter(|t| t.chars().count() < 3)
-                .collect();
+    let sql_engine_only: Option<&str> = match engine_filter.map(str::trim) {
+        Some("claude") | Some("claude+agy") => Some("claude"),
+        Some("codex") => Some("codex"),
+        Some("agy") => return Ok(SessionSearchResponse {
+            hits: Vec::new(),
+            total_indexed: stats.total_indexed,
+            newly_indexed: stats.newly_indexed,
+        }),
+        _ => None,
+    };
 
-            let mut sql = if !fts_terms.is_empty() {
-                String::from(
-                    "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content
-                     FROM session_search_fts f
-                     INNER JOIN session_search_meta m ON m.rowid = f.rowid
-                     WHERE session_search_fts MATCH ?1",
-                )
-            } else {
-                String::from(
-                    "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content
-                     FROM session_search_meta m
-                     INNER JOIN session_search_fts f ON f.rowid = m.rowid
-                     WHERE 1=1",
-                )
-            };
+    let capped_limit = limit.clamp(1, 60) as i64;
+    let raw_hits: Vec<RawSearchRow> = db.with_conn(|conn| {
+        // Use genuine FTS5 trigram MATCH for all terms with >= 3 chars (O(log N) inverted index!),
+        // and refine any 1-2 char terms via LIKE on the narrowed candidate set.
+        let fts_terms: Vec<String> = terms
+            .iter()
+            .filter(|t| t.chars().count() >= 3)
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect();
+        let short_terms: Vec<&String> = terms
+            .iter()
+            .filter(|t| t.chars().count() < 3)
+            .collect();
 
-            let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
-            if !fts_terms.is_empty() {
-                param_values.push(rusqlite::types::Value::Text(fts_terms.join(" AND ")));
-            }
-            for term in short_terms {
-                let like_val = format!("%{}%", term.to_lowercase());
-                let p_idx = param_values.len() + 1;
-                sql.push_str(&format!(
-                    " AND (lower(f.name) LIKE ?{p_idx} OR lower(f.cwd) LIKE ?{p_idx} OR lower(f.content) LIKE ?{p_idx} OR lower(m.short_id) LIKE ?{p_idx})"
-                ));
-                param_values.push(rusqlite::types::Value::Text(like_val));
-            }
-            let lim_idx = param_values.len() + 1;
-            sql.push_str(&format!(" ORDER BY m.updated_ts DESC LIMIT ?{lim_idx}"));
-            param_values.push(rusqlite::types::Value::Integer(capped_limit));
+        let mut sql = if !fts_terms.is_empty() {
+            String::from(
+                "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content, m.engine, m.archived
+                 FROM session_search_fts f
+                 INNER JOIN session_search_meta m ON m.rowid = f.rowid
+                 WHERE session_search_fts MATCH ?1",
+            )
+        } else {
+            String::from(
+                "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content, m.engine, m.archived
+                 FROM session_search_meta m
+                 INNER JOIN session_search_fts f ON f.rowid = m.rowid
+                 WHERE 1=1",
+            )
+        };
 
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(rusqlite::params_from_iter(param_values.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, String>(4)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, String>(6)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            for row in rows.flatten() {
-                out.push(row);
-            }
-            Ok(out)
-        })?;
+        let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
+        if !fts_terms.is_empty() {
+            param_values.push(rusqlite::types::Value::Text(fts_terms.join(" AND ")));
+        }
+        if let Some(eng) = sql_engine_only {
+            let p_idx = param_values.len() + 1;
+            sql.push_str(&format!(" AND m.engine = ?{p_idx}"));
+            param_values.push(rusqlite::types::Value::Text(eng.to_string()));
+        }
+        for term in short_terms {
+            let like_val = format!("%{}%", term.to_lowercase());
+            let p_idx = param_values.len() + 1;
+            sql.push_str(&format!(
+                " AND (lower(f.name) LIKE ?{p_idx} OR lower(f.cwd) LIKE ?{p_idx} OR lower(f.content) LIKE ?{p_idx} OR lower(m.short_id) LIKE ?{p_idx})"
+            ));
+            param_values.push(rusqlite::types::Value::Text(like_val));
+        }
+        let lim_idx = param_values.len() + 1;
+        sql.push_str(&format!(" ORDER BY m.updated_ts DESC LIMIT ?{lim_idx}"));
+        param_values.push(rusqlite::types::Value::Integer(capped_limit));
 
-    // Enrich with real-time Agent View / stealth state
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(param_values.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            out.push(row);
+        }
+        Ok(out)
+    })?;
+
+    // Enrich Claude hits with real-time Agent View / stealth state (skip disk scan if Codex-only)
     let mut visible_state_by_id: HashMap<String, String> = HashMap::new();
     let mut visible_state_by_sid: HashMap<String, String> = HashMap::new();
     let mut hidden_ids: HashSet<String> = HashSet::new();
     let mut hidden_sids: HashSet<String> = HashSet::new();
-    if let Ok(ov) = inspect_agent_stealth_state_at(paths) {
-        for a in ov.visible_agents {
-            let st = if a.state == "blocked" {
-                "blocked"
-            } else if a.is_live && a.state == "working" {
-                "working"
-            } else if a.is_live {
-                "live"
-            } else {
-                "visible"
+    if sql_engine_only != Some("codex") {
+        if let Ok(ov) = inspect_agent_stealth_state_at(paths) {
+            for a in ov.visible_agents {
+                let st = if a.state == "blocked" {
+                    "blocked"
+                } else if a.is_live && a.state == "working" {
+                    "working"
+                } else if a.is_live {
+                    "live"
+                } else {
+                    "visible"
+                }
+                .to_string();
+                visible_state_by_id.insert(a.id.to_lowercase(), st.clone());
+                if let Some(sid) = a.session_id {
+                    visible_state_by_sid.insert(sid.to_lowercase(), st);
+                }
             }
-            .to_string();
-            visible_state_by_id.insert(a.id.to_lowercase(), st.clone());
-            if let Some(sid) = a.session_id {
-                visible_state_by_sid.insert(sid.to_lowercase(), st);
-            }
-        }
-        for h in ov.hidden_agents {
-            hidden_ids.insert(h.record.id.to_lowercase());
-            if let Some(sid) = h.record.session_id {
-                hidden_sids.insert(sid.to_lowercase());
+            for h in ov.hidden_agents {
+                hidden_ids.insert(h.record.id.to_lowercase());
+                if let Some(sid) = h.record.session_id {
+                    hidden_sids.insert(sid.to_lowercase());
+                }
             }
         }
     }
 
     let hits = raw_hits
         .into_iter()
-        .map(|(session_id, short_id, jsonl_path, cwd, name, updated_ts, content)| {
-            let sid_l = session_id.to_lowercase();
-            let short_l = short_id.to_lowercase();
-            let card_state = visible_state_by_sid
-                .get(&sid_l)
-                .or_else(|| visible_state_by_id.get(&short_l))
-                .cloned()
-                .unwrap_or_else(|| {
-                    if hidden_sids.contains(&sid_l) || hidden_ids.contains(&short_l) {
+        .map(
+            |(session_id, short_id, jsonl_path, cwd, name, updated_ts, content, engine, archived)| {
+                let card_state = if engine == "codex" {
+                    if archived != 0 {
                         "hidden".to_string()
                     } else {
-                        "deleted".to_string()
+                        "visible".to_string()
                     }
-                });
-            let snippet = build_snippet(&content, &name, &terms);
-            SessionSearchHit {
-                session_id,
-                short_id,
-                jsonl_path,
-                cwd,
-                name,
-                snippet,
-                updated_ts,
-                card_state,
-                engine: "claude".to_string(),
-            }
-        })
+                } else {
+                    let sid_l = session_id.to_lowercase();
+                    let short_l = short_id.to_lowercase();
+                    visible_state_by_sid
+                        .get(&sid_l)
+                        .or_else(|| visible_state_by_id.get(&short_l))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            if hidden_sids.contains(&sid_l) || hidden_ids.contains(&short_l) {
+                                "hidden".to_string()
+                            } else {
+                                "deleted".to_string()
+                            }
+                        })
+                };
+                let snippet = build_snippet(&content, &name, &terms);
+                SessionSearchHit {
+                    session_id,
+                    short_id,
+                    jsonl_path,
+                    cwd,
+                    name,
+                    snippet,
+                    updated_ts,
+                    card_state,
+                    engine,
+                }
+            },
+        )
         .collect();
 
     Ok(SessionSearchResponse {
@@ -651,23 +1021,46 @@ pub fn search_claude_sessions_at(
     })
 }
 
+pub fn search_claude_sessions_at(
+    db: &Database,
+    paths: &StealthPaths,
+    query: &str,
+    limit: usize,
+    full_history: bool,
+) -> Result<SessionSearchResponse, String> {
+    search_sessions_at(db, paths, None, query, limit, full_history, Some("claude"))
+}
+
 pub fn search_claude_sessions(
     db: &Database,
     query: &str,
     limit: usize,
     full_history: bool,
+    engine_filter: Option<&str>,
 ) -> Result<SessionSearchResponse, String> {
     let paths = StealthPaths::default_user()?;
-    let mut res = search_claude_sessions_at(db, &paths, query, limit, full_history)?;
-    let include_desktop = db
-        .get_settings()
-        .map(|s| s.include_agy_desktop_sessions)
-        .unwrap_or(false);
-    let agy_hits = crate::antigravity::search_agy_sessions(query, None, limit, include_desktop);
-    if !agy_hits.is_empty() {
-        res.hits.extend(agy_hits);
-        res.hits.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts));
-        res.hits.truncate(limit);
+    let codex_home = crate::codex::codex_home_dir();
+    let mut res = search_sessions_at(
+        db,
+        &paths,
+        Some(&codex_home),
+        query,
+        limit,
+        full_history,
+        engine_filter,
+    )?;
+    let include_agy = !matches!(engine_filter.map(str::trim), Some("claude") | Some("codex"));
+    if include_agy {
+        let include_desktop = db
+            .get_settings()
+            .map(|s| s.include_agy_desktop_sessions)
+            .unwrap_or(false);
+        let agy_hits = crate::antigravity::search_agy_sessions(query, None, limit, include_desktop);
+        if !agy_hits.is_empty() {
+            res.hits.extend(agy_hits);
+            res.hits.sort_by_key(|h| std::cmp::Reverse(h.updated_ts));
+            res.hits.truncate(limit);
+        }
     }
     Ok(res)
 }
@@ -677,12 +1070,13 @@ pub fn rebuild_session_search_index(
     full_history: bool,
 ) -> Result<SessionIndexStats, String> {
     let paths = StealthPaths::default_user()?;
+    let codex_home = crate::codex::codex_home_dir();
     let max_days = if full_history {
         None
     } else {
         Some(DEFAULT_SYNC_DAYS)
     };
-    sync_session_search_index_at(db, &paths.projects_dir, max_days)
+    sync_session_search_index_with_codex(db, &paths.projects_dir, Some(&codex_home), max_days)
 }
 
 fn strip_xml_blocks(input: &str, tag: &str) -> String {
