@@ -1400,6 +1400,9 @@ pub fn run() {
             commands::probe_cli_help,
             commands::read_cli_skill_doc,
             commands::batch_reinstall_companion_clis,
+            commands::sync_cli_skill_to_engines,
+            commands::inspect_cli_commands,
+            commands::run_cli_command,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

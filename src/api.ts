@@ -22,6 +22,8 @@ import type {
   ClaudeTrustFixReport,
   ClaudeTrustOverview,
   CleanTmpReport,
+  CliCommandTree,
+  CliRunResult,
   CliToolboxOverview,
   CodexCliStatus,
   CodexSessionEntry,
@@ -62,6 +64,7 @@ import type {
   SessionSearchResponse,
   SessionSummaryExtract,
   SkillSecurityReport,
+  SkillSyncReport,
   RunbookCommand,
   ScanRoot,
   SessionLinkageSyncReport,
@@ -1400,6 +1403,25 @@ export const api = {
     invoke<string>("read_cli_skill_doc", { skillPath }),
   batchReinstallCompanionClis: (projectIds: string[]) =>
     invoke<string>("batch_reinstall_companion_clis", { projectIds }),
+  syncCliSkillToEngines: (skillName: string, targetEngines: string[]) =>
+    invoke<SkillSyncReport>("sync_cli_skill_to_engines", {
+      skillName,
+      targetEngines,
+    }),
+  inspectCliCommands: (command: string) =>
+    invoke<CliCommandTree>("inspect_cli_commands", { command }),
+  runCliCommand: (
+    command: string,
+    args: string[],
+    cwd?: string | null,
+    timeoutSecs?: number | null
+  ) =>
+    invoke<CliRunResult>("run_cli_command", {
+      command,
+      args,
+      cwd: cwd ?? null,
+      timeoutSecs: timeoutSecs ?? null,
+    }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

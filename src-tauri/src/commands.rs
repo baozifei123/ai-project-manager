@@ -4091,3 +4091,32 @@ pub async fn batch_reinstall_companion_clis(
     .await?;
     actions::spawn_batch_cli_reinstall_job(app, targets)
 }
+
+#[tauri::command]
+pub async fn sync_cli_skill_to_engines(
+    skill_name: String,
+    target_engines: Vec<String>,
+) -> Result<crate::models::SkillSyncReport, String> {
+    run_blocking(move || crate::cli_toolbox::sync_cli_skill_to_engines(&skill_name, &target_engines))
+        .await
+}
+
+#[tauri::command]
+pub async fn inspect_cli_commands(
+    command: String,
+) -> Result<crate::models::CliCommandTree, String> {
+    run_blocking(move || crate::cli_toolbox::inspect_cli_commands(&command)).await
+}
+
+#[tauri::command]
+pub async fn run_cli_command(
+    command: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    timeout_secs: Option<u64>,
+) -> Result<crate::models::CliRunResult, String> {
+    run_blocking(move || {
+        crate::cli_toolbox::run_cli_command(&command, &args, cwd.as_deref(), timeout_secs)
+    })
+    .await
+}

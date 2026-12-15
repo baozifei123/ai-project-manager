@@ -171,6 +171,62 @@ export interface CompanionCliConfig {
   versionArgs?: string | null;
 }
 
+export interface SkillEngineVisibility {
+  engine: "claude" | "codex" | "agy" | string;
+  visible: boolean;
+  targetPath: string | null;
+}
+
+export interface CliMaturityCheck {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface CliRecipe {
+  id: string;
+  command: string;
+  label: string;
+  args: string[];
+  cwd?: string | null;
+  dryRunDefault?: boolean;
+}
+
+export interface CliSubcommandInfo {
+  name: string;
+  description: string;
+}
+
+export interface CliCommandTree {
+  command: string;
+  binaryPath: string;
+  rawHelp: string;
+  subcommands: CliSubcommandInfo[];
+  supportsJson: boolean;
+  supportsDryRun: boolean;
+}
+
+export interface CliRunResult {
+  ok: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  isJson: boolean;
+  resolvedBinary: string;
+  executedPreview: string;
+}
+
+export interface SkillSyncReport {
+  skillName: string;
+  sourceDir: string;
+  synced: string[];
+  skipped: string[];
+  errors: string[];
+  message: string;
+}
+
 export interface ProjectCliEntry {
   projectId: string;
   projectName: string;
@@ -184,10 +240,18 @@ export interface ProjectCliEntry {
   version: string | null;
   probeError: string | null;
   skillFound: boolean;
+  skillName?: string | null;
   skillPath: string | null;
   skillMtimeTs?: number | null;
   skillStale?: boolean;
   skillStaleSeconds?: number | null;
+  summary?: string | null;
+  engineVisibility?: SkillEngineVisibility[];
+  missingEngines?: string[];
+  supportsJson?: boolean | null;
+  supportsDryRun?: boolean | null;
+  maturityScore?: number;
+  maturityChecks?: CliMaturityCheck[];
 }
 
 export interface CliDiscoveryCandidate {
@@ -211,6 +275,9 @@ export interface DiscoveredLocalBinEntry {
   isSystemTool: boolean;
   matchedSkillName: string | null;
   matchedSkillPath: string | null;
+  summary?: string | null;
+  engineVisibility?: SkillEngineVisibility[];
+  missingEngines?: string[];
   version: string | null;
 }
 
@@ -220,6 +287,9 @@ export interface ThirdPartyCliSkillEntry {
   inferredCommand: string;
   available: boolean;
   binaryPath: string | null;
+  summary?: string | null;
+  engineVisibility?: SkillEngineVisibility[];
+  missingEngines?: string[];
   version: string | null;
 }
 
@@ -862,6 +932,7 @@ export interface AppSettings {
   autoImportT3Projects?: boolean;
   promptProgressOnSessionClose?: boolean;
   ignoredCliCommands?: string[];
+  cliRecipes?: CliRecipe[];
 }
 
 export interface T3ProjectActivitySummary {

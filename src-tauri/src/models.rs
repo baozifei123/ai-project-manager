@@ -208,6 +208,79 @@ pub struct CompanionCliConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SkillEngineVisibility {
+    pub engine: String, // "claude" | "codex" | "agy"
+    pub visible: bool,
+    pub target_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliMaturityCheck {
+    pub key: String,
+    pub label: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRecipe {
+    pub id: String,
+    pub command: String,
+    pub label: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub dry_run_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliSubcommandInfo {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCommandTree {
+    pub command: String,
+    pub binary_path: String,
+    pub raw_help: String,
+    pub subcommands: Vec<CliSubcommandInfo>,
+    pub supports_json: bool,
+    pub supports_dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRunResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub duration_ms: u64,
+    pub stdout: String,
+    pub stderr: String,
+    pub is_json: bool,
+    pub resolved_binary: String,
+    pub executed_preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSyncReport {
+    pub skill_name: String,
+    pub source_dir: String,
+    pub synced: Vec<String>,
+    pub skipped: Vec<String>,
+    pub errors: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectCliEntry {
     pub project_id: String,
     pub project_name: String,
@@ -222,6 +295,8 @@ pub struct ProjectCliEntry {
     pub version: Option<String>,
     pub probe_error: Option<String>,
     pub skill_found: bool,
+    #[serde(default)]
+    pub skill_name: Option<String>,
     pub skill_path: Option<String>,
     #[serde(default)]
     pub skill_mtime_ts: Option<i64>,
@@ -229,6 +304,20 @@ pub struct ProjectCliEntry {
     pub skill_stale: bool,
     #[serde(default)]
     pub skill_stale_seconds: Option<i64>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub engine_visibility: Vec<SkillEngineVisibility>,
+    #[serde(default)]
+    pub missing_engines: Vec<String>,
+    #[serde(default)]
+    pub supports_json: Option<bool>,
+    #[serde(default)]
+    pub supports_dry_run: Option<bool>,
+    #[serde(default)]
+    pub maturity_score: u8,
+    #[serde(default)]
+    pub maturity_checks: Vec<CliMaturityCheck>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +345,12 @@ pub struct DiscoveredLocalBinEntry {
     pub is_system_tool: bool,
     pub matched_skill_name: Option<String>,
     pub matched_skill_path: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub engine_visibility: Vec<SkillEngineVisibility>,
+    #[serde(default)]
+    pub missing_engines: Vec<String>,
     pub version: Option<String>,
 }
 
@@ -267,6 +362,12 @@ pub struct ThirdPartyCliSkillEntry {
     pub inferred_command: String,
     pub available: bool,
     pub binary_path: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub engine_visibility: Vec<SkillEngineVisibility>,
+    #[serde(default)]
+    pub missing_engines: Vec<String>,
     pub version: Option<String>,
 }
 
@@ -1259,6 +1360,9 @@ pub struct AppSettings {
     /// Unbound CLI command names hidden/ignored by the user in CLI Toolbox.
     #[serde(default)]
     pub ignored_cli_commands: Vec<String>,
+    /// Saved favorite CLI command recipes for quick execution in CLI Runner.
+    #[serde(default)]
+    pub cli_recipes: Vec<CliRecipe>,
 }
 
 fn default_enabled_ai_engines() -> Vec<String> {
@@ -1328,6 +1432,7 @@ impl Default for AppSettings {
             auto_import_t3_projects: false,
             prompt_progress_on_session_close: true,
             ignored_cli_commands: Vec::new(),
+            cli_recipes: Vec::new(),
         }
     }
 }

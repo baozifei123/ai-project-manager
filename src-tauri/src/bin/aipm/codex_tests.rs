@@ -1536,4 +1536,146 @@ trust_level = "trusted"
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn adv_15_cli_engine_visibility_sync_command_parser_and_runner() {
+        use ai_project_manager_lib::cli_toolbox;
+        use ai_project_manager_lib::models::CompanionCliConfig;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-cli-adv15-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let fake_home = dir.join("home");
+        let cc_skills = fake_home.join(".cc-switch").join("skills");
+        let local_bin = dir.join("local_bin");
+        let proj_dir = dir.join("sample-proj");
+        fs::create_dir_all(&cc_skills).unwrap();
+        fs::create_dir_all(&local_bin).unwrap();
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(fake_home.join(".gemini").join("config")).unwrap();
+        fs::write(
+            fake_home.join(".gemini").join("config").join("skills.json"),
+            serde_json::json!({
+                "entries": [{ "path": cc_skills.to_string_lossy() }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Create a real runnable .cmd tool that supports --help and --json
+        fs::write(
+            local_bin.join("demo-cli.cmd"),
+            "@echo off\r\nif \"%1\"==\"--help\" (\r\n  echo demo-cli - Sample CLI\r\n  echo.\r\n  echo Commands:\r\n  echo   list      List all records\r\n  echo   status    Show health status\r\n  echo   delete    Remove a record\r\n  echo.\r\n  echo Options:\r\n  echo   --json     Output JSON\r\n  echo   --dry-run  Preview changes\r\n  exit /b 0\r\n)\r\nif \"%1\"==\"status\" (\r\n  echo {\"ok\":true,\"items\":3}\r\n  exit /b 0\r\n)\r\necho hello %*\r\n",
+        )
+        .unwrap();
+
+        // Create skill ONLY in ~/.cc-switch/skills (missing in ~/.claude/skills & ~/.codex/skills)
+        fs::create_dir_all(cc_skills.join("demo-cli")).unwrap();
+        fs::write(
+            cc_skills.join("demo-cli").join("SKILL.md"),
+            "---\nname: demo-cli\ndescription: 通过无头命令行 `demo-cli` 管理示例数据，支持 --json 与 --dry-run。TRIGGER when: 用户测试\n---\n# demo-cli\n",
+        )
+        .unwrap();
+
+        let db = Database::open(&dir.join("adv15.db")).unwrap();
+        let proj = db
+            .upsert_discovered_project(&proj_dir.to_string_lossy(), true)
+            .unwrap();
+        db.set_project_companion_cli(
+            &proj.id,
+            Some(CompanionCliConfig {
+                command: "demo-cli".to_string(),
+                install_command: Some("echo reinstall".to_string()),
+                skill_name: Some("demo-cli".to_string()),
+                version_args: None,
+            }),
+        )
+        .unwrap();
+
+        // 1. Before sync: claude & codex are missing, agy is visible, summary extracted & cleaned
+        let projects = db.list_projects().unwrap();
+        let ov1 = cli_toolbox::inspect_cli_toolbox_with_home(
+            &projects,
+            &local_bin,
+            std::slice::from_ref(&cc_skills),
+            &fake_home,
+            false,
+        );
+        assert_eq!(ov1.project_clis.len(), 1);
+        let entry1 = &ov1.project_clis[0];
+        assert!(entry1
+            .summary
+            .as_deref()
+            .unwrap_or("")
+            .contains("管理示例数据"));
+        assert!(
+            !entry1
+                .summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("TRIGGER when"),
+            "summary should strip TRIGGER tail"
+        );
+        assert!(entry1.missing_engines.contains(&"claude".to_string()));
+        assert!(entry1.missing_engines.contains(&"codex".to_string()));
+        assert!(!entry1.missing_engines.contains(&"agy".to_string()));
+        assert_eq!(entry1.supports_json, Some(true));
+        assert_eq!(entry1.supports_dry_run, Some(true));
+        assert_eq!(entry1.maturity_score, 4, "4/5 before cross-engine sync");
+
+        // 2. Sync skill to claude & codex -> maturity climbs to 5/5!
+        let sync_rep = cli_toolbox::sync_cli_skill_to_engines_at(
+            "demo-cli",
+            &["claude".to_string(), "codex".to_string()],
+            &fake_home,
+            std::slice::from_ref(&cc_skills),
+        )
+        .unwrap();
+        assert_eq!(sync_rep.synced.len(), 2);
+        assert!(sync_rep.errors.is_empty());
+
+        let ov2 = cli_toolbox::inspect_cli_toolbox_with_home(
+            &projects,
+            &local_bin,
+            std::slice::from_ref(&cc_skills),
+            &fake_home,
+            false,
+        );
+        assert!(ov2.project_clis[0].missing_engines.is_empty());
+        assert_eq!(ov2.project_clis[0].maturity_score, 5);
+
+        // 3. Inspect CLI commands parser
+        let tree = cli_toolbox::inspect_cli_commands_in("demo-cli", &local_bin).unwrap();
+        let names: Vec<&str> = tree.subcommands.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["list", "status", "delete"]);
+        assert!(tree.supports_json);
+        assert!(tree.supports_dry_run);
+
+        // 4. Safe CLI runner: JSON detection + injection rejection on .cmd wrapper
+        let run_ok = cli_toolbox::run_cli_command_in(
+            "demo-cli",
+            &["status".to_string()],
+            Some(&proj_dir.to_string_lossy()),
+            Some(5),
+            &local_bin,
+        )
+        .unwrap();
+        assert!(run_ok.ok);
+        assert!(run_ok.is_json);
+        assert!(run_ok.stdout.contains("\"items\":3"));
+
+        let run_blocked = cli_toolbox::run_cli_command_in(
+            "demo-cli",
+            &["status & calc.exe".to_string()],
+            None,
+            Some(5),
+            &local_bin,
+        );
+        assert!(run_blocked.is_err(), "shell metacharacters must be rejected on .cmd wrappers");
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

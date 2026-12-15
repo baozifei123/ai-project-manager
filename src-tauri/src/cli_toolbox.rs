@@ -1,7 +1,9 @@
 use crate::db::Database;
 use crate::models::{
-    normalize_display_path, CliDiscoveryCandidate, CliToolboxOverview, DiscoveredLocalBinEntry,
-    LifecycleStage, ProjectCliEntry, ProjectRecord, ThirdPartyCliSkillEntry,
+    normalize_display_path, CliCommandTree, CliDiscoveryCandidate, CliMaturityCheck, CliRunResult,
+    CliSubcommandInfo, CliToolboxOverview, DiscoveredLocalBinEntry, LifecycleStage,
+    ProjectCliEntry, ProjectRecord, SkillEngineVisibility, SkillSyncReport,
+    ThirdPartyCliSkillEntry,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -20,6 +22,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STALE_GRACE_SECS: i64 = 60;
 const SKILL_STALE_GRACE_SECS: i64 = 86_400; // 24h gentle threshold for SKILL.md freshness
 const VERSION_PROBE_TIMEOUT_MS: u64 = 3_000;
+const DEFAULT_RUN_TIMEOUT_SECS: u64 = 30;
+const MAX_RUN_TIMEOUT_SECS: u64 = 60;
 
 fn default_local_bin_dir() -> PathBuf {
     dirs::home_dir()
@@ -35,6 +39,7 @@ fn default_skill_dirs() -> Vec<PathBuf> {
     vec![
         home.join(".cc-switch").join("skills"),
         home.join(".claude").join("skills"),
+        home.join(".codex").join("skills"),
         home.join(".agents").join("skills"),
     ]
 }
@@ -386,13 +391,24 @@ pub fn resolve_command_for_cli_skill(
         }
     };
 
-    // 1. High-signal explicit command tokens quoted in SKILL.md frontmatter/header
+    // 1. Known shorthand aliases (preserved even for synthetic/minimal SKILL.md files)
+    let known_alias = match lower.as_str() {
+        "cfa-workpaper-cli" => Some("cfa"),
+        "invoice-helper-cli" => Some("invoice-cli"),
+        "obsidian-cli" => Some("obsidian"),
+        "orca-cli" => Some("orca"),
+        _ => None,
+    };
+    if let Some(alias) = known_alias {
+        push_unique(alias);
+    }
+    // 2. High-signal explicit command tokens quoted in SKILL.md frontmatter/header
     for tok in extract_backtick_cli_candidates(Path::new(skill_path)) {
         push_unique(&tok);
     }
-    // 2. Exact skill directory name (e.g. `tb-cli`, `officecli`)
+    // 3. Exact skill directory name (e.g. `tb-cli`, `officecli`)
     push_unique(&lower);
-    // 3. Stripped `-cli` suffix (e.g. `dreamina-canvas-cli` -> `dreamina-canvas`, `obsidian-cli` -> `obsidian`)
+    // 4. Stripped `-cli` suffix (e.g. `dreamina-canvas-cli` -> `dreamina-canvas`)
     if let Some(stripped) = lower.strip_suffix("-cli") {
         push_unique(stripped);
     }
@@ -405,10 +421,14 @@ pub fn resolve_command_for_cli_skill(
     }
 
     // Fallback display name when not currently installed
-    let fallback = lower
-        .strip_suffix("-cli")
-        .filter(|s| !s.is_empty())
+    let fallback = known_alias
         .map(|s| s.to_string())
+        .or_else(|| {
+            lower
+                .strip_suffix("-cli")
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .or_else(|| candidates.into_iter().next())
         .unwrap_or(lower);
     Some((fallback, None))
@@ -876,13 +896,272 @@ fn probe_binary_version(binary_path: &Path, version_args: Option<&str>) -> Resul
     }
 }
 
+struct SkillFileMeta {
+    summary: Option<String>,
+    mentions_json: bool,
+    mentions_dry_run: bool,
+}
+
+fn extract_skill_metadata(skill_md_path: &Path) -> SkillFileMeta {
+    let Ok(raw) = fs::read_to_string(skill_md_path) else {
+        return SkillFileMeta {
+            summary: None,
+            mentions_json: false,
+            mentions_dry_run: false,
+        };
+    };
+    let head: String = raw.chars().take(8_000).collect();
+    let mentions_json = head.contains("--json");
+    let mentions_dry_run = head.contains("--dry-run");
+    let summary = extract_frontmatter_description(&head);
+    SkillFileMeta {
+        summary,
+        mentions_json,
+        mentions_dry_run,
+    }
+}
+
+fn extract_frontmatter_description(content: &str) -> Option<String> {
+    let mut lines = content.lines();
+    let first = lines.next()?.trim_start_matches('\u{feff}').trim();
+    if first != "---" {
+        return None;
+    }
+    let mut desc_lines: Vec<String> = Vec::new();
+    let mut collecting_block = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if collecting_block {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                desc_lines.push(trimmed.to_string());
+                continue;
+            } else {
+                break;
+            }
+        }
+        if let Some(rest) = line.strip_prefix("description:") {
+            let val = rest.trim();
+            if val == ">-" || val == ">" || val == "|-" || val == "|" || val.is_empty() {
+                collecting_block = true;
+            } else {
+                desc_lines.push(val.trim_matches('"').trim_matches('\'').to_string());
+                break;
+            }
+        }
+    }
+    if desc_lines.is_empty() {
+        return None;
+    }
+    let joined = desc_lines.join(" ");
+    let mut cleaned = joined.trim().to_string();
+    // Trim noisy trigger/use-when instructions so cards show a crisp capability description
+    for marker in [
+        "TRIGGER when:",
+        "TRIGGER:",
+        "Use when",
+        "SKIP when:",
+        "当用户",
+    ] {
+        if let Some(idx) = cleaned.find(marker) {
+            if idx >= 12 {
+                cleaned = cleaned[..idx].trim().trim_end_matches(['。', '.', '；', ';', '，', ',']).to_string();
+            }
+        }
+    }
+    if cleaned.is_empty() {
+        return None;
+    }
+    let truncated: String = cleaned.chars().take(120).collect();
+    Some(if cleaned.chars().count() > 120 {
+        format!("{truncated}…")
+    } else {
+        truncated
+    })
+}
+
+fn collect_agy_skill_roots(home_dir: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let skills_json = home_dir.join(".gemini").join("config").join("skills.json");
+    if let Ok(raw) = fs::read_to_string(&skills_json) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(arr) = val.get("entries").and_then(|v| v.as_array()) {
+                for entry in arr {
+                    if let Some(p) = entry.get("path").and_then(|v| v.as_str()) {
+                        let expanded = if let Some(rest) = p.strip_prefix("~/") {
+                            home_dir.join(rest)
+                        } else {
+                            PathBuf::from(p)
+                        };
+                        if expanded.is_dir() {
+                            roots.push(expanded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if roots.is_empty() {
+        let fallback = home_dir.join(".gemini").join("antigravity").join("skills");
+        if fallback.is_dir() {
+            roots.push(fallback);
+        }
+    }
+    roots
+}
+
+pub fn compute_skill_engine_visibility(
+    skill_name: &str,
+    home_dir: &Path,
+    agy_roots: &[PathBuf],
+) -> (Vec<SkillEngineVisibility>, Vec<String>) {
+    let mut vis = Vec::with_capacity(3);
+    let mut missing = Vec::new();
+
+    let claude_skill = home_dir.join(".claude").join("skills").join(skill_name).join("SKILL.md");
+    let claude_ok = claude_skill.is_file();
+    if !claude_ok {
+        missing.push("claude".to_string());
+    }
+    vis.push(SkillEngineVisibility {
+        engine: "claude".to_string(),
+        visible: claude_ok,
+        target_path: if claude_ok {
+            Some(normalize_display_path(&claude_skill.to_string_lossy()))
+        } else {
+            None
+        },
+    });
+
+    let codex_skill = home_dir.join(".codex").join("skills").join(skill_name).join("SKILL.md");
+    let codex_ok = codex_skill.is_file();
+    if !codex_ok {
+        missing.push("codex".to_string());
+    }
+    vis.push(SkillEngineVisibility {
+        engine: "codex".to_string(),
+        visible: codex_ok,
+        target_path: if codex_ok {
+            Some(normalize_display_path(&codex_skill.to_string_lossy()))
+        } else {
+            None
+        },
+    });
+
+    let agy_hit = agy_roots
+        .iter()
+        .map(|r| r.join(skill_name).join("SKILL.md"))
+        .find(|p| p.is_file());
+    let agy_ok = agy_hit.is_some();
+    if !agy_ok {
+        missing.push("agy".to_string());
+    }
+    vis.push(SkillEngineVisibility {
+        engine: "agy".to_string(),
+        visible: agy_ok,
+        target_path: agy_hit.map(|p| normalize_display_path(&p.to_string_lossy())),
+    });
+
+    (vis, missing)
+}
+
+fn build_maturity_checks(
+    status: &str,
+    skill_found: bool,
+    skill_stale: bool,
+    missing_engines: &[String],
+    supports_json: Option<bool>,
+    supports_dry_run: Option<bool>,
+) -> (u8, Vec<CliMaturityCheck>) {
+    let installed_ok = status != "missing";
+    let fresh_bin_ok = status == "ready";
+    let contract_ok = supports_json.unwrap_or(false) || supports_dry_run.unwrap_or(false);
+    let synced_ok = skill_found && missing_engines.is_empty();
+    let fresh_skill_ok = skill_found && !skill_stale;
+
+    let checks = vec![
+        CliMaturityCheck {
+            key: "installed".to_string(),
+            label: "PATH 可调用".to_string(),
+            passed: installed_ok,
+            detail: if installed_ok {
+                "已在本机 PATH / ~/.local/bin 解析到可执行文件".to_string()
+            } else {
+                "未在 PATH 中找到，需安装后才能供 AI 调用".to_string()
+            },
+        },
+        CliMaturityCheck {
+            key: "fresh_binary".to_string(),
+            label: "二进制与源码同步".to_string(),
+            passed: fresh_bin_ok,
+            detail: match status {
+                "ready" => "已安装版本不落后于最新 Git 提交".to_string(),
+                "stale" => "项目源码已有新提交，建议重新构建安装".to_string(),
+                _ => "尚未安装可执行文件".to_string(),
+            },
+        },
+        CliMaturityCheck {
+            key: "agent_contract".to_string(),
+            label: "Agent 契约 (--json / --dry-run)".to_string(),
+            passed: contract_ok,
+            detail: match (supports_json.unwrap_or(false), supports_dry_run.unwrap_or(false)) {
+                (true, true) => "同时具备 --json 与 --dry-run 契约".to_string(),
+                (true, false) => "具备 --json 结构化输出（建议补充 --dry-run 预演）".to_string(),
+                (false, true) => "具备 --dry-run（建议补充 --json 结构化输出）".to_string(),
+                (false, false) => "未检测到 --json / --dry-run 声明".to_string(),
+            },
+        },
+        CliMaturityCheck {
+            key: "skill_synced".to_string(),
+            label: "多引擎 Skill 已同步".to_string(),
+            passed: synced_ok,
+            detail: if !skill_found {
+                "尚未编写配套 SKILL.md".to_string()
+            } else if missing_engines.is_empty() {
+                "Claude / Codex / AGY 均可加载此 Skill".to_string()
+            } else {
+                format!("尚未同步到：{}", missing_engines.join(", "))
+            },
+        },
+        CliMaturityCheck {
+            key: "fresh_skill".to_string(),
+            label: "Skill 文档新鲜度".to_string(),
+            passed: fresh_skill_ok,
+            detail: if !skill_found {
+                "缺少配套 SKILL.md".to_string()
+            } else if skill_stale {
+                "源码或 CLI 更新晚于 SKILL.md 超过 24 小时，建议同步核对".to_string()
+            } else {
+                "SKILL.md 与当前版本保持同步".to_string()
+            },
+        },
+    ];
+
+    let score = checks.iter().filter(|c| c.passed).count() as u8;
+    (score, checks)
+}
+
 pub fn inspect_cli_toolbox_at(
     projects: &[ProjectRecord],
     local_bin_dir: &Path,
     skill_dirs: &[PathBuf],
     probe_versions: bool,
 ) -> CliToolboxOverview {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    inspect_cli_toolbox_with_home(projects, local_bin_dir, skill_dirs, &home, probe_versions)
+}
+
+pub fn inspect_cli_toolbox_with_home(
+    projects: &[ProjectRecord],
+    local_bin_dir: &Path,
+    skill_dirs: &[PathBuf],
+    home_dir: &Path,
+    probe_versions: bool,
+) -> CliToolboxOverview {
     let skill_map = collect_skill_map(skill_dirs);
+    let agy_roots = collect_agy_skill_roots(home_dir);
 
     // 1. Project companion CLIs
     let mut bound_commands: HashSet<String> = HashSet::new();
@@ -930,6 +1209,13 @@ pub fn inspect_cli_toolbox_at(
             let skill_mtime_ts = matched_skill
                 .as_ref()
                 .and_then(|(_, sp)| file_mtime_secs(Path::new(sp)));
+            let skill_meta = matched_skill
+                .as_ref()
+                .map(|(_, sp)| extract_skill_metadata(Path::new(sp)));
+            let (engine_visibility, missing_engines) = matched_skill
+                .as_ref()
+                .map(|(sn, _)| compute_skill_engine_visibility(sn, home_dir, &agy_roots))
+                .unwrap_or_default();
             let ref_fresh_ts = match (bin_mtime, last_commit_ts) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) => Some(a),
@@ -940,6 +1226,16 @@ pub fn inspect_cli_toolbox_at(
                 (Some(sm), Some(rt)) if rt > sm + SKILL_STALE_GRACE_SECS => (true, Some(rt - sm)),
                 _ => (false, None),
             };
+            let supports_json = skill_meta.as_ref().map(|m| m.mentions_json);
+            let supports_dry_run = skill_meta.as_ref().map(|m| m.mentions_dry_run);
+            let (maturity_score, maturity_checks) = build_maturity_checks(
+                &status,
+                matched_skill.is_some(),
+                skill_stale,
+                &missing_engines,
+                supports_json,
+                supports_dry_run,
+            );
             let project_name = p
                 .display_name
                 .as_deref()
@@ -961,10 +1257,18 @@ pub fn inspect_cli_toolbox_at(
                 version,
                 probe_error,
                 skill_found: matched_skill.is_some(),
+                skill_name: matched_skill.as_ref().map(|(n, _)| n.clone()),
                 skill_path: matched_skill.map(|(_, path)| path),
                 skill_mtime_ts,
                 skill_stale,
                 skill_stale_seconds,
+                summary: skill_meta.and_then(|m| m.summary),
+                engine_visibility,
+                missing_engines,
+                supports_json,
+                supports_dry_run,
+                maturity_score,
+                maturity_checks,
             })
         })
         .collect();
@@ -1054,6 +1358,13 @@ pub fn inspect_cli_toolbox_at(
         if let Some((ref sn, _)) = matched_skill {
             used_skills.insert(sn.to_ascii_lowercase());
         }
+        let skill_meta = matched_skill
+            .as_ref()
+            .map(|(_, sp)| extract_skill_metadata(Path::new(sp)));
+        let (engine_visibility, missing_engines) = matched_skill
+            .as_ref()
+            .map(|(sn, _)| compute_skill_engine_visibility(sn, home_dir, &agy_roots))
+            .unwrap_or_default();
         let entry = DiscoveredLocalBinEntry {
             name,
             command,
@@ -1063,6 +1374,9 @@ pub fn inspect_cli_toolbox_at(
             is_system_tool: is_sys,
             matched_skill_name: matched_skill.as_ref().map(|(n, _)| n.clone()),
             matched_skill_path: matched_skill.map(|(_, p)| p),
+            summary: skill_meta.and_then(|m| m.summary),
+            engine_visibility,
+            missing_engines,
             version: None,
         };
         if is_sys {
@@ -1093,12 +1407,18 @@ pub fn inspect_cli_toolbox_at(
             if bound_commands.contains(&inferred_cmd.to_ascii_lowercase()) {
                 return None;
             }
+            let skill_meta = extract_skill_metadata(Path::new(skill_path));
+            let (engine_visibility, missing_engines) =
+                compute_skill_engine_visibility(orig_name, home_dir, &agy_roots);
             Some(ThirdPartyCliSkillEntry {
                 skill_name: orig_name.clone(),
                 skill_path: skill_path.clone(),
                 inferred_command: inferred_cmd,
                 available: bin_path.is_some(),
                 binary_path: bin_path.map(|bp| normalize_display_path(&bp.to_string_lossy())),
+                summary: skill_meta.summary,
+                engine_visibility,
+                missing_engines,
                 version: None,
             })
         })
@@ -1263,4 +1583,379 @@ pub fn read_cli_skill_doc_in(
     let content = fs::read_to_string(&canon_target)
         .map_err(|e| format!("读取 SKILL.md 失败: {e}"))?;
     Ok(content.chars().take(48_000).collect())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("读取源目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if from.is_file() {
+            fs::copy(&from, &to).map_err(|e| format!("复制文件失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sync a skill directory (e.g. from ~/.cc-switch/skills/<name>) into target engine skill dirs
+/// (`claude` -> ~/.claude/skills/<name>, `codex` -> ~/.codex/skills/<name>).
+/// On Windows uses a Directory Junction (`mklink /J`) to match cc-switch's zero-copy live link;
+/// falls back to recursive copy if junction creation fails.
+pub fn sync_cli_skill_to_engines(
+    skill_name: &str,
+    target_engines: &[String],
+) -> Result<SkillSyncReport, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    let source_dirs = default_skill_dirs();
+    sync_cli_skill_to_engines_at(skill_name, target_engines, &home, &source_dirs)
+}
+
+pub fn sync_cli_skill_to_engines_at(
+    skill_name: &str,
+    target_engines: &[String],
+    home_dir: &Path,
+    source_dirs: &[PathBuf],
+) -> Result<SkillSyncReport, String> {
+    let clean = skill_name.trim();
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains('&')
+        || clean.contains('|')
+        || clean.contains(';')
+    {
+        return Err(format!("非法的 Skill 名称：{skill_name}"));
+    }
+
+    let source_dir = source_dirs
+        .iter()
+        .map(|r| r.join(clean))
+        .find(|d| d.join("SKILL.md").is_file())
+        .ok_or_else(|| format!("未在本地 Skill 目录中找到「{clean}」的 SKILL.md"))?;
+
+    let mut synced = Vec::new();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+
+    for raw_eng in target_engines {
+        let eng = raw_eng.trim().to_ascii_lowercase();
+        let target_root = match eng.as_str() {
+            "claude" => home_dir.join(".claude").join("skills"),
+            "codex" => home_dir.join(".codex").join("skills"),
+            "agy" => {
+                // AGY reads from ~/.gemini/config/skills.json (usually ~/.cc-switch/skills);
+                // if missing, sync into ~/.cc-switch/skills as canonical source.
+                home_dir.join(".cc-switch").join("skills")
+            }
+            other => {
+                errors.push(format!("不支持同步到引擎：{other}"));
+                continue;
+            }
+        };
+
+        if let Err(e) = fs::create_dir_all(&target_root) {
+            errors.push(format!("{eng}: 创建目录失败 ({e})"));
+            continue;
+        }
+        let target_dir = target_root.join(clean);
+        if target_dir.join("SKILL.md").is_file() || target_dir.exists() {
+            skipped.push(eng);
+            continue;
+        }
+
+        let mut linked = false;
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "mklink", "/J"])
+                .arg(&target_dir)
+                .arg(&source_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Ok(st) = cmd.status() {
+                if st.success() && target_dir.join("SKILL.md").is_file() {
+                    linked = true;
+                }
+            }
+        }
+        if !linked {
+            if let Err(e) = copy_dir_recursive(&source_dir, &target_dir) {
+                errors.push(format!("{eng}: {e}"));
+                continue;
+            }
+        }
+        synced.push(eng);
+    }
+
+    let message = if !synced.is_empty() && errors.is_empty() {
+        format!("已将 Skill「{clean}」同步至：{}", synced.join(" / "))
+    } else if synced.is_empty() && errors.is_empty() {
+        format!("Skill「{clean}」在目标引擎中已全部存在，无需重复同步")
+    } else {
+        format!(
+            "同步完成：成功 {}，跳过 {}，失败 {}",
+            synced.len(),
+            skipped.len(),
+            errors.len()
+        )
+    };
+
+    Ok(SkillSyncReport {
+        skill_name: clean.to_string(),
+        source_dir: normalize_display_path(&source_dir.to_string_lossy()),
+        synced,
+        skipped,
+        errors,
+        message,
+    })
+}
+
+pub fn parse_help_subcommands(raw_help: &str) -> Vec<CliSubcommandInfo> {
+    let mut subcommands: Vec<CliSubcommandInfo> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut in_cmd_section = false;
+
+    for raw_line in raw_help.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let is_section_header = !raw_line.starts_with(' ')
+            && !raw_line.starts_with('\t')
+            && (lower.ends_with(':') || trimmed.ends_with('：'));
+
+        if is_section_header {
+            in_cmd_section = lower.contains("command")
+                || lower.contains("subcommand")
+                || trimmed.contains("命令")
+                || trimmed.contains("模块")
+                || trimmed.contains("操作");
+            continue;
+        }
+
+        // Also accept indented command tables even without an explicit section header if clearly formatted (`  cmd   desc`)
+        let indented = raw_line.starts_with("  ") || raw_line.starts_with('\t');
+        if !in_cmd_section && !indented {
+            continue;
+        }
+        if trimmed.starts_with('-') || trimmed.starts_with('=') || trimmed.starts_with('*') {
+            continue;
+        }
+
+        // Split into `<left_token(s)>` + 2+ spaces + `<description>` (or tab)
+        let split_pair = if let Some(idx) = trimmed.find("  ") {
+            let left = trimmed[..idx].trim();
+            let right = trimmed[idx..].trim();
+            Some((left, right))
+        } else if let Some(idx) = trimmed.find('\t') {
+            let left = trimmed[..idx].trim();
+            let right = trimmed[idx..].trim();
+            Some((left, right))
+        } else {
+            None
+        };
+
+        let Some((left, right)) = split_pair else {
+            continue;
+        };
+        if left.is_empty() || right.is_empty() || left.starts_with('<') || left.starts_with('[') {
+            continue;
+        }
+        // Extract primary subcommand name (e.g. "list, ls" -> "list", "project <subcmd>" -> "project")
+        let primary = left
+            .split(|c: char| c == ',' || c == '|' || c == '/' || c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .trim();
+        let valid_name = primary.len() >= 2
+            && primary.len() <= 32
+            && primary.as_bytes()[0].is_ascii_lowercase()
+            && primary
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            && primary != "help"
+            && primary != "usage";
+        if !valid_name {
+            continue;
+        }
+        if seen.insert(primary.to_string()) {
+            subcommands.push(CliSubcommandInfo {
+                name: primary.to_string(),
+                description: right.chars().take(120).collect(),
+            });
+        }
+        if subcommands.len() >= 32 {
+            break;
+        }
+    }
+
+    subcommands
+}
+
+pub fn inspect_cli_commands(command: &str) -> Result<CliCommandTree, String> {
+    let local_bin_dir = default_local_bin_dir();
+    inspect_cli_commands_in(command, &local_bin_dir)
+}
+
+pub fn inspect_cli_commands_in(
+    command: &str,
+    local_bin_dir: &Path,
+) -> Result<CliCommandTree, String> {
+    let bin_path = resolve_command_binary(command, local_bin_dir)
+        .ok_or_else(|| format!("未在 ~/.local/bin 或 PATH 中找到命令：{command}"))?;
+    let raw_help = probe_cli_help_in(command, local_bin_dir)?;
+    let subcommands = parse_help_subcommands(&raw_help);
+    let supports_json = raw_help.contains("--json");
+    let supports_dry_run = raw_help.contains("--dry-run");
+    Ok(CliCommandTree {
+        command: command.trim().to_string(),
+        binary_path: normalize_display_path(&bin_path.to_string_lossy()),
+        raw_help,
+        subcommands,
+        supports_json,
+        supports_dry_run,
+    })
+}
+
+pub fn run_cli_command(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    timeout_secs: Option<u64>,
+) -> Result<CliRunResult, String> {
+    let local_bin_dir = default_local_bin_dir();
+    run_cli_command_in(command, args, cwd, timeout_secs, &local_bin_dir)
+}
+
+pub fn run_cli_command_in(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    timeout_secs: Option<u64>,
+    local_bin_dir: &Path,
+) -> Result<CliRunResult, String> {
+    let bin_path = resolve_command_binary(command, local_bin_dir)
+        .ok_or_else(|| format!("未在 ~/.local/bin 或 PATH 中找到命令：{command}"))?;
+
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        if !Path::new(dir).is_dir() {
+            return Err(format!("工作目录不存在：{dir}"));
+        }
+    }
+
+    let ext = bin_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    if matches!(ext.as_deref(), Some("cmd") | Some("bat")) {
+        for a in args {
+            if a.contains('&')
+                || a.contains('|')
+                || a.contains(';')
+                || a.contains('<')
+                || a.contains('>')
+                || a.contains('\n')
+                || a.contains('\r')
+            {
+                return Err(format!("批处理包装器不支持含 Shell 控制字符的参数：{a}"));
+            }
+        }
+    }
+
+    let mut cmd = match ext.as_deref() {
+        Some("cmd") | Some("bat") => {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&bin_path).args(args);
+            c
+        }
+        Some("ps1") => {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&bin_path)
+                .args(args);
+            c
+        }
+        _ => {
+            let mut c = Command::new(&bin_path);
+            c.args(args);
+            c
+        }
+    };
+
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    cmd.env("NO_COLOR", "1")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(
+        timeout_secs
+            .unwrap_or(DEFAULT_RUN_TIMEOUT_SECS)
+            .clamp(1, MAX_RUN_TIMEOUT_SECS),
+    );
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动命令进程: {e}"))?;
+
+    let deadline = start + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("命令执行超时 ({}s)", timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("等待进程失败: {e}")),
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("读取命令输出失败: {e}"))?;
+    let duration_ms = start.elapsed().as_millis() as u64;
+    let raw_stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let raw_stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let trimmed_stdout = raw_stdout.trim();
+    let is_json = !trimmed_stdout.is_empty()
+        && (trimmed_stdout.starts_with('{') || trimmed_stdout.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(trimmed_stdout).is_ok();
+
+    let stdout: String = raw_stdout.chars().take(128_000).collect();
+    let stderr: String = raw_stderr.chars().take(32_000).collect();
+    let executed_preview = if args.is_empty() {
+        command.trim().to_string()
+    } else {
+        format!("{} {}", command.trim(), args.join(" "))
+    };
+
+    Ok(CliRunResult {
+        ok: out.status.success(),
+        exit_code: out.status.code(),
+        duration_ms,
+        stdout,
+        stderr,
+        is_json,
+        resolved_binary: normalize_display_path(&bin_path.to_string_lossy()),
+        executed_preview,
+    })
 }
