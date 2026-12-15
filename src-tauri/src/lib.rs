@@ -140,15 +140,15 @@ fn set_floating_ball_enabled_persisted(app: &tauri::AppHandle, enabled: bool) {
     let _ = app.emit("settings-changed", ());
 }
 
-const FB_COLLAPSED_V_W: f64 = 16.0;
-const FB_COLLAPSED_V_H: f64 = 64.0;
-const FB_COLLAPSED_H_W: f64 = 64.0;
-const FB_COLLAPSED_H_H: f64 = 16.0;
-const FB_COLLAPSED_FREE_W: f64 = 60.0;
-const FB_COLLAPSED_FREE_H: f64 = 64.0;
-const FB_EXPANDED_W: f64 = 186.0;
-const FB_EXPANDED_H: f64 = 64.0;
-const FB_EXPANDED_LIST_W: f64 = 286.0;
+const FB_COLLAPSED_V_W: f64 = 12.0;
+const FB_COLLAPSED_V_H: f64 = 52.0;
+const FB_COLLAPSED_H_W: f64 = 52.0;
+const FB_COLLAPSED_H_H: f64 = 12.0;
+const FB_COLLAPSED_FREE_W: f64 = 52.0;
+const FB_COLLAPSED_FREE_H: f64 = 52.0;
+const FB_EXPANDED_W: f64 = 180.0;
+const FB_EXPANDED_H: f64 = 52.0;
+const FB_EXPANDED_LIST_W: f64 = 278.0;
 const FB_EXPANDED_ROW_H: f64 = 34.0;
 
 fn normalize_edge(raw: &str) -> &'static str {
@@ -270,14 +270,14 @@ fn dock_floating_ball_geometry(
     let edge = normalize_edge(edge);
 
     let mon_logical_h = (msize.height as f64) / scale.max(0.5);
-    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 18.0) / FB_EXPANDED_ROW_H)
+    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 24.0) / FB_EXPANDED_ROW_H)
         .floor()
         .clamp(4.0, 11.0) as u32;
     let clamped_rows = extra_rows.min(max_fit_rows);
     let expanded_size = if clamped_rows > 0 {
         (
             FB_EXPANDED_LIST_W,
-            FB_EXPANDED_H + 18.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
+            FB_EXPANDED_H + 24.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
         )
     } else {
         (FB_EXPANDED_W, FB_EXPANDED_H)
@@ -335,6 +335,53 @@ fn dock_floating_ball_geometry(
     ))
 }
 
+/// Explicitly strip Windows 11 DWM rounded-corner shadow/frame and 1px border
+/// from the transparent frameless floating-ball window without disturbing tao's
+/// `DwmEnableBlurBehindWindow` per-pixel alpha transparency.
+#[cfg(windows)]
+fn disable_floating_ball_dwm_chrome(win: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            dw_attribute: u32,
+            pv_attribute: *const c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    let _ = win.set_shadow(false);
+    if let Ok(hwnd) = win.hwnd() {
+        let raw = hwnd.0;
+        unsafe {
+            let corner_pref = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                raw,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner_pref as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border_none = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                raw,
+                DWMWA_BORDER_COLOR,
+                &border_none as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_floating_ball_dwm_chrome(_win: &tauri::WebviewWindow) {}
+
 fn apply_dock_geometry(
     win: &tauri::WebviewWindow,
     pos: PhysicalPosition<i32>,
@@ -348,6 +395,7 @@ fn apply_dock_geometry(
         let _ = win.set_size(size);
         let _ = win.set_position(pos);
     }
+    disable_floating_ball_dwm_chrome(win);
     let _ = win.set_always_on_top(true);
 }
 
@@ -361,7 +409,7 @@ fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
     let cur_y = cur_pos.map(|p| p.y);
     let cur_x = if target_edge == "top" {
         match (cur_pos, cur_size) {
-            (Some(p), Some(s)) => Some(p.x + (s.width as i32) / 2 - 32),
+            (Some(p), Some(s)) => Some(p.x + (s.width as i32) / 2 - (FB_COLLAPSED_H_W / 2.0) as i32),
             _ => None,
         }
     } else {
@@ -417,6 +465,8 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
     .visible(false)
     .build()
     .map_err(|e| format!("创建桌面悬浮窗失败: {e}"))?;
+
+    disable_floating_ball_dwm_chrome(&fb_win);
 
     let pref_x = saved.as_ref().map(|p| p.x);
     let pref_y = saved.as_ref().map(|p| p.y);

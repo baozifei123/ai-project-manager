@@ -681,10 +681,10 @@ export function FloatingBallPage() {
 
   const pillMargin =
     edge === "left" || edge === "free"
-      ? "ml-2"
+      ? "ml-1"
       : edge === "right"
-      ? "mr-2"
-      : "mt-2";
+      ? "mr-1"
+      : "mt-1";
 
   const statusDot =
     blockedCount > 0 ? (
@@ -748,30 +748,30 @@ export function FloatingBallPage() {
           }
           title="单击唤起/收起主界面 · 移入展开快捷功能 · 按住拖动可自由定位或贴边收纳"
           aria-label="AI 项目管理器 悬浮球"
-          className={`relative ml-2 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[0_8px_24px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.18)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
+          className={`relative ml-1 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
             blockedCount > 0
-              ? "border-amber-400/75 ring-2 ring-amber-400/40 opacity-100"
+              ? "border-amber-400/85 ring-2 ring-amber-400/35 opacity-100"
               : unreadDoneCount > 0
-              ? "border-rose-400/75 ring-2 ring-rose-400/40 opacity-100"
+              ? "border-rose-400/85 ring-2 ring-rose-400/35 opacity-100"
               : recentCompletedPulse
-              ? "border-emerald-400/70 ring-2 ring-emerald-400/35 opacity-100"
+              ? "border-emerald-400/80 ring-2 ring-emerald-400/30 opacity-100"
               : mainVisible
-              ? "border-white/18 opacity-55"
-              : "border-white/18 opacity-95"
+              ? "border-slate-500/55 opacity-92"
+              : "border-slate-400/55 opacity-100"
           }`}
         >
           <BrandGlyph className="h-5 w-5" />
           {blockedCount > 0 ? (
             <span
               data-testid="floating-ball-blocked-badge"
-              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 ring-1 ring-[#0d111a]"
             >
               {blockedCount}
             </span>
           ) : unreadDoneCount > 0 ? (
             <span
               data-testid="floating-ball-unread-badge"
-              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9.5px] font-bold text-white shadow-[0_0_8px_#f43f5e]"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9.5px] font-bold text-white ring-1 ring-[#0d111a]"
             >
               {unreadDoneCount}
             </span>
@@ -805,13 +805,13 @@ export function FloatingBallPage() {
           }
           title="移入展开快捷胶囊 · 单击唤起主界面 · 拖离边缘变为单图标悬浮球"
           aria-label="AI 项目管理器 贴边悬浮条"
-          className={`flex cursor-pointer items-center justify-center border border-white/18 bg-[#0d111a]/90 shadow-[0_4px_14px_rgba(0,0,0,0.45)] transition-opacity duration-200 hover:opacity-100 focus:outline-none ${
+          className={`flex cursor-pointer items-center justify-center overflow-hidden border border-slate-500/55 bg-[#0d111a] transition-colors duration-200 hover:border-slate-300/60 focus:outline-none ${
             edge === "top"
               ? "h-[9px] w-12 rounded-b-full border-t-0"
               : edge === "left"
               ? "h-12 w-[9px] rounded-r-full border-l-0"
               : "h-12 w-[9px] rounded-l-full border-r-0"
-          } ${mainVisible ? "opacity-55" : "opacity-92"}`}
+          }`}
         >
           <span
             data-testid="floating-edge-filament"
@@ -829,14 +829,14 @@ export function FloatingBallPage() {
             if ((e.target as HTMLElement).closest("button")) return;
             startDragOrClick(e);
           }}
-          className={`flex max-h-[calc(100vh-12px)] flex-col border border-white/16 bg-[#0d111a]/95 shadow-[0_10px_28px_rgba(0,0,0,0.52),inset_0_1px_0_rgba(255,255,255,0.14)] transition-opacity duration-200 ${
+          className={`flex max-h-[calc(100vh-8px)] flex-col border bg-[#0d111a]/98 shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors duration-200 ${
             visibleSessions.length > 0
               ? "w-[270px] rounded-2xl p-2"
               : "h-[44px] justify-center rounded-full px-2"
           } ${
-            !hovered && blockedCount === 0 && unreadDoneCount === 0
-              ? "opacity-80"
-              : "opacity-100"
+            hovered || blockedCount > 0 || unreadDoneCount > 0
+              ? "border-slate-400/45"
+              : "border-slate-500/38"
           } ${pillMargin}`}
         >
           <div className="flex items-center justify-between gap-1.5">
