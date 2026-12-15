@@ -2309,9 +2309,10 @@ pub fn open_claude_attach_terminal(
     db: State<'_, Database>,
     project_path: String,
     job_id: String,
+    session_id: Option<String>,
 ) -> Result<(), String> {
     maybe_auto_trust_managed_path(db.inner(), &project_path);
-    actions::open_claude_attach_terminal(&project_path, &job_id)?;
+    actions::open_claude_attach_terminal(&project_path, &job_id, session_id.as_deref())?;
     let now = chrono::Utc::now().to_rfc3339();
     let _ = db.mark_agent_sessions_read(&[job_id], &now);
     agent_stealth::invalidate_stealth_cache();
@@ -3529,11 +3530,16 @@ pub async fn focus_t3_app_window(
     db: State<'_, Database>,
     home_override: Option<String>,
     project_path: Option<String>,
+    thread_id: Option<String>,
 ) -> Result<String, String> {
     let db = db.inner().clone();
     run_blocking(move || {
         let eff = resolve_effective_t3_home(&db, home_override);
-        crate::t3code::focus_t3_app_window(eff.as_deref(), project_path.as_deref())
+        crate::t3code::focus_t3_app_window(
+            eff.as_deref(),
+            project_path.as_deref(),
+            thread_id.as_deref(),
+        )
     })
     .await
 }

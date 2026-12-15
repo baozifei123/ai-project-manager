@@ -221,7 +221,7 @@ export function OverviewConversationHitsStrip({
             onOpenT3Thread(t.threadId);
           } else {
             api
-              .focusT3AppWindow(null, t.workspaceRoot || null)
+              .focusT3AppWindow(null, t.workspaceRoot || null, t.threadId)
               .catch((e) => onToast(String(e), "error"));
           }
         },

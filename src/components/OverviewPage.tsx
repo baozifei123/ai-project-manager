@@ -2922,7 +2922,8 @@ export function OverviewPage({
                                           api
                                             .openClaudeAttachTerminal(
                                               target.cwd ?? p.path,
-                                              target.id
+                                              target.id,
+                                              target.sessionId
                                             )
                                             .then(() => {
                                               onStealthChanged();
@@ -4582,7 +4583,7 @@ export function OverviewPage({
                         onClick={() => {
                           setClaudeMenu(null);
                           api
-                            .openClaudeAttachTerminal(s.cwd ?? p.path, s.id)
+                            .openClaudeAttachTerminal(s.cwd ?? p.path, s.id, s.sessionId)
                             .then(() => {
                               onStealthChanged();
                               onToast(`已接入「${s.name || s.id}」`, "success");
@@ -4652,7 +4653,8 @@ export function OverviewPage({
                         api
                           .openClaudeAttachTerminal(
                             latestVisible.cwd ?? p.path,
-                            latestVisible.id
+                            latestVisible.id,
+                            latestVisible.sessionId
                           )
                           .then(() => {
                             onStealthChanged();

@@ -232,8 +232,10 @@ export function ProjectSessionsStrip({
           statusLabel: isRunning ? "运行中" : t.pinned ? "已置顶" : "活跃",
           onResume: () => {
             api
-              .openT3Project(projectPath, projectName)
-              .then(() => onToast(`已在 T3 Code 打开「${projectName}」`, "success"))
+              .focusT3AppWindow(null, projectPath, t.threadId)
+              .then(() =>
+                onToast(`已在 T3 Code 定位会话「${t.title || projectName}」`, "success")
+              )
               .catch((e) => onToast(String(e), "error"));
           },
           progressTarget: {
@@ -268,12 +270,10 @@ export function ProjectSessionsStrip({
             ? "已置顶"
             : s.state || "可见",
           onResume: () => {
-            const p = s.sessionId
-              ? api.openClaudeResumeTerminal(projectPath, s.sessionId)
-              : api.openClaudeContinueTerminal(projectPath);
-            p.then(() => onToast(`已在终端续聊「${label}」`, "success")).catch(
-              (e) => onToast(String(e), "error")
-            );
+            api
+              .openClaudeAttachTerminal(projectPath, s.id, s.sessionId)
+              .then(() => onToast(`已切回/接管会话「${label}」`, "success"))
+              .catch((e) => onToast(String(e), "error"));
           },
           progressTarget: {
             sessionId: s.sessionId ?? null,

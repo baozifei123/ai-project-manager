@@ -322,30 +322,239 @@ pub fn open_claude_continue_terminal(project_path: &str) -> Result<(), String> {
     open_claude_terminal(project_path, &["--continue"])
 }
 
-pub fn open_claude_resume_terminal(project_path: &str, session_id: &str) -> Result<(), String> {
-    let sid = session_id.trim();
-    if sid.is_empty()
-        || sid.len() > 80
-        || !sid
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ClaudeNotifyState {
+    #[serde(default)]
+    pub hwnd: Option<i64>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub proc: Option<String>,
+}
+
+fn is_safe_claude_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+}
+
+/// Locate a ClaudeCodeNotify JSON state file for a session by exact `session_id`, exact `job_id`,
+/// or newest `<job_id>-*.json` prefix match.
+pub fn resolve_claude_notify_state_in_dir(
+    notify_dir: &Path,
+    job_id: &str,
+    session_id: Option<&str>,
+) -> Option<ClaudeNotifyState> {
+    if !notify_dir.is_dir() {
+        return None;
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| is_safe_claude_id(s)) {
+        let exact = notify_dir.join(format!("{sid}.json"));
+        if let Ok(raw) = fs::read_to_string(&exact) {
+            if let Ok(parsed) = serde_json::from_str::<ClaudeNotifyState>(&raw) {
+                return Some(parsed);
+            }
+        }
+    }
+    let jid = job_id.trim();
+    if !is_safe_claude_id(jid) {
+        return None;
+    }
+    let exact_job = notify_dir.join(format!("{jid}.json"));
+    if let Ok(raw) = fs::read_to_string(&exact_job) {
+        if let Ok(parsed) = serde_json::from_str::<ClaudeNotifyState>(&raw) {
+            return Some(parsed);
+        }
+    }
+
+    let prefix_lower = format!("{}-", jid.to_lowercase());
+    let mut best: Option<(std::time::SystemTime, ClaudeNotifyState)> = None;
+    if let Ok(entries) = fs::read_dir(notify_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_lowercase();
+            if !lower.ends_with(".json") || !lower.starts_with(&prefix_lower) {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<ClaudeNotifyState>(&raw) else {
+                continue;
+            };
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                best = Some((mtime, parsed));
+            }
+        }
+    }
+    best.map(|(_, state)| state)
+}
+
+#[cfg(windows)]
+pub fn try_focus_claude_notify_window(job_id: &str, session_id: Option<&str>) -> bool {
+    use std::ffi::c_void;
+    const SW_RESTORE: i32 = 9;
+    const SW_SHOW: i32 = 5;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: extern "system" fn(*mut c_void, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindow(hwnd: *mut c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn IsIconic(hwnd: *mut c_void) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn BringWindowToTop(hwnd: *mut c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    let Ok(local_app_data) = std::env::var("LOCALAPPDATA") else {
+        return false;
+    };
+    let notify_dir = Path::new(&local_app_data).join("ClaudeCodeNotify");
+    let Some(state) = resolve_claude_notify_state_in_dir(&notify_dir, job_id, session_id) else {
+        return false;
+    };
+
+    let recorded_hwnd = state
+        .hwnd
+        .filter(|&h| h > 0)
+        .map(|h| h as isize as *mut c_void)
+        .unwrap_or(std::ptr::null_mut());
+    let recorded_pid = state.pid.unwrap_or(0);
+
+    unsafe {
+        let mut target: *mut c_void = std::ptr::null_mut();
+
+        // 1) Prefer recorded hwnd when it is still a live visible window (and matches recorded_pid if present).
+        if !recorded_hwnd.is_null()
+            && IsWindow(recorded_hwnd) != 0
+            && IsWindowVisible(recorded_hwnd) != 0
+        {
+            if recorded_pid == 0 {
+                target = recorded_hwnd;
+            } else {
+                let mut h_pid: u32 = 0;
+                GetWindowThreadProcessId(recorded_hwnd, &mut h_pid);
+                if h_pid == recorded_pid {
+                    target = recorded_hwnd;
+                }
+            }
+        }
+
+        // 2) If hwnd went stale but the recorded terminal PID still owns a visible top-level window, find it.
+        if target.is_null() && recorded_pid > 0 {
+            struct PidSearch {
+                want_pid: u32,
+                found: *mut c_void,
+            }
+            extern "system" fn find_by_pid(hwnd: *mut c_void, lparam: isize) -> i32 {
+                unsafe {
+                    if IsWindowVisible(hwnd) == 0 {
+                        return 1;
+                    }
+                    let s = &mut *(lparam as *mut PidSearch);
+                    let mut pid: u32 = 0;
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    if pid == s.want_pid {
+                        s.found = hwnd;
+                        return 0;
+                    }
+                    1
+                }
+            }
+            let mut search = PidSearch {
+                want_pid: recorded_pid,
+                found: std::ptr::null_mut(),
+            };
+            EnumWindows(find_by_pid, &mut search as *mut PidSearch as isize);
+            if !search.found.is_null() {
+                target = search.found;
+            }
+        }
+
+        if target.is_null() {
+            return false;
+        }
+
+        if IsIconic(target) != 0 {
+            ShowWindow(target, SW_RESTORE);
+        } else {
+            ShowWindow(target, SW_SHOW);
+        }
+        let fg = GetForegroundWindow();
+        let mut fg_pid: u32 = 0;
+        let fg_thread = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, &mut fg_pid)
+        } else {
+            0
+        };
+        let cur_thread = GetCurrentThreadId();
+        if fg_thread != 0 && fg_thread != cur_thread {
+            AttachThreadInput(cur_thread, fg_thread, 1);
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+            AttachThreadInput(cur_thread, fg_thread, 0);
+        } else {
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+        }
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn try_focus_claude_notify_window(_job_id: &str, _session_id: Option<&str>) -> bool {
+    false
+}
+
+pub fn open_claude_resume_terminal(project_path: &str, session_id: &str) -> Result<(), String> {
+    let sid = session_id.trim();
+    if !is_safe_claude_id(sid) {
         return Err("无效的 Claude 会话 ID".to_string());
+    }
+    if try_focus_claude_notify_window(sid, Some(sid)) {
+        return Ok(());
     }
     open_claude_terminal(project_path, &["--resume", sid])
 }
 
 /// Attach directly to a live or stopped Claude Agent View background job (`claude attach <job_id>`).
-/// Never spawns a duplicate process; live output & state stay 100% synced with the original card.
-pub fn open_claude_attach_terminal(project_path: &str, job_id: &str) -> Result<(), String> {
+/// First tries to activate the exact live terminal window recorded in `%LOCALAPPDATA%\ClaudeCodeNotify`;
+/// falls back to spawning `claude attach <job_id>` only when no live window is found.
+pub fn open_claude_attach_terminal(
+    project_path: &str,
+    job_id: &str,
+    session_id: Option<&str>,
+) -> Result<(), String> {
     let jid = job_id.trim();
-    if jid.is_empty()
-        || jid.len() > 80
-        || !jid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !is_safe_claude_id(jid) {
         return Err("无效的 Claude 任务 ID".to_string());
+    }
+    if try_focus_claude_notify_window(jid, session_id) {
+        return Ok(());
     }
     let work_dir = if !project_path.trim().is_empty() && Path::new(project_path).is_dir() {
         project_path.to_string()
@@ -358,9 +567,9 @@ pub fn open_claude_attach_terminal(project_path: &str, job_id: &str) -> Result<(
 }
 
 /// Smart session launcher:
-/// 1. If `~/.claude/jobs/<short_id>` exists (live OR stopped card in Agent View) -> `claude attach <short_id>`
+/// 1. If `~/.claude/jobs/<short_id>` exists (live OR stopped card in Agent View) -> focus live terminal or `claude attach <short_id>`
 /// 2. Else if `~/.claude/jobs-stealth/<short_id>` exists -> restore from vault first, then `claude attach <short_id>`
-/// 3. Else (card deleted, only `.jsonl` remains) -> `claude --resume <session_id>`
+/// 3. Else (card deleted, only `.jsonl` remains) -> focus live terminal or `claude --resume <session_id>`
 pub fn open_claude_session_smart(
     project_path: &str,
     session_id: &str,
@@ -375,7 +584,7 @@ pub fn open_claude_session_smart(
 
     if let Ok(paths) = crate::agent_stealth::StealthPaths::default_user() {
         if !short.is_empty() && paths.jobs_dir.join(&short).is_dir() {
-            open_claude_attach_terminal(project_path, &short)?;
+            open_claude_attach_terminal(project_path, &short, Some(sid))?;
             return Ok("attached".to_string());
         }
         if !short.is_empty() && paths.vault_dir.join(&short).is_dir() {
@@ -383,7 +592,7 @@ pub fn open_claude_session_smart(
             if !rep.failed.is_empty() && !paths.jobs_dir.join(&short).is_dir() {
                 return Err(rep.failed.join("；"));
             }
-            open_claude_attach_terminal(project_path, &short)?;
+            open_claude_attach_terminal(project_path, &short, Some(sid))?;
             return Ok("restored_and_attached".to_string());
         }
     }

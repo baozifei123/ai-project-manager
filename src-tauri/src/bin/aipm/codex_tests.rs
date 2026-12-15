@@ -1873,4 +1873,100 @@ trust_level = "trusted"
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn adv_17_t3_thread_deep_link_and_claude_notify_resolution() {
+        use ai_project_manager_lib::actions::resolve_claude_notify_state_in_dir;
+        use ai_project_manager_lib::t3code::{build_t3_thread_deep_link, percent_encode_uri_segment};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-adv17-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let t3_home = dir.join("t3");
+        let userdata = t3_home.join("userdata");
+        let notify_dir = dir.join("ClaudeCodeNotify");
+        fs::create_dir_all(&userdata).unwrap();
+        fs::create_dir_all(&notify_dir).unwrap();
+
+        // 1. Missing environment-id -> None
+        assert_eq!(
+            build_t3_thread_deep_link(&t3_home, "5e58283e-88f2-4300-b738-13e87ac70c48"),
+            None
+        );
+
+        // 2. Valid environment-id + UUID & colon-containing imported thread ID
+        fs::write(
+            userdata.join("environment-id"),
+            "d931411d-1cc0-43e5-8fc1-323405828249\n",
+        )
+        .unwrap();
+        assert_eq!(
+            build_t3_thread_deep_link(&t3_home, "5e58283e-88f2-4300-b738-13e87ac70c48").as_deref(),
+            Some("t3code://threads/d931411d-1cc0-43e5-8fc1-323405828249/5e58283e-88f2-4300-b738-13e87ac70c48")
+        );
+        assert_eq!(
+            percent_encode_uri_segment("import:claudeAgent:abc-123"),
+            "import%3AclaudeAgent%3Aabc-123"
+        );
+        assert_eq!(
+            build_t3_thread_deep_link(&t3_home, "import:claudeAgent:abc-123").as_deref(),
+            Some("t3code://threads/d931411d-1cc0-43e5-8fc1-323405828249/import%3AclaudeAgent%3Aabc-123")
+        );
+
+        // 3. Reject shell / URL / path traversal injection attempts
+        for bad in [
+            "",
+            "   ",
+            "../other",
+            "id?prompt=inject",
+            "id#frag",
+            "id & calc.exe",
+            "id/sub",
+            "id%20space",
+        ] {
+            assert_eq!(
+                build_t3_thread_deep_link(&t3_home, bad),
+                None,
+                "must reject unsafe thread_id: {bad:?}"
+            );
+        }
+
+        // 4. Reject corrupted environment-id
+        fs::write(userdata.join("environment-id"), "env/bad?x=1").unwrap();
+        assert_eq!(
+            build_t3_thread_deep_link(&t3_home, "5e58283e-88f2-4300-b738-13e87ac70c48"),
+            None
+        );
+
+        // 5. ClaudeCodeNotify resolution: exact session_id > exact job_id > prefix match
+        let full_sid = "a38a1fb9-986a-4c60-97eb-ac588f769489";
+        fs::write(
+            notify_dir.join(format!("{full_sid}.json")),
+            r#"{"hwnd":33625248,"session_id":"a38a1fb9-986a-4c60-97eb-ac588f769489","pid":46272,"proc":"WindowsTerminal"}"#,
+        )
+        .unwrap();
+        fs::write(
+            notify_dir.join("a38a1fb9-broken.json"),
+            "not-valid-json",
+        )
+        .unwrap();
+
+        let exact = resolve_claude_notify_state_in_dir(&notify_dir, "a38a1fb9", Some(full_sid))
+            .expect("exact session_id match");
+        assert_eq!(exact.hwnd, Some(33625248));
+        assert_eq!(exact.pid, Some(46272));
+
+        let by_prefix = resolve_claude_notify_state_in_dir(&notify_dir, "a38a1fb9", None)
+            .expect("short job_id prefix match");
+        assert_eq!(by_prefix.hwnd, Some(33625248));
+        assert_eq!(by_prefix.session_id.as_deref(), Some(full_sid));
+
+        // Reject unsafe job_id / session_id traversal
+        assert!(resolve_claude_notify_state_in_dir(&notify_dir, "../escape", None).is_none());
+        assert!(resolve_claude_notify_state_in_dir(&notify_dir, "a38a/1fb9", None).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

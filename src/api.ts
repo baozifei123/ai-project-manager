@@ -821,8 +821,16 @@ export const api = {
     invoke<SkillSecurityReport>("scan_skill_security", { targetPath }),
   openClaudeResumeTerminal: (projectPath: string, sessionId: string) =>
     invoke<void>("open_claude_resume_terminal", { projectPath, sessionId }),
-  openClaudeAttachTerminal: (projectPath: string, jobId: string) =>
-    invoke<void>("open_claude_attach_terminal", { projectPath, jobId }),
+  openClaudeAttachTerminal: (
+    projectPath: string,
+    jobId: string,
+    sessionId?: string | null
+  ) =>
+    invoke<void>("open_claude_attach_terminal", {
+      projectPath,
+      jobId,
+      sessionId: sessionId ?? null,
+    }),
   openClaudeSessionSmart: (
     projectPath: string,
     sessionId: string,
@@ -1231,11 +1239,13 @@ export const api = {
     }),
   focusT3AppWindow: (
     homeOverride?: string | null,
-    projectPath?: string | null
+    projectPath?: string | null,
+    threadId?: string | null
   ) =>
     invoke<string>("focus_t3_app_window", {
       homeOverride: homeOverride ?? null,
       projectPath: projectPath ?? null,
+      threadId: threadId ?? null,
     }),
   floatingBallOpenT3ThreadPreview: (threadId: string) =>
     invoke<void>("floating_ball_open_t3_thread_preview", { threadId }),

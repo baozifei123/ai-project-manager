@@ -961,7 +961,7 @@ export function FloatingBallPage() {
                         type="button"
                         onClick={() => {
                           if (s.engine === "t3") {
-                            api.focusT3AppWindow(null, s.cwd).catch(() => {});
+                            api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
                             if (isUnread) {
                               api.markAgentSessionsRead([s.markReadId]).catch(() => {});
                             }
@@ -971,18 +971,18 @@ export function FloatingBallPage() {
                               .catch(() => {});
                           } else {
                             api
-                              .openClaudeAttachTerminal(s.cwd ?? "", s.id)
+                              .openClaudeAttachTerminal(s.cwd ?? "", s.id, s.sessionId)
                               .catch(() => {});
                           }
                         }}
                         title={
                           s.engine === "t3"
-                            ? `点击前置 T3 Code 窗口并定位项目（自动消红点）`
+                            ? `点击直达 T3 Code 该具体会话（自动消红点）`
                             : s.engine === "agy"
                             ? `点击执行 agy -r ${s.id} 接管反重力会话`
                             : isUnread
-                            ? `点击查看刚完成的会话（自动消红点）`
-                            : `点击执行 claude attach ${s.id} 接管会话`
+                            ? `点击切回原终端或接管刚完成的会话（自动消红点）`
+                            : `点击优先切回原终端，无原窗口时执行 claude attach ${s.id}`
                         }
                         className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 px-2 py-1 text-left text-[11px] text-slate-200 focus:outline-none"
                       >

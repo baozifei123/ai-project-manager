@@ -148,32 +148,30 @@ export function T3ThreadPreviewDrawer({
         {/* Footer quick actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                api
+                  .focusT3AppWindow(homeOverride, thread.workspaceRoot || null, thread.threadId)
+                  .then((msg) => onToast(msg, "success"))
+                  .catch((e) => onToast(String(e), "error"))
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
+            >
+              <ExternalLink className="h-3 w-3" /> 在 T3 打开该会话
+            </button>
             {thread.workspaceRoot && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    api
-                      .launchT3App(homeOverride, thread.workspaceRoot)
-                      .then((msg) => onToast(msg, "success"))
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
-                >
-                  <ExternalLink className="h-3 w-3" /> 在 T3 打开
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    api
-                      .openInExplorer(thread.workspaceRoot)
-                      .catch((e) => onToast(String(e), "error"))
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
-                >
-                  <FolderOpen className="h-3 w-3" /> 打开目录
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() =>
+                  api
+                    .openInExplorer(thread.workspaceRoot)
+                    .catch((e) => onToast(String(e), "error"))
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
+              >
+                <FolderOpen className="h-3 w-3" /> 打开目录
+              </button>
             )}
             <button
               type="button"

@@ -700,18 +700,18 @@ export function T3ThreadsPane({
               },
             ]
           : []),
+        {
+          id: "s-open-t3",
+          label: "在 T3 Code 中打开该会话",
+          icon: <ExternalLink className="h-3.5 w-3.5" />,
+          onClick: () =>
+            api
+              .focusT3AppWindow(homeOverride, t.workspaceRoot || null, t.threadId)
+              .then((msg) => onToast(msg, "success"))
+              .catch((err) => onToast(String(err), "error")),
+        },
         ...(t.workspaceRoot
           ? [
-              {
-                id: "s-open-t3",
-                label: "在 T3 Code 中打开该项目",
-                icon: <ExternalLink className="h-3.5 w-3.5" />,
-                onClick: () =>
-                  api
-                    .launchT3App(homeOverride, t.workspaceRoot)
-                    .then((msg) => onToast(msg, "success"))
-                    .catch((err) => onToast(String(err), "error")),
-              },
               {
                 id: "s-open-dir",
                 label: "在资源管理器打开目录",

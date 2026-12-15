@@ -723,7 +723,11 @@ export function AgentStealthPage({
       await onReloadOverview(true);
       if (resumeEntry && rep.succeeded.includes(resumeEntry.id)) {
         await api
-          .openClaudeAttachTerminal(resumeEntry.cwd ?? "", resumeEntry.id)
+          .openClaudeAttachTerminal(
+            resumeEntry.cwd ?? "",
+            resumeEntry.id,
+            resumeEntry.sessionId
+          )
           .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
       }
     } catch (err) {
@@ -1521,7 +1525,7 @@ export function AgentStealthPage({
         onDoubleClick={() => {
           if (editingNoteId === entry.id) return;
           api
-            .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+            .openClaudeAttachTerminal(entry.cwd ?? "", entry.id, entry.sessionId)
             .then(() =>
               onToast(
                 entry.isLive
@@ -1694,7 +1698,7 @@ export function AgentStealthPage({
             type="button"
             onClick={() =>
               api
-                .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+                .openClaudeAttachTerminal(entry.cwd ?? "", entry.id, entry.sessionId)
                 .then(() =>
                   onToast(
                     entry.isLive
@@ -3449,7 +3453,7 @@ export function AgentStealthPage({
                   onClick={() => {
                     setContextMenu(null);
                     api
-                      .openClaudeAttachTerminal(entry.cwd ?? "", entry.id)
+                      .openClaudeAttachTerminal(entry.cwd ?? "", entry.id, entry.sessionId)
                       .then(() =>
                         onToast(`已接入会话：${entry.name || entry.id}`, "success")
                       )
