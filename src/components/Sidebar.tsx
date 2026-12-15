@@ -10,12 +10,13 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Terminal,
 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
 import type { AiEngine, ProjectView } from "../types";
 import { formatRelativeTime } from "../lib/promptBundle";
 
-export type NavTab = "overview" | "pool" | "sessions" | "report" | "settings";
+export type NavTab = "overview" | "pool" | "sessions" | "report" | "cli" | "settings";
 
 export function Sidebar({
   activeTab,
@@ -27,6 +28,8 @@ export function Sidebar({
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthHiddenCount,
   stealthUnreadCount = 0,
+  cliBoundCount = 0,
+  cliAlertCount = 0,
   scanning,
   lastScannedAt,
   onRefreshAll,
@@ -42,6 +45,8 @@ export function Sidebar({
   enabledAiEngines?: AiEngine[];
   stealthHiddenCount: number;
   stealthUnreadCount?: number;
+  cliBoundCount?: number;
+  cliAlertCount?: number;
   scanning: boolean;
   lastScannedAt: string | null;
   onRefreshAll: () => void;
@@ -104,6 +109,21 @@ export function Sidebar({
       id: "report",
       label: "复盘统计",
       icon: FileBarChart2,
+    },
+    {
+      id: "cli",
+      label: "CLI 工具箱",
+      icon: Terminal,
+      badge:
+        cliAlertCount > 0
+          ? cliAlertCount
+          : cliBoundCount > 0
+          ? cliBoundCount
+          : undefined,
+      badgeTone:
+        cliAlertCount > 0
+          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
+          : undefined,
     },
   ];
 
@@ -284,7 +304,7 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Navigation: 4 primary workspaces + separated Settings */}
+      {/* Navigation: 5 primary workspaces + separated Settings */}
       <nav
         className={
           collapsed

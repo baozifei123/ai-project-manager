@@ -1401,6 +1401,7 @@ pub fn run() {
             commands::sync_selected_claude_mcps_to_codex,
             commands::get_cli_toolbox_overview,
             commands::set_project_companion_cli,
+            commands::probe_cli_help,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

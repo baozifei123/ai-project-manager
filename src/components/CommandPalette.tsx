@@ -352,8 +352,8 @@ export function CommandPalette({
             {
               id: "act:cli-toolbox",
               kind: "action" as const,
-              title: "打开 CLI 工具箱（项目伴生 CLI 与本机工具台账）",
-              subtitle: "检查伴生 CLI 是否落后源码、一键重装与配套 Skill 状态",
+              title: "前往 CLI 工具箱（项目伴生 CLI 与本机工具台账）",
+              subtitle: "Ctrl+5 · 检查伴生 CLI 是否落后源码、一键重装与 --help 预览",
               onSelect: () => {
                 onClose();
                 onOpenCliToolbox();

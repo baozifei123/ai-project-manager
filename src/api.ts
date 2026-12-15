@@ -1400,6 +1400,8 @@ export const api = {
       projectId,
       companionCli,
     }),
+  probeCliHelp: (command: string) =>
+    invoke<string>("probe_cli_help", { command }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

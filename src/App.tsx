@@ -12,7 +12,6 @@ import {
 } from "./components/SessionToProgressModal";
 import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
-import type { SettingsTabId } from "./components/SettingsPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import {
   engineDisplayName,
@@ -63,6 +62,11 @@ const ProjectDetailPage = lazy(() =>
 );
 const ReportPage = lazy(() =>
   import("./components/ReportPage").then((m) => ({ default: m.ReportPage }))
+);
+const CliToolboxPane = lazy(() =>
+  import("./components/CliToolboxPane").then((m) => ({
+    default: m.CliToolboxPane,
+  }))
 );
 const SettingsPage = lazy(() =>
   import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage }))
@@ -131,8 +135,10 @@ export function App() {
     useState<SessionsProjectFilter | null>(null);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | null>(null);
-  const [settingsInitialTabNonce, setSettingsInitialTabNonce] = useState(0);
+  const [cliBadgeStats, setCliBadgeStats] = useState<{
+    boundCount: number;
+    alertCount: number;
+  }>({ boundCount: 0, alertCount: 0 });
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
@@ -587,13 +593,37 @@ export function App() {
     [loadStealthOverview]
   );
 
-  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..5 tabs, / search
+  // Quietly refresh CLI toolbox sidebar badge (zero subprocesses, mtime + PATH check only)
+  const refreshCliBadgeStats = useCallback(async () => {
+    try {
+      const ov = await api.getCliToolboxOverview(false);
+      const alertCount = ov.projectClis.filter(
+        (b) => b.status === "stale" || b.status === "missing"
+      ).length;
+      setCliBadgeStats({
+        boundCount: ov.projectClis.length,
+        alertCount,
+      });
+    } catch {
+      // silent
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshCliBadgeStats();
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [refreshCliBadgeStats]);
+
+  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..6 tabs, / search
   useEffect(() => {
     const NAV_ORDER: NavTab[] = [
       "overview",
       "pool",
       "sessions",
       "report",
+      "cli",
       "settings",
     ];
     const onKeyDown = (e: KeyboardEvent) => {
@@ -621,7 +651,7 @@ export function App() {
         setSidebarCollapsed((v) => !v);
         return;
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-5]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         e.preventDefault();
         handleSelectTab(NAV_ORDER[idx]);
@@ -1500,11 +1530,14 @@ export function App() {
         enabledAiEngines={getEnabledEngines(settings)}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
+        cliBoundCount={cliBadgeStats.boundCount}
+        cliAlertCount={cliBadgeStats.alertCount}
         scanning={scanning}
         lastScannedAt={lastScannedAt}
         onRefreshAll={() => {
           scanAll(false);
           loadStealthOverview(true);
+          void refreshCliBadgeStats();
         }}
         collapsed={sidebarCollapsed}
         onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
@@ -1610,7 +1643,10 @@ export function App() {
                   setSelectedProjectId(null);
                   setDetailInitialTab(null);
                 }}
-                onProjectUpdated={() => refreshSingleProject(selectedProjectId)}
+                onProjectUpdated={() => {
+                  void refreshSingleProject(selectedProjectId);
+                  void refreshCliBadgeStats();
+                }}
                 onStageChanged={(updatedProj, prevStage) => {
                   setProjects((prev) =>
                     prev.map((p) => (p.id === updatedProj.id ? updatedProj : p))
@@ -1749,19 +1785,24 @@ export function App() {
                 }}
                 onToast={pushToast}
               />
-            ) : (
-              <SettingsPage
-                settings={settings}
+            ) : activeTab === "cli" ? (
+              <CliToolboxPane
                 projects={projects}
-                initialTab={settingsInitialTab}
-                initialTabNonce={settingsInitialTabNonce}
+                settings={settings}
                 onOpenProject={(id) => {
                   setActiveTab("overview");
                   setSelectedProjectId(id);
                 }}
                 onProjectUpdated={(id) => {
                   void refreshSingleProject(id);
+                  void refreshCliBadgeStats();
                 }}
+                onBadgeStatsChange={setCliBadgeStats}
+                onToast={pushToast}
+              />
+            ) : (
+              <SettingsPage
+                settings={settings}
                 onSettingsSaved={(s) => {
                   setSettings(s);
                   settingsRef.current = s;
@@ -1886,10 +1927,7 @@ export function App() {
             }}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
             onOpenCliToolbox={() => {
-              setSettingsInitialTab("cli");
-              setSettingsInitialTabNonce((n) => n + 1);
-              setActiveTab("settings");
-              setSelectedProjectId(null);
+              handleSelectTab("cli");
             }}
             onStealthChanged={() => {
               loadStealthOverview(true);

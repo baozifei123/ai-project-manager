@@ -619,3 +619,73 @@ pub fn get_cli_toolbox_overview(
         probe_versions,
     ))
 }
+
+pub fn probe_cli_help(command: &str) -> Result<String, String> {
+    let local_bin_dir = default_local_bin_dir();
+    let bin_path = resolve_command_binary(command, &local_bin_dir)
+        .ok_or_else(|| format!("未在 ~/.local/bin 或 PATH 中找到命令：{command}"))?;
+
+    let ext = bin_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    let mut cmd = match ext.as_deref() {
+        Some("cmd") | Some("bat") => {
+            let mut c = Command::new("cmd");
+            c.arg("/C").arg(&bin_path).arg("--help");
+            c
+        }
+        Some("ps1") => {
+            let mut c = Command::new("powershell");
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&bin_path)
+                .arg("--help");
+            c
+        }
+        _ => {
+            let mut c = Command::new(&bin_path);
+            c.arg("--help");
+            c
+        }
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法启动进程: {e}"))?;
+
+    let deadline = Instant::now() + Duration::from_millis(VERSION_PROBE_TIMEOUT_MS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("执行 --help 超时 (3s)".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("等待进程失败: {e}")),
+        }
+    }
+
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("读取输出失败: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = if !stdout.trim().is_empty() {
+        stdout.to_string()
+    } else if !stderr.trim().is_empty() {
+        stderr.to_string()
+    } else {
+        "(无帮助输出)".to_string()
+    };
+    Ok(combined.chars().take(16_000).collect())
+}

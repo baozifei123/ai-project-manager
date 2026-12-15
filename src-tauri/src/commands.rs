@@ -4068,3 +4068,8 @@ pub async fn set_project_companion_cli(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn probe_cli_help(command: String) -> Result<String, String> {
+    run_blocking(move || crate::cli_toolbox::probe_cli_help(&command)).await
+}
