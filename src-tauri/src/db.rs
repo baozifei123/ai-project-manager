@@ -1150,6 +1150,72 @@ impl Database {
         Ok(())
     }
 
+    /// Read the saved Claude Agent stealth snapshot without consuming it.
+    pub fn peek_project_archive_stealth_snapshot(
+        &self,
+        project_path: &str,
+    ) -> Result<Vec<String>, String> {
+        let key = path_key(project_path);
+        if key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_read()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_stealth_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        Ok(map.get(&key).cloned().unwrap_or_default())
+    }
+
+    /// Remove only the successfully restored IDs from a project's Claude stealth archive snapshot.
+    pub fn consume_project_archive_stealth_snapshot_ids(
+        &self,
+        project_path: &str,
+        restored_ids: &[String],
+    ) -> Result<(), String> {
+        let key = path_key(project_path);
+        if key.is_empty() || restored_ids.is_empty() {
+            return Ok(());
+        }
+        let remove_set: std::collections::HashSet<&str> =
+            restored_ids.iter().map(|s| s.as_str()).collect();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_stealth_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        if let Some(entry) = map.get_mut(&key) {
+            entry.retain(|id| !remove_set.contains(id.as_str()));
+            if entry.is_empty() {
+                map.remove(&key);
+            }
+            let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('project_stealth_archive_snapshots', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Read and consume the saved Claude Agent stealth snapshot for a project path.
     pub fn take_project_archive_stealth_snapshot(
         &self,
@@ -1289,6 +1355,48 @@ impl Database {
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
         Ok(map.get(&key).cloned().unwrap_or_default())
+    }
+
+    /// Remove only the successfully unarchived IDs from a project's T3 thread archive snapshot.
+    /// Keeps failed IDs intact so a failed/offline T3 RPC never loses the snapshot.
+    pub fn consume_project_t3_archive_snapshot_ids(
+        &self,
+        project_path: &str,
+        restored_ids: &[String],
+    ) -> Result<(), String> {
+        let key = path_key(project_path);
+        if key.is_empty() || restored_ids.is_empty() {
+            return Ok(());
+        }
+        let remove_set: std::collections::HashSet<&str> =
+            restored_ids.iter().map(|s| s.as_str()).collect();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'project_t3_archive_snapshots'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut map: HashMap<String, Vec<String>> = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        if let Some(entry) = map.get_mut(&key) {
+            entry.retain(|id| !remove_set.contains(id.as_str()));
+            if entry.is_empty() {
+                map.remove(&key);
+            }
+            let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('project_t3_archive_snapshots', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![serialized],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Read the 3-way bidirectional sync baseline map (`path_key -> { pinned, archived }`)

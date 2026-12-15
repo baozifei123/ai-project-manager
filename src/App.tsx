@@ -976,13 +976,16 @@ export function App() {
       const shouldRestoreClaude =
         nextStage === "active" &&
         !isHidden &&
-        (prevStage === "archived" || prevStage === "paused");
+        (prevStage === "archived" ||
+          prevStage === "paused" ||
+          prevStage === "maintained");
       if (settingsRef.current.autoSyncStageToSessions) {
         void runProjectSessionLinkage(projectId, true, shouldRestoreClaude);
       } else if (
         linkTarget === "archive" ||
         prevStage === "archived" ||
-        prevStage === "paused"
+        prevStage === "paused" ||
+        prevStage === "maintained"
       ) {
         const verb =
           linkTarget === "archive"
@@ -1041,15 +1044,10 @@ export function App() {
   );
 
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
-    let prevStage: LifecycleStage | null = null;
-    let targetProj: ProjectView | null = null;
+    const targetProj = projects.find((p) => p.id === id) ?? null;
+    const prevStage: LifecycleStage | null = targetProj?.stage ?? null;
     setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        prevStage = p.stage;
-        targetProj = p;
-        return { ...p, stage };
-      })
+      prev.map((p) => (p.id === id ? { ...p, stage } : p))
     );
     try {
       const updated = await api.updateProject({ id, stage });
@@ -1063,9 +1061,8 @@ export function App() {
       );
     } catch (err) {
       if (prevStage !== null) {
-        const rollback = prevStage;
         setProjects((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, stage: rollback } : p))
+          prev.map((p) => (p.id === id ? { ...p, stage: prevStage } : p))
         );
       }
       pushToast(`切换阶段失败: ${String(err)}`, "error");
@@ -1073,22 +1070,18 @@ export function App() {
   };
 
   const handleQuickChangePriority = async (id: string, priority: Priority) => {
-    let prevPriority: Priority | null = null;
+    const prevPriority: Priority | null =
+      projects.find((p) => p.id === id)?.priority ?? null;
     setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        prevPriority = p.priority;
-        return { ...p, priority };
-      })
+      prev.map((p) => (p.id === id ? { ...p, priority } : p))
     );
     try {
       const updated = await api.updateProject({ id, priority });
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
     } catch (err) {
       if (prevPriority !== null) {
-        const rollback = prevPriority;
         setProjects((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, priority: rollback } : p))
+          prev.map((p) => (p.id === id ? { ...p, priority: prevPriority } : p))
         );
       }
       pushToast(`切换优先级失败: ${String(err)}`, "error");
@@ -1100,13 +1093,10 @@ export function App() {
     groupName: string | null
   ) => {
     const clean = groupName?.trim() ? groupName.trim() : null;
-    let prevGroup: string | null | undefined;
+    const existing = projects.find((p) => p.id === id);
+    const prevGroup = existing ? existing.groupName : undefined;
     setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        prevGroup = p.groupName;
-        return { ...p, groupName: clean };
-      })
+      prev.map((p) => (p.id === id ? { ...p, groupName: clean } : p))
     );
     try {
       const updated = await api.updateProject({
@@ -1116,9 +1106,8 @@ export function App() {
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
     } catch (err) {
       if (prevGroup !== undefined) {
-        const rollback = prevGroup;
         setProjects((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, groupName: rollback } : p))
+          prev.map((p) => (p.id === id ? { ...p, groupName: prevGroup } : p))
         );
       }
       pushToast(`更新分组失败: ${String(err)}`, "error");
@@ -1129,22 +1118,18 @@ export function App() {
     id: string,
     projectKind: ProjectKind
   ) => {
-    let prevKind: ProjectKind | null | undefined;
+    const existing = projects.find((p) => p.id === id);
+    const prevKind = existing ? existing.projectKind : undefined;
     setProjects((prev) =>
-      prev.map((p) => {
-        if (p.id !== id) return p;
-        prevKind = p.projectKind;
-        return { ...p, projectKind };
-      })
+      prev.map((p) => (p.id === id ? { ...p, projectKind } : p))
     );
     try {
       const updated = await api.updateProject({ id, projectKind });
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
     } catch (err) {
       if (prevKind !== undefined) {
-        const rollback = prevKind;
         setProjects((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, projectKind: rollback } : p))
+          prev.map((p) => (p.id === id ? { ...p, projectKind: prevKind } : p))
         );
       }
       pushToast(`切换项目类型失败: ${String(err)}`, "error");

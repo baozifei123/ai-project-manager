@@ -1678,4 +1678,199 @@ trust_level = "trusted"
         drop(db);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn adv_16_snapshot_driven_unarchive_and_rpc_failure_preservation() {
+        use ai_project_manager_lib::models::{LifecycleStage, UpdateProjectInput};
+        use ai_project_manager_lib::t3code;
+        use rusqlite::Connection;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-t3-adv16-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let proj_dir = dir.join("cfa-workpaper");
+        let t3_home = dir.join("t3_home");
+        let t3_user = t3_home.join("userdata");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&t3_user).unwrap();
+
+        let db = Database::open(&dir.join("adv16.db")).unwrap();
+        let raw_p = db
+            .upsert_discovered_project(&proj_dir.to_string_lossy(), true)
+            .unwrap();
+        let proj = db
+            .update_project(UpdateProjectInput {
+                id: raw_p.id,
+                display_name: None,
+                stage: Some(LifecycleStage::Active),
+                project_kind: None,
+                priority: None,
+                tags: None,
+                group_name: None,
+                is_pinned: Some(true),
+                is_hidden: Some(false),
+                current_focus: None,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })
+            .unwrap();
+
+        // Populate T3 statev2.sqlite mirroring the exact crime scene:
+        // project shell is NOT archived (archived_at = NULL), while all 4 threads ARE archived!
+        let t3_db_path = t3_user.join("statev2.sqlite");
+        {
+            let conn = Connection::open(&t3_db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE projection_projects (
+                    project_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    workspace_root TEXT NOT NULL,
+                    scripts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deleted_at TEXT,
+                    default_model_selection_json TEXT,
+                    default_thread_env_mode TEXT,
+                    auto_pull INTEGER NOT NULL DEFAULT 0,
+                    pinned_at TEXT,
+                    archived_at TEXT,
+                    tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE TABLE orchestration_v2_projection_threads (
+                    thread_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    default_provider TEXT NOT NULL,
+                    runtime_mode TEXT NOT NULL DEFAULT 'full-access',
+                    interaction_mode TEXT NOT NULL DEFAULT 'default',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived_at TEXT,
+                    deleted_at TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE TABLE orchestration_v2_projection_runs (
+                    run_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                    thread_id TEXT PRIMARY KEY,
+                    item_count INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projection_projects (project_id, title, workspace_root, pinned_at, archived_at, created_at, updated_at)
+                 VALUES ('t3-cfa', 'cfa-workpaper', ?1, '2026-12-15T16:22:12Z', NULL, '2026-12-01T00:00:00Z', '2026-12-15T16:22:12Z')",
+                [proj_dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            for (tid, title) in [
+                ("th-1", "Thread 1"),
+                ("th-2", "Thread 2"),
+                ("th-3", "Thread 3"),
+                ("th-old-manual", "Manually archived earlier"),
+            ] {
+                conn.execute(
+                    "INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, created_at, updated_at, archived_at)
+                     VALUES (?1, 't3-cfa', ?2, 'claudeAgent', '2026-12-01T00:00:00Z', '2026-12-14T17:18:00Z', '2026-12-14T17:18:30Z')",
+                    [tid, title],
+                )
+                .unwrap();
+            }
+        }
+
+        // Save 3 snapshotted threads (excluding th-old-manual)
+        db.add_project_t3_archive_snapshot(
+            &proj.path,
+            &["th-1".to_string(), "th-2".to_string(), "th-3".to_string()],
+        )
+        .unwrap();
+
+        let projects = db.list_projects().unwrap();
+        let home_str = t3_home.to_string_lossy().to_string();
+
+        // 1. Even with `was_archived == false` AND `restore_claude_on_active == false`,
+        //    sync_projects_to_sessions MUST restore the 3 snapshotted threads (never th-old-manual)!
+        let dry_rep = t3code::sync_projects_to_sessions(
+            &db,
+            None,
+            &projects,
+            Some(&[proj.id.clone()]),
+            false,
+            Some(home_str.as_str()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            dry_rep.t3_threads_unarchived, 3,
+            "snapshot must trigger unarchive even when project shell is not archived and restore_claude_on_active=false"
+        );
+        assert!(!dry_rep
+            .t3_threads_unarchived_ids
+            .contains(&"th-old-manual".to_string()));
+
+        // 2. When T3 RPC fails (no live server in synthetic t3_home), snapshot MUST NOT be lost!
+        let _fail_rep = t3code::sync_projects_to_sessions(
+            &db,
+            None,
+            &projects,
+            Some(&[proj.id.clone()]),
+            false,
+            Some(home_str.as_str()),
+            false,
+        )
+        .unwrap();
+        let still_saved = db.peek_project_t3_archive_snapshot(&proj.path).unwrap();
+        assert_eq!(
+            still_saved.len(),
+            3,
+            "failed T3 RPC must preserve snapshot for retry instead of consuming it prematurely"
+        );
+
+        // 3. Partial & full consumption helpers for both T3 and Claude stealth snapshots
+        db.consume_project_t3_archive_snapshot_ids(
+            &proj.path,
+            &["th-1".to_string(), "th-2".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            db.peek_project_t3_archive_snapshot(&proj.path).unwrap(),
+            vec!["th-3".to_string()]
+        );
+        db.consume_project_t3_archive_snapshot_ids(&proj.path, &["th-3".to_string()])
+            .unwrap();
+        assert!(db
+            .peek_project_t3_archive_snapshot(&proj.path)
+            .unwrap()
+            .is_empty());
+
+        db.set_project_archive_stealth_snapshot(
+            &proj.path,
+            &["cl-1".to_string(), "cl-2".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            db.peek_project_archive_stealth_snapshot(&proj.path).unwrap(),
+            vec!["cl-1".to_string(), "cl-2".to_string()]
+        );
+        db.consume_project_archive_stealth_snapshot_ids(&proj.path, &["cl-1".to_string()])
+            .unwrap();
+        assert_eq!(
+            db.peek_project_archive_stealth_snapshot(&proj.path).unwrap(),
+            vec!["cl-2".to_string()]
+        );
+
+        drop(db);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

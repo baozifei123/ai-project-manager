@@ -6037,6 +6037,7 @@ pub fn sync_projects_to_sessions(
     let mut to_archive_t3_threads: Vec<String> = Vec::new();
     let mut t3_archive_tid_to_path: HashMap<String, String> = HashMap::new();
     let mut to_unarchive_t3_threads: Vec<String> = Vec::new();
+    let mut t3_unarchive_tid_to_path: HashMap<String, String> = HashMap::new();
     let mut claude_hide_paths: Vec<String> = Vec::new();
     let mut claude_restore_paths: Vec<String> = Vec::new();
 
@@ -6092,25 +6093,39 @@ pub fn sync_projects_to_sessions(
                 } else if !proj.is_pinned && tp.is_pinned {
                     to_unpin_t3.push(tp.project_id.clone());
                 }
-                // Restore snapshotted T3 threads when unarchiving a project or explicitly reactivating to `active`
-                if was_archived || (restore_claude_on_active && stage == "active") {
+                // Snapshot-driven T3 thread restoration:
+                // Always restore snapshotted T3 threads when a project is visible & active/maintained
+                // (even if the T3 project shell wasn't archived or pin/full-sync triggered first),
+                // and also fallback-restore when unarchiving a project or explicitly reactivating to `active`.
+                // Peek first; consume snapshot IDs ONLY after T3 RPC unarchive succeeds!
+                let snap = db
+                    .peek_project_t3_archive_snapshot(&proj.path)
+                    .unwrap_or_default();
+                let has_snap = !snap.is_empty();
+                if has_snap || was_archived || (restore_claude_on_active && stage == "active") {
                     if let Some(ref ov) = t3_overview {
-                        let snap = if dry_run {
-                            db.peek_project_t3_archive_snapshot(&proj.path)
-                                .unwrap_or_default()
-                        } else {
-                            db.take_project_t3_archive_snapshot(&proj.path)
-                                .unwrap_or_default()
-                        };
                         let chosen = select_t3_threads_to_unarchive(ov, tp, &snap);
-                        to_unarchive_t3_threads.extend(chosen);
+                        if chosen.is_empty() && has_snap && !dry_run {
+                            // Snapshotted threads are already active or deleted in T3; clear stale entry.
+                            let _ = db.take_project_t3_archive_snapshot(&proj.path);
+                        }
+                        for tid in chosen {
+                            t3_unarchive_tid_to_path.insert(tid.clone(), proj.path.clone());
+                            to_unarchive_t3_threads.push(tid);
+                        }
                     }
                 }
             }
-            // Only restore Claude sessions when explicitly requested for `active` projects
-            // (never pop sessions back for `maintained` projects or during routine full sync).
-            if restore_claude_on_active && stage == "active" {
-                claude_restore_paths.push(proj.path.clone());
+            // Restore Claude sessions for visible `active` projects when explicitly reactivated
+            // OR when an unconsumed Claude archive snapshot is pending.
+            if stage == "active" {
+                let has_claude_snap = !db
+                    .peek_project_archive_stealth_snapshot(&proj.path)
+                    .unwrap_or_default()
+                    .is_empty();
+                if restore_claude_on_active || has_claude_snap {
+                    claude_restore_paths.push(proj.path.clone());
+                }
             }
         }
     }
@@ -6222,12 +6237,29 @@ pub fn sync_projects_to_sessions(
             };
             match run_t3_thread_batch(app, &t_req, ai_pm_projects) {
                 Ok(t_rep) => {
+                    let mut consumed_by_path: HashMap<String, Vec<String>> = HashMap::new();
                     for it in t_rep.items {
                         if it.status == "ok" {
+                            if let Some(p_path) = t3_unarchive_tid_to_path.get(&it.id) {
+                                consumed_by_path
+                                    .entry(p_path.clone())
+                                    .or_default()
+                                    .push(it.id.clone());
+                            }
                             rep.t3_threads_unarchived_ids.push(it.id);
+                        } else if it.status == "skipped" {
+                            if let Some(p_path) = t3_unarchive_tid_to_path.get(&it.id) {
+                                consumed_by_path
+                                    .entry(p_path.clone())
+                                    .or_default()
+                                    .push(it.id.clone());
+                            }
                         } else if it.status == "failed" {
                             rep.errors.push(format!("T3 恢复线程「{}」失败: {}", it.label, it.detail));
                         }
+                    }
+                    for (p_path, ids) in &consumed_by_path {
+                        let _ = db.consume_project_t3_archive_snapshot_ids(p_path, ids);
                     }
                     rep.t3_threads_unarchived = rep.t3_threads_unarchived_ids.len();
                 }
@@ -6300,11 +6332,10 @@ pub fn sync_projects_to_sessions(
         }
 
         // Execute Claude Agent Stealth bounded restore for reactivated `active` projects:
-        // restores snapshot IDs (max 3) or falls back to the single most recently hidden session,
-        // pinning restored sessions (`Some(true)`) so autoHide doesn't immediately re-hide them.
+        // peek snapshot first, and consume IDs ONLY after restore succeeds so transient failures never lose snapshots.
         for p_path in claude_restore_paths {
             let snap = db
-                .take_project_archive_stealth_snapshot(&p_path)
+                .peek_project_archive_stealth_snapshot(&p_path)
                 .unwrap_or_default();
             match crate::agent_stealth::restore_recent_project_agent_sessions(
                 &p_path,
@@ -6313,9 +6344,17 @@ pub fn sync_projects_to_sessions(
                 Some(true),
             ) {
                 Ok(stealth_rep) => {
+                    let had_failures = !stealth_rep.failed.is_empty();
                     if !stealth_rep.succeeded.is_empty() {
+                        let _ = db.consume_project_archive_stealth_snapshot_ids(
+                            &p_path,
+                            &stealth_rep.succeeded,
+                        );
                         rep.claude_restored += stealth_rep.succeeded.len();
                         rep.claude_restored_ids.extend(stealth_rep.succeeded);
+                    } else if !had_failures && !snap.is_empty() {
+                        // Snapshotted sessions are already visible or no longer in vault; clear stale snapshot.
+                        let _ = db.take_project_archive_stealth_snapshot(&p_path);
                     }
                     for f in stealth_rep.failed {
                         rep.errors.push(format!("Claude 恢复失败: {f}"));
@@ -6453,9 +6492,12 @@ pub fn restore_project_sessions(
                 }
             }
             let t3_snap = db
-                .take_project_t3_archive_snapshot(&proj.path)
+                .peek_project_t3_archive_snapshot(&proj.path)
                 .unwrap_or_default();
             let tids_to_restore = select_t3_threads_to_unarchive(&ov, tp, &t3_snap);
+            if tids_to_restore.is_empty() && !t3_snap.is_empty() {
+                let _ = db.take_project_t3_archive_snapshot(&proj.path);
+            }
             if !tids_to_restore.is_empty() {
                 let t_req = T3ThreadBatchRequest {
                     home_override: home_override.map(|s| s.to_string()),
@@ -6469,13 +6511,18 @@ pub fn restore_project_sessions(
                 };
                 match run_t3_thread_batch(app, &t_req, ai_pm_projects) {
                     Ok(t_rep) => {
+                        let mut consumed_ids = Vec::new();
                         for it in t_rep.items {
                             if it.status == "ok" {
+                                consumed_ids.push(it.id.clone());
                                 rep.t3_threads_unarchived_ids.push(it.id);
+                            } else if it.status == "skipped" {
+                                consumed_ids.push(it.id);
                             } else if it.status == "failed" {
                                 rep.errors.push(format!("T3 恢复线程「{}」失败: {}", it.label, it.detail));
                             }
                         }
+                        let _ = db.consume_project_t3_archive_snapshot_ids(&proj.path, &consumed_ids);
                         rep.t3_threads_unarchived = rep.t3_threads_unarchived_ids.len();
                     }
                     Err(e) => rep.errors.push(format!("T3 恢复线程失败: {e}")),
@@ -6497,7 +6544,7 @@ pub fn restore_project_sessions(
     }
 
     let snap = db
-        .take_project_archive_stealth_snapshot(&proj.path)
+        .peek_project_archive_stealth_snapshot(&proj.path)
         .unwrap_or_default();
     match crate::agent_stealth::restore_recent_project_agent_sessions(
         &proj.path,
@@ -6506,9 +6553,16 @@ pub fn restore_project_sessions(
         Some(true),
     ) {
         Ok(stealth_rep) => {
+            let had_failures = !stealth_rep.failed.is_empty();
             if !stealth_rep.succeeded.is_empty() {
+                let _ = db.consume_project_archive_stealth_snapshot_ids(
+                    &proj.path,
+                    &stealth_rep.succeeded,
+                );
                 rep.claude_restored = stealth_rep.succeeded.len();
                 rep.claude_restored_ids = stealth_rep.succeeded;
+            } else if !had_failures && !snap.is_empty() {
+                let _ = db.take_project_archive_stealth_snapshot(&proj.path);
             }
             for f in stealth_rep.failed {
                 rep.errors.push(format!("Claude 恢复失败: {f}"));
