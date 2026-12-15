@@ -1,7 +1,7 @@
 use crate::db::Database;
 use crate::models::{
-    normalize_display_path, CliToolboxOverview, DiscoveredLocalBinEntry, ProjectCliEntry,
-    ProjectRecord, ThirdPartyCliSkillEntry,
+    normalize_display_path, CliDiscoveryCandidate, CliToolboxOverview, DiscoveredLocalBinEntry,
+    LifecycleStage, ProjectCliEntry, ProjectRecord, ThirdPartyCliSkillEntry,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -18,6 +18,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const STALE_GRACE_SECS: i64 = 60;
+const SKILL_STALE_GRACE_SECS: i64 = 86_400; // 24h gentle threshold for SKILL.md freshness
 const VERSION_PROBE_TIMEOUT_MS: u64 = 3_000;
 
 fn default_local_bin_dir() -> PathBuf {
@@ -241,33 +242,538 @@ fn match_skill_for_command(
         return Some(hit.clone());
     }
     let prefix = format!("{cmd_l}-");
-    skill_map
+    if let Some((_, v)) = skill_map
         .iter()
         .find(|(k, _)| k.starts_with(&prefix) && k.ends_with("-cli"))
-        .map(|(_, v)| v.clone())
+    {
+        return Some(v.clone());
+    }
+    // 3. Base stem match for `<stem>-cli` commands (e.g. invoice-cli -> invoice-helper-cli)
+    if let Some(base) = cmd_l.strip_suffix("-cli") {
+        if base.len() >= 2 {
+            let base_prefix = format!("{base}-");
+            if let Some((_, v)) = skill_map
+                .iter()
+                .find(|(k, _)| k.starts_with(&base_prefix) && k.ends_with("-cli"))
+            {
+                return Some(v.clone());
+            }
+        }
+    }
+    None
 }
 
-fn infer_command_from_cli_skill(skill_name: &str) -> Option<String> {
+fn is_generic_backtick_token(tok: &str) -> bool {
+    matches!(
+        tok,
+        "cli"
+            | "json"
+            | "md"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "sh"
+            | "bash"
+            | "cmd"
+            | "exe"
+            | "path"
+            | "env"
+            | "true"
+            | "false"
+            | "null"
+            | "ok"
+            | "id"
+            | "all"
+            | "help"
+            | "dry-run"
+            | "version"
+            | "batch"
+            | "list"
+            | "sync"
+            | "init"
+            | "build"
+            | "test"
+            | "dev"
+            | "run"
+            | "start"
+            | "stop"
+            | "open"
+            | "read"
+            | "write"
+            | "get"
+            | "set"
+            | "add"
+            | "del"
+            | "remove"
+            | "status"
+            | "config"
+            | "skill"
+            | "skills"
+            | "mcp"
+            | "http"
+            | "https"
+            | "url"
+            | "api"
+            | "sql"
+            | "csv"
+            | "pdf"
+            | "xlsx"
+            | "docx"
+            | "pptx"
+            | "zip"
+            | "utf-8"
+            | "windows"
+            | "macos"
+            | "linux"
+    )
+}
+
+fn extract_backtick_cli_candidates(skill_md_path: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(skill_md_path) else {
+        return Vec::new();
+    };
+    let head: String = raw.chars().take(3_500).collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let bytes = head.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            if let Some(rel_end) = head[i + 1..].find('`') {
+                let inner = head[i + 1..i + 1 + rel_end].trim();
+                let first_tok = inner.split_whitespace().next().unwrap_or("");
+                let tok = first_tok.to_ascii_lowercase();
+                let valid = tok.len() >= 2
+                    && tok.len() <= 32
+                    && tok.as_bytes()[0].is_ascii_lowercase()
+                    && tok
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+                    && !is_generic_backtick_token(&tok);
+                if valid && seen.insert(tok.clone()) {
+                    out.push(tok);
+                }
+                i = i + 1 + rel_end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn resolve_command_for_cli_skill(
+    skill_name: &str,
+    skill_path: &str,
+    local_bin_dir: &Path,
+) -> Option<(String, Option<PathBuf>)> {
     let lower = skill_name.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "cli-hub-meta-skill" {
         return None;
     }
     let is_cli_skill = lower.ends_with("-cli")
-        || lower.ends_with("cli") && lower.len() > 3
+        || (lower.ends_with("cli") && lower.len() > 3)
         || lower.contains("-cli-");
     if !is_cli_skill {
         return None;
     }
-    let inferred = match lower.as_str() {
-        "obsidian-cli" => "obsidian".to_string(),
-        "orca-cli" => "orca".to_string(),
-        "officecli" => "officecli".to_string(),
-        "dreamina-canvas-cli" => "dreamina".to_string(),
-        "cfa-workpaper-cli" => "cfa".to_string(),
-        "invoice-helper-cli" => "invoice-cli".to_string(),
-        other => other.strip_suffix("-cli").unwrap_or(other).to_string(),
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_unique = |s: &str| {
+        let clean = s.trim().to_ascii_lowercase();
+        if !clean.is_empty() && !candidates.iter().any(|c| c == &clean) {
+            candidates.push(clean);
+        }
     };
-    Some(inferred)
+
+    // 1. High-signal explicit command tokens quoted in SKILL.md frontmatter/header
+    for tok in extract_backtick_cli_candidates(Path::new(skill_path)) {
+        push_unique(&tok);
+    }
+    // 2. Exact skill directory name (e.g. `tb-cli`, `officecli`)
+    push_unique(&lower);
+    // 3. Stripped `-cli` suffix (e.g. `dreamina-canvas-cli` -> `dreamina-canvas`, `obsidian-cli` -> `obsidian`)
+    if let Some(stripped) = lower.strip_suffix("-cli") {
+        push_unique(stripped);
+    }
+
+    // Prefer the first candidate that actually exists on ~/.local/bin or PATH
+    for cand in &candidates {
+        if let Some(bp) = resolve_command_binary(cand, local_bin_dir) {
+            return Some((cand.clone(), Some(bp)));
+        }
+    }
+
+    // Fallback display name when not currently installed
+    let fallback = lower
+        .strip_suffix("-cli")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| candidates.into_iter().next())
+        .unwrap_or(lower);
+    Some((fallback, None))
+}
+
+fn parse_cargo_toml_bins(content: &str, manifest_path: &Path) -> Vec<String> {
+    let mut bins = Vec::new();
+    let mut in_bin = false;
+    let mut in_package = false;
+    let mut pkg_name: Option<String> = None;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_bin = line == "[[bin]]";
+            in_package = line == "[package]";
+            continue;
+        }
+        if in_bin || in_package {
+            if let Some(rest) = line.strip_prefix("name") {
+                let rest = rest.trim();
+                if let Some(after_eq) = rest.strip_prefix('=') {
+                    let val = after_eq.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !val.is_empty() {
+                        if in_bin {
+                            bins.push(val.to_string());
+                        } else if in_package && pkg_name.is_none() {
+                            pkg_name = Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Also honor implicit Cargo binary (`src/main.rs` -> `[package].name`)
+    if bins.is_empty() {
+        if let Some(name) = pkg_name {
+            if manifest_path
+                .parent()
+                .is_some_and(|dir| dir.join("src").join("main.rs").is_file())
+            {
+                bins.push(name);
+            }
+        }
+    }
+    bins
+}
+
+fn parse_cargo_workspace_members(content: &str) -> Vec<String> {
+    let mut members = Vec::new();
+    let mut in_ws = false;
+    let mut in_members_arr = false;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && !in_members_arr {
+            in_ws = line == "[workspace]";
+            continue;
+        }
+        if !in_ws {
+            continue;
+        }
+        if !in_members_arr {
+            if let Some(rest) = line.strip_prefix("members") {
+                let rest = rest.trim();
+                if let Some(after_eq) = rest.strip_prefix('=') {
+                    let after_eq = after_eq.trim();
+                    if after_eq.starts_with('[') {
+                        in_members_arr = true;
+                        let body = after_eq.trim_start_matches('[');
+                        for tok in body.split(',') {
+                            let clean = tok
+                                .trim()
+                                .trim_end_matches(']')
+                                .trim()
+                                .trim_matches('"')
+                                .trim_matches('\'')
+                                .trim();
+                            if !clean.is_empty() && clean != "." && !clean.contains('*') {
+                                members.push(clean.to_string());
+                            }
+                        }
+                        if after_eq.contains(']') {
+                            in_members_arr = false;
+                        }
+                    }
+                }
+            }
+        } else {
+            for tok in line.split(',') {
+                let clean = tok
+                    .trim()
+                    .trim_end_matches(']')
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim();
+                if !clean.is_empty() && clean != "." && !clean.contains('*') {
+                    members.push(clean.to_string());
+                }
+            }
+            if line.contains(']') {
+                in_members_arr = false;
+            }
+        }
+    }
+    members
+}
+
+fn parse_pyproject_scripts(content: &str) -> Vec<String> {
+    let mut bins = Vec::new();
+    let mut in_scripts = false;
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_scripts = line == "[project.scripts]" || line == "[tool.poetry.scripts]";
+            continue;
+        }
+        if in_scripts {
+            if let Some((k, _)) = line.split_once('=') {
+                let key = k.trim().trim_matches('"').trim_matches('\'').trim();
+                if !key.is_empty()
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    bins.push(key.to_string());
+                }
+            }
+        }
+    }
+    bins
+}
+
+fn parse_package_json_bins(content: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(content) else {
+        return Vec::new();
+    };
+    let Some(bin) = val.get("bin") else {
+        return Vec::new();
+    };
+    match bin {
+        serde_json::Value::String(_) => val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|n| n.rsplit('/').next().unwrap_or(n).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect(),
+        serde_json::Value::Object(map) => map
+            .keys()
+            .map(|k| k.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn infer_install_command_for_manifest(
+    project_root: &Path,
+    rel_manifest: &str,
+    command: &str,
+) -> Option<String> {
+    if rel_manifest.ends_with("Cargo.toml") {
+        if rel_manifest == "src-tauri/Cargo.toml" {
+            let pkg = project_root.join("package.json");
+            if let Ok(txt) = fs::read_to_string(pkg) {
+                if txt.contains("\"build:installer\"") {
+                    return Some("pnpm build:installer".to_string());
+                }
+            }
+            return Some(format!(
+                "cargo build --release --manifest-path {rel_manifest} --bin {command}"
+            ));
+        }
+        if rel_manifest.ends_with("src-tauri/Cargo.toml") {
+            return Some(format!(
+                "cargo build --release --manifest-path {rel_manifest} --bin {command}"
+            ));
+        }
+        if rel_manifest == "Cargo.toml" {
+            return Some("cargo install --path . --force".to_string());
+        }
+        let sub = rel_manifest.trim_end_matches("/Cargo.toml");
+        return Some(format!("cargo install --path {sub} --force"));
+    }
+    if rel_manifest.ends_with("pyproject.toml") {
+        if rel_manifest == "pyproject.toml" {
+            return Some("pip install -e .".to_string());
+        }
+        let sub = rel_manifest.trim_end_matches("/pyproject.toml");
+        return Some(format!("pip install -e {sub}"));
+    }
+    if rel_manifest.ends_with("package.json") {
+        if project_root.join("pnpm-lock.yaml").is_file() {
+            return Some("pnpm link --global".to_string());
+        }
+        return Some("npm link".to_string());
+    }
+    None
+}
+
+fn discover_project_cli_candidates(
+    projects: &[ProjectRecord],
+    bound_commands: &HashSet<String>,
+    local_bin_dir: &Path,
+    skill_map: &HashMap<String, (String, String)>,
+) -> Vec<CliDiscoveryCandidate> {
+    const RUST_MANIFESTS: &[&str] = &[
+        "Cargo.toml",
+        "src-tauri/Cargo.toml",
+        "desktop/src-tauri/Cargo.toml",
+        "app/src-tauri/Cargo.toml",
+        "cli/Cargo.toml",
+    ];
+    const PY_MANIFESTS: &[&str] = &["pyproject.toml", "cli/pyproject.toml", "backend/pyproject.toml"];
+    const NODE_MANIFESTS: &[&str] = &["package.json", "cli/package.json"];
+
+    let mut candidates: Vec<CliDiscoveryCandidate> = projects
+        .par_iter()
+        .filter(|p| {
+            p.companion_cli.is_none() && !p.is_missing && p.stage != LifecycleStage::Archived
+        })
+        .filter_map(|p| {
+            let root = Path::new(&p.path);
+            if !root.is_dir() {
+                return None;
+            }
+            let mut declared: Vec<(String, String)> = Vec::new();
+
+            for &rel in RUST_MANIFESTS {
+                let fp = root.join(rel);
+                if fp.is_file() {
+                    if let Ok(txt) = fs::read_to_string(&fp) {
+                        for bin in parse_cargo_toml_bins(&txt, &fp) {
+                            declared.push((bin, rel.to_string()));
+                        }
+                        // Also inspect Cargo workspace member crates (e.g. crates/tb-cli)
+                        if let Some(ws_dir) = fp.parent() {
+                            let rel_dir = rel.trim_end_matches("Cargo.toml").trim_end_matches('/');
+                            for member in parse_cargo_workspace_members(&txt) {
+                                let m_fp = ws_dir.join(&member).join("Cargo.toml");
+                                if m_fp.is_file() {
+                                    if let Ok(m_txt) = fs::read_to_string(&m_fp) {
+                                        let m_rel = if rel_dir.is_empty() {
+                                            format!("{member}/Cargo.toml")
+                                        } else {
+                                            format!("{rel_dir}/{member}/Cargo.toml")
+                                        };
+                                        for bin in parse_cargo_toml_bins(&m_txt, &m_fp) {
+                                            declared.push((bin, m_rel.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for &rel in PY_MANIFESTS {
+                let fp = root.join(rel);
+                if fp.is_file() {
+                    if let Ok(txt) = fs::read_to_string(&fp) {
+                        for bin in parse_pyproject_scripts(&txt) {
+                            declared.push((bin, rel.to_string()));
+                        }
+                    }
+                }
+            }
+            for &rel in NODE_MANIFESTS {
+                let fp = root.join(rel);
+                if fp.is_file() {
+                    if let Ok(txt) = fs::read_to_string(&fp) {
+                        for bin in parse_package_json_bins(&txt) {
+                            declared.push((bin, rel.to_string()));
+                        }
+                    }
+                }
+            }
+
+            if declared.is_empty() {
+                return None;
+            }
+
+            let mut best: Option<(i32, CliDiscoveryCandidate)> = None;
+            let mut seen_cmds: HashSet<String> = HashSet::new();
+            let project_name = p
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&p.folder_name)
+                .to_string();
+
+            for (cmd, rel) in declared {
+                let cmd_l = cmd.trim().to_ascii_lowercase();
+                if cmd_l.is_empty()
+                    || !seen_cmds.insert(cmd_l.clone())
+                    || is_system_base_tool(&cmd_l)
+                    || bound_commands.contains(&cmd_l)
+                {
+                    continue;
+                }
+                let matched_skill = match_skill_for_command(&cmd, None, skill_map);
+                // Skip standalone MCP server binaries unless explicitly paired with a skill
+                if (cmd_l.ends_with("-mcp") || cmd_l.ends_with("_mcp")) && matched_skill.is_none() {
+                    continue;
+                }
+                let bin_path = resolve_command_binary(&cmd, local_bin_dir);
+                // High-confidence gate: must either be installed on PATH/~/.local/bin OR have a global Skill
+                if bin_path.is_none() && matched_skill.is_none() {
+                    continue;
+                }
+
+                let mut score: i32 = 0;
+                if bin_path.is_some() {
+                    score += 100;
+                }
+                if matched_skill.is_some() {
+                    score += 60;
+                }
+                if cmd.len() >= 4 {
+                    score += 10;
+                }
+                if cmd_l.contains("cli") {
+                    score += 5;
+                }
+
+                let install_cmd = infer_install_command_for_manifest(root, &rel, &cmd);
+                let cand = CliDiscoveryCandidate {
+                    project_id: p.id.clone(),
+                    project_name: project_name.clone(),
+                    project_path: p.path.clone(),
+                    command: cmd,
+                    install_command: install_cmd,
+                    skill_name: matched_skill.as_ref().map(|(n, _)| n.clone()),
+                    skill_path: matched_skill.map(|(_, sp)| sp),
+                    binary_path: bin_path.map(|bp| normalize_display_path(&bp.to_string_lossy())),
+                    manifest_source: rel,
+                };
+
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, cand));
+                }
+            }
+
+            best.map(|(_, c)| c)
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| {
+        b.binary_path
+            .is_some()
+            .cmp(&a.binary_path.is_some())
+            .then_with(|| b.skill_name.is_some().cmp(&a.skill_name.is_some()))
+            .then_with(|| a.project_name.to_lowercase().cmp(&b.project_name.to_lowercase()))
+    });
+    candidates
 }
 
 fn read_git_last_commit_ts(project_path: &str) -> Option<i64> {
@@ -421,6 +927,19 @@ pub fn inspect_cli_toolbox_at(
 
             let matched_skill =
                 match_skill_for_command(cmd, cfg.skill_name.as_deref(), &skill_map);
+            let skill_mtime_ts = matched_skill
+                .as_ref()
+                .and_then(|(_, sp)| file_mtime_secs(Path::new(sp)));
+            let ref_fresh_ts = match (bin_mtime, last_commit_ts) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            let (skill_stale, skill_stale_seconds) = match (skill_mtime_ts, ref_fresh_ts) {
+                (Some(sm), Some(rt)) if rt > sm + SKILL_STALE_GRACE_SECS => (true, Some(rt - sm)),
+                _ => (false, None),
+            };
             let project_name = p
                 .display_name
                 .as_deref()
@@ -443,6 +962,9 @@ pub fn inspect_cli_toolbox_at(
                 probe_error,
                 skill_found: matched_skill.is_some(),
                 skill_path: matched_skill.map(|(_, path)| path),
+                skill_mtime_ts,
+                skill_stale,
+                skill_stale_seconds,
             })
         })
         .collect();
@@ -471,6 +993,10 @@ pub fn inspect_cli_toolbox_at(
             used_skills.insert(sk.to_ascii_lowercase());
         }
     }
+
+    // 1b. Auto-discover companion CLI candidates for unbound projects
+    let discovery_candidates =
+        discover_project_cli_candidates(projects, &bound_commands, local_bin_dir, &skill_map);
 
     // 2. Scan ~/.local/bin and deduplicate wrapper pairs (prefer .exe > .cmd > .bat > .ps1 > bare)
     let mut best_by_cmd: HashMap<String, (u8, PathBuf, u64, Option<i64>)> = HashMap::new();
@@ -562,11 +1088,11 @@ pub fn inspect_cli_toolbox_at(
         .iter()
         .filter(|(k, _)| !used_skills.contains(*k))
         .filter_map(|(_, (orig_name, skill_path))| {
-            let inferred_cmd = infer_command_from_cli_skill(orig_name)?;
+            let (inferred_cmd, bin_path) =
+                resolve_command_for_cli_skill(orig_name, skill_path, local_bin_dir)?;
             if bound_commands.contains(&inferred_cmd.to_ascii_lowercase()) {
                 return None;
             }
-            let bin_path = resolve_command_binary(&inferred_cmd, local_bin_dir);
             Some(ThirdPartyCliSkillEntry {
                 skill_name: orig_name.clone(),
                 skill_path: skill_path.clone(),
@@ -597,6 +1123,7 @@ pub fn inspect_cli_toolbox_at(
     CliToolboxOverview {
         local_bin_dir: normalize_display_path(&local_bin_dir.to_string_lossy()),
         project_clis,
+        discovery_candidates,
         unbound_custom_bins,
         system_bins,
         third_party_cli_skills,
@@ -622,7 +1149,11 @@ pub fn get_cli_toolbox_overview(
 
 pub fn probe_cli_help(command: &str) -> Result<String, String> {
     let local_bin_dir = default_local_bin_dir();
-    let bin_path = resolve_command_binary(command, &local_bin_dir)
+    probe_cli_help_in(command, &local_bin_dir)
+}
+
+pub fn probe_cli_help_in(command: &str, local_bin_dir: &Path) -> Result<String, String> {
+    let bin_path = resolve_command_binary(command, local_bin_dir)
         .ok_or_else(|| format!("未在 ~/.local/bin 或 PATH 中找到命令：{command}"))?;
 
     let ext = bin_path
@@ -688,4 +1219,48 @@ pub fn probe_cli_help(command: &str) -> Result<String, String> {
         "(无帮助输出)".to_string()
     };
     Ok(combined.chars().take(16_000).collect())
+}
+
+pub fn read_cli_skill_doc(db: &Database, skill_path: &str) -> Result<String, String> {
+    let mut allowed_roots = default_skill_dirs();
+    if let Ok(settings) = db.get_settings() {
+        for extra in settings.extra_skill_dirs {
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() {
+                allowed_roots.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    read_cli_skill_doc_in(skill_path, &allowed_roots)
+}
+
+pub fn read_cli_skill_doc_in(
+    skill_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<String, String> {
+    let trimmed = skill_path.trim();
+    if trimmed.is_empty() {
+        return Err("Skill 路径为空".to_string());
+    }
+    let target = Path::new(trimmed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if !file_name.eq_ignore_ascii_case("SKILL.md") {
+        return Err("仅允许读取 SKILL.md 文档".to_string());
+    }
+    let canon_target = fs::canonicalize(target)
+        .map_err(|e| format!("无法访问 SKILL.md: {e}"))?;
+    let in_allowed = allowed_roots.iter().any(|root| {
+        fs::canonicalize(root)
+            .map(|canon_root| canon_target.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !in_allowed {
+        return Err("路径不在允许的 Skill 目录内".to_string());
+    }
+    let content = fs::read_to_string(&canon_target)
+        .map_err(|e| format!("读取 SKILL.md 失败: {e}"))?;
+    Ok(content.chars().take(48_000).collect())
 }

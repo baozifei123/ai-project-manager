@@ -662,7 +662,7 @@ mod tests {
         fs::write(&file, &line1).unwrap();
         let s1_inc = parse_file_incremental(&file).unwrap();
         let s1_full = parse_file(&file).unwrap();
-        assert_eq!(serde_json::to_string(&s1_inc).unwrap(), serde_json::to_string(&s1_full).unwrap());
+        assert_eq!(serde_json::to_value(&s1_inc).unwrap(), serde_json::to_value(&s1_full).unwrap());
 
         // Append streamed duplicate message m1 (higher output) + new message m2
         let line2 = record("2025-05-01", Some("E:\\code\\Demo"), "m1", 100, 80, 50);
@@ -670,13 +670,13 @@ mod tests {
         fs::write(&file, format!("{line1}{line2}{line3}")).unwrap();
         let s2_inc = parse_file_incremental(&file).unwrap();
         let s2_full = parse_file(&file).unwrap();
-        assert_eq!(serde_json::to_string(&s2_inc).unwrap(), serde_json::to_string(&s2_full).unwrap());
+        assert_eq!(serde_json::to_value(&s2_inc).unwrap(), serde_json::to_value(&s2_full).unwrap());
 
         // Truncate/replace file: incremental must detect header/size reset and match full parse
         let fresh = record("2025-05-03", Some("E:\\code\\Other"), "m9", 7, 3, 1);
         fs::write(&file, &fresh).unwrap();
         let s3_inc = parse_file_incremental(&file).unwrap();
         let s3_full = parse_file(&file).unwrap();
-        assert_eq!(serde_json::to_string(&s3_inc).unwrap(), serde_json::to_string(&s3_full).unwrap());
+        assert_eq!(serde_json::to_value(&s3_inc).unwrap(), serde_json::to_value(&s3_full).unwrap());
     }
 }

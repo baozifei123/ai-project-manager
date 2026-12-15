@@ -64,7 +64,6 @@ import type {
   SkillSecurityReport,
   RunbookCommand,
   ScanRoot,
-  SelfMcpStatus,
   SessionLinkageSyncReport,
   SkillItemInfo,
   StealthActionReport,
@@ -603,8 +602,6 @@ export const api = {
     invoke<ProjectDocsAndMemory>("get_project_docs_and_memory", { projectId }),
   readMemoryFile: (fullPath: string) =>
     invoke<string>("read_memory_file", { fullPath }),
-  getSelfMcpStatus: () => invoke<SelfMcpStatus>("get_self_mcp_status"),
-  registerSelfMcpServer: () => invoke<SelfMcpStatus>("register_self_mcp_server"),
 
   // Settings & backup
   getSettings: () => invoke<AppSettings>("get_settings"),
@@ -921,9 +918,6 @@ export const api = {
       prompt,
       conversationId: conversationId ?? null,
     }),
-  registerSelfMcpForAgy: () => invoke<SelfMcpStatus>("register_self_mcp_for_agy"),
-  registerSelfMcpForCodex: () =>
-    invoke<SelfMcpStatus>("register_self_mcp_for_codex"),
   getAgyTrustOverview: () => invoke<AgyTrustOverview>("get_agy_trust_overview"),
   trustAgyDirectories: (paths: string[]) =>
     invoke<ClaudeTrustFixReport>("trust_agy_directories", { paths }),
@@ -1402,6 +1396,10 @@ export const api = {
     }),
   probeCliHelp: (command: string) =>
     invoke<string>("probe_cli_help", { command }),
+  readCliSkillDoc: (skillPath: string) =>
+    invoke<string>("read_cli_skill_doc", { skillPath }),
+  batchReinstallCompanionClis: (projectIds: string[]) =>
+    invoke<string>("batch_reinstall_companion_clis", { projectIds }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

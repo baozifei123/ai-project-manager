@@ -820,68 +820,6 @@ pub fn get_codex_trust_overview(managed_paths: &[String]) -> CodexTrustOverview 
     }
 }
 
-pub fn inspect_codex_self_mcp() -> (bool, Option<String>, String) {
-    let cfg_path = codex_config_toml_path();
-    let cfg_str = normalize_display_path(&cfg_path.to_string_lossy());
-    let Ok(doc) = load_config_doc(&cfg_path) else {
-        return (false, None, cfg_str);
-    };
-    let Some(entry) = doc
-        .get("mcp_servers")
-        .and_then(|i| i.as_table_like())
-        .and_then(|t| t.get("ai-project-manager"))
-        .and_then(|i| i.as_table_like())
-    else {
-        return (false, None, cfg_str);
-    };
-    let enabled = entry
-        .get("enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let cmd = entry
-        .get("command")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    (enabled && cmd.is_some(), cmd, cfg_str)
-}
-
-pub fn register_codex_self_mcp(db_path: &Path) -> Result<(), String> {
-    let bin_path = crate::claude_config::resolve_self_mcp_binary_path();
-    register_codex_self_mcp_with_bin(&bin_path, db_path)
-}
-
-pub fn register_codex_self_mcp_with_bin(bin_path: &Path, db_path: &Path) -> Result<(), String> {
-    if !bin_path.is_file() {
-        return Err(format!(
-            "未找到本地 MCP 二进制：{}（请先完成构建）",
-            bin_path.display()
-        ));
-    }
-    let _guard = config_lock()
-        .lock()
-        .map_err(|_| "获取 Codex 配置锁失败".to_string())?;
-    let cfg_path = codex_config_toml_path();
-    let mut doc = load_config_doc(&cfg_path)?;
-    if doc.get("mcp_servers").is_none() {
-        let mut tbl = Table::new();
-        tbl.set_implicit(true);
-        doc["mcp_servers"] = Item::Table(tbl);
-    }
-    let mut entry = Table::new();
-    entry["command"] = toml_edit::value(bin_path.to_string_lossy().to_string());
-    let mut args = Array::new();
-    args.push("--db");
-    args.push(db_path.to_string_lossy().to_string());
-    entry["args"] = Item::Value(TomlValue::Array(args));
-    if let Some(mcp_root) = doc
-        .get_mut("mcp_servers")
-        .and_then(|i| i.as_table_like_mut())
-    {
-        mcp_root.insert("ai-project-manager", Item::Table(entry));
-    }
-    write_config_doc_safely(&cfg_path, &doc)
-}
-
 pub fn update_codex_behavior(
     model: Option<&str>,
     sandbox_mode: Option<&str>,

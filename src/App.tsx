@@ -1797,6 +1797,10 @@ export function App() {
                   void refreshSingleProject(id);
                   void refreshCliBadgeStats();
                 }}
+                onSettingsSaved={(s) => {
+                  setSettings(s);
+                  settingsRef.current = s;
+                }}
                 onBadgeStatsChange={setCliBadgeStats}
                 onToast={pushToast}
               />

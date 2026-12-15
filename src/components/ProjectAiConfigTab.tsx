@@ -488,7 +488,7 @@ export function ProjectAiConfigTab({
           当前仅启用了 T3 Code 引擎
         </p>
         <p className="mt-1 text-xs text-[var(--text-muted)]">
-          T3 Code 的全局 MCP（含 ai-project-manager）与模型配置由 T3 Code 自身管理；如需管理本项目的 .claude/、.agents/ 或 Codex config.toml 配置，可在「设置 → AI 引擎与 MCP」中勾选对应引擎。
+          T3 Code 的全局 MCP 与模型配置由 T3 Code 自身管理；如需管理本项目的 .claude/、.agents/ 或 Codex config.toml 配置，可在「设置 → AI 引擎与 MCP」中勾选对应引擎。
         </p>
       </div>
     );

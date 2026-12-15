@@ -1200,7 +1200,7 @@ export function DeliveryPanel({
                       onChange={(e) => setRelAlsoZip(e.target.checked)}
                       className="rounded accent-violet-600"
                     />
-                    同时打包为便携 .zip（若同目录含 ai-pm-mcp.exe 将自动一并打入）
+                    同时打包为便携 .zip（若同目录含 aipm.exe 将自动一并打入）
                   </label>
                 )}
                 {delivery.manifestFiles.length > 0 && (

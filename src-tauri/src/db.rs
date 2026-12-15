@@ -101,7 +101,7 @@ impl Database {
         f(&mut conn)
     }
 
-    #[cfg(test)]
+    /// Open an isolated in-memory SQLite database initialized with the full schema (for tests).
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self {
@@ -182,7 +182,6 @@ impl Database {
             );
 
             CREATE INDEX IF NOT EXISTS idx_changes_project ON change_items(project_id, status);
-            CREATE INDEX IF NOT EXISTS idx_changes_status_order ON change_items(status, sort_order, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_changes_done_completed ON change_items(status, completed_at DESC);
             CREATE INDEX IF NOT EXISTS idx_progress_created ON progress_entries(created_at DESC);
 
@@ -284,6 +283,10 @@ impl Database {
         }
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_projects_pinned_updated ON projects(is_pinned DESC, updated_at DESC)",
+            [],
+        );
+        let _ = conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_changes_status_order ON change_items(status, sort_order, updated_at DESC)",
             [],
         );
         Self::backfill_change_item_sort_order(&mut conn)?;

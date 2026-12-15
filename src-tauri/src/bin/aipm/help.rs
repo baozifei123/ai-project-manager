@@ -1,0 +1,183 @@
+pub fn root_help() -> &'static str {
+    r#"aipm - AI 项目管理器命令行控制面
+
+用法:
+  aipm <模块> [子命令] [参数] [--json] [--dry-run]
+
+全局选项:
+  --json                 输出结构化 JSON（供 AI Agent / 脚本解析）
+  --db <path>            指定 SQLite 数据库路径（默认读取桌面端数据库）
+  --t3-home <path>       指定 T3 Code 主目录（默认读取设置或 ~/.t3）
+  -h, --help             查看帮助
+  -V, --version          查看版本
+
+模块总览:
+  project   项目查询/改阶段/置顶/隐藏/纳管/移除/扫描
+  todo      待改项（需求/Bug）列表/新增/改状态/删除
+  log       项目进展日志记录与查询
+  stats     本地 Token 消耗统计
+  search    四引擎会话全文检索（Claude / Antigravity / Codex / T3 Code）
+  ai        项目 AI 配置画像只读诊断（Claude / Antigravity / Codex）
+  doctor    全局环境体检（DB / 扫描根 / 四引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
+  cli       本机项目伴生 CLI 台账巡检、绑定/解绑与 --help 探测
+  backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥）
+  report    生成指定天数的阶段工作复盘报告（Markdown / 文本 / JSON）
+  sync      按项目阶段/隐藏/置顶同步 T3 Code 与 Claude 隐身
+  restore   恢复项目的 T3 归档与 Claude 会话快照（自动置顶防复隐）
+  stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
+  t3        T3 Code 项目/线程/摘要/Worktree 深度治理
+
+查看子模块详细帮助:
+  aipm <模块> --help"#
+}
+
+pub fn module_help(module: &str) -> &'static str {
+    match module {
+        "project" => {
+            r#"aipm project - 项目管理
+
+子命令:
+  list    [--stage s1,s2] [--group name] [--priority high|medium|low] [--hidden] [--query q]
+  show    [<id|name|path>]                       查看项目详情上下文（默认当前目录）
+  update  [<id|name|path>] [--stage ...] [--priority ...] [--group ...] [--name ...]
+                           [--focus ...] [--pin|--unpin] [--hide|--unhide] [--sync]
+  add     <dir-path> [--stage active|...]        手动纳管本地目录
+  remove  <id|name|path> [--dry-run]             从管理器移除并加入忽略名单（绝不删磁盘文件）
+  scan                                           运行扫描根目录发现新项目"#
+        }
+        "todo" => {
+            r#"aipm todo - 待改项管理
+
+子命令:
+  list    [<id|name|path>] [--global] [--all] [--status open|in_progress|done|dropped] [--priority ...]
+  add     <title> [--project <target>] [--desc ...] [--kind feature|bug|polish|chore]
+                  [--priority high|medium|low] [--pin]
+  status  <change-id> <open|in_progress|done|dropped>
+  delete  <change-id> [--dry-run]"#
+        }
+        "log" => {
+            r#"aipm log - 项目进展日志
+
+子命令:
+  add     <content> [--project <target>] [--focus <new-goal>]
+  list    [<id|name|path>] [--limit 10]"#
+        }
+        "stats" => {
+            r#"aipm stats - 统计分析
+
+子命令:
+  tokens  [--days 7] [--from YYYY-MM-DD] [--to YYYY-MM-DD]"#
+        }
+        "search" => {
+            r#"aipm search - 四引擎会话全文检索（Claude / AGY / Codex / T3 Code）
+
+用法:
+  aipm search <query> [--engine all|claude|agy|codex|t3] [--project <target>]
+                      [--limit 20] [--full-history]
+  aipm search --rebuild [--full-history]
+
+说明:
+  - 默认并发检索 Claude / Antigravity / Codex（FTS5 索引）与 T3 Code 消息。
+  - --project 可将命中结果按项目路径或 T3 项目精确过滤。
+  - --rebuild 仅重建/刷新本地 FTS5 会话检索索引（不返回命中列表）。"#
+        }
+        "ai" => {
+            r#"aipm ai - 项目 AI 配置画像只读诊断
+
+子命令:
+  profile [<id|name|path>] [--engine all|claude|agy|codex]
+
+说明:
+  只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、
+  Agents / Rules / Workflows 与各引擎信任状态（完全替代原 MCP 的 get_project_ai_profile）。"#
+        }
+        "doctor" => {
+            r#"aipm doctor - 全局环境与四引擎健康体检
+
+用法:
+  aipm doctor [--json]
+  aipm doctor --clean-legacy-mcp [--dry-run] [--json]
+
+说明:
+  - 默认只读体检数据库状态、扫描根目录、四引擎 CLI 可用性与信任覆盖率、
+    项目伴生 CLI 陈旧/缺失计数，以及旧版 ai-project-manager MCP 残留状态。
+  - --clean-legacy-mcp：从 ~/.claude.json、~/.gemini/config/mcp_config.json、
+    ~/.codex/config.toml 安全移除旧版 ai-project-manager MCP 条目
+    （原子写回 / toml_edit 无损保留注释，并自动备份 .ai-pm.bak；建议先 --dry-run）。"#
+        }
+        "cli" => {
+            r#"aipm cli - 项目伴生 CLI 与本机工具台账
+
+子命令:
+  list    [--probe]                              列出已绑定项目 CLI、陈旧状态、未归属 ~/.local/bin 工具及第三方 CLI Skill
+                                                 加 --probe 时并发实测各命令 --version（默认 0 子进程）
+  bind    <command> [--project <target>] [--install <cmd>] [--skill <name>] [--version-args <args>]
+                                                 为项目绑定（或更新）伴生 CLI 配置
+  unbind  [<id|name|path>]                       解除项目的伴生 CLI 绑定
+  help    <command>                              探测指定命令的 --help 输出"#
+        }
+        "backup" => {
+            r#"aipm backup - 本地配置与项目数据 JSON 备份/还原
+
+子命令:
+  export  <output.json>                          导出全量备份 JSON（自动排除飞书机器人密钥/Webhook）
+  import  <input.json> [--dry-run]               从备份 JSON 还原（先 --dry-run 校验与预览条数）"#
+        }
+        "report" => {
+            r#"aipm report - 生成阶段工作复盘报告
+
+用法:
+  aipm report [--days 7] [--format markdown|text] [--output <file.md>]
+
+说明:
+  汇总近 N 天各活跃项目的已完成待改项、进展日志、Git 提交与 Token 消耗。"#
+        }
+        "sync" => {
+            r#"aipm sync - 工作台 ↔ 会话中心双向无损联动
+
+用法:
+  aipm sync [<id|name|path>] [--all] [--pull] [--restore-claude] [--dry-run]
+
+说明:
+  - 默认：单项目或 --all 全量三方基线双向同步（AI-PM ↔ T3 Code 置顶/归档/解归档 + 级联 T3 线程快照 + Claude 隐身保险箱）。
+  - --pull：仅执行 T3 Code → AI-PM 的反向状态拉取（置顶与归档/恢复同步到 AI-PM，不写 T3）。
+  - 默认跳过运行中会话、绝不删除历史对话。建议批量执行前先加 --dry-run 预演。"#
+        }
+        "restore" => {
+            r#"aipm restore - 恢复单个项目的关联会话
+
+用法:
+  aipm restore [<id|name|path>]
+
+说明:
+  若项目在 T3 中已归档则恢复，并按 project_t3_archive_snapshots 快照精确解归档
+  其级联归档的 T3 线程，同时恢复最多 3 条（无快照则兜底最近 1 条）Claude 会话
+  且自动置顶防 autoHide 复隐。"#
+        }
+        "stealth" => {
+            r#"aipm stealth - Claude Agent 隐身保险箱与缓存治理
+
+子命令:
+  status     [--project <target>]
+  hide       [--project <target> | --ids id1,id2] [--force-working] [--dry-run]
+  restore    [--project <target> | --ids id1,id2] [--pin|--no-pin]
+  clean-tmp  [--dry-run]                         安全清理已停止任务的 tmp/ 缓存"#
+        }
+        "t3" => {
+            r#"aipm t3 - T3 Code 深度治理
+
+子命令:
+  status                                         查看 T3 环境与线程/项目统计
+  projects        [--archived] [--unmanaged]     列出 T3 项目或未纳管候选目录
+  threads         [--project <target>] [--status active|running|settled|archived|all]
+                  [--query <q>] [--limit 30]
+  thread-action   <archive|unarchive|settle|unsettle|pin|unpin>
+                  --ids id1,id2 [--include-running] [--include-pinned] [--dry-run]
+  project-action  <archive|unarchive|pin|unpin> --ids id1,id2 [--dry-run]
+  summary         <thread-id>                    提取单条 T3 线程摘要
+  worktrees scan                                 扫描孤立/陈旧 Worktree 目录
+  worktrees clean --paths p1,p2 [--force-dirty] [--dry-run]"#
+        }
+        _ => root_help(),
+    }
+}

@@ -1209,8 +1209,6 @@ pub fn run() {
             commands::remove_project_rule,
             commands::get_project_docs_and_memory,
             commands::read_memory_file,
-            commands::get_self_mcp_status,
-            commands::register_self_mcp_server,
             commands::get_settings,
             commands::save_settings,
             commands::get_autostart_status,
@@ -1305,8 +1303,6 @@ pub fn run() {
             commands::open_agy_with_prompt_terminal,
             commands::open_agy_login_terminal,
             commands::launch_agy_background_task,
-            commands::register_self_mcp_for_agy,
-            commands::register_self_mcp_for_codex,
             commands::get_agy_trust_overview,
             commands::trust_agy_directories,
             commands::trust_all_managed_agy_directories,
@@ -1402,7 +1398,14 @@ pub fn run() {
             commands::get_cli_toolbox_overview,
             commands::set_project_companion_cli,
             commands::probe_cli_help,
+            commands::read_cli_skill_doc,
+            commands::batch_reinstall_companion_clis,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");
 }
+
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[used]
+#[link_section = ".drectve"]
+static TEST_COMCTL6_LINKER_DIRECTIVE: [u8; 169] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" \0";

@@ -1292,15 +1292,15 @@ pub fn archive_release_artifact(
                     .map_err(|e| e.to_string())?;
                 writer.write_all(&bytes).map_err(|e| e.to_string())?;
 
-                // If bundling AI Project Manager alongside sibling ai-pm-mcp.exe, include the MCP binary too
+                // If bundling AI Project Manager alongside sibling aipm.exe, include the CLI binary too
                 if let Some(src_parent) = src.parent() {
-                    let mcp_sibling = src_parent.join("ai-pm-mcp.exe");
-                    if mcp_sibling.is_file() && src != mcp_sibling {
-                        if let Ok(mcp_bytes) = fs::read(&mcp_sibling) {
+                    let cli_sibling = src_parent.join("aipm.exe");
+                    if cli_sibling.is_file() && src != cli_sibling {
+                        if let Ok(cli_bytes) = fs::read(&cli_sibling) {
                             writer
-                                .start_file("ai-pm-mcp.exe", opts)
+                                .start_file("aipm.exe", opts)
                                 .map_err(|e| e.to_string())?;
-                            writer.write_all(&mcp_bytes).map_err(|e| e.to_string())?;
+                            writer.write_all(&cli_bytes).map_err(|e| e.to_string())?;
                         }
                     }
                 }
@@ -2068,6 +2068,184 @@ pub fn spawn_batch_codegraph_job(
                 },
                 line: None,
                 message: Some(format!("批量执行结束：成功 {ok_count}，失败 {fail_count}")),
+            },
+        );
+    });
+
+    Ok(job_id_ret)
+}
+
+/// Run a serial queue of project companion CLI reinstall commands and stream progress to ActionJobDrawer.
+pub fn spawn_batch_cli_reinstall_job(
+    app: AppHandle,
+    targets: Vec<(String, String, String, String, String)>, // (project_id, project_name, project_path, cli_cmd, install_cmd)
+) -> Result<String, String> {
+    if targets.is_empty() {
+        return Err("没有可批量重装的伴生 CLI（请先配置重装命令）".to_string());
+    }
+    let job_id = Uuid::new_v4().to_string();
+    let total = targets.len();
+    let action_label = format!("批量重装伴生 CLI ({total} 项)");
+    let job_id_ret = job_id.clone();
+
+    let _ = app.emit(
+        "action-job-event",
+        ActionJobEvent {
+            job_id: job_id.clone(),
+            project_id: "batch".to_string(),
+            project_name: format!("CLI 工具箱 ({total} 项)"),
+            action: action_label.clone(),
+            status: "running".to_string(),
+            line: Some(format!("开始顺序重装 {total} 个落后/缺失的伴生 CLI...")),
+            message: None,
+        },
+    );
+
+    thread::spawn(move || {
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+
+        for (idx, (_pid, pname, ppath, cli_cmd, install_cmd)) in targets.into_iter().enumerate() {
+            let step = idx + 1;
+            let _ = app.emit(
+                "action-job-event",
+                ActionJobEvent {
+                    job_id: job_id.clone(),
+                    project_id: "batch".to_string(),
+                    project_name: format!("CLI 工具箱 ({total} 项)"),
+                    action: action_label.clone(),
+                    status: "running".to_string(),
+                    line: Some(format!(
+                        "[{step}/{total}] > {pname} ({cli_cmd}): {install_cmd}"
+                    )),
+                    message: None,
+                },
+            );
+
+            if !Path::new(&ppath).is_dir() {
+                fail_count += 1;
+                let _ = app.emit(
+                    "action-job-event",
+                    ActionJobEvent {
+                        job_id: job_id.clone(),
+                        project_id: "batch".to_string(),
+                        project_name: format!("CLI 工具箱 ({total} 项)"),
+                        action: action_label.clone(),
+                        status: "running".to_string(),
+                        line: Some(format!("[{step}/{total}] ✗ {pname} 目录不存在: {ppath}")),
+                        message: None,
+                    },
+                );
+                continue;
+            }
+
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &install_cmd])
+                .current_dir(&ppath)
+                .env("NO_COLOR", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+
+            match cmd.output() {
+                Ok(out) => {
+                    let stdout_text = String::from_utf8_lossy(&out.stdout);
+                    let stderr_text = String::from_utf8_lossy(&out.stderr);
+                    let tail_lines: Vec<String> = stdout_text
+                        .lines()
+                        .chain(stderr_text.lines())
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .rev()
+                        .take(6)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .map(|s| s.chars().take(180).collect())
+                        .collect();
+                    for l in tail_lines {
+                        let _ = app.emit(
+                            "action-job-event",
+                            ActionJobEvent {
+                                job_id: job_id.clone(),
+                                project_id: "batch".to_string(),
+                                project_name: format!("CLI 工具箱 ({total} 项)"),
+                                action: action_label.clone(),
+                                status: "running".to_string(),
+                                line: Some(format!("  {l}")),
+                                message: None,
+                            },
+                        );
+                    }
+                    if out.status.success() {
+                        ok_count += 1;
+                        let _ = app.emit(
+                            "action-job-event",
+                            ActionJobEvent {
+                                job_id: job_id.clone(),
+                                project_id: "batch".to_string(),
+                                project_name: format!("CLI 工具箱 ({total} 项)"),
+                                action: action_label.clone(),
+                                status: "running".to_string(),
+                                line: Some(format!("[{step}/{total}] ✓ {pname} ({cli_cmd}) 重装完成")),
+                                message: None,
+                            },
+                        );
+                    } else {
+                        fail_count += 1;
+                        let _ = app.emit(
+                            "action-job-event",
+                            ActionJobEvent {
+                                job_id: job_id.clone(),
+                                project_id: "batch".to_string(),
+                                project_name: format!("CLI 工具箱 ({total} 项)"),
+                                action: action_label.clone(),
+                                status: "running".to_string(),
+                                line: Some(format!(
+                                    "[{step}/{total}] ✗ {pname} ({cli_cmd}) 失败（退出码 {:?}）",
+                                    out.status.code()
+                                )),
+                                message: None,
+                            },
+                        );
+                    }
+                }
+                Err(e) => {
+                    fail_count += 1;
+                    let _ = app.emit(
+                        "action-job-event",
+                        ActionJobEvent {
+                            job_id: job_id.clone(),
+                            project_id: "batch".to_string(),
+                            project_name: format!("CLI 工具箱 ({total} 项)"),
+                            action: action_label.clone(),
+                            status: "running".to_string(),
+                            line: Some(format!("[{step}/{total}] ✗ {pname} 启动失败: {e}")),
+                            message: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        let _ = app.emit(
+            "action-job-event",
+            ActionJobEvent {
+                job_id,
+                project_id: "batch".to_string(),
+                project_name: format!("CLI 工具箱 ({total} 项)"),
+                action: action_label,
+                status: if fail_count == 0 {
+                    "succeeded".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                line: None,
+                message: Some(format!("批量重装完成：成功 {ok_count}，失败 {fail_count}")),
             },
         );
     });

@@ -2,7 +2,7 @@ use crate::models::{
     BehaviorLayerSnapshot, ClaudeActivitySummary, ClaudeSessionInfo, ClaudeTrustAuditItem,
     ClaudeTrustFixReport, ClaudeTrustOverview, ContextBudgetSummary, HookRuleView,
     InstructionFileView, McpServerView, MemoryFileInfo, PluginItemView, ProjectAiProfile,
-    ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput, SelfMcpStatus,
+    ProjectBehaviorProfile, ProjectDocsAndMemory, ProjectMcpServerInput,
     SettingsFileSummary, SkillItemInfo, SkillOverrideUpdate, UpdateBehaviorSettingsInput,
     WorkflowItemView, normalize_display_path, path_key,
 };
@@ -18,7 +18,7 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-pub(crate) fn claude_json_path() -> Option<PathBuf> {
+pub fn claude_json_path() -> Option<PathBuf> {
     Some(home_dir()?.join(".claude.json"))
 }
 
@@ -2384,114 +2384,6 @@ pub fn toggle_project_mcpjson_server(
 
     write_json_atomically_with_backup(&target, &Value::Object(root), ".ai-pm.bak")?;
     Ok(format!("已在 {rel} 中禁用项目 MCP：{name}"))
-}
-
-// --- Self Local MCP Server registration ---
-
-pub fn resolve_self_mcp_binary_path() -> PathBuf {
-    if let Ok(cur_exe) = std::env::current_exe() {
-        if let Some(dir) = cur_exe.parent() {
-            return dir.join("ai-pm-mcp.exe");
-        }
-    }
-    PathBuf::from("ai-pm-mcp.exe")
-}
-
-pub fn get_self_mcp_status(db_path: &Path) -> SelfMcpStatus {
-    let bin_path = resolve_self_mcp_binary_path();
-    let binary_exists = bin_path.is_file();
-    let server_name = "ai-project-manager".to_string();
-
-    let mut registered = false;
-    let mut registered_command = None;
-
-    if let Some(cj_path) = claude_json_path() {
-        if let Ok(raw) = fs::read_to_string(&cj_path) {
-            if let Ok(root) = serde_json::from_str::<Value>(&raw) {
-                if let Some(entry) = root
-                    .get("mcpServers")
-                    .and_then(|m| m.get(&server_name))
-                {
-                    registered = true;
-                    registered_command = entry
-                        .get("command")
-                        .and_then(|c| c.as_str())
-                        .map(|s| s.to_string());
-                }
-            }
-        }
-    }
-
-    let (agy_registered, agy_registered_command, agy_config_path) = home_dir()
-        .map(|h| crate::antigravity::inspect_agy_self_mcp_at(&h))
-        .unwrap_or_else(|| (false, None, String::new()));
-
-    let (codex_registered, codex_registered_command, codex_config_path) =
-        crate::codex::inspect_codex_self_mcp();
-
-    SelfMcpStatus {
-        server_name,
-        binary_path: bin_path.to_string_lossy().to_string(),
-        binary_exists,
-        db_path: db_path.to_string_lossy().to_string(),
-        registered,
-        registered_command,
-        agy_registered,
-        agy_registered_command,
-        agy_config_path,
-        codex_registered,
-        codex_registered_command,
-        codex_config_path,
-    }
-}
-
-pub fn register_self_mcp_server(db_path: &Path) -> Result<SelfMcpStatus, String> {
-    let bin_path = resolve_self_mcp_binary_path();
-    if !bin_path.is_file() {
-        return Err(format!(
-            "未找到本地 MCP 二进制：{}（请先完成构建）",
-            bin_path.display()
-        ));
-    }
-    let cj_path = claude_json_path().ok_or_else(|| "无法定位 ~/.claude.json".to_string())?;
-    let mut root: Value = if cj_path.exists() {
-        let raw = fs::read_to_string(&cj_path)
-            .map_err(|e| format!("读取 ~/.claude.json 失败: {e}"))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("~/.claude.json JSON 无效，已中止写入: {e}"))?
-    } else {
-        Value::Object(Map::new())
-    };
-
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| "~/.claude.json 根节点不是对象".to_string())?;
-    let servers_val = root_obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let servers_obj = servers_val
-        .as_object_mut()
-        .ok_or_else(|| "~/.claude.json 中的 mcpServers 不是对象".to_string())?;
-
-    let mut env_map = Map::new();
-    env_map.insert(
-        "AI_PM_DB_PATH".to_string(),
-        Value::String(db_path.to_string_lossy().to_string()),
-    );
-
-    let mut entry = Map::new();
-    entry.insert("type".to_string(), Value::String("stdio".to_string()));
-    entry.insert(
-        "command".to_string(),
-        Value::String(bin_path.to_string_lossy().to_string()),
-    );
-    entry.insert("args".to_string(), Value::Array(Vec::new()));
-    entry.insert("env".to_string(), Value::Object(env_map));
-
-    servers_obj.insert("ai-project-manager".to_string(), Value::Object(entry));
-    write_json_atomically_with_backup(&cj_path, &root, ".ai-pm.bak")?;
-
-    Ok(get_self_mcp_status(db_path))
 }
 
 // --- Project-enriched AI workspace: safe authors for plugins, behavior, items ---

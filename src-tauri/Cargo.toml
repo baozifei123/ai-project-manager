@@ -15,12 +15,8 @@ name = "ai-project-manager"
 path = "src/main.rs"
 
 [[bin]]
-name = "ai-pm-mcp"
-path = "src/bin/ai-pm-mcp.rs"
-
-[[bin]]
 name = "aipm"
-path = "src/bin/aipm.rs"
+path = "src/bin/aipm/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

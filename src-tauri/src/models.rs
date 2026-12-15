@@ -223,6 +223,26 @@ pub struct ProjectCliEntry {
     pub probe_error: Option<String>,
     pub skill_found: bool,
     pub skill_path: Option<String>,
+    #[serde(default)]
+    pub skill_mtime_ts: Option<i64>,
+    #[serde(default)]
+    pub skill_stale: bool,
+    #[serde(default)]
+    pub skill_stale_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliDiscoveryCandidate {
+    pub project_id: String,
+    pub project_name: String,
+    pub project_path: String,
+    pub command: String,
+    pub install_command: Option<String>,
+    pub skill_name: Option<String>,
+    pub skill_path: Option<String>,
+    pub binary_path: Option<String>,
+    pub manifest_source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +275,8 @@ pub struct ThirdPartyCliSkillEntry {
 pub struct CliToolboxOverview {
     pub local_bin_dir: String,
     pub project_clis: Vec<ProjectCliEntry>,
+    #[serde(default)]
+    pub discovery_candidates: Vec<CliDiscoveryCandidate>,
     pub unbound_custom_bins: Vec<DiscoveredLocalBinEntry>,
     pub system_bins: Vec<DiscoveredLocalBinEntry>,
     pub third_party_cli_skills: Vec<ThirdPartyCliSkillEntry>,
@@ -1090,29 +1112,6 @@ pub struct ProjectDocsAndMemory {
     pub memory_dir_shared_warning: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelfMcpStatus {
-    pub server_name: String,
-    pub binary_path: String,
-    pub binary_exists: bool,
-    pub db_path: String,
-    pub registered: bool,
-    pub registered_command: Option<String>,
-    #[serde(default)]
-    pub agy_registered: bool,
-    #[serde(default)]
-    pub agy_registered_command: Option<String>,
-    #[serde(default)]
-    pub agy_config_path: String,
-    #[serde(default)]
-    pub codex_registered: bool,
-    #[serde(default)]
-    pub codex_registered_command: Option<String>,
-    #[serde(default)]
-    pub codex_config_path: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectMcpServerInput {
@@ -1257,6 +1256,9 @@ pub struct AppSettings {
     /// Offer a Toast quick action to record project progress when settling/archiving/hiding a session.
     #[serde(default = "default_true")]
     pub prompt_progress_on_session_close: bool,
+    /// Unbound CLI command names hidden/ignored by the user in CLI Toolbox.
+    #[serde(default)]
+    pub ignored_cli_commands: Vec<String>,
 }
 
 fn default_enabled_ai_engines() -> Vec<String> {
@@ -1325,6 +1327,7 @@ impl Default for AppSettings {
             auto_sync_stage_to_sessions: false,
             auto_import_t3_projects: false,
             prompt_progress_on_session_close: true,
+            ignored_cli_commands: Vec::new(),
         }
     }
 }

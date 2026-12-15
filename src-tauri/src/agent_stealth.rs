@@ -4347,8 +4347,9 @@ mod tests {
             false,
         )
         .unwrap();
+        assert_eq!(hide_rep.action, "noop");
         assert!(hide_rep.succeeded.is_empty());
-        assert_eq!(hide_rep.failed.len(), 2);
+        assert!(hide_rep.failed.is_empty());
         assert!(paths.jobs_dir.join("a1000001").is_dir());
         assert!(paths.jobs_dir.join("b2000002").is_dir());
         assert!(paths.jobs_dir.join("c3000003").is_dir());

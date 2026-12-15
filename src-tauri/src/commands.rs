@@ -17,7 +17,7 @@ use crate::models::{
     MarketplacePluginItem, OnlineSkillItem, PeriodReport, PluginInstallResult, PresetApplyPreview,
     Priority, ProgressEntry, ProjectAgyProfile, ProjectAiProfile, ProjectDetail,
     ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus,
-    SaveAiPresetInput, ScanRoot, SelfMcpStatus, SessionSummaryExtract, SkillItemInfo,
+    SaveAiPresetInput, ScanRoot, SessionSummaryExtract, SkillItemInfo,
     SkillOverrideUpdate, T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
     UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
@@ -1532,16 +1532,6 @@ pub fn read_memory_file(full_path: String) -> Result<String, String> {
     claude_config::read_memory_file_content(&full_path)
 }
 
-#[tauri::command]
-pub fn get_self_mcp_status(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
-    Ok(claude_config::get_self_mcp_status(&paths.db_path))
-}
-
-#[tauri::command]
-pub fn register_self_mcp_server(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
-    claude_config::register_self_mcp_server(&paths.db_path)
-}
-
 // --- Settings & Backup ---
 
 #[tauri::command]
@@ -2711,19 +2701,6 @@ pub async fn launch_agy_background_task(
         )
     })
     .await
-}
-
-#[tauri::command]
-pub fn register_self_mcp_for_agy(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
-    let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    antigravity::register_agy_self_mcp_at(&home, &paths.db_path)?;
-    Ok(claude_config::get_self_mcp_status(&paths.db_path))
-}
-
-#[tauri::command]
-pub fn register_self_mcp_for_codex(paths: State<'_, AppPaths>) -> Result<SelfMcpStatus, String> {
-    crate::codex::register_codex_self_mcp(&paths.db_path)?;
-    Ok(claude_config::get_self_mcp_status(&paths.db_path))
 }
 
 #[tauri::command]
@@ -4072,4 +4049,45 @@ pub async fn set_project_companion_cli(
 #[tauri::command]
 pub async fn probe_cli_help(command: String) -> Result<String, String> {
     run_blocking(move || crate::cli_toolbox::probe_cli_help(&command)).await
+}
+
+#[tauri::command]
+pub async fn read_cli_skill_doc(
+    db: State<'_, Database>,
+    skill_path: String,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::cli_toolbox::read_cli_skill_doc(&db, &skill_path)).await
+}
+
+#[tauri::command]
+pub async fn batch_reinstall_companion_clis(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+) -> Result<String, String> {
+    let db = db.inner().clone();
+    let targets = run_blocking(move || {
+        let mut out = Vec::new();
+        for pid in project_ids {
+            if let Some(proj) = db.get_project(&pid)? {
+                if let Some(cfg) = proj.companion_cli {
+                    let install_cmd = cfg.install_command.unwrap_or_default().trim().to_string();
+                    if !install_cmd.is_empty() {
+                        let name = proj
+                            .display_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&proj.folder_name)
+                            .to_string();
+                        out.push((proj.id, name, proj.path, cfg.command, install_cmd));
+                    }
+                }
+            }
+        }
+        Ok::<_, String>(out)
+    })
+    .await?;
+    actions::spawn_batch_cli_reinstall_job(app, targets)
 }

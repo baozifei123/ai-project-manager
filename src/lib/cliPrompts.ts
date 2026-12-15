@@ -34,3 +34,19 @@ export function buildCreateCliSkillPrompt(
     "3. 完成后汇报触发词与覆盖的子命令，不要虚构未实现的命令或参数。",
   ].join("\n");
 }
+
+export function buildSyncCliSkillPrompt(
+  project: ProjectView,
+  command: string,
+  skillPath: string
+): string {
+  const name = projectTitle(project);
+  return [
+    `项目「${name}」（目录：\`${project.path}\`）的伴生 CLI \`${command}\` 已更新，但配套 Skill 文档可能已落后，请同步核对并更新：`,
+    "",
+    `1. 先读取现有 Skill：\`${skillPath}\`；`,
+    `2. 运行 \`${command} --help\` 以及主要子命令的 \`--help\`，并对照项目近期代码改动，找出新增、修改或废弃的子命令、参数、输出字段与安全护栏；`,
+    `3. 增量更新 \`${skillPath}\`，保持简洁准确，严禁虚构不存在的参数或子命令；`,
+    "4. 完成后简要列出本次同步了哪些命令或参数差异。",
+  ].join("\n");
+}

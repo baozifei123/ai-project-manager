@@ -1,5 +1,4 @@
 import {
-  CheckCircle2,
   Copy,
   Database,
   Download,
@@ -8,7 +7,6 @@ import {
   Monitor,
   Moon,
   Package,
-  Plug,
   RefreshCw,
   RotateCcw,
   Save,
@@ -31,7 +29,6 @@ import type {
   CodexCliStatus,
   IgnoredDirectory,
   ScanRoot,
-  SelfMcpStatus,
   T3CliStatus,
   TokenCacheStats,
 } from "../types";
@@ -60,7 +57,6 @@ export function SettingsPage({
 }) {
   const [roots, setRoots] = useState<ScanRoot[]>([]);
   const [ignored, setIgnored] = useState<IgnoredDirectory[]>([]);
-  const [selfMcp, setSelfMcp] = useState<SelfMcpStatus | null>(null);
   const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
   const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
@@ -122,11 +118,10 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, mcpSt, tokStats, autostartSt, agySt, t3St, codexSt] =
+      const [r, ig, tokStats, autostartSt, agySt, t3St, codexSt] =
         await Promise.all([
           api.listScanRoots(),
           api.listIgnoredDirectories(),
-          api.getSelfMcpStatus(),
           api.getTokenCacheStats().catch(() => null),
           api.getAutostartStatus().catch(() => null),
           api.getAgyCliStatus().catch(() => null),
@@ -135,7 +130,6 @@ export function SettingsPage({
         ]);
       setRoots(r);
       setIgnored(ig);
-      setSelfMcp(mcpSt);
       setAutostart(autostartSt);
       setCacheStats(tokStats);
       setAgyCli(agySt);
@@ -1588,186 +1582,34 @@ export function SettingsPage({
         </section>
         )}
 
-        {/* Local MCP Bridge (Tab 1: AI Engines) */}
+        {/* Headless CLI Control Plane (Tab 1: AI Engines) */}
         {settingsTab === "engines" && (
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Plug className="h-4 w-4 text-sky-500" />
-                本地 MCP 桥接（Claude Code + 反重力 CLI + Codex CLI 三端读写待改项与进度）
+                <Terminal className="h-4 w-4 text-sky-500" />
+                无头 CLI 控制面（<code className="font-mono">aipm</code>，已全面替代旧版 MCP）
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                独立 stdio 二进制{" "}
-                <code className="font-mono">ai-pm-mcp.exe</code> 直连本机 SQLite
-                数据库（无需桌面端保持开启），支持无损注册到 Claude（
-                <code className="font-mono">~/.claude.json</code>）、反重力（
-                <code className="font-mono">~/.gemini/config/mcp_config.json</code>）与 Codex（
-                <code className="font-mono">~/.codex/config.toml</code>）。
+                AI Agent 与终端脚本可通过{" "}
+                <code className="font-mono">aipm</code>（安装于{" "}
+                <code className="font-mono">%USERPROFILE%\.local\bin\aipm.exe</code>
+                ）零常驻进程直连本机 SQLite，支持项目、待改、进展、四引擎全文检索、AI 画像、备份复盘与 T3/Claude 联动。如曾注册过旧版{" "}
+                <code className="font-mono">ai-project-manager</code> MCP，可执行{" "}
+                <code className="font-mono">aipm doctor --clean-legacy-mcp --dry-run</code>{" "}
+                安全预演并移除残留条目。
               </p>
             </div>
-            {selfMcp && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    selfMcp.registered
-                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                      : "bg-zinc-500/15 text-zinc-500"
-                  }`}
-                >
-                  {selfMcp.registered && <CheckCircle2 className="h-3 w-3" />}
-                  Claude: {selfMcp.registered ? "已注册" : "未注册"}
-                </span>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    selfMcp.agyRegistered
-                      ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300"
-                      : "bg-zinc-500/15 text-zinc-500"
-                  }`}
-                >
-                  {selfMcp.agyRegistered && <CheckCircle2 className="h-3 w-3" />}
-                  反重力: {selfMcp.agyRegistered ? "已注册" : "未注册"}
-                </span>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    selfMcp.codexRegistered
-                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                      : "bg-zinc-500/15 text-zinc-500"
-                  }`}
-                >
-                  {selfMcp.codexRegistered && <CheckCircle2 className="h-3 w-3" />}
-                  Codex: {selfMcp.codexRegistered ? "已注册" : "未注册"}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {selfMcp && (
-            <div className="mt-3 space-y-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
-              <div className="truncate" title={selfMcp.binaryPath}>
-                二进制：{selfMcp.binaryPath}{" "}
-                <span
-                  className={
-                    selfMcp.binaryExists
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-rose-500"
-                  }
-                >
-                  ({selfMcp.binaryExists ? "已就绪" : "未找到"})
-                </span>
-              </div>
-              <div className="truncate" title={selfMcp.dbPath}>
-                数据库：{selfMcp.dbPath}
-              </div>
-            </div>
-          )}
-
-          <div className="mt-4 flex flex-wrap items-center gap-2.5">
             <button
-              disabled={!selfMcp?.binaryExists}
-              onClick={() =>
-                onConfirm({
-                  title: "注册本地 MCP 到 Claude Code",
-                  description: `将在 ~/.claude.json 的 mcpServers 中写入 "ai-project-manager"（写入前自动备份到 ~/.claude.json.ai-pm.bak）。\n\n注册后重启 Claude Code 会话即可直接读写本管理器的项目进度与待改项。`,
-                  confirmLabel: "一键注册",
-                  onConfirm: async () => {
-                    try {
-                      const next = await api.registerSelfMcpServer();
-                      setSelfMcp(next);
-                      onToast(
-                        "已注册 ai-project-manager MCP 到 Claude Code",
-                        "success"
-                      );
-                    } catch (err) {
-                      onToast(`注册失败: ${String(err)}`, "error");
-                    }
-                  },
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
-            >
-              <Plug className="h-3.5 w-3.5" />
-              {selfMcp?.registered ? "更新 Claude 注册" : "注册到 Claude Code"}
-            </button>
-
-            <button
-              disabled={!selfMcp?.binaryExists}
-              data-testid="register-self-mcp-agy-btn"
-              onClick={() =>
-                onConfirm({
-                  title: "注册本地 MCP 到反重力 CLI",
-                  description: `将在 ~/.gemini/config/mcp_config.json 的 mcpServers 中写入 "ai-project-manager"（自动备份 .ai-pm.bak）。\n\n注册后新开 agy 会话即可直接读写项目进度与待改项。`,
-                  confirmLabel: "注册到反重力",
-                  onConfirm: async () => {
-                    try {
-                      const next = await api.registerSelfMcpForAgy();
-                      setSelfMcp(next);
-                      onToast(
-                        "已注册 ai-project-manager MCP 到反重力 CLI",
-                        "success"
-                      );
-                    } catch (err) {
-                      onToast(`注册反重力 MCP 失败: ${String(err)}`, "error");
-                    }
-                  },
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {selfMcp?.agyRegistered ? "更新反重力注册" : "注册到反重力 CLI"}
-            </button>
-
-            <button
-              disabled={!selfMcp?.binaryExists}
-              data-testid="register-self-mcp-codex-btn"
-              onClick={() =>
-                onConfirm({
-                  title: "注册本地 MCP 到 Codex CLI",
-                  description: `将以 toml_edit 无损方式在 ~/.codex/config.toml 的 [mcp_servers.ai-project-manager] 中写入本地 MCP 配置（自动保留注释并备份 .ai-pm.bak）。\n\n注册后新开 Codex 会话即可直接读写本管理器的项目进度与待改项。`,
-                  confirmLabel: "注册到 Codex",
-                  onConfirm: async () => {
-                    try {
-                      const next = await api.registerSelfMcpForCodex();
-                      setSelfMcp(next);
-                      onToast(
-                        "已无损注册 ai-project-manager MCP 到 Codex CLI",
-                        "success"
-                      );
-                    } catch (err) {
-                      onToast(`注册 Codex MCP 失败: ${String(err)}`, "error");
-                    }
-                  },
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-40"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              {selfMcp?.codexRegistered ? "更新 Codex 注册" : "注册到 Codex CLI"}
-            </button>
-
-            <button
-              disabled={!selfMcp}
               onClick={async () => {
-                if (!selfMcp) return;
-                const snippet = JSON.stringify(
-                  {
-                    "ai-project-manager": {
-                      command: selfMcp.binaryPath,
-                      args: [],
-                      env: { AI_PM_DB_PATH: selfMcp.dbPath },
-                    },
-                  },
-                  null,
-                  2
-                );
-                await copyTextToClipboard(snippet);
-                onToast("已复制通用 MCP 配置 JSON 到剪贴板", "success");
+                await copyTextToClipboard("aipm doctor --clean-legacy-mcp --dry-run");
+                onToast("已复制遗留 MCP 预演清理命令", "success");
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
               <Copy className="h-3.5 w-3.5" />
-              复制配置 JSON
+              复制清理命令
             </button>
           </div>
         </section>

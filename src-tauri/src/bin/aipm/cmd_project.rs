@@ -1,0 +1,412 @@
+use crate::common::{
+    parse_priority, parse_stage, print_output, project_label, require_project, resolve_t3_home,
+    ParsedArgs,
+};
+use crate::help::module_help;
+use ai_project_manager_lib::agent_stealth;
+use ai_project_manager_lib::db::Database;
+use ai_project_manager_lib::models::{path_key, ChangeStatus, LifecycleStage, UpdateProjectInput};
+use ai_project_manager_lib::scanner;
+use ai_project_manager_lib::t3code;
+use serde_json::json;
+use std::collections::HashSet;
+use std::path::Path;
+pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
+    match sub {
+        "list" | "ls" => {
+            let projects = db.list_projects()?;
+            let counts = db.project_counts()?;
+            let stage_filters: HashSet<String> = args
+                .csv("stage")
+                .into_iter()
+                .map(|s| s.to_lowercase())
+                .collect();
+            let group_filter = args.get("group").map(|s| s.to_lowercase());
+            let priority_filter = args.get("priority").map(|s| s.to_lowercase());
+            let query_filter = args.get("query").map(|s| s.to_lowercase());
+            let include_hidden = args.has("hidden") || args.has("all");
+
+            let mut items = Vec::new();
+            let mut lines = Vec::new();
+            for p in projects {
+                if !include_hidden && p.is_hidden {
+                    continue;
+                }
+                if !stage_filters.is_empty() && !stage_filters.contains(p.stage.as_str()) {
+                    continue;
+                }
+                if let Some(ref g) = group_filter {
+                    if p.group_name.as_deref().unwrap_or("").to_lowercase() != *g {
+                        continue;
+                    }
+                }
+                if let Some(ref pr) = priority_filter {
+                    if p.priority.as_str() != pr.as_str() {
+                        continue;
+                    }
+                }
+                if let Some(ref q) = query_filter {
+                    let hit = project_label(&p).to_lowercase().contains(q)
+                        || p.folder_name.to_lowercase().contains(q)
+                        || p.path.to_lowercase().contains(q)
+                        || p.current_focus.to_lowercase().contains(q);
+                    if !hit {
+                        continue;
+                    }
+                }
+                let c = counts.get(&p.id).cloned().unwrap_or_default();
+                let label = project_label(&p);
+                lines.push(format!(
+                    "[{}] {}{}{} | 待改 {} (进行中 {}) | {}",
+                    p.stage.as_str(),
+                    if p.is_pinned { "★ " } else { "" },
+                    label,
+                    if p.is_hidden { " [隐藏]" } else { "" },
+                    c.open_changes + c.in_progress_changes,
+                    c.in_progress_changes,
+                    p.path
+                ));
+                items.push(json!({
+                    "id": p.id,
+                    "name": label,
+                    "folderName": p.folder_name,
+                    "path": p.path,
+                    "stage": p.stage.as_str(),
+                    "priority": p.priority.as_str(),
+                    "groupName": p.group_name,
+                    "isPinned": p.is_pinned,
+                    "isHidden": p.is_hidden,
+                    "currentFocus": p.current_focus,
+                    "openChanges": c.open_changes,
+                    "inProgressChanges": c.in_progress_changes,
+                    "highPriorityChanges": c.high_priority_changes,
+                    "updatedAt": p.updated_at,
+                }));
+            }
+            let total = items.len();
+            let val = json!({ "ok": true, "total": total, "projects": items });
+            let human = if lines.is_empty() {
+                "暂无匹配项目".to_string()
+            } else {
+                format!("共 {total} 个项目：\n{}", lines.join("\n"))
+            };
+            print_output(as_json, &val, &human);
+            Ok(())
+        }
+
+        "show" | "status" => {
+            let projects = db.list_projects()?;
+            let target = args.get("project").or_else(|| args.positionals.first().map(|s| s.as_str()));
+            let p = require_project(&projects, target)?;
+            let changes = db.list_change_items(&p.id)?;
+            let progress = db.list_progress_entries(&p.id)?;
+            let active_changes: Vec<_> = changes
+                .into_iter()
+                .filter(|c| matches!(c.status, ChangeStatus::Open | ChangeStatus::InProgress))
+                .collect();
+            let recent_progress: Vec<_> = progress.into_iter().take(10).collect();
+
+            let t3_home = resolve_t3_home(db, args.get("t3-home"));
+            let t3_map = t3code::list_t3_project_activity_map(t3_home.as_deref(), &projects)
+                .unwrap_or_default();
+            let t3_act = t3_map.get(&path_key(&p.path));
+
+            let pk = path_key(&p.path);
+            let prefix = format!("{pk}\\");
+            let stealth_summary = agent_stealth::inspect_agent_stealth_state().ok().map(|ov| {
+                let mut vis = 0usize;
+                let mut live = 0usize;
+                let mut hid = 0usize;
+                for a in &ov.visible_agents {
+                    if a.cwd.as_deref().is_some_and(|c| {
+                        let ck = path_key(c);
+                        ck == pk || ck.starts_with(&prefix)
+                    }) {
+                        vis += 1;
+                        if a.is_live {
+                            live += 1;
+                        }
+                    }
+                }
+                for h in &ov.hidden_agents {
+                    if h.record.cwd.as_deref().is_some_and(|c| {
+                        let ck = path_key(c);
+                        ck == pk || ck.starts_with(&prefix)
+                    }) {
+                        hid += 1;
+                    }
+                }
+                json!({ "visible": vis, "live": live, "hidden": hid })
+            });
+            let codex_active_count = ai_project_manager_lib::codex::list_codex_sessions(false)
+                .ok()
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter(|s| {
+                            s.cwd.as_deref().is_some_and(|c| {
+                                let ck = path_key(c);
+                                ck == pk || ck.starts_with(&prefix)
+                            })
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+
+            let label = project_label(p);
+            let val = json!({
+                "ok": true,
+                "project": {
+                    "id": p.id,
+                    "name": label,
+                    "folderName": p.folder_name,
+                    "path": p.path,
+                    "stage": p.stage.as_str(),
+                    "priority": p.priority.as_str(),
+                    "groupName": p.group_name,
+                    "isPinned": p.is_pinned,
+                    "isHidden": p.is_hidden,
+                    "currentFocus": p.current_focus,
+                    "tags": p.tags,
+                    "updatedAt": p.updated_at,
+                },
+                "activeChanges": active_changes,
+                "recentProgress": recent_progress,
+                "claudeStealth": stealth_summary,
+                "t3Activity": t3_act,
+                "codexSessions": codex_active_count,
+            });
+            let focus_display = if p.current_focus.trim().is_empty() {
+                "未填写"
+            } else {
+                p.current_focus.as_str()
+            };
+            let human = format!(
+                "{} [{}] ({})\n路径: {}\n目标: {}\n未完成待改: {} 条 · 近期进展: {} 条",
+                label,
+                p.stage.as_str(),
+                p.priority.as_str(),
+                p.path,
+                focus_display,
+                active_changes.len(),
+                recent_progress.len(),
+            );
+            print_output(as_json, &val, &human);
+            Ok(())
+        }
+
+        "update" => {
+            let projects = db.list_projects()?;
+            let target = args.get("project").or_else(|| args.positionals.first().map(|s| s.as_str()));
+            let p = require_project(&projects, target)?;
+
+            let stage = args.get("stage").map(parse_stage).transpose()?;
+            let priority = args.get("priority").map(parse_priority).transpose()?;
+            let group_name = args.get("group").map(|s| s.to_string());
+            let display_name = args.get("name").map(|s| s.to_string());
+            let current_focus = args.get("focus").map(|s| s.to_string());
+            let is_pinned = if args.has("pin") {
+                Some(true)
+            } else if args.has("unpin") {
+                Some(false)
+            } else {
+                None
+            };
+            let is_hidden = if args.has("hide") {
+                Some(true)
+            } else if args.has("unhide") {
+                Some(false)
+            } else {
+                None
+            };
+
+            if stage.is_none()
+                && priority.is_none()
+                && group_name.is_none()
+                && display_name.is_none()
+                && current_focus.is_none()
+                && is_pinned.is_none()
+                && is_hidden.is_none()
+            {
+                return Err(
+                    "请至少指定一项更新参数（--stage / --priority / --group / --name / --focus / --pin / --unpin / --hide / --unhide）"
+                        .to_string(),
+                );
+            }
+
+            let prev_stage = p.stage.clone();
+            let was_hidden = p.is_hidden;
+            let updated = db.update_project(UpdateProjectInput {
+                id: p.id.clone(),
+                display_name,
+                stage: stage.clone(),
+                project_kind: None,
+                priority,
+                group_name,
+                current_focus,
+                tags: None,
+                is_pinned,
+                is_hidden,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })?;
+
+            let mut sync_report = None;
+            if args.has("sync") {
+                let refreshed = db.list_projects()?;
+                let t3_home = resolve_t3_home(db, args.get("t3-home"));
+                let restore_claude = updated.stage == LifecycleStage::Active
+                    && !updated.is_hidden
+                    && (was_hidden
+                        || matches!(
+                            prev_stage,
+                            LifecycleStage::Archived | LifecycleStage::Paused
+                        ));
+                let ids = vec![updated.id.clone()];
+                sync_report = Some(t3code::sync_projects_to_sessions(
+                    db,
+                    None,
+                    &refreshed,
+                    Some(&ids),
+                    restore_claude,
+                    t3_home.as_deref(),
+                    false,
+                )?);
+            }
+
+            let label = project_label(&updated);
+            let val = json!({
+                "ok": true,
+                "project": {
+                    "id": updated.id,
+                    "name": label,
+                    "stage": updated.stage.as_str(),
+                    "priority": updated.priority.as_str(),
+                    "groupName": updated.group_name,
+                    "isPinned": updated.is_pinned,
+                    "isHidden": updated.is_hidden,
+                    "currentFocus": updated.current_focus,
+                },
+                "syncReport": sync_report,
+            });
+            let human = match &sync_report {
+                Some(sr) => format!(
+                    "已更新项目「{}」（阶段: {} · 优先级: {}）\n{}",
+                    label,
+                    updated.stage.as_str(),
+                    updated.priority.as_str(),
+                    sr.message
+                ),
+                None => format!(
+                    "已更新项目「{}」（阶段: {} · 优先级: {}）",
+                    label,
+                    updated.stage.as_str(),
+                    updated.priority.as_str()
+                ),
+            };
+            print_output(as_json, &val, &human);
+            Ok(())
+        }
+
+        "add" => {
+            let raw_path = args
+                .positionals
+                .first()
+                .map(|s| s.as_str())
+                .ok_or_else(|| "请提供要纳管的目录路径：aipm project add <path>".to_string())?;
+            if !Path::new(raw_path).is_dir() {
+                return Err(format!("目录不存在：{raw_path}"));
+            }
+            let _ = db.unignore_path(raw_path);
+            let mut rec = db.upsert_discovered_project(raw_path, true)?;
+            if let Some(st_raw) = args.get("stage") {
+                let st = parse_stage(st_raw)?;
+                rec = db.update_project(UpdateProjectInput {
+                    id: rec.id.clone(),
+                    display_name: None,
+                    stage: Some(st),
+                    project_kind: None,
+                    priority: None,
+                    group_name: None,
+                    current_focus: None,
+                    tags: None,
+                    is_pinned: None,
+                    is_hidden: None,
+                    skip_github_check: None,
+                    skip_version_check: None,
+                    skip_review_check: None,
+                    custom_commands: None,
+                    preferred_ai_engine: None,
+                })?;
+            }
+            let val = json!({
+                "ok": true,
+                "project": {
+                    "id": rec.id,
+                    "name": project_label(&rec),
+                    "path": rec.path,
+                    "stage": rec.stage.as_str(),
+                }
+            });
+            print_output(
+                as_json,
+                &val,
+                &format!("已纳管项目「{}」({})", project_label(&rec), rec.path),
+            );
+            Ok(())
+        }
+
+        "remove" => {
+            let projects = db.list_projects()?;
+            let target = args.get("project").or_else(|| args.positionals.first().map(|s| s.as_str()));
+            let p = require_project(&projects, target)?;
+            let label = project_label(p);
+            if args.has("dry-run") {
+                let val = json!({
+                    "ok": true,
+                    "dryRun": true,
+                    "action": "remove_project_from_manager",
+                    "project": { "id": p.id, "name": label, "path": p.path },
+                    "note": "仅从管理器移除并加入忽略名单，不会删除任何磁盘文件"
+                });
+                print_output(
+                    as_json,
+                    &val,
+                    &format!("[预演] 将从管理器移除「{label}」({}) 并加入忽略名单（不删磁盘文件）", p.path),
+                );
+                return Ok(());
+            }
+            db.remove_project_from_manager(&p.id)?;
+            let val = json!({
+                "ok": true,
+                "removed": { "id": p.id, "name": label, "path": p.path },
+                "ignored": true,
+            });
+            print_output(
+                as_json,
+                &val,
+                &format!("已从管理器移除「{label}」并加入忽略名单（磁盘文件未改动）"),
+            );
+            Ok(())
+        }
+
+        "scan" => {
+            let views = scanner::sync_and_scan_all(db)?;
+            let val = json!({ "ok": true, "total": views.len() });
+            print_output(
+                as_json,
+                &val,
+                &format!("扫描完成，当前共管理 {} 个项目", views.len()),
+            );
+            Ok(())
+        }
+
+        _ => Err(format!(
+            "未知 project 子命令：{sub}\n\n{}",
+            module_help("project")
+        )),
+    }
+}
+

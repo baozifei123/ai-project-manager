@@ -1,5 +1,5 @@
 use crate::claude_config::{
-    copy_dir_recursive, resolve_self_mcp_binary_path, summarize_mcp_entry,
+    copy_dir_recursive, summarize_mcp_entry,
     write_json_atomically_with_backup,
 };
 use crate::models::{
@@ -657,79 +657,6 @@ pub fn ensure_agy_directory_trusted_quietly(dir: &str) {
     if let Some(home) = home_dir() {
         let _ = trust_agy_directories_at(&home, &[dir.to_string()]);
     }
-}
-
-// ============================================================================
-// Self-MCP Registration (`~/.gemini/config/mcp_config.json`)
-// ============================================================================
-
-pub fn inspect_agy_self_mcp_at(home: &Path) -> (bool, Option<String>, String) {
-    let cfg_path = agy_global_mcp_config_path_at(home);
-    let cfg_str = cfg_path.to_string_lossy().to_string();
-    let server_name = "ai-project-manager";
-
-    if let Ok(raw) = fs::read_to_string(&cfg_path) {
-        if let Ok(root) = serde_json::from_str::<Value>(&raw) {
-            if let Some(entry) = root.get("mcpServers").and_then(|m| m.get(server_name)) {
-                let cmd = entry
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                return (true, cmd, cfg_str);
-            }
-        }
-    }
-    (false, None, cfg_str)
-}
-
-pub fn register_agy_self_mcp_at(home: &Path, db_path: &Path) -> Result<(), String> {
-    let bin_path = resolve_self_mcp_binary_path();
-    if !bin_path.is_file() {
-        return Err(format!(
-            "未找到本地 MCP 二进制：{}（请先完成构建）",
-            bin_path.display()
-        ));
-    }
-    let cfg_path = agy_global_mcp_config_path_at(home);
-    let mut root: Value = if cfg_path.is_file() {
-        let raw = fs::read_to_string(&cfg_path)
-            .map_err(|e| format!("读取反重力 mcp_config.json 失败: {e}"))?;
-        if raw.trim().is_empty() {
-            Value::Object(Map::new())
-        } else {
-            serde_json::from_str(&raw)
-                .map_err(|e| format!("反重力 mcp_config.json 格式无效，已中止写入: {e}"))?
-        }
-    } else {
-        Value::Object(Map::new())
-    };
-
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| "反重力 mcp_config.json 根节点不是对象".to_string())?;
-    let servers = root_obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let servers_obj = servers
-        .as_object_mut()
-        .ok_or_else(|| "mcp_config.json 中的 mcpServers 不是对象".to_string())?;
-
-    let mut env_map = Map::new();
-    env_map.insert(
-        "AI_PM_DB_PATH".to_string(),
-        Value::String(db_path.to_string_lossy().to_string()),
-    );
-
-    let mut entry = Map::new();
-    entry.insert(
-        "command".to_string(),
-        Value::String(bin_path.to_string_lossy().to_string()),
-    );
-    entry.insert("args".to_string(), Value::Array(Vec::new()));
-    entry.insert("env".to_string(), Value::Object(env_map));
-
-    servers_obj.insert("ai-project-manager".to_string(), Value::Object(entry));
-    write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
 }
 
 // ============================================================================

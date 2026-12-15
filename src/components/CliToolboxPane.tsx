@@ -6,6 +6,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
+  FileText,
   FolderOpen,
   Link2,
   Loader2,
@@ -16,6 +19,7 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Wand2,
   Wrench,
   X,
 } from "lucide-react";
@@ -29,16 +33,19 @@ import {
 import {
   buildCreateCliSkillPrompt,
   buildCreateCompanionCliPrompt,
+  buildSyncCliSkillPrompt,
 } from "../lib/cliPrompts";
 import { formatLag, formatRelativeTime } from "../lib/promptBundle";
 import {
   projectTitle,
   type AppSettings,
+  type CliDiscoveryCandidate,
   type CliToolboxOverview,
   type CompanionCliConfig,
   type DiscoveredLocalBinEntry,
   type ProjectCliEntry,
   type ProjectView,
+  type ThirdPartyCliSkillEntry,
 } from "../types";
 
 type CliFilterTab = "all" | "attention" | "bound" | "unbound" | "third_party";
@@ -54,6 +61,7 @@ export function CliToolboxPane({
   settings,
   onOpenProject,
   onProjectUpdated,
+  onSettingsSaved,
   onBadgeStatsChange,
   onToast,
 }: {
@@ -61,6 +69,7 @@ export function CliToolboxPane({
   settings: AppSettings;
   onOpenProject?: (projectId: string) => void;
   onProjectUpdated?: (projectId: string) => void;
+  onSettingsSaved?: (next: AppSettings) => void;
   onBadgeStatsChange?: (stats: { boundCount: number; alertCount: number }) => void;
   onToast: (
     msg: string,
@@ -71,17 +80,29 @@ export function CliToolboxPane({
   const [overview, setOverview] = useState<CliToolboxOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [probing, setProbing] = useState(false);
+  const [claimingAll, setClaimingAll] = useState(false);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [batchReinstalling, setBatchReinstalling] = useState(false);
   const [showSystemBins, setShowSystemBins] = useState(false);
+  const [showIgnoredBins, setShowIgnoredBins] = useState(false);
   const [filterTab, setFilterTab] = useState<CliFilterTab>("all");
   const [search, setSearch] = useState("");
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
-  // Live --help preview modal
-  const [helpModal, setHelpModal] = useState<{
+  // Dual-tab --help & SKILL.md preview modal
+  const [previewModal, setPreviewModal] = useState<{
     command: string;
-    loading: boolean;
-    output: string;
-    error: string | null;
+    activeTab: "help" | "skill";
+    skillName?: string | null;
+    skillPath?: string | null;
+    projectId?: string | null;
+    canProbeHelp: boolean;
+    helpLoading: boolean;
+    helpOutput: string;
+    helpError: string | null;
+    skillLoading: boolean;
+    skillOutput: string;
+    skillError: string | null;
   } | null>(null);
 
   // Bind / edit form state
@@ -124,13 +145,13 @@ export function CliToolboxPane({
   }, [loadOverview]);
 
   useEffect(() => {
-    if (!helpModal) return;
+    if (!previewModal) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHelpModal(null);
+      if (e.key === "Escape") setPreviewModal(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [helpModal]);
+  }, [previewModal]);
 
   const projectById = useMemo(() => {
     const m = new Map<string, ProjectView>();
@@ -146,6 +167,16 @@ export function CliToolboxPane({
     [projects]
   );
 
+  const ignoredCmdSet = useMemo(
+    () =>
+      new Set(
+        (settings.ignoredCliCommands ?? [])
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+      ),
+    [settings.ignoredCliCommands]
+  );
+
   const staleCount = useMemo(
     () => (overview?.projectClis ?? []).filter((c) => c.status === "stale").length,
     [overview]
@@ -155,6 +186,21 @@ export function CliToolboxPane({
     [overview]
   );
   const attentionCount = staleCount + missingCount;
+
+  const reinstallableAttentionItems = useMemo(
+    () =>
+      (overview?.projectClis ?? []).filter(
+        (c) =>
+          (c.status === "stale" || c.status === "missing") &&
+          Boolean(c.config.installCommand?.trim())
+      ),
+    [overview]
+  );
+
+  const discoveryCandidates = useMemo(
+    () => overview?.discoveryCandidates ?? [],
+    [overview]
+  );
 
   const q = search.trim().toLowerCase();
 
@@ -180,8 +226,10 @@ export function CliToolboxPane({
     });
   }, [overview, filterTab, q]);
 
-  const filteredUnboundBins = useMemo(() => {
-    const list = overview?.unboundCustomBins ?? [];
+  const visibleUnboundBins = useMemo(() => {
+    const list = (overview?.unboundCustomBins ?? []).filter(
+      (b) => !ignoredCmdSet.has(b.command.toLowerCase())
+    );
     if (!q) return list;
     return list.filter(
       (b) =>
@@ -189,7 +237,15 @@ export function CliToolboxPane({
         b.name.toLowerCase().includes(q) ||
         (b.matchedSkillName ?? "").toLowerCase().includes(q)
     );
-  }, [overview, q]);
+  }, [overview, ignoredCmdSet, q]);
+
+  const hiddenUnboundBins = useMemo(
+    () =>
+      (overview?.unboundCustomBins ?? []).filter((b) =>
+        ignoredCmdSet.has(b.command.toLowerCase())
+      ),
+    [overview, ignoredCmdSet]
+  );
 
   const filteredThirdParty = useMemo(() => {
     const list = overview?.thirdPartyCliSkills ?? [];
@@ -207,11 +263,11 @@ export function CliToolboxPane({
   const showThirdPartySection =
     filterTab === "all" || filterTab === "third_party";
 
-  const handleCopyCommand = (cmd: string) => {
+  const handleCopyCommand = (cmd: string, label = `已复制命令：${cmd}`) => {
     copyTextToClipboard(cmd)
       .then(() => {
         setCopiedCmd(cmd);
-        onToast(`已复制命令：${cmd}`, "success");
+        onToast(label, "success");
         window.setTimeout(() => {
           setCopiedCmd((cur) => (cur === cmd ? null : cur));
         }, 1400);
@@ -219,24 +275,165 @@ export function CliToolboxPane({
       .catch(() => onToast("复制失败", "error"));
   };
 
-  const handleShowHelp = (cmd: string) => {
-    setHelpModal({ command: cmd, loading: true, output: "", error: null });
-    api
-      .probeCliHelp(cmd)
-      .then((output) => {
-        setHelpModal((cur) =>
-          cur && cur.command === cmd
-            ? { ...cur, loading: false, output, error: null }
-            : cur
-        );
-      })
-      .catch((err) => {
-        setHelpModal((cur) =>
-          cur && cur.command === cmd
-            ? { ...cur, loading: false, output: "", error: String(err) }
-            : cur
-        );
+  const openPreviewModal = (opts: {
+    command: string;
+    initialTab?: "help" | "skill";
+    skillName?: string | null;
+    skillPath?: string | null;
+    projectId?: string | null;
+    canProbeHelp?: boolean;
+  }) => {
+    const canProbeHelp = opts.canProbeHelp ?? true;
+    const initialTab: "help" | "skill" =
+      opts.initialTab === "skill" && opts.skillPath
+        ? "skill"
+        : canProbeHelp
+        ? "help"
+        : opts.skillPath
+        ? "skill"
+        : "help";
+
+    setPreviewModal({
+      command: opts.command,
+      activeTab: initialTab,
+      skillName: opts.skillName,
+      skillPath: opts.skillPath,
+      projectId: opts.projectId,
+      canProbeHelp,
+      helpLoading: canProbeHelp,
+      helpOutput: "",
+      helpError: null,
+      skillLoading: Boolean(opts.skillPath),
+      skillOutput: "",
+      skillError: null,
+    });
+
+    if (canProbeHelp) {
+      api
+        .probeCliHelp(opts.command)
+        .then((output) => {
+          setPreviewModal((cur) =>
+            cur && cur.command === opts.command
+              ? { ...cur, helpLoading: false, helpOutput: output, helpError: null }
+              : cur
+          );
+        })
+        .catch((err) => {
+          setPreviewModal((cur) =>
+            cur && cur.command === opts.command
+              ? { ...cur, helpLoading: false, helpOutput: "", helpError: String(err) }
+              : cur
+          );
+        });
+    }
+
+    if (opts.skillPath) {
+      const sp = opts.skillPath;
+      api
+        .readCliSkillDoc(sp)
+        .then((content) => {
+          setPreviewModal((cur) =>
+            cur && cur.skillPath === sp
+              ? { ...cur, skillLoading: false, skillOutput: content, skillError: null }
+              : cur
+          );
+        })
+        .catch((err) => {
+          setPreviewModal((cur) =>
+            cur && cur.skillPath === sp
+              ? { ...cur, skillLoading: false, skillOutput: "", skillError: String(err) }
+              : cur
+          );
+        });
+    }
+  };
+
+  const handleToggleIgnoreUnbound = async (command: string, hide: boolean) => {
+    const key = command.trim().toLowerCase();
+    const prev = settings.ignoredCliCommands ?? [];
+    const next = hide
+      ? Array.from(new Set([...prev.map((s) => s.trim().toLowerCase()), key]))
+      : prev.filter((s) => s.trim().toLowerCase() !== key);
+    const updatedSettings: AppSettings = {
+      ...settings,
+      ignoredCliCommands: next,
+    };
+    try {
+      const saved = await api.saveSettings(updatedSettings);
+      onSettingsSaved?.(saved);
+      onToast(
+        hide ? `已隐藏待归属工具「${command}」（可随时恢复）` : `已恢复显示「${command}」`,
+        "info"
+      );
+    } catch (err) {
+      onToast(`保存隐藏列表失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleClaimCandidate = async (cand: CliDiscoveryCandidate) => {
+    setClaimingId(cand.projectId);
+    try {
+      await api.setProjectCompanionCli(cand.projectId, {
+        command: cand.command,
+        installCommand: cand.installCommand,
+        skillName: cand.skillName,
+        versionArgs: null,
       });
+      onProjectUpdated?.(cand.projectId);
+      onToast(`已认领「${cand.projectName}」的伴生 CLI：${cand.command}`, "success");
+      await loadOverview(Boolean(overview?.probedVersions));
+    } catch (err) {
+      onToast(`认领失败: ${String(err)}`, "error");
+    } finally {
+      setClaimingId(null);
+    }
+  };
+
+  const handleClaimAllCandidates = async () => {
+    if (discoveryCandidates.length === 0) return;
+    setClaimingAll(true);
+    let ok = 0;
+    let fail = 0;
+    for (const cand of discoveryCandidates) {
+      try {
+        await api.setProjectCompanionCli(cand.projectId, {
+          command: cand.command,
+          installCommand: cand.installCommand,
+          skillName: cand.skillName,
+          versionArgs: null,
+        });
+        onProjectUpdated?.(cand.projectId);
+        ok += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+    setClaimingAll(false);
+    onToast(
+      fail === 0
+        ? `已一键认领 ${ok} 个项目伴生 CLI`
+        : `认领完成：成功 ${ok}，失败 ${fail}`,
+      fail === 0 ? "success" : "error"
+    );
+    await loadOverview(Boolean(overview?.probedVersions));
+  };
+
+  const handleBatchReinstall = async () => {
+    if (reinstallableAttentionItems.length === 0) return;
+    setBatchReinstalling(true);
+    try {
+      await api.batchReinstallCompanionClis(
+        reinstallableAttentionItems.map((i) => i.projectId)
+      );
+      onToast(
+        `已启动 ${reinstallableAttentionItems.length} 个伴生 CLI 的串行重装，可在右下角任务抽屉查看实时日志`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`启动批量重装失败: ${String(err)}`, "error");
+    } finally {
+      setBatchReinstalling(false);
+    }
   };
 
   const openBindForUnbound = (bin: DiscoveredLocalBinEntry) => {
@@ -252,6 +449,34 @@ export function CliToolboxPane({
       command: bin.command,
       installCommand: "",
       skillName: bin.matchedSkillName ?? "",
+      versionArgs: "",
+    });
+  };
+
+  const openBindForThirdParty = (tp: ThirdPartyCliSkillEntry) => {
+    const guessProj =
+      bindableProjects.find(
+        (p) =>
+          projectTitle(p).toLowerCase().includes(tp.inferredCommand.toLowerCase()) ||
+          p.folderName.toLowerCase().includes(tp.inferredCommand.toLowerCase())
+      ) ?? bindableProjects[0];
+    setBindingForm({
+      mode: "bind",
+      projectId: guessProj?.id ?? "",
+      command: tp.inferredCommand,
+      installCommand: "",
+      skillName: tp.skillName,
+      versionArgs: "",
+    });
+  };
+
+  const openBindForCandidate = (cand: CliDiscoveryCandidate) => {
+    setBindingForm({
+      mode: "bind",
+      projectId: cand.projectId,
+      command: cand.command,
+      installCommand: cand.installCommand ?? "",
+      skillName: cand.skillName ?? "",
       versionArgs: "",
     });
   };
@@ -349,6 +574,31 @@ export function CliToolboxPane({
     }
   };
 
+  const handleDispatchSyncSkill = async (
+    projectId: string,
+    command: string,
+    skillPath: string
+  ) => {
+    const proj = projectById.get(projectId);
+    if (!proj) return;
+    const engine = resolveEffectiveEngine(proj, settings);
+    const prompt = buildSyncCliSkillPrompt(proj, command, skillPath);
+    try {
+      await launchEngineWithPrompt(
+        engine,
+        proj.path,
+        prompt,
+        `同步更新 ${command} 配套 SKILL.md`
+      );
+      onToast(
+        `已派发给 ${engineDisplayName(engine)} 同步核对 ${command} 的 SKILL.md`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`派发失败: ${String(err)}`, "error");
+    }
+  };
+
   const handleDispatchCreateCli = async (projectId: string) => {
     const proj = projectById.get(projectId);
     if (!proj) return;
@@ -402,6 +652,23 @@ export function CliToolboxPane({
               >
                 <FolderOpen className="h-3.5 w-3.5" />
                 ~/.local/bin
+              </button>
+            )}
+            {reinstallableAttentionItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="cli-batch-reinstall-btn"
+                disabled={batchReinstalling}
+                onClick={() => void handleBatchReinstall()}
+                title="按配置的重装命令顺序重装全部落后或缺失的伴生 CLI，日志流输出到任务抽屉"
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-200"
+              >
+                {batchReinstalling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wrench className="h-3.5 w-3.5" />
+                )}
+                一键重装全部落后 ({reinstallableAttentionItems.length})
               </button>
             )}
             <button
@@ -459,7 +726,7 @@ export function CliToolboxPane({
                   attentionCount > 0 ? attentionCount : undefined,
                 ],
                 ["bound", "项目伴生", overview?.projectClis.length],
-                ["unbound", "待归属工具", overview?.unboundCustomBins.length],
+                ["unbound", "待归属工具", visibleUnboundBins.length],
                 ["third_party", "第三方 CLI", overview?.thirdPartyCliSkills.length],
               ] as const
             ).map(([id, label, count]) => {
@@ -572,7 +839,7 @@ export function CliToolboxPane({
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-3">
               <div className="text-[11px] text-[var(--text-muted)]">待归属 ~/.local/bin</div>
               <div className="mt-1 font-mono text-xl font-semibold text-sky-600 dark:text-sky-400">
-                {overview.unboundCustomBins.length}
+                {visibleUnboundBins.length}
               </div>
             </div>
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-3">
@@ -582,6 +849,103 @@ export function CliToolboxPane({
               </div>
             </div>
           </div>
+        )}
+
+        {/* Smart Discovery Banner: Auto-detected companion CLIs from project manifests */}
+        {discoveryCandidates.length > 0 && (filterTab === "all" || filterTab === "bound") && (
+          <section
+            data-testid="cli-discovery-banner"
+            className="rounded-xl border border-indigo-500/35 bg-indigo-500/[0.06] p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                  <Wand2 className="h-4 w-4 text-indigo-500" />
+                  智能发现 {discoveryCandidates.length} 个项目伴生 CLI
+                </h2>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  从已纳管项目的 Cargo.toml / pyproject.toml / package.json 自动识别，并已核实本机已安装或存在配套 Skill。
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="cli-claim-all-btn"
+                disabled={claimingAll || Boolean(claimingId)}
+                onClick={() => void handleClaimAllCandidates()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {claimingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {claimingAll ? "认领中…" : `一键全部认领 (${discoveryCandidates.length})`}
+              </button>
+            </div>
+            <div className="mt-3 divide-y divide-indigo-500/15 overflow-hidden rounded-lg border border-indigo-500/20 bg-[var(--surface-panel)]">
+              {discoveryCandidates.map((cand) => (
+                <div
+                  key={`${cand.projectId}:${cand.command}`}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <code className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                        {cand.command}
+                      </code>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {cand.projectName}
+                      </span>
+                      <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        {cand.manifestSource}
+                      </span>
+                      {cand.binaryPath ? (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                          已安装
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                          待安装
+                        </span>
+                      )}
+                      {cand.skillName && (
+                        <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                          Skill: {cand.skillName}
+                        </span>
+                      )}
+                    </div>
+                    {cand.installCommand && (
+                      <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                        推测重装：{cand.installCommand}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openBindForCandidate(cand)}
+                      className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                    >
+                      微调后认领
+                    </button>
+                    <button
+                      type="button"
+                      disabled={claimingAll || claimingId === cand.projectId}
+                      onClick={() => void handleClaimCandidate(cand)}
+                      className="inline-flex items-center gap-1 rounded-md bg-indigo-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {claimingId === cand.projectId ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Check className="h-3 w-3" />
+                      )}
+                      认领
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
 
         {/* Inline Bind / Edit Form */}
@@ -767,12 +1131,37 @@ export function CliToolboxPane({
                           </span>
                         )}
                         {item.skillFound ? (
-                          <span
-                            title={item.skillPath ?? undefined}
-                            className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300"
-                          >
-                            Skill 就绪
-                          </span>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openPreviewModal({
+                                  command: item.config.command,
+                                  initialTab: "skill",
+                                  skillName: item.config.skillName ?? item.config.command,
+                                  skillPath: item.skillPath,
+                                  projectId: item.projectId,
+                                  canProbeHelp: item.status !== "missing",
+                                })
+                              }
+                              title={`查看配套 SKILL.md：${item.skillPath ?? ""}`}
+                              className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10px] text-indigo-700 transition hover:bg-indigo-500/20 dark:text-indigo-300"
+                            >
+                              Skill 就绪
+                            </button>
+                            {item.skillStale && (
+                              <span
+                                title={`CLI 或源码比 SKILL.md 更新${
+                                  item.skillStaleSeconds
+                                    ? `（晚约 ${formatLag(item.skillStaleSeconds)}）`
+                                    : ""
+                                }，建议核对是否新增了子命令或参数`}
+                                className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] text-sky-700 dark:text-sky-300"
+                              >
+                                Skill 可能落后
+                              </span>
+                            )}
+                          </>
                         ) : (
                           <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
                             缺配套 Skill
@@ -813,15 +1202,24 @@ export function CliToolboxPane({
                         )}
                         复制
                       </button>
-                      {item.status !== "missing" && (
+                      {(item.status !== "missing" || item.skillPath) && (
                         <button
                           type="button"
-                          onClick={() => handleShowHelp(item.config.command)}
-                          title={`运行 ${item.config.command} --help 预览帮助`}
+                          onClick={() =>
+                            openPreviewModal({
+                              command: item.config.command,
+                              initialTab: item.status !== "missing" ? "help" : "skill",
+                              skillName: item.config.skillName ?? item.config.command,
+                              skillPath: item.skillPath,
+                              projectId: item.projectId,
+                              canProbeHelp: item.status !== "missing",
+                            })
+                          }
+                          title={`预览 ${item.config.command} --help 与配套 SKILL.md`}
                           className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                         >
                           <BookOpen className="h-3 w-3" />
-                          --help
+                          {item.skillPath ? "--help / Skill" : "--help"}
                         </button>
                       )}
                       <button
@@ -841,7 +1239,7 @@ export function CliToolboxPane({
                         <Wrench className="h-3 w-3" />
                         重装
                       </button>
-                      {!item.skillFound && (
+                      {!item.skillFound ? (
                         <button
                           type="button"
                           onClick={() => void handleDispatchSkill(item)}
@@ -851,6 +1249,25 @@ export function CliToolboxPane({
                           <Sparkles className="h-3 w-3" />
                           补 Skill
                         </button>
+                      ) : (
+                        item.skillStale &&
+                        item.skillPath && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleDispatchSyncSkill(
+                                item.projectId,
+                                item.config.command,
+                                item.skillPath!
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                            title="派发给默认 AI 引擎对照当前 CLI --help 同步更新 SKILL.md"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            同步 Skill
+                          </button>
+                        )
                       )}
                       <button
                         type="button"
@@ -881,23 +1298,23 @@ export function CliToolboxPane({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  2. 待归属的 ~/.local/bin 工具（{filteredUnboundBins.length}）
+                  2. 待归属的 ~/.local/bin 工具（{visibleUnboundBins.length}）
                 </h2>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  已自动折叠系统基础工具；点击「绑定到项目」即可开启源码陈旧提醒与一键重装。
+                  已自动折叠系统基础工具；自家工具可绑定到项目，其他工具可点隐藏保持清爽。
                 </p>
               </div>
             </div>
 
-            {filteredUnboundBins.length === 0 ? (
+            {visibleUnboundBins.length === 0 ? (
               <p className="py-3 text-center text-xs text-[var(--text-muted)]">
                 {q
                   ? "没有匹配的待归属工具。"
-                  : "~/.local/bin 中没有未归属的自研工具。"}
+                  : "~/.local/bin 中没有待处理的工具，列表已清空。"}
               </p>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)]">
-                {filteredUnboundBins.map((bin) => (
+                {visibleUnboundBins.map((bin) => (
                   <div
                     key={bin.path}
                     className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/40"
@@ -911,9 +1328,21 @@ export function CliToolboxPane({
                           {bin.name} · {formatBytes(bin.sizeBytes)}
                         </span>
                         {bin.matchedSkillName && (
-                          <span className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPreviewModal({
+                                command: bin.command,
+                                initialTab: "skill",
+                                skillName: bin.matchedSkillName,
+                                skillPath: bin.matchedSkillPath,
+                                canProbeHelp: true,
+                              })
+                            }
+                            className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10px] text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                          >
                             Skill: {bin.matchedSkillName}
-                          </span>
+                          </button>
                         )}
                         {bin.version && (
                           <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
@@ -943,7 +1372,15 @@ export function CliToolboxPane({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleShowHelp(bin.command)}
+                        onClick={() =>
+                          openPreviewModal({
+                            command: bin.command,
+                            initialTab: "help",
+                            skillName: bin.matchedSkillName,
+                            skillPath: bin.matchedSkillPath,
+                            canProbeHelp: true,
+                          })
+                        }
                         title={`运行 ${bin.command} --help 预览帮助`}
                         className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                       >
@@ -958,9 +1395,56 @@ export function CliToolboxPane({
                         <Link2 className="h-3 w-3" />
                         绑定到项目
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleIgnoreUnbound(bin.command, true)}
+                        title="隐藏此工具（不删磁盘文件，可随时展开恢复）"
+                        className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        <EyeOff className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {/* Collapsible Hidden / Ignored Unbound Tools */}
+            {hiddenUnboundBins.length > 0 && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowIgnoredBins((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  {showIgnoredBins ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  已隐藏的待归属工具（{hiddenUnboundBins.length} 个）
+                </button>
+                {showIgnoredBins && (
+                  <div className="mt-2 flex flex-wrap gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5">
+                    {hiddenUnboundBins.map((b) => (
+                      <span
+                        key={b.path}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                      >
+                        {b.command}
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleIgnoreUnbound(b.command, false)}
+                          title="恢复显示"
+                          className="inline-flex items-center gap-0.5 text-sky-600 hover:underline dark:text-sky-400"
+                        >
+                          <Eye className="h-2.5 w-2.5" />
+                          恢复
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1027,25 +1511,40 @@ export function CliToolboxPane({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {s.available && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCommand(s.inferredCommand)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                        >
-                          <Copy className="h-2.5 w-2.5" />
-                          复制
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleShowHelp(s.inferredCommand)}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                        >
-                          <BookOpen className="h-2.5 w-2.5" />
-                          --help
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCommand(s.inferredCommand)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                      >
+                        <Copy className="h-2.5 w-2.5" />
+                        复制
+                      </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openPreviewModal({
+                          command: s.inferredCommand,
+                          initialTab: s.available ? "help" : "skill",
+                          skillName: s.skillName,
+                          skillPath: s.skillPath,
+                          canProbeHelp: s.available,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                    >
+                      <BookOpen className="h-2.5 w-2.5" />
+                      {s.available ? "--help / Skill" : "查看 Skill"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openBindForThirdParty(s)}
+                      title="如果这是你自己的项目伴生 CLI，可一键归属到项目以开启源码同步检测"
+                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    >
+                      <Link2 className="h-2.5 w-2.5" />
+                      绑到项目
+                    </button>
                     <span
                       title={s.binaryPath ?? "未在 PATH 找到该命令"}
                       className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
@@ -1064,57 +1563,146 @@ export function CliToolboxPane({
         )}
       </div>
 
-      {/* --help Preview Modal */}
-      {helpModal && (
+      {/* Dual-tab --help & SKILL.md Preview Modal */}
+      {previewModal && (
         <div
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-          onClick={() => setHelpModal(null)}
+          onClick={() => setPreviewModal(null)}
         >
           <div
             data-testid="cli-help-modal"
-            className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
+            className="flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                <Terminal className="h-4 w-4 text-sky-500" />
-                <code className="font-mono">{helpModal.command} --help</code>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <Terminal className="h-4 w-4 text-sky-500" />
+                  <code className="font-mono">{previewModal.command}</code>
+                </div>
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                  {previewModal.canProbeHelp && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewModal((cur) =>
+                          cur ? { ...cur, activeTab: "help" } : cur
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                        previewModal.activeTab === "help"
+                          ? "bg-[var(--surface-panel)] text-sky-600 shadow-2xs dark:text-sky-400"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <BookOpen className="h-3 w-3" />
+                      --help 实时输出
+                    </button>
+                  )}
+                  {previewModal.skillPath && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewModal((cur) =>
+                          cur ? { ...cur, activeTab: "skill" } : cur
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                        previewModal.activeTab === "skill"
+                          ? "bg-[var(--surface-panel)] text-indigo-600 shadow-2xs dark:text-indigo-400"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <FileText className="h-3 w-3" />
+                      配套 SKILL.md
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-1.5">
-                {helpModal.output && (
+                {previewModal.activeTab === "skill" &&
+                  previewModal.projectId &&
+                  previewModal.skillPath && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDispatchSyncSkill(
+                          previewModal.projectId!,
+                          previewModal.command,
+                          previewModal.skillPath!
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      让 AI 同步更新
+                    </button>
+                  )}
+                {(previewModal.activeTab === "help"
+                  ? previewModal.helpOutput
+                  : previewModal.skillOutput) && (
                   <button
                     type="button"
-                    onClick={() => handleCopyCommand(helpModal.output)}
+                    onClick={() =>
+                      handleCopyCommand(
+                        previewModal.activeTab === "help"
+                          ? previewModal.helpOutput
+                          : previewModal.skillOutput,
+                        previewModal.activeTab === "help"
+                          ? "已复制 --help 输出"
+                          : "已复制 SKILL.md 原文"
+                      )
+                    }
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                   >
                     <Copy className="h-3 w-3" />
-                    复制输出
+                    复制内容
                   </button>
                 )}
                 <button
                   type="button"
-                  onClick={() => setHelpModal(null)}
+                  onClick={() => setPreviewModal(null)}
                   className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
+            {previewModal.activeTab === "skill" && previewModal.skillPath && (
+              <div className="border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-5 py-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                {previewModal.skillPath}
+              </div>
+            )}
             <div className="min-h-0 flex-1 overflow-auto p-4">
-              {helpModal.loading ? (
+              {previewModal.activeTab === "help" ? (
+                previewModal.helpLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
+                    正在执行 {previewModal.command} --help…
+                  </div>
+                ) : previewModal.helpError ? (
+                  <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
+                    {previewModal.helpError}
+                  </div>
+                ) : (
+                  <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {previewModal.helpOutput}
+                  </pre>
+                )
+              ) : previewModal.skillLoading ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
-                  正在执行 {helpModal.command} --help…
+                  <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                  正在读取 SKILL.md…
                 </div>
-              ) : helpModal.error ? (
+              ) : previewModal.skillError ? (
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-700 dark:text-rose-300">
-                  {helpModal.error}
+                  {previewModal.skillError}
                 </div>
               ) : (
                 <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  {helpModal.output}
+                  {previewModal.skillOutput}
                 </pre>
               )}
             </div>

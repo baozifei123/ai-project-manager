@@ -185,6 +185,21 @@ export interface ProjectCliEntry {
   probeError: string | null;
   skillFound: boolean;
   skillPath: string | null;
+  skillMtimeTs?: number | null;
+  skillStale?: boolean;
+  skillStaleSeconds?: number | null;
+}
+
+export interface CliDiscoveryCandidate {
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  command: string;
+  installCommand: string | null;
+  skillName: string | null;
+  skillPath: string | null;
+  binaryPath: string | null;
+  manifestSource: string;
 }
 
 export interface DiscoveredLocalBinEntry {
@@ -211,6 +226,7 @@ export interface ThirdPartyCliSkillEntry {
 export interface CliToolboxOverview {
   localBinDir: string;
   projectClis: ProjectCliEntry[];
+  discoveryCandidates?: CliDiscoveryCandidate[];
   unboundCustomBins: DiscoveredLocalBinEntry[];
   systemBins: DiscoveredLocalBinEntry[];
   thirdPartyCliSkills: ThirdPartyCliSkillEntry[];
@@ -553,21 +569,6 @@ export interface ProjectDocsAndMemory {
   memoryDirSharedWarning: boolean;
 }
 
-export interface SelfMcpStatus {
-  serverName: string;
-  binaryPath: string;
-  binaryExists: boolean;
-  dbPath: string;
-  registered: boolean;
-  registeredCommand: string | null;
-  agyRegistered?: boolean;
-  agyRegisteredCommand?: string | null;
-  agyConfigPath?: string;
-  codexRegistered?: boolean;
-  codexRegisteredCommand?: string | null;
-  codexConfigPath?: string;
-}
-
 export interface BatchActionReport {
   succeeded: number;
   skipped: number;
@@ -860,6 +861,7 @@ export interface AppSettings {
   autoSyncStageToSessions?: boolean;
   autoImportT3Projects?: boolean;
   promptProgressOnSessionClose?: boolean;
+  ignoredCliCommands?: string[];
 }
 
 export interface T3ProjectActivitySummary {
