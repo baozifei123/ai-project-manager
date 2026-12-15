@@ -324,6 +324,8 @@ describe("matchesHealthFilter", () => {
     expect(refreshPrompt).toContain("CLAUDE.md");
     expect(refreshPrompt).toContain("deadbeef1234..HEAD");
     expect(refreshPrompt).toContain("严禁删除或改写");
+    expect(refreshPrompt).toContain("错题本增量模式");
+    expect(refreshPrompt).toContain("docs/AGENT_REFERENCE.md");
 
     // AGENTS.md takes precedence when both AGENTS.md and CLAUDE.md exist
     const dualProj = makeProject({
@@ -346,6 +348,8 @@ describe("matchesHealthFilter", () => {
     const createPrompt = buildInitCreatePrompt(uninitGeneral);
     expect(createPrompt).toContain("AGENTS.md");
     expect(createPrompt).toContain("@AGENTS.md");
+    expect(createPrompt).toContain("演进优先原则");
+    expect(createPrompt).toContain("docs/AGENT_REFERENCE.md");
     expect(matchesHealthFilter(uninitGeneral, "dirty_git")).toBe(false);
 
     const missingGeneral = makeProject({

@@ -184,12 +184,15 @@ export function resolvePrimaryInitDocName(
 export function buildInitCreatePrompt(project: ProjectView): string {
   const name = projectTitle(project);
   const lines: string[] = [
-    `请为本项目（${name}）初始化面向所有 AI 引擎通用的项目上下文文档 \`AGENTS.md\`：`,
+    `请为本项目（${name}）初始化面向所有 AI 引擎通用的**极简根宪章** \`AGENTS.md\`（避免写成长篇说明书束缚后续开发）：`,
     "",
-    "1. 先扫描当前仓库目录结构、核心技术栈、包管理/构建/测试/运行命令与现有配置约定；",
-    "2. 在项目根目录生成精炼、高信息密度的 `AGENTS.md`（包含：项目定位、目录与模块地图、常用构建/检查/测试命令、开发规范与安全红线）；",
-    "3. 在项目根目录同时创建/维护薄指针文件 `CLAUDE.md`，内容仅需一行 `@AGENTS.md`（使 Claude Code 与 Codex / Antigravity / T3 共用同一份事实来源，避免双份文档漂移）；",
-    "4. 完成后简要总结生成的章节（不要自动 git commit，由我确认）。",
+    "1. 先扫描当前仓库核心技术栈、实测可用的构建/检查/测试命令，以及真正容易踩雷的安全/数据/架构底线（若已有 `.codegraph/` 优先使用 `codegraph_explore`）；",
+    "2. 在项目根目录生成精炼、低禁令密度的 `AGENTS.md`（目标 **25~45 行**）：",
+    "   - 顶部写明「**演进优先原则**」（明确本文件仅作入口名片与防踩坑指引，不是开发禁令；用户提出重构或新能力时直接推进）；",
+    "   - 只写 4 样：① 一句话定位 ② 实测验证命令 ③ 测试不易兜底的 2~4 条核心底线 ④ 权威文档与按需参考入口；",
+    "   - 避免写死易过期的版本号、测试/功能计数或大段源码文件清单；若确有复杂双代/底层暗坑，下沉到 `docs/AGENT_REFERENCE.md` 并在根目录留一行按需指针；",
+    "3. 在项目根目录同时创建/维护薄指针文件 `CLAUDE.md`，内容仅保留 `@AGENTS.md` 指针（使 Claude Code 与 Codex / Antigravity / T3 共用单一事实源，避免双份文档漂移）；",
+    "4. 完成后简要总结生成的章节与行数（不要自动 git commit，由我确认）。",
   ];
   return lines.join("\n");
 }
@@ -200,7 +203,9 @@ export function buildInitRefreshPrompt(project: ProjectView): string {
   const docName = resolvePrimaryInitDocName(ai);
   const lines: string[] = [];
 
-  lines.push(`请对本项目（${name}）的 \`${docName}\` 进行一次**增量刷新**（不要从零覆盖重写）：`);
+  lines.push(
+    `请按「**错题本增量模式**」对本项目（${name}）的 \`${docName}\` 做一次轻量同步（不要从零覆盖重写，也不要把它扩写成冗长说明书）：`
+  );
   lines.push("");
   if (ai.initBaseCommit) {
     lines.push(
@@ -208,17 +213,17 @@ export function buildInitRefreshPrompt(project: ProjectView): string {
     );
   } else {
     lines.push(
-      "1. 先检查项目最新目录结构、核心配置清单与最近 Git 提交历史；"
+      "1. 先检查项目最新配置清单与最近 Git 提交历史，识别失效命令或新增的隐性陷阱；"
     );
   }
   if (ai.staleReason) {
     lines.push(`   - 当前滞后摘要：${ai.staleReason}`);
   }
   lines.push(
-    `2. 对照现有 \`${docName}\`，只增量更新已经过时的目录结构、构建/测试命令、关键模块入口与架构约定；`
+    `2. 对照现有 \`${docName}\`，仅增量修正已失效的构建/测试命令、变更的核心底线与新踩过的反直觉陷阱（不补写易过期版本号、测试计数或代码文件清单；超长实现细节可下沉至 \`docs/AGENT_REFERENCE.md\`）；`
   );
   lines.push(
-    `3. **严禁删除或改写我手写的规则、偏好、发布规范与安全红线**，保留原有章节结构；`
+    `3. **严禁删除或改写我手写的规则、偏好、发布规范与安全红线**，保持根目录精简与「演进优先原则」；`
   );
   if (ai.hasAgentsMd && ai.hasClaudeMd && !ai.claudeMdPointsToAgents) {
     lines.push(
