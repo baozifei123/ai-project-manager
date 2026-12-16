@@ -126,6 +126,7 @@ export function AgySessionsPane({
           <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="text"
+            data-search-input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索反重力会话标题、目录、备注..."

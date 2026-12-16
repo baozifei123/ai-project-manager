@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
@@ -111,6 +112,7 @@ interface ToastMsg {
   text: string;
   tone: "info" | "success" | "error";
   action?: ToastAction;
+  ttlMs: number;
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -141,6 +143,7 @@ export function App() {
     useState<SessionsProjectFilter | null>(null);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
+  const [assetsAutoCheckNonce, setAssetsAutoCheckNonce] = useState(0);
   const [cliBadgeStats, setCliBadgeStats] = useState<{
     boundCount: number;
     alertCount: number;
@@ -199,6 +202,7 @@ export function App() {
   }, []);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [stealthOverview, setStealthOverview] =
     useState<AgentStealthOverview | null>(null);
@@ -305,6 +309,43 @@ export function App() {
     }
   }, [showOverviewHiddenSection]);
 
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const scheduleToastDismiss = useCallback((id: number, delayMs: number) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+    }
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, delayMs);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  const pauseToastTimer = useCallback((id: number) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      toastTimersRef.current.delete(id);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
   const pushToast = useCallback(
     (
       text: string,
@@ -312,15 +353,21 @@ export function App() {
       action?: ToastAction
     ) => {
       const id = Date.now() + Math.random();
-      setToasts((prev) => [...prev.slice(-2), { id, text, tone, action }]);
-      window.setTimeout(
-        () => {
-          setToasts((prev) => prev.filter((t) => t.id !== id));
-        },
-        action ? 5500 : 3600
-      );
+      const ttlMs = tone === "error" ? 7000 : action ? 5500 : 3600;
+      setToasts((prev) => {
+        const dropped = prev.slice(0, Math.max(0, prev.length - 2));
+        for (const item of dropped) {
+          const t = toastTimersRef.current.get(item.id);
+          if (t !== undefined) {
+            window.clearTimeout(t);
+            toastTimersRef.current.delete(item.id);
+          }
+        }
+        return [...prev.slice(-2), { id, text, tone, action, ttlMs }];
+      });
+      scheduleToastDismiss(id, ttlMs);
     },
-    []
+    [scheduleToastDismiss]
   );
 
   const scanAll = useCallback(
@@ -1639,6 +1686,21 @@ export function App() {
                 refreshNonce={refreshNonce}
                 initialTab={detailInitialTab}
                 initialTabNonce={detailInitialTabNonce}
+                backLabel={
+                  activeTab === "pool"
+                    ? "返回待改池"
+                    : activeTab === "sessions"
+                    ? "返回会话中心"
+                    : activeTab === "report"
+                    ? "返回复盘统计"
+                    : activeTab === "cli"
+                    ? "返回 CLI 工具箱"
+                    : activeTab === "assets"
+                    ? "返回 AI 资产"
+                    : activeTab === "settings"
+                    ? "返回设置"
+                    : "返回工作台"
+                }
                 allGroupNames={allGroupNames}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 enabledAiEngines={getEnabledEngines(settings)}
@@ -1762,7 +1824,6 @@ export function App() {
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 enabledAiEngines={getEnabledEngines(settings)}
                 onOpenProject={(id) => {
-                  setActiveTab("overview");
                   setSelectedProjectId(id);
                 }}
                 onDataChanged={() => syncFastSnapshot()}
@@ -1790,7 +1851,6 @@ export function App() {
               <ReportPage
                 enabledAiEngines={getEnabledEngines(settings)}
                 onOpenProject={(id) => {
-                  setActiveTab("overview");
                   setSelectedProjectId(id);
                 }}
                 onToast={pushToast}
@@ -1800,7 +1860,6 @@ export function App() {
                 projects={projects}
                 settings={settings}
                 onOpenProject={(id) => {
-                  setActiveTab("overview");
                   setSelectedProjectId(id);
                 }}
                 onProjectUpdated={(id) => {
@@ -1816,6 +1875,7 @@ export function App() {
               />
             ) : activeTab === "assets" ? (
               <AiAssetsPage
+                autoCheckNonce={assetsAutoCheckNonce}
                 onRadarUpdated={setCachedUpdateRadar}
                 onToast={pushToast}
               />
@@ -1904,12 +1964,10 @@ export function App() {
             onClose={() => setPaletteOpen(false)}
             projects={projects}
             onOpenProject={(id) => {
-              setActiveTab("overview");
               setDetailInitialTab(null);
               setSelectedProjectId(id);
             }}
             onOpenProjectTab={(id, tab) => {
-              setActiveTab("overview");
               setDetailInitialTab(tab);
               setDetailInitialTabNonce((n) => n + 1);
               setSelectedProjectId(id);
@@ -1949,6 +2007,13 @@ export function App() {
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
             onOpenCliToolbox={() => {
               handleSelectTab("cli");
+            }}
+            onOpenAiAssets={() => {
+              handleSelectTab("assets");
+            }}
+            onCheckAiUpdates={() => {
+              handleSelectTab("assets");
+              setAssetsAutoCheckNonce((n) => n + 1);
             }}
             onStealthChanged={() => {
               loadStealthOverview(true);
@@ -1995,17 +2060,23 @@ export function App() {
 
       {/* Refined Frosted Toast Stack — bottom-center so it never covers row right-side actions */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2"
+        >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pm-glass pm-toast flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium text-[var(--text-primary)] ${
-                t.action ? "pointer-events-auto" : "pointer-events-none"
-              } ${
+              onMouseEnter={() => pauseToastTimer(t.id)}
+              onMouseLeave={() =>
+                scheduleToastDismiss(t.id, Math.min(t.ttlMs, 2600))
+              }
+              className={`pm-glass pm-toast pointer-events-auto flex max-w-[min(90vw,540px)] items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] select-text ${
                 t.tone === "success"
                   ? "border-emerald-500/35"
                   : t.tone === "error"
-                  ? "border-rose-500/40"
+                  ? "border-rose-500/45"
                   : "border-[var(--border-hairline)]"
               }`}
             >
@@ -2018,14 +2089,14 @@ export function App() {
                     : "bg-[var(--accent)]"
                 }`}
               />
-              <span>{t.text}</span>
+              <span className="min-w-0 break-words">{t.text}</span>
               {t.action && (
                 <button
                   type="button"
                   data-testid="toast-undo-btn"
                   onClick={() => {
                     const fn = t.action!.onClick;
-                    setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                    dismissToast(t.id);
                     fn();
                   }}
                   className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition-colors hover:brightness-110"
@@ -2033,6 +2104,15 @@ export function App() {
                   {t.action.label}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => dismissToast(t.id)}
+                aria-label="关闭提示"
+                title="关闭"
+                className="-mr-1 shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
             </div>
           ))}
         </div>

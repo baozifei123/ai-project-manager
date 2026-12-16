@@ -134,7 +134,7 @@ export function TodayFocusStrip({
   return (
     <div
       data-testid="today-focus-strip"
-      className="mx-5 mt-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 shadow-2xs"
+      className="mx-6 mt-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 shadow-2xs"
     >
       {/* Compact 1-line summary bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs">

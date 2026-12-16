@@ -5,18 +5,20 @@ import {
   ChevronDown,
   Copy,
   Edit3,
+  Filter,
   Flag,
   Layers,
   Play,
   Plus,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
   engineDisplayName,
@@ -93,6 +95,10 @@ export function ChangePoolPage({
     tagsStr: string;
   } | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [dispatchMenuOpen, setDispatchMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement>(null);
+  const dispatchMenuRef = useRef<HTMLDivElement>(null);
   const [useBgWorktree, setUseBgWorktree] = useState(false);
   const [includePromptContext, setIncludePromptContext] = useState<boolean>(() =>
     readIncludePromptContextPref()
@@ -287,13 +293,55 @@ export function ChangePoolPage({
     }
   };
 
+  useEffect(() => {
+    if (!filterMenuOpen && !dispatchMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        filterMenuOpen &&
+        filterMenuRef.current &&
+        !filterMenuRef.current.contains(target)
+      ) {
+        setFilterMenuOpen(false);
+      }
+      if (
+        dispatchMenuOpen &&
+        dispatchMenuRef.current &&
+        !dispatchMenuRef.current.contains(target)
+      ) {
+        setDispatchMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFilterMenuOpen(false);
+        setDispatchMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [filterMenuOpen, dispatchMenuOpen]);
+
+  const activeFilterCount =
+    (projectFilter !== "all" ? 1 : 0) +
+    (priorityFilter !== "all" ? 1 : 0) +
+    (kindFilter !== "all" ? 1 : 0) +
+    (includeClosed ? 1 : 0);
+
+  const activeDispatchCount =
+    (includePromptContext ? 1 : 0) + (useBgWorktree ? 1 : 0);
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="shrink-0 space-y-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+      <div className="pm-glass shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] px-6 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               待改池
             </h1>
             <span className="font-mono text-xs text-[var(--text-muted)]">
@@ -310,70 +358,208 @@ export function ChangePoolPage({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索待改项或项目..."
-                className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               {search && (
                 <button
+                  type="button"
                   onClick={() => setSearch("")}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)]"
+                  aria-label="清空搜索"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
 
-            <select
-              value={projectFilter}
-              onChange={(e) => setProjectFilter(e.target.value)}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="all">全部项目</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {projectTitle(p)}
-                </option>
-              ))}
-            </select>
+            {/* Consolidated Filter Popover */}
+            <div ref={filterMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setDispatchMenuOpen(false);
+                  setFilterMenuOpen((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  filterMenuOpen || activeFilterCount > 0
+                    ? "pm-pill-active"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Filter className="h-3.5 w-3.5" />
+                <span>筛选</span>
+                {activeFilterCount > 0 && (
+                  <span className="rounded-full bg-[var(--accent)]/15 px-1.5 py-0 font-mono text-[10px] font-semibold">
+                    {activeFilterCount}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${
+                    filterMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            <select
-              value={priorityFilter}
-              onChange={(e) =>
-                setPriorityFilter(e.target.value as Priority | "all")
-              }
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="all">全部优先级</option>
-              {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
-                <option key={p} value={p}>
-                  {PRIORITY_META[p].label}优先级
-                </option>
-              ))}
-            </select>
+              {filterMenuOpen && (
+                <div className="pm-popover absolute top-full right-0 z-40 mt-1.5 w-72 space-y-3 rounded-xl p-3.5 text-xs">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                      项目
+                    </label>
+                    <select
+                      value={projectFilter}
+                      onChange={(e) => setProjectFilter(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="all">全部项目</option>
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {projectTitle(p)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-            <select
-              value={kindFilter}
-              onChange={(e) =>
-                setKindFilter(e.target.value as ChangeKind | "all")
-              }
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            >
-              <option value="all">全部类型</option>
-              {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
-                <option key={k} value={k}>
-                  {KIND_META[k].label}
-                </option>
-              ))}
-            </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                        优先级
+                      </label>
+                      <select
+                        value={priorityFilter}
+                        onChange={(e) =>
+                          setPriorityFilter(e.target.value as Priority | "all")
+                        }
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                      >
+                        <option value="all">全部</option>
+                        {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
+                          <option key={p} value={p}>
+                            {PRIORITY_META[p].label}优先级
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                        类型
+                      </label>
+                      <select
+                        value={kindFilter}
+                        onChange={(e) =>
+                          setKindFilter(e.target.value as ChangeKind | "all")
+                        }
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                      >
+                        <option value="all">全部</option>
+                        {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
+                          <option key={k} value={k}>
+                            {KIND_META[k].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
 
-            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)] select-none">
-              <input
-                type="checkbox"
-                checked={includeClosed}
-                onChange={(e) => setIncludeClosed(e.target.checked)}
-                className="rounded border-[var(--border-hairline)] accent-sky-600"
-              />
-              包含已关闭
-            </label>
+                  <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)] select-none">
+                      <input
+                        type="checkbox"
+                        checked={includeClosed}
+                        onChange={(e) => setIncludeClosed(e.target.checked)}
+                        className="rounded border-[var(--border-hairline)] accent-[var(--accent)]"
+                      />
+                      包含已关闭
+                    </label>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProjectFilter("all");
+                          setPriorityFilter("all");
+                          setKindFilter("all");
+                          setIncludeClosed(false);
+                        }}
+                        className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                      >
+                        重置筛选
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Dispatch Settings Popover */}
+            <div ref={dispatchMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilterMenuOpen(false);
+                  setDispatchMenuOpen((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  dispatchMenuOpen
+                    ? "pm-pill-active"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>派发设置</span>
+                {activeDispatchCount > 0 && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                )}
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${
+                    dispatchMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {dispatchMenuOpen && (
+                <div className="pm-popover absolute top-full right-0 z-40 mt-1.5 w-72 space-y-2.5 rounded-xl p-3.5 text-xs">
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1.5 transition hover:bg-[var(--surface-subtle)]/70">
+                    <input
+                      type="checkbox"
+                      data-testid="pool-prompt-context-toggle"
+                      checked={includePromptContext}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setIncludePromptContext(next);
+                        writeIncludePromptContextPref(next);
+                      }}
+                      className="mt-0.5 rounded accent-[var(--accent)]"
+                    />
+                    <div>
+                      <div className="font-medium text-[var(--text-primary)]">
+                        附带近期进展与现场
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        派发或复制 Prompt 时自动注入最近 2 条进展摘要与 Git 变更清单
+                      </p>
+                    </div>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2 rounded-lg p-1.5 transition hover:bg-[var(--surface-subtle)]/70">
+                    <input
+                      type="checkbox"
+                      data-testid="pool-bg-worktree-toggle"
+                      checked={useBgWorktree}
+                      onChange={(e) => setUseBgWorktree(e.target.checked)}
+                      className="mt-0.5 rounded accent-[var(--accent)]"
+                    />
+                    <div>
+                      <div className="font-medium text-[var(--text-primary)]">
+                        独立 Worktree (-w)
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        后台派发 (--bg) 时隔离到独立 Git Worktree，适合同项目并发任务
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               data-testid="pool-batch-toggle"
@@ -385,56 +571,20 @@ export function ChangePoolPage({
               }}
               className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                 batchMode
-                  ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  ? "pm-pill-active"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               }`}
             >
               {batchMode ? "退出批量" : "批量"}
             </button>
-            <label
-              title="派发任务或复制 Prompt 时，自动附带最近 2 条项目进展摘要及当前未提交 Git 文件清单"
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                includePromptContext
-                  ? "border-sky-500/45 bg-sky-500/10 font-medium text-sky-700 dark:text-sky-300"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <input
-                type="checkbox"
-                data-testid="pool-prompt-context-toggle"
-                checked={includePromptContext}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setIncludePromptContext(next);
-                  writeIncludePromptContextPref(next);
-                }}
-                className="rounded accent-sky-600"
-              />
-              附带近期进展与现场
-            </label>
-            <label
-              title="后台派发 (--bg) 时是否同时启用独立 Git Worktree 分支隔离 (-w)，便于同项目并发跑多条任务"
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition ${
-                useBgWorktree
-                  ? "border-violet-500/45 bg-violet-500/12 font-medium text-violet-700 dark:text-violet-300"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <input
-                type="checkbox"
-                data-testid="pool-bg-worktree-toggle"
-                checked={useBgWorktree}
-                onChange={(e) => setUseBgWorktree(e.target.checked)}
-                className="rounded accent-violet-600"
-              />
-              独立 Worktree (-w)
-            </label>
+
             <button
+              type="button"
               onClick={() => setCaptureOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                 captureOpen
-                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-                  : "bg-sky-600 text-white hover:bg-sky-700"
+                  ? "pm-pill-active border"
+                  : "pm-btn-primary"
               }`}
             >
               <Plus className="h-3.5 w-3.5" />

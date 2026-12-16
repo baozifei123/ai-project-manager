@@ -3569,7 +3569,7 @@ export function OverviewPage({
                                       checked={checked}
                                       onClick={(e) => e.stopPropagation()}
                                       onChange={() => toggleOne(p.id)}
-                                      className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                      className="rounded border-[var(--border-hairline)] accent-[var(--accent)]"
                                     />
                                   )}
                                   {canManualReorder && (
@@ -3590,74 +3590,78 @@ export function OverviewPage({
                                       <GripVertical className="h-3.5 w-3.5" />
                                     </span>
                                   )}
-                                  <select
-                                    value={p.priority}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={(e) => {
-                                      e.stopPropagation();
-                                      onQuickChangePriority(
-                                        p.id,
-                                        e.target.value as Priority
-                                      );
-                                    }}
-                                    title="选择项目优先级"
-                                    className={`shrink-0 cursor-pointer rounded-md border px-1 py-0.5 text-[10px] font-semibold focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
-                                  >
-                                    {PRIORITY_ORDER.map((pr) => (
-                                      <option
-                                        key={pr}
-                                        value={pr}
-                                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                                      >
-                                        {PRIORITY_META[pr].label}
-                                      </option>
-                                    ))}
-                                  </select>
                                   <h3
-                                    className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                                    className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]"
                                     title={p.path}
                                   >
                                     {title}
                                   </h3>
-                                  {stealthStats.isProtected && (
-                                    <span
-                                      title="受保护项目（防隐身与总览隐藏）"
-                                      className="inline-flex shrink-0 text-violet-500"
-                                    >
-                                      <ShieldCheck className="h-3.5 w-3.5" />
-                                    </span>
-                                  )}
-                                  {p.groupName && groupBy !== "custom" && (
-                                    <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                                      {p.groupName}
-                                    </span>
-                                  )}
-                                  {stealthStats.hidden.length > 0 ? (
-                                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
-                                      <EyeOff className="h-2.5 w-2.5" />
-                                      {stealthStats.hidden.length}
-                                    </span>
-                                  ) : stealthStats.liveCount > 0 ? (
-                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                      {stealthStats.liveCount}
-                                    </span>
-                                  ) : null}
-                                  {t3Enabled && (() => {
-                                    const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
-                                    if (!t3Act || t3Act.activeThreads === 0) return null;
-                                    return (
-                                      <span
-                                        title={`T3 Code：${t3Act.activeThreads} 条活跃线程`}
-                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-cyan-700 dark:text-cyan-300"
-                                      >
-                                        <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
-                                        T3·{t3Act.activeThreads}
-                                      </span>
-                                    );
-                                  })()}
                                 </div>
                                 <StageBadge stage={p.stage} />
+                              </div>
+
+                              {/* Calm secondary metadata row */}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <select
+                                  value={p.priority}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    e.stopPropagation();
+                                    onQuickChangePriority(
+                                      p.id,
+                                      e.target.value as Priority
+                                    );
+                                  }}
+                                  title="选择项目优先级"
+                                  className={`shrink-0 cursor-pointer rounded-md border px-1 py-0 text-[10px] leading-4 font-semibold focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
+                                >
+                                  {PRIORITY_ORDER.map((pr) => (
+                                    <option
+                                      key={pr}
+                                      value={pr}
+                                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                                    >
+                                      {PRIORITY_META[pr].label}
+                                    </option>
+                                  ))}
+                                </select>
+                                {stealthStats.isProtected && (
+                                  <span
+                                    title="受保护项目（防隐身与总览隐藏）"
+                                    className="inline-flex shrink-0 text-violet-500"
+                                  >
+                                    <ShieldCheck className="h-3.5 w-3.5" />
+                                  </span>
+                                )}
+                                {p.groupName && groupBy !== "custom" && (
+                                  <span className="max-w-[120px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)]">
+                                    {p.groupName}
+                                  </span>
+                                )}
+                                {stealthStats.hidden.length > 0 ? (
+                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-violet-700 dark:text-violet-300">
+                                    <EyeOff className="h-2.5 w-2.5" />
+                                    {stealthStats.hidden.length}
+                                  </span>
+                                ) : stealthStats.liveCount > 0 ? (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-emerald-700 dark:text-emerald-300">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                    {stealthStats.liveCount}
+                                  </span>
+                                ) : null}
+                                {t3Enabled && (() => {
+                                  const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
+                                  if (!t3Act || t3Act.activeThreads === 0) return null;
+                                  return (
+                                    <span
+                                      title={`T3 Code：${t3Act.activeThreads} 条活跃线程`}
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-cyan-700 dark:text-cyan-300"
+                                    >
+                                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
+                                      T3·{t3Act.activeThreads}
+                                    </span>
+                                  );
+                                })()}
                               </div>
 
                               {p.tags.length > 0 && (
@@ -4135,7 +4139,7 @@ export function OverviewPage({
                 </select>
                 <button
                   onClick={handleBatchStage}
-                  className="rounded-md bg-sky-600 px-2 py-1 font-medium text-white hover:bg-sky-700"
+                  className="pm-btn-primary rounded-md px-2 py-1 font-medium"
                 >
                   改阶段
                 </button>
@@ -4155,7 +4159,7 @@ export function OverviewPage({
                 </select>
                 <button
                   onClick={handleBatchPriority}
-                  className="rounded-md bg-amber-600 px-2 py-1 font-medium text-white hover:bg-amber-700"
+                  className="rounded-md bg-[var(--surface-subtle)] px-2 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                 >
                   设优先级
                 </button>
@@ -4179,7 +4183,7 @@ export function OverviewPage({
                 </datalist>
                 <button
                   onClick={() => handleBatchGroup()}
-                  className="rounded-md bg-indigo-600 px-2 py-1 font-medium text-white hover:bg-indigo-700"
+                  className="rounded-md bg-[var(--surface-subtle)] px-2 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                 >
                   设分组
                 </button>
@@ -4202,9 +4206,9 @@ export function OverviewPage({
                     onToast(`批量隐身失败: ${String(err)}`, "error");
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
               >
-                <EyeOff className="h-3.5 w-3.5" />
+                <EyeOff className="h-3.5 w-3.5 text-violet-500" />
                 隐身
               </button>
 
@@ -4225,9 +4229,9 @@ export function OverviewPage({
                     onToast(`批量恢复失败: ${String(err)}`, "error");
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
               >
-                <Eye className="h-3.5 w-3.5" />
+                <Eye className="h-3.5 w-3.5 text-emerald-500" />
                 恢复
               </button>
 
@@ -4249,7 +4253,7 @@ export function OverviewPage({
                     onToast(`加入保护名单失败: ${String(err)}`, "error");
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
                 加保护
@@ -4257,7 +4261,7 @@ export function OverviewPage({
 
               <button
                 onClick={() => setBatchPresetOpen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 AI 预设

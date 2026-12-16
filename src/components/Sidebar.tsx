@@ -75,12 +75,13 @@ export function Sidebar({
     icon: typeof FolderKanban;
     badge?: number;
     badgeTone?: string;
+    tooltip?: string;
   }[] = [
     {
       id: "overview",
       label: "工作台",
       icon: FolderKanban,
-      badge: nonArchivedCount,
+      tooltip: nonArchivedCount > 0 ? `工作台 · ${nonArchivedCount} 个活跃项目` : "工作台",
     },
     {
       id: "pool",
@@ -89,24 +90,25 @@ export function Sidebar({
       badge: openChangesTotal > 0 ? openChangesTotal : undefined,
       badgeTone:
         highPriorityTotal > 0
-          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 font-semibold"
           : undefined,
     },
     {
       id: "sessions",
       label: "会话中心",
       icon: Layers,
-      badge: !claudeEnabled
-        ? undefined
-        : stealthUnreadCount > 0
-        ? stealthUnreadCount
-        : stealthHiddenCount > 0
-        ? stealthHiddenCount
-        : undefined,
+      badge:
+        claudeEnabled && stealthUnreadCount > 0
+          ? stealthUnreadCount
+          : undefined,
       badgeTone:
         stealthUnreadCount > 0
           ? "bg-rose-500 text-white font-semibold"
-          : "bg-violet-500/15 text-violet-700 dark:text-violet-300",
+          : undefined,
+      tooltip:
+        stealthHiddenCount > 0
+          ? `会话中心 · ${stealthHiddenCount} 个隐身会话`
+          : "会话中心",
     },
     {
       id: "report",
@@ -117,16 +119,15 @@ export function Sidebar({
       id: "cli",
       label: "CLI 工具箱",
       icon: Terminal,
-      badge:
-        cliAlertCount > 0
-          ? cliAlertCount
-          : cliBoundCount > 0
-          ? cliBoundCount
-          : undefined,
+      badge: cliAlertCount > 0 ? cliAlertCount : undefined,
       badgeTone:
         cliAlertCount > 0
           ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
           : undefined,
+      tooltip:
+        cliBoundCount > 0
+          ? `CLI 工具箱 · 已绑定 ${cliBoundCount} 个项目 CLI`
+          : "CLI 工具箱",
     },
     {
       id: "assets",
@@ -146,18 +147,20 @@ export function Sidebar({
     icon: Settings,
     badge: undefined as number | undefined,
     badgeTone: undefined as string | undefined,
+    tooltip: undefined as string | undefined,
   };
 
   const renderNavButton = (item: (typeof primaryNavItems)[number]) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
+    const baseTip = item.tooltip ?? item.label;
 
     if (collapsed) {
       return (
         <button
           key={item.id}
           onClick={() => onSelectTab(item.id)}
-          title={`${item.label}${
+          title={`${baseTip}${
             item.badge !== undefined ? ` · ${item.badge}` : ""
           }`}
           aria-label={item.label}
@@ -191,6 +194,7 @@ export function Sidebar({
       <button
         key={item.id}
         onClick={() => onSelectTab(item.id)}
+        title={item.tooltip}
         className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
           active
             ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"

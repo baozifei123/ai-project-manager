@@ -135,6 +135,7 @@ export function ProjectDetailPage({
   refreshNonce,
   initialTab,
   initialTabNonce,
+  backLabel = "返回工作台",
   allGroupNames = [],
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3"],
@@ -155,6 +156,7 @@ export function ProjectDetailPage({
   refreshNonce: number;
   initialTab?: DetailTab | null;
   initialTabNonce?: number;
+  backLabel?: string;
   allGroupNames?: string[];
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
@@ -192,7 +194,7 @@ export function ProjectDetailPage({
       if (saved === "0") return false;
       if (saved === "1") return true;
     } catch {}
-    return true;
+    return false;
   });
 
   useEffect(() => {
@@ -227,7 +229,7 @@ export function ProjectDetailPage({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
-      if (resumeMenuOpen) return;
+      if (resumeMenuOpen || metaMenuOpen || changeCtxMenu.state) return;
       if (
         document.querySelector(
           '.fixed.inset-0, [role="dialog"][aria-modal="true"]'
@@ -262,7 +264,7 @@ export function ProjectDetailPage({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onBack, resumeMenuOpen, batchMode]);
+  }, [onBack, resumeMenuOpen, metaMenuOpen, changeCtxMenu.state, batchMode]);
 
   useEffect(() => {
     if (!resumeMenuOpen) return;
@@ -1247,7 +1249,7 @@ export function ProjectDetailPage({
             <button
               onClick={onBack}
               className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              title="返回项目总览"
+              title={`${backLabel} (Esc)`}
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -1307,18 +1309,6 @@ export function ProjectDetailPage({
                 </select>
               </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  await copyTextToClipboard(view.path);
-                  onToast("已复制项目路径", "success");
-                }}
-                title={`点击复制路径：${view.path}`}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Copy className="h-3 w-3" />
-              </button>
-
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">
                 <button
@@ -1327,7 +1317,7 @@ export function ProjectDetailPage({
                   onClick={() => setMetaMenuOpen((v) => !v)}
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition ${
                     metaMenuOpen
-                      ? "border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                      ? "pm-pill-active"
                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                   }`}
                 >
@@ -1336,11 +1326,15 @@ export function ProjectDetailPage({
                   {(view.priority === "high" ||
                     view.groupName ||
                     view.tags.length > 0 ||
-                    view.projectKind === "general") && (
-                    <span className="max-w-[140px] truncate font-mono text-[10px] text-[var(--text-muted)]">
+                    view.projectKind === "general" ||
+                    view.preferredAiEngine) && (
+                    <span className="max-w-[150px] truncate font-mono text-[10px] text-[var(--text-muted)]">
                       {[
                         view.priority === "high" ? "高优" : null,
                         view.projectKind === "general" ? "普通" : null,
+                        view.preferredAiEngine
+                          ? engineDisplayName(view.preferredAiEngine)
+                          : null,
                         view.groupName || null,
                         view.tags.length > 0 ? `#${view.tags.length}` : null,
                       ]
@@ -1351,7 +1345,7 @@ export function ProjectDetailPage({
                 </button>
 
                 {metaMenuOpen && (
-                  <div className="absolute top-full left-0 z-40 mt-1.5 w-80 space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5 text-xs shadow-xl">
+                  <div className="pm-popover absolute top-full left-0 z-40 mt-1.5 w-80 space-y-3 rounded-xl p-3.5 text-xs">
                     <div>
                       <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
                         项目路径
@@ -1486,9 +1480,93 @@ export function ProjectDetailPage({
                             if (e.key === "Enter") addTag();
                           }}
                           placeholder="+ 新增标签回车"
-                          className="w-24 rounded-full border border-dashed border-[var(--border-hairline)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:w-32 focus:border-sky-500 focus:outline-none"
+                          className="w-24 rounded-full border border-dashed border-[var(--border-hairline)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:w-32 focus:border-[var(--accent)] focus:outline-none"
                         />
                       </div>
+                    </div>
+
+                    {enabledAiEngines.length > 1 && (
+                      <div>
+                        <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                          本项目默认 AI 引擎
+                        </div>
+                        <select
+                          data-testid="project-preferred-engine-select"
+                          value={view.preferredAiEngine ?? ""}
+                          onChange={async (e) => {
+                            const val = e.target.value as "" | AiEngine;
+                            try {
+                              await api.updateProject({
+                                id: view.id,
+                                preferredAiEngine: val,
+                              });
+                              await loadDetail(true);
+                              onProjectUpdated();
+                              onToast(
+                                val === ""
+                                  ? "已设为跟随全局默认引擎"
+                                  : `本项目默认引擎已切为 ${engineDisplayName(val)}`,
+                                "success"
+                              );
+                            } catch (err) {
+                              onToast(`更新引擎偏好失败: ${String(err)}`, "error");
+                            }
+                          }}
+                          title="设置本项目默认 AI CLI 引擎"
+                          className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
+                        >
+                          <option value="">
+                            跟随全局默认 (
+                            {(() => {
+                              const def = resolveEffectiveEngine(null, {
+                                defaultAiEngine,
+                                enabledAiEngines,
+                              });
+                              if (def === "t3") return "T3 Code";
+                              if (def === "agy") return "反重力";
+                              if (def === "codex") return "Codex";
+                              return "Claude";
+                            })()}
+                            )
+                          </option>
+                          {enabledAiEngines.includes("claude") && (
+                            <option value="claude">Claude Code</option>
+                          )}
+                          {enabledAiEngines.includes("agy") && (
+                            <option value="agy">反重力 CLI (agy)</option>
+                          )}
+                          {enabledAiEngines.includes("t3") && (
+                            <option value="t3">T3 Code</option>
+                          )}
+                          {enabledAiEngines.includes("codex") && (
+                            <option value="codex">Codex CLI</option>
+                          )}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMetaMenuOpen(false);
+                          onConfirm({
+                            title: "从管理器删除项目",
+                            description: `确认从管理器移除「${title}」吗？\n\n• 将删除管理器中该项目的进度日志与待改项记录；\n• 绝不会删除磁盘上的任何代码文件；\n• 若目录位于扫描根目录下，将自动加入忽略名单以免重新扫入（可在设置中随时恢复）。`,
+                            confirmLabel: "确认删除记录",
+                            danger: true,
+                            onConfirm: async () => {
+                              await api.removeProjectFromManager(view.id);
+                              onProjectRemoved();
+                            },
+                          });
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-500/15 dark:text-rose-400"
+                        title="从管理器移除该项目（不删磁盘文件）"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        从管理器移除项目（不删磁盘）
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1557,61 +1635,6 @@ export function ProjectDetailPage({
                     <Terminal className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                {/* Per-project AI engine selector (hidden when only 1 engine is enabled) */}
-                {enabledAiEngines.length > 1 && (
-                <select
-                  data-testid="project-preferred-engine-select"
-                  value={view.preferredAiEngine ?? ""}
-                  onChange={async (e) => {
-                    const val = e.target.value as "" | AiEngine;
-                    try {
-                      await api.updateProject({
-                        id: view.id,
-                        preferredAiEngine: val,
-                      });
-                      await loadDetail(true);
-                      onProjectUpdated();
-                      onToast(
-                        val === ""
-                          ? "已设为跟随全局默认引擎"
-                          : `本项目默认引擎已切为 ${engineDisplayName(val)}`,
-                        "success"
-                      );
-                    } catch (err) {
-                      onToast(`更新引擎偏好失败: ${String(err)}`, "error");
-                    }
-                  }}
-                  title="设置本项目默认 AI CLI 引擎"
-                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
-                >
-                  <option value="">
-                    默认 (
-                    {(() => {
-                      const def = resolveEffectiveEngine(null, {
-                        defaultAiEngine,
-                        enabledAiEngines,
-                      });
-                      if (def === "t3") return "T3 Code";
-                      if (def === "agy") return "反重力";
-                      if (def === "codex") return "Codex";
-                      return "Claude";
-                    })()}
-                    )
-                  </option>
-                  {enabledAiEngines.includes("claude") && (
-                    <option value="claude">Claude Code</option>
-                  )}
-                  {enabledAiEngines.includes("agy") && (
-                    <option value="agy">反重力 CLI (agy)</option>
-                  )}
-                  {enabledAiEngines.includes("t3") && (
-                    <option value="t3">T3 Code</option>
-                  )}
-                  {enabledAiEngines.includes("codex") && (
-                    <option value="codex">Codex CLI</option>
-                  )}
-                </select>
-                )}
 
                 <div ref={resumeMenuRef} className="relative inline-flex">
                   {(() => {
@@ -1699,7 +1722,7 @@ export function ProjectDetailPage({
                   })()}
 
                   {resumeMenuOpen && (
-                    <div className="absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-xl">
+                    <div className="pm-popover absolute top-full right-0 z-40 mt-1.5 w-80 overflow-hidden rounded-xl">
                       {enabledAiEngines.includes("t3") && (
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
@@ -2043,25 +2066,6 @@ export function ProjectDetailPage({
               title="刷新本项目状态"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-            </button>
-            <button
-              onClick={() =>
-                onConfirm({
-                  title: "从管理器删除项目",
-                  description: `确认从管理器移除「${title}」吗？\n\n• 将删除管理器中该项目的进度日志与待改项记录；\n• 绝不会删除磁盘上的任何代码文件；\n• 若目录位于扫描根目录下，将自动加入忽略名单以免重新扫入（可在设置中随时恢复）。`,
-                  confirmLabel: "确认删除记录",
-                  danger: true,
-                  onConfirm: async () => {
-                    await api.removeProjectFromManager(view.id);
-                    onProjectRemoved();
-                  },
-                })
-              }
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
-              title="从管理器删除该项目（不删磁盘文件）"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              删除
             </button>
           </div>
         </div>
@@ -2822,6 +2826,7 @@ export function ProjectDetailPage({
                     <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
                     <input
                       type="text"
+                      data-search-input
                       data-testid="detail-change-search"
                       value={changeQuery}
                       onChange={(e) => setChangeQuery(e.target.value)}

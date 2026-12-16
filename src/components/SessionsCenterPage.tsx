@@ -175,7 +175,7 @@ export function SessionsCenterPage({
     >
       {/* Unified Engine Switcher Bar (only shown when > 1 engine is active) */}
       {visibleTabs.length > 1 && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2">
           <div className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1">
             {visibleTabs.map((tab) => {
               const Icon = tab.icon;
@@ -196,7 +196,7 @@ export function SessionsCenterPage({
                   data-testid={`sessions-engine-tab-${tab.id}`}
                   onClick={() => setActiveEngine(tab.id)}
                   title={tab.desc}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition ${
                     active
                       ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-hairline)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -219,9 +219,6 @@ export function SessionsCenterPage({
               );
             })}
           </div>
-          <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
-            仅展示在「设置 → AI 引擎与 MCP」中已启用的引擎
-          </span>
         </div>
       )}
 
@@ -248,21 +245,16 @@ export function SessionsCenterPage({
             />
           ) : activeEngine === "agy" ? (
             <div className="flex h-full flex-col overflow-hidden">
-              <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3.5">
-                <div>
-                  <h1 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-                    <Sparkles className="h-4 w-4 text-indigo-500" />
-                    反重力 CLI 会话
-                  </h1>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    快速搜索、置顶、备注并一键通过 agy -r 续聊历史会话
-                  </p>
-                </div>
+              <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+                <h1 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                  <Sparkles className="h-4 w-4 text-indigo-500" />
+                  反重力 CLI 会话
+                </h1>
                 <button
                   type="button"
                   onClick={() => onReloadStealth(false)}
                   disabled={stealthLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${stealthLoading ? "animate-spin" : ""}`}

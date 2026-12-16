@@ -257,16 +257,11 @@ export function CodexSessionsPane({
       data-testid="codex-sessions-pane"
       className="flex h-full flex-col overflow-hidden"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3.5">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-            <Terminal className="h-4 w-4 text-amber-500" />
-            Codex CLI 会话
-          </h1>
-          <p className="text-[11px] text-[var(--text-muted)]">
-            读取 ~/.codex/state_5.sqlite 会话记录，支持一键 codex resume 续聊、原生归档/恢复与 0 Token 进展沉淀
-          </p>
-        </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+        <h1 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+          <Terminal className="h-4 w-4 text-amber-500" />
+          Codex CLI 会话
+        </h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -365,6 +360,7 @@ export function CodexSessionsPane({
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
               type="text"
+              data-search-input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索 Codex 标题、目录、分支或对话正文..."

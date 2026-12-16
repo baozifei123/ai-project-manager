@@ -14,6 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  getCachedCliToolboxOverview,
+  setCachedCliToolboxOverview,
+} from "../lib/pageCache";
 import { api, copyTextToClipboard } from "../api";
 import {
   engineDisplayName,
@@ -72,10 +76,27 @@ export function CliToolboxPane({
     action?: { label: string; onClick: () => void }
   ) => void;
 }) {
-  const [overview, setOverview] = useState<CliToolboxOverview | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialOverview = getCachedCliToolboxOverview();
+  const [overview, setOverview] = useState<CliToolboxOverview | null>(initialOverview);
+  const [loading, setLoading] = useState(!initialOverview);
   const [probing, setProbing] = useState(false);
-  const [activeTab, setActiveTab] = useState<CliWorkbenchTab>("armory");
+  const [activeTab, setActiveTab] = useState<CliWorkbenchTab>(() => {
+    try {
+      const v = window.sessionStorage.getItem("ai-pm-cli-tab-v1");
+      if (v === "armory" || v === "runner" || v === "maturity") return v;
+    } catch {
+      // ignore storage errors
+    }
+    return "armory";
+  });
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem("ai-pm-cli-tab-v1", activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
   const [search, setSearch] = useState("");
   const [runnerCommand, setRunnerCommand] = useState("");
   const [runnerCwd, setRunnerCwd] = useState<string | null>(null);
@@ -113,6 +134,7 @@ export function CliToolboxPane({
       try {
         const res = await api.getCliToolboxOverview(probeVersions);
         setOverview(res);
+        setCachedCliToolboxOverview(res);
         const alertCount = res.projectClis.filter(
           (c) => c.status === "stale" || c.status === "missing"
         ).length;
@@ -595,14 +617,14 @@ export function CliToolboxPane({
       className="flex h-full flex-col overflow-hidden"
     >
       {/* Sticky Top Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 pt-4 pb-3">
+      <div className="pm-glass shrink-0 border-b border-[var(--border-hairline)] px-6 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-              <Terminal className="h-5 w-5 text-sky-500" />
+            <h1 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+              <Terminal className="h-4 w-4 text-[var(--accent)]" />
               CLI 工具箱
             </h1>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
               AI 武器库与跨引擎 Skill 分发 · 免黑框可视化命令试跑 · 伴生 CLI 5 维质量门禁
             </p>
           </div>
@@ -636,7 +658,7 @@ export function CliToolboxPane({
               data-testid="cli-toolbox-probe-btn"
               onClick={() => void loadOverview(true)}
               disabled={loading || probing}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+              className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             >
               {probing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

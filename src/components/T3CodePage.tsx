@@ -356,45 +356,40 @@ export function T3CodePage({
   return (
     <div className="flex h-full flex-col overflow-hidden" data-testid="t3code-page">
       {/* Top Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Layers className="h-5 w-5 text-[var(--accent)]" />
-              <h1 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
-                T3 Code 批量管理中心
-              </h1>
-              {overview && (
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Layers className="h-4 w-4 text-[var(--accent)]" />
+            <h1 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+              T3 Code 批量管理中心
+            </h1>
+            {overview && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  overview.env.serverOnline
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                }`}
+              >
                 <span
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                    overview.env.serverOnline
-                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    overview.env.serverOnline ? "bg-emerald-500" : "bg-amber-500"
                   }`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      overview.env.serverOnline ? "bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                  {overview.env.serverOnline
-                    ? `服务在线${
-                        overview.env.serverVersion
-                          ? ` · v${overview.env.serverVersion}`
-                          : ""
-                      }`
-                    : "服务离线（只读降级模式）"}
-                </span>
-              )}
-              {overview && overview.env.stateDbExists && (
-                <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  statev2.sqlite · {formatBytesCompact(overview.env.stateDbBytes)}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              支持右键快捷菜单、Shift 范围连选、分组视图与对话预览 · 轻量操作即点即生效并支持撤销，高危操作提供 Dry-Run 预演
-            </p>
+                />
+                {overview.env.serverOnline
+                  ? `服务在线${
+                      overview.env.serverVersion
+                        ? ` · v${overview.env.serverVersion}`
+                        : ""
+                    }`
+                  : "服务离线（只读降级模式）"}
+              </span>
+            )}
+            {overview && overview.env.stateDbExists && (
+              <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                statev2.sqlite · {formatBytesCompact(overview.env.stateDbBytes)}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

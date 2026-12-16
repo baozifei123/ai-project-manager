@@ -229,10 +229,10 @@ export function SettingsPage({
       <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 pt-4 pb-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               设置
             </h1>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="text-[11px] text-[var(--text-muted)]">
               按场景分组管理活跃 AI 引擎、扫描规范、桌面体验与本地数据
             </p>
           </div>
@@ -280,12 +280,12 @@ export function SettingsPage({
         {settingsTab === "engines" && (
         <section
           data-testid="settings-ai-engine-section"
-          className="max-w-3xl space-y-4 rounded-xl border border-indigo-500/25 bg-[var(--surface-panel)] p-5"
+          className="pm-card max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Sparkles className="h-4 w-4 text-indigo-500" />
+                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
                 活跃 AI 引擎与默认偏好
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -293,59 +293,17 @@ export function SettingsPage({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {agyCli && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    agyCli.available
-                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                  }`}
-                  title={agyCli.binaryPath ?? "未检测到 agy.exe"}
-                >
-                  {agyCli.available
-                    ? `agy v${agyCli.version ?? "已安装"}`
-                    : "未检测到 agy"}
-                </span>
-              )}
-              {t3Cli && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    t3Cli.available
-                      ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
-                      : "bg-zinc-500/15 text-zinc-500"
-                  }`}
-                  title={t3Cli.binaryPath ?? "未检测到 t3.cmd"}
-                >
-                  {t3Cli.available
-                    ? `T3 ${t3Cli.version ?? "CLI 已就绪"}`
-                    : "未检测到 T3 CLI"}
-                </span>
-              )}
-              {codexCli && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    codexCli.available
-                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                      : "bg-zinc-500/15 text-zinc-500"
-                  }`}
-                  title={codexCli.binaryPath ?? "未检测到 codex CLI"}
-                >
-                  {codexCli.available
-                    ? codexCli.version || "codex 已安装"
-                    : "未检测到 Codex"}
-                </span>
-              )}
               {onOpenUpdateRadar && (
                 <button
                   type="button"
                   data-testid="settings-open-update-radar"
                   onClick={onOpenUpdateRadar}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                 >
-                  <ArrowUpCircle className="h-3 w-3" />
+                  <ArrowUpCircle className="h-3.5 w-3.5 text-[var(--accent)]" />
                   <span>AI 资产更新雷达</span>
                   {updateRadarOutdatedCount > 0 && (
-                    <span className="rounded-full bg-amber-500 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-slate-950">
+                    <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-slate-950">
                       {updateRadarOutdatedCount}
                     </span>
                   )}
@@ -361,21 +319,49 @@ export function SettingsPage({
                   id: "claude" as AiEngine,
                   title: "Claude Code",
                   desc: "终端 claude 启动、续聊与后台 Agent View",
+                  cliPill: null,
                 },
                 {
                   id: "agy" as AiEngine,
                   title: "反重力 CLI (agy)",
                   desc: "终端 agy 启动、无头派发与 .agents/ 配置",
+                  cliPill: agyCli
+                    ? {
+                        ok: agyCli.available,
+                        text: agyCli.available
+                          ? `agy v${agyCli.version ?? "已安装"}`
+                          : "未检测到 agy",
+                        title: agyCli.binaryPath ?? "未检测到 agy.exe",
+                      }
+                    : null,
                 },
                 {
                   id: "t3" as AiEngine,
                   title: "T3 Code",
                   desc: "一键 t3 app 聚焦桌面端 & t3 thread start 派发线程",
+                  cliPill: t3Cli
+                    ? {
+                        ok: t3Cli.available,
+                        text: t3Cli.available
+                          ? `T3 ${t3Cli.version ?? "CLI 已就绪"}`
+                          : "未检测到 T3 CLI",
+                        title: t3Cli.binaryPath ?? "未检测到 t3.cmd",
+                      }
+                    : null,
                 },
                 {
                   id: "codex" as AiEngine,
                   title: "Codex CLI",
                   desc: "终端 codex / resume 续聊、无损 config.toml 与会话沉淀",
+                  cliPill: codexCli
+                    ? {
+                        ok: codexCli.available,
+                        text: codexCli.available
+                          ? codexCli.version || "codex 已安装"
+                          : "未检测到 Codex",
+                        title: codexCli.binaryPath ?? "未检测到 codex CLI",
+                      }
+                    : null,
                 },
               ] as const
             ).map((opt) => {
@@ -385,49 +371,70 @@ export function SettingsPage({
                 <div
                   key={opt.id}
                   data-testid={`settings-default-engine-${opt.id}`}
-                  className={`rounded-xl border p-3.5 text-left transition ${
+                  className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
                     !enabled
                       ? "border-[var(--border-hairline)] bg-[var(--surface-base)]/40 opacity-60"
                       : active
-                      ? "border-indigo-500 bg-indigo-500/10 ring-1 ring-indigo-500/30"
-                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:border-indigo-400/50"
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)]"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:border-[var(--accent-border)]"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                      <input
-                        type="checkbox"
-                        data-testid={`settings-enable-engine-${opt.id}`}
-                        checked={enabled}
-                        onChange={() => handleToggleEnabledEngine(opt.id)}
-                        className="h-3.5 w-3.5 rounded accent-indigo-600"
-                      />
-                      <span>{opt.title}</span>
-                    </label>
-                    {enabled && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next: AppSettings = {
-                            ...draft,
-                            defaultAiEngine: opt.id,
-                          };
-                          setDraft(next);
-                          handleSaveSettings(next);
-                        }}
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
-                          active
-                            ? "bg-indigo-600 text-white"
-                            : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                        <input
+                          type="checkbox"
+                          data-testid={`settings-enable-engine-${opt.id}`}
+                          checked={enabled}
+                          onChange={() => handleToggleEnabledEngine(opt.id)}
+                          className="h-3.5 w-3.5 rounded accent-[var(--accent)]"
+                        />
+                        <span>{opt.title}</span>
+                      </label>
+                      {enabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: AppSettings = {
+                              ...draft,
+                              defaultAiEngine: opt.id,
+                            };
+                            setDraft(next);
+                            handleSaveSettings(next);
+                          }}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                            active
+                              ? "pm-btn-primary"
+                              : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {active ? "当前默认" : "设为默认"}
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                      {opt.desc}
+                    </p>
+                  </div>
+                  {opt.cliPill && (
+                    <div className="mt-2.5 flex items-center">
+                      <span
+                        title={opt.cliPill.title}
+                        className={`inline-flex max-w-full items-center gap-1 truncate rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
+                          opt.cliPill.ok
+                            ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
                         }`}
                       >
-                        {active ? "当前默认" : "设为默认"}
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-                    {opt.desc}
-                  </p>
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            opt.cliPill.ok ? "bg-emerald-500" : "bg-zinc-400"
+                          }`}
+                        />
+                        <span className="truncate">{opt.cliPill.text}</span>
+                      </span>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -1,11 +1,22 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { GlobalChangeItem, T3Overview } from "../types";
+import type {
+  CliToolboxOverview,
+  GlobalAiAssetsInventory,
+  GlobalChangeItem,
+  T3Overview,
+} from "../types";
 import {
   clearAllPageCaches,
+  getCachedAiAssetsInventory,
   getCachedChangePool,
+  getCachedCliToolboxOverview,
   getCachedT3Overview,
   getCachedTodayHighChanges,
+  invalidateAiAssetsInventoryCache,
+  invalidateCliToolboxOverviewCache,
+  setCachedAiAssetsInventory,
   setCachedChangePool,
+  setCachedCliToolboxOverview,
   setCachedT3Overview,
   setCachedTodayHighChanges,
 } from "./pageCache";
@@ -39,5 +50,37 @@ describe("pageCache", () => {
     expect(getCachedT3Overview(null)).toBeNull();
     expect(getCachedTodayHighChanges()).toBeNull();
     expect(getCachedChangePool(false)).toBeNull();
+  });
+
+  it("caches and invalidates AI Assets inventory and CLI Toolbox overview", () => {
+    const mockAssets = {
+      plugins: [],
+      marketplaces: [],
+    } as unknown as GlobalAiAssetsInventory;
+    const mockCli = {
+      projectClis: [],
+      externalTools: [],
+    } as unknown as CliToolboxOverview;
+
+    expect(getCachedAiAssetsInventory()).toBeNull();
+    expect(getCachedCliToolboxOverview()).toBeNull();
+
+    setCachedAiAssetsInventory(mockAssets);
+    setCachedCliToolboxOverview(mockCli);
+    expect(getCachedAiAssetsInventory()).toBe(mockAssets);
+    expect(getCachedCliToolboxOverview()).toBe(mockCli);
+
+    invalidateAiAssetsInventoryCache();
+    expect(getCachedAiAssetsInventory()).toBeNull();
+    expect(getCachedCliToolboxOverview()).toBe(mockCli);
+
+    invalidateCliToolboxOverviewCache();
+    expect(getCachedCliToolboxOverview()).toBeNull();
+
+    setCachedAiAssetsInventory(mockAssets);
+    setCachedCliToolboxOverview(mockCli);
+    clearAllPageCaches();
+    expect(getCachedAiAssetsInventory()).toBeNull();
+    expect(getCachedCliToolboxOverview()).toBeNull();
   });
 });

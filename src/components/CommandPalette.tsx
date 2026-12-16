@@ -1,4 +1,5 @@
 import {
+  Blocks,
   Code2,
   EyeOff,
   FolderKanban,
@@ -113,6 +114,8 @@ export function CommandPalette({
   onToggleFloatingBall,
   onOpenShortcuts,
   onOpenCliToolbox,
+  onOpenAiAssets,
+  onCheckAiUpdates,
   onStealthChanged,
   onOpenT3Thread,
   t3HomeOverride,
@@ -136,6 +139,8 @@ export function CommandPalette({
   onToggleFloatingBall?: () => void;
   onOpenShortcuts?: () => void;
   onOpenCliToolbox?: () => void;
+  onOpenAiAssets?: () => void;
+  onCheckAiUpdates?: () => void;
   onStealthChanged?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
@@ -361,6 +366,34 @@ export function CommandPalette({
             },
           ]
         : []),
+      ...(onOpenAiAssets
+        ? [
+            {
+              id: "act:assets",
+              kind: "action" as const,
+              title: "前往 AI 资产（插件、Skills、MCP 与更新雷达）",
+              subtitle: "Ctrl+6 · 统一查看全局 AI 扩展资产与版本更新状态",
+              onSelect: () => {
+                onClose();
+                onOpenAiAssets();
+              },
+            },
+          ]
+        : []),
+      ...(onCheckAiUpdates
+        ? [
+            {
+              id: "act:check-ai-updates",
+              kind: "action" as const,
+              title: "立即检查 AI 资产更新",
+              subtitle: "打开 AI 资产页并立即联网检测插件市场、Skills 与 MCP 更新",
+              onSelect: () => {
+                onClose();
+                onCheckAiUpdates();
+              },
+            },
+          ]
+        : []),
       ...(onOpenShortcuts
         ? [
             {
@@ -439,7 +472,7 @@ export function CommandPalette({
         id: "act:settings",
         kind: "action",
         title: "打开设置",
-        subtitle: "配置活跃 AI 引擎、扫描目录、悬浮球、MCP 桥接与数据备份",
+        subtitle: "配置活跃 AI 引擎、扫描目录、悬浮条、无头 CLI 与数据备份",
         onSelect: () => {
           onClose();
           onSelectTab("settings");
@@ -550,17 +583,31 @@ export function CommandPalette({
     onToggleFloatingBall,
     onOpenShortcuts,
     onOpenCliToolbox,
+    onOpenAiAssets,
+    onCheckAiUpdates,
     onStealthChanged,
     onToast,
   ]);
+
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[activeIdx]?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, open]);
+
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
@@ -604,6 +651,8 @@ export function CommandPalette({
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
     if (id === "act:sync-sessions") return <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />;
     if (id === "act:cli-toolbox") return <Terminal className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "act:assets") return <Blocks className="h-3.5 w-3.5 text-[var(--accent)]" />;
+    if (id === "act:check-ai-updates") return <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-indigo-500" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;
@@ -635,7 +684,7 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               mode === "sessions"
-                ? "输入对话关键词全文检索历史 Claude 会话（Enter 智能接入/续聊）"
+                ? "输入对话关键词全文检索四引擎历史会话（Enter 智能接入/续聊）"
                 : "搜索项目、历史会话或命令（Enter 详情/接入 · Ctrl+Enter 续聊）"
             }
             className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
@@ -653,7 +702,7 @@ export function CommandPalette({
               onClick={() => setMode("all")}
               className={`rounded px-2 py-0.5 font-medium transition ${
                 mode === "all"
-                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  ? "pm-pill-active"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -665,7 +714,7 @@ export function CommandPalette({
               onClick={() => setMode("sessions")}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
                 mode === "sessions"
-                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                  ? "pm-pill-active"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -709,7 +758,7 @@ export function CommandPalette({
             <div className="py-8 text-center text-xs text-[var(--text-muted)]">
               {mode === "sessions"
                 ? query.trim().length === 0
-                  ? "输入任意中文或英文关键词，即可跨项目检索历史 Claude 对话"
+                  ? "输入任意中文或英文关键词，即可跨项目检索四引擎历史会话"
                   : sessionSearching
                   ? "正在检索历史会话..."
                   : "没有匹配的历史会话（可点右上角「建全量索引」覆盖 90 天前的记录）"
@@ -725,6 +774,9 @@ export function CommandPalette({
               return (
                 <div
                   key={item.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={item.onSelect}
                   className={`group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition ${
