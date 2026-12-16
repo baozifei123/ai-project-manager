@@ -76,9 +76,9 @@ const ShortcutHelpModal = lazy(() =>
     default: m.ShortcutHelpModal,
   }))
 );
-const AiUpdateRadarDrawer = lazy(() =>
-  import("./components/ai-config/AiUpdateRadarDrawer").then((m) => ({
-    default: m.AiUpdateRadarDrawer,
+const AiAssetsPage = lazy(() =>
+  import("./components/AiAssetsPage").then((m) => ({
+    default: m.AiAssetsPage,
   }))
 );
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
@@ -145,7 +145,6 @@ export function App() {
     boundCount: number;
     alertCount: number;
   }>({ boundCount: 0, alertCount: 0 });
-  const [updateRadarOpen, setUpdateRadarOpen] = useState(false);
   const [cachedUpdateRadar, setCachedUpdateRadar] =
     useState<AiUpdateRadarReport | null>(null);
 
@@ -647,6 +646,7 @@ export function App() {
       "sessions",
       "report",
       "cli",
+      "assets",
       "settings",
     ];
     const onKeyDown = (e: KeyboardEvent) => {
@@ -674,7 +674,7 @@ export function App() {
         setSidebarCollapsed((v) => !v);
         return;
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-7]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         e.preventDefault();
         handleSelectTab(NAV_ORDER[idx]);
@@ -1534,7 +1534,6 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         onOpenShortcuts={() => setShortcutHelpOpen(true)}
-        onOpenUpdateRadar={() => setUpdateRadarOpen(true)}
         updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
         projects={projects}
         enabledAiEngines={getEnabledEngines(settings)}
@@ -1649,6 +1648,7 @@ export function App() {
                 onOpenInSessionsCenter={(proj, engine) =>
                   handleOpenProjectInSessions(proj, engine)
                 }
+                onOpenAiAssets={() => handleSelectTab("assets")}
                 onBack={() => {
                   setSelectedProjectId(null);
                   setDetailInitialTab(null);
@@ -1814,6 +1814,11 @@ export function App() {
                 onBadgeStatsChange={setCliBadgeStats}
                 onToast={pushToast}
               />
+            ) : activeTab === "assets" ? (
+              <AiAssetsPage
+                onRadarUpdated={setCachedUpdateRadar}
+                onToast={pushToast}
+              />
             ) : (
               <SettingsPage
                 settings={settings}
@@ -1824,7 +1829,7 @@ export function App() {
                 }}
                 onRescanRequired={() => scanAll(false)}
                 onConfirm={setConfirmState}
-                onOpenUpdateRadar={() => setUpdateRadarOpen(true)}
+                onOpenUpdateRadar={() => handleSelectTab("assets")}
                 updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
                 onToast={pushToast}
               />
@@ -1835,18 +1840,6 @@ export function App() {
       </main>
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
-
-      {updateRadarOpen && (
-        <Suspense fallback={null}>
-          <AiUpdateRadarDrawer
-            initialReport={cachedUpdateRadar}
-            onReportChange={(next) => setCachedUpdateRadar(next)}
-            onPluginsUpdated={() => {}}
-            onToast={pushToast}
-            onClose={() => setUpdateRadarOpen(false)}
-          />
-        </Suspense>
-      )}
 
       <QuickCaptureModal
         open={quickCaptureOpen}

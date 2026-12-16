@@ -2258,6 +2258,48 @@ trust_level = "trusted"
         invalidate_ai_update_radar_cache(&db);
         assert!(get_cached_ai_update_radar(&db).is_none());
 
+        // 6. Zero-network local GlobalAiAssetsInventory across Claude/AGY MCPs + CC-Switch skills DB
+        use ai_project_manager_lib::ai_updates::get_global_ai_assets_inventory_at;
+        use rusqlite::Connection;
+        let fake_home = dir.join("home");
+        fs::create_dir_all(fake_home.join(".gemini").join("config")).unwrap();
+        fs::create_dir_all(fake_home.join(".cc-switch")).unwrap();
+        fs::write(
+            fake_home.join(".claude.json"),
+            r#"{"mcpServers":{"context7":{"type":"http","url":"https://mcp.context7.com/mcp"},"blender":{"command":"uvx","args":["mcp-for-blender"]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            fake_home.join(".gemini").join("config").join("mcp_config.json"),
+            r#"{"mcpServers":{"context7":{"serverUrl":"https://mcp.context7.com/mcp"}}}"#,
+        )
+        .unwrap();
+        {
+            let cc_db = Connection::open(fake_home.join(".cc-switch").join("cc-switch.db")).unwrap();
+            cc_db
+                .execute_batch(
+                    "CREATE TABLE skills (
+                        name TEXT, description TEXT, directory TEXT,
+                        repo_owner TEXT, repo_name TEXT, repo_branch TEXT,
+                        installed_at INTEGER, updated_at INTEGER,
+                        enabled_claude INTEGER, enabled_codex INTEGER, enabled_agy INTEGER, enabled_gemini INTEGER
+                    );
+                    INSERT INTO skills VALUES ('obsidian-cli','Obsidian CLI','obsidian-cli','kepano','obsidian-skills','main',1795000000,0,1,1,1,0);
+                    INSERT INTO skills VALUES ('my-local-skill','Custom','my-local-skill','','','',1795000000,0,1,0,1,0);",
+                )
+                .unwrap();
+        }
+        let inv = get_global_ai_assets_inventory_at(&fake_home, None);
+        assert_eq!(inv.total_skills, 2);
+        assert_eq!(inv.repo_backed_skills_count, 1);
+        assert_eq!(inv.local_only_skills_count, 1);
+        assert_eq!(inv.engine_skill_counts.get("Claude").copied(), Some(2));
+        assert_eq!(inv.engine_skill_counts.get("Codex").copied(), Some(1));
+        let ctx7 = inv.mcps.iter().find(|m| m.name == "context7").expect("context7 deduplicated");
+        assert!(ctx7.engines.contains(&"Claude".to_string()));
+        assert!(ctx7.engines.contains(&"AGY".to_string()));
+        assert_eq!(ctx7.status, "remote_managed");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

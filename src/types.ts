@@ -2231,3 +2231,25 @@ export interface PluginUpdateExecResult {
   stderr: string;
   message: string;
 }
+
+export interface GlobalSkillInventoryItem {
+  name: string;
+  description: string | null;
+  directory: string;
+  repo: string | null;
+  branch: string | null;
+  enabledEngines: string[];
+  localSyncedAt: string | null;
+}
+
+export interface GlobalAiAssetsInventory {
+  marketplaces: PluginMarketplaceUpdateItem[];
+  plugins: PluginUpdateItem[];
+  mcps: McpUpdateItem[];
+  skills: GlobalSkillInventoryItem[];
+  totalSkills: number;
+  repoBackedSkillsCount: number;
+  localOnlySkillsCount: number;
+  engineSkillCounts: Record<string, number>;
+  cachedRadar: AiUpdateRadarReport | null;
+}

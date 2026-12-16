@@ -11,7 +11,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
     title: "视图导航",
     items: [
       { keys: ["Ctrl", "K"], desc: "打开全局命令面板 / 快速跳转项目" },
-      { keys: ["Ctrl", "1 ~ 6"], desc: "切换工作台 / 待改池 / 会话中心 / 复盘统计 / CLI 工具箱 / 设置" },
+      { keys: ["Ctrl", "1 ~ 7"], desc: "切换工作台 / 待改池 / 会话中心 / 复盘统计 / CLI 工具箱 / AI 资产 / 设置" },
       { keys: ["Ctrl", "B"], desc: "折叠或展开左侧导航栏" },
       { keys: ["/"], desc: "聚焦当前页面搜索框" },
       { keys: ["Esc"], desc: "在项目详情页一键返回项目总览" },

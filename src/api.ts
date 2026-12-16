@@ -101,6 +101,7 @@ import type {
   TokenUsageSeriesQuery,
   TokenRangeOverview,
   AiUpdateRadarReport,
+  GlobalAiAssetsInventory,
   PluginUpdateExecResult,
 } from "./types";
 
@@ -1434,6 +1435,8 @@ export const api = {
       cwd: cwd ?? null,
       timeoutSecs: timeoutSecs ?? null,
     }),
+  getGlobalAiAssetsInventory: () =>
+    invoke<GlobalAiAssetsInventory>("get_global_ai_assets_inventory"),
   getCachedAiUpdateRadar: () =>
     invoke<AiUpdateRadarReport | null>("get_cached_ai_update_radar"),
   checkAiAssetUpdates: (forceRefresh: boolean) =>

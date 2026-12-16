@@ -121,6 +121,32 @@ pub struct PluginUpdateExecResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalSkillInventoryItem {
+    pub name: String,
+    pub description: Option<String>,
+    pub directory: String,
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub enabled_engines: Vec<String>,
+    pub local_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalAiAssetsInventory {
+    pub marketplaces: Vec<PluginMarketplaceUpdateItem>,
+    pub plugins: Vec<PluginUpdateItem>,
+    pub mcps: Vec<McpUpdateItem>,
+    pub skills: Vec<GlobalSkillInventoryItem>,
+    pub total_skills: usize,
+    pub repo_backed_skills_count: usize,
+    pub local_only_skills_count: usize,
+    pub engine_skill_counts: BTreeMap<String, usize>,
+    pub cached_radar: Option<AiUpdateRadarReport>,
+}
+
 // ============================================================================
 // Pure Helpers (Version Comparison, Extraction & Validation)
 // ============================================================================
@@ -1620,4 +1646,448 @@ pub fn update_claude_plugin(
         stderr: combined_stderr.trim().to_string(),
         message,
     })
+}
+
+// ============================================================================
+// Fast Zero-Network Local Global AI Assets Inventory
+// ============================================================================
+
+fn read_local_claude_plugins_inventory(
+    home: &Path,
+) -> (Vec<PluginMarketplaceUpdateItem>, Vec<PluginUpdateItem>) {
+    let plugins_dir = home.join(".claude").join("plugins");
+    let mkt_path = plugins_dir.join("known_marketplaces.json");
+    let inst_path = plugins_dir.join("installed_plugins.json");
+
+    let mut marketplaces: Vec<PluginMarketplaceUpdateItem> = Vec::new();
+    if let Ok(raw) = fs::read_to_string(&mkt_path) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            for (name, val) in map {
+                let loc = val
+                    .get("installLocation")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let repo = val
+                    .get("source")
+                    .and_then(|s| s.get("repo"))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                let last_updated = val
+                    .get("lastUpdated")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string);
+                let repo_url = repo.as_deref().map(|r| format!("https://github.com/{r}"));
+                let local_sha = if Path::new(loc).join(".git").exists() {
+                    run_git_capture(&["-C", loc, "rev-parse", "HEAD"])
+                        .ok()
+                        .map(|s| short_sha(&s))
+                } else {
+                    None
+                };
+                let branch = if Path::new(loc).join(".git").exists() {
+                    run_git_capture(&["-C", loc, "rev-parse", "--abbrev-ref", "HEAD"])
+                        .ok()
+                        .filter(|b| !b.is_empty() && b != "HEAD")
+                } else {
+                    None
+                };
+                marketplaces.push(PluginMarketplaceUpdateItem {
+                    name,
+                    repo,
+                    branch,
+                    local_sha,
+                    remote_sha: None,
+                    last_updated,
+                    status: "up_to_date".to_string(),
+                    detail: Some("未执行远端检查".to_string()),
+                    repo_url,
+                });
+            }
+        }
+    }
+    marketplaces.sort_by(|a, b| a.name.cmp(&b.name));
+    let mkt_by_name: HashMap<&str, &PluginMarketplaceUpdateItem> =
+        marketplaces.iter().map(|m| (m.name.as_str(), m)).collect();
+
+    let mut plugins: Vec<PluginUpdateItem> = Vec::new();
+    if let Ok(raw) = fs::read_to_string(&inst_path) {
+        if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+            let map_opt = root
+                .get("plugins")
+                .and_then(|v| v.as_object())
+                .or_else(|| root.as_object());
+            if let Some(map) = map_opt {
+                for (id, val) in map {
+                    let entry = val.as_array().and_then(|arr| arr.first()).unwrap_or(val);
+                    let (name, marketplace) = match id.split_once('@') {
+                        Some((n, m)) => (n.to_string(), m.to_string()),
+                        None => (id.clone(), String::new()),
+                    };
+                    let installed_version = entry
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let installed_sha = entry
+                        .get("gitCommitSha")
+                        .and_then(|v| v.as_str())
+                        .map(short_sha)
+                        .filter(|s| !s.is_empty());
+                    let last_updated = entry
+                        .get("lastUpdated")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| entry.get("installedAt").and_then(|v| v.as_str()))
+                        .map(ToString::to_string);
+                    let repo_url = mkt_by_name
+                        .get(marketplace.as_str())
+                        .and_then(|m| m.repo_url.clone());
+                    plugins.push(PluginUpdateItem {
+                        id: id.clone(),
+                        name,
+                        marketplace,
+                        installed_version,
+                        installed_sha,
+                        latest_sha: None,
+                        last_updated,
+                        status: "unknown".to_string(),
+                        detail: Some("点击「检查全部更新」比对上游".to_string()),
+                        repo_url,
+                    });
+                }
+            }
+        }
+    }
+    plugins.sort_by(|a, b| a.name.cmp(&b.name));
+    (marketplaces, plugins)
+}
+
+fn probe_single_mcp_local_only(spec: &RawMcpSpec, home: &Path) -> McpUpdateItem {
+    if spec.url.is_some()
+        || spec
+            .transport_type
+            .as_deref()
+            .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "http" | "sse" | "streamable-http"))
+    {
+        return McpUpdateItem {
+            name: spec.name.clone(),
+            engines: spec.engines.clone(),
+            source_kind: "remote".to_string(),
+            package_name: None,
+            current_version: None,
+            latest_version: None,
+            status: "remote_managed".to_string(),
+            upgrade_command: None,
+            release_url: spec.url.clone(),
+            detail: Some("远程 HTTP/SSE 服务，由服务端自动更新".to_string()),
+        };
+    }
+
+    let cmd_str = spec.command.as_deref().unwrap_or("").trim();
+    let cmd_lower = cmd_str.to_ascii_lowercase();
+    let all_tokens: Vec<&str> = std::iter::once(cmd_str)
+        .chain(spec.args.iter().map(|s| s.as_str()))
+        .collect();
+
+    let is_uvx = cmd_lower == "uvx" || cmd_lower.ends_with("\\uvx.exe") || cmd_lower.ends_with("/uvx");
+    let is_npx = cmd_lower == "npx"
+        || cmd_lower.ends_with("\\npx.cmd")
+        || cmd_lower.ends_with("\\npx.exe")
+        || ((cmd_lower == "cmd" || cmd_lower == "cmd.exe")
+            && spec.args.iter().any(|a| a.eq_ignore_ascii_case("npx")));
+    if is_uvx || is_npx {
+        let pkg = spec
+            .args
+            .iter()
+            .find(|a| {
+                let al = a.to_ascii_lowercase();
+                !al.starts_with('-') && !matches!(al.as_str(), "/c" | "/d" | "npx" | "uvx" | "-y")
+            })
+            .cloned();
+        let runner = if is_uvx { "uvx" } else { "npx" };
+        return McpUpdateItem {
+            name: spec.name.clone(),
+            engines: spec.engines.clone(),
+            source_kind: "dynamic".to_string(),
+            package_name: pkg,
+            current_version: None,
+            latest_version: None,
+            status: "dynamic".to_string(),
+            upgrade_command: None,
+            release_url: None,
+            detail: Some(format!("由 {runner} 按需运行（动态解析最新版本）")),
+        };
+    }
+
+    if let Some(pkg_dir) = all_tokens.iter().find_map(|t| extract_npm_package_dir(t)) {
+        if let Ok(raw) = fs::read_to_string(pkg_dir.join("package.json")) {
+            if let Ok(pj) = serde_json::from_str::<Value>(&raw) {
+                let pkg_name = pj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&spec.name)
+                    .to_string();
+                let cur_ver = pj.get("version").and_then(|v| v.as_str()).map(ToString::to_string);
+                return McpUpdateItem {
+                    name: spec.name.clone(),
+                    engines: spec.engines.clone(),
+                    source_kind: "npm".to_string(),
+                    package_name: Some(pkg_name.clone()),
+                    current_version: cur_ver,
+                    latest_version: None,
+                    status: "up_to_date".to_string(),
+                    upgrade_command: Some(format!("npm install -g {pkg_name}@latest")),
+                    release_url: Some(format!("https://www.npmjs.com/package/{pkg_name}")),
+                    detail: Some("点击「检查全部更新」比对 npm 最新版".to_string()),
+                };
+            }
+        }
+    }
+
+    let fs_target: Option<PathBuf> = [cmd_str]
+        .into_iter()
+        .chain(spec.args.iter().map(|s| s.as_str()))
+        .find_map(|tok| {
+            let p = PathBuf::from(tok);
+            if p.exists() { Some(p) } else { None }
+        });
+
+    if let Some(target_path) = fs_target.as_deref() {
+        if let Some(repo_dir) = find_enclosing_git_repo(target_path, Some(home)) {
+            let repo_str = repo_dir.to_string_lossy().to_string();
+            let local_full = run_git_capture(&["-C", &repo_str, "rev-parse", "HEAD"]).ok();
+            let remote_url = run_git_capture(&["-C", &repo_str, "remote", "get-url", "origin"]).ok();
+            let gh_repo = remote_url.as_deref().and_then(parse_github_repo_from_remote);
+            let local_ver = read_local_repo_version(&repo_dir);
+            let cur_display = match (local_ver.as_deref(), local_full.as_deref()) {
+                (Some(v), Some(sha)) => Some(format!("{v} ({})", short_sha(sha))),
+                (None, Some(sha)) => Some(short_sha(sha)),
+                (Some(v), None) => Some(v.to_string()),
+                _ => None,
+            };
+            return McpUpdateItem {
+                name: spec.name.clone(),
+                engines: spec.engines.clone(),
+                source_kind: "git".to_string(),
+                package_name: gh_repo
+                    .clone()
+                    .or_else(|| repo_dir.file_name().map(|n| n.to_string_lossy().to_string())),
+                current_version: cur_display,
+                latest_version: None,
+                status: "up_to_date".to_string(),
+                upgrade_command: Some(format!("git -C \"{repo_str}\" pull")),
+                release_url: gh_repo.map(|r| format!("https://github.com/{r}/commits")),
+                detail: Some("本地 Git 仓库，点击「检查全部更新」比对远端".to_string()),
+            };
+        }
+        if let Some((venv_dir, pkg_name, cur_ver)) = find_python_venv_package(target_path) {
+            let pip_path = venv_dir.join("Scripts").join("pip.exe");
+            return McpUpdateItem {
+                name: spec.name.clone(),
+                engines: spec.engines.clone(),
+                source_kind: "pypi".to_string(),
+                package_name: Some(pkg_name.clone()),
+                current_version: Some(cur_ver),
+                latest_version: None,
+                status: "up_to_date".to_string(),
+                upgrade_command: Some(format!("\"{}\" install -U {pkg_name}", pip_path.display())),
+                release_url: Some(format!("https://pypi.org/project/{pkg_name}/")),
+                detail: Some("点击「检查全部更新」比对 PyPI 最新版".to_string()),
+            };
+        }
+        let exe_lower = target_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if exe_lower.starts_with("github-mcp-server") {
+            return McpUpdateItem {
+                name: spec.name.clone(),
+                engines: spec.engines.clone(),
+                source_kind: "github_release".to_string(),
+                package_name: Some("github/github-mcp-server".to_string()),
+                current_version: None,
+                latest_version: None,
+                status: "up_to_date".to_string(),
+                upgrade_command: None,
+                release_url: Some("https://github.com/github/github-mcp-server/releases/latest".to_string()),
+                detail: Some("点击「检查全部更新」比对最新 Release".to_string()),
+            };
+        }
+    }
+
+    McpUpdateItem {
+        name: spec.name.clone(),
+        engines: spec.engines.clone(),
+        source_kind: "manual".to_string(),
+        package_name: None,
+        current_version: None,
+        latest_version: None,
+        status: "manual".to_string(),
+        upgrade_command: None,
+        release_url: None,
+        detail: Some("本地独立脚本/二进制，无自动上游版本源".to_string()),
+    }
+}
+
+fn read_local_cc_switch_skills_inventory(
+    home: &Path,
+) -> (Vec<GlobalSkillInventoryItem>, usize, usize, BTreeMap<String, usize>) {
+    let mut items: Vec<GlobalSkillInventoryItem> = Vec::new();
+    let mut repo_backed = 0usize;
+    let mut local_only = 0usize;
+    let mut engine_counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    let db_path = home.join(".cc-switch").join("cc-switch.db");
+    if let Ok(conn) = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1000));
+        let col_set: std::collections::HashSet<String> = conn
+            .prepare("PRAGMA table_info(skills)")
+            .ok()
+            .and_then(|mut s| {
+                let rows = s.query_map([], |r| r.get::<_, String>(1)).ok()?;
+                Some(rows.flatten().map(|c| c.to_ascii_lowercase()).collect())
+            })
+            .unwrap_or_default();
+
+        let sel_flag = |col: &str| {
+            if col_set.contains(col) {
+                format!("COALESCE({col}, 0)")
+            } else {
+                "0".to_string()
+            }
+        };
+        let sql = format!(
+            "SELECT name, COALESCE(description, ''), COALESCE(directory, name),
+                    COALESCE(repo_owner, ''), COALESCE(repo_name, ''), COALESCE(repo_branch, ''),
+                    COALESCE(installed_at, 0), COALESCE(updated_at, 0),
+                    {}, {}, {}, {}
+             FROM skills
+             ORDER BY LOWER(name) ASC",
+            sel_flag("enabled_claude"),
+            sel_flag("enabled_codex"),
+            sel_flag("enabled_agy"),
+            sel_flag("enabled_gemini"),
+        );
+
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, i64>(10)?,
+                    r.get::<_, i64>(11)?,
+                ))
+            }) {
+                for (name, desc, dir, owner, repo_name, branch, inst, upd, en_cc, en_cdx, en_agy, en_gem) in
+                    rows.flatten()
+                {
+                    let owner_t = owner.trim();
+                    let repo_t = repo_name.trim();
+                    let repo = if !owner_t.is_empty() && !repo_t.is_empty() {
+                        repo_backed += 1;
+                        Some(format!("{owner_t}/{repo_t}"))
+                    } else {
+                        local_only += 1;
+                        None
+                    };
+                    let mut enabled_engines = Vec::new();
+                    for (flag, label) in [
+                        (en_cc, "Claude"),
+                        (en_cdx, "Codex"),
+                        (en_agy, "AGY"),
+                        (en_gem, "Gemini"),
+                    ] {
+                        if flag != 0 {
+                            enabled_engines.push(label.to_string());
+                            *engine_counts.entry(label.to_string()).or_insert(0) += 1;
+                        }
+                    }
+                    let sync_ts = epoch_secs(inst).max(epoch_secs(upd));
+                    items.push(GlobalSkillInventoryItem {
+                        name,
+                        description: if desc.trim().is_empty() {
+                            None
+                        } else {
+                            Some(desc.trim().to_string())
+                        },
+                        directory: dir,
+                        repo,
+                        branch: if branch.trim().is_empty() {
+                            None
+                        } else {
+                            Some(branch.trim().to_string())
+                        },
+                        enabled_engines,
+                        local_synced_at: epoch_to_iso(sync_ts),
+                    });
+                }
+            }
+        }
+    }
+
+    (items, repo_backed, local_only, engine_counts)
+}
+
+pub fn get_global_ai_assets_inventory_at(
+    home: &Path,
+    cached_radar: Option<AiUpdateRadarReport>,
+) -> GlobalAiAssetsInventory {
+    let (local_mkts, local_plugins) = read_local_claude_plugins_inventory(home);
+    let local_mcps: Vec<McpUpdateItem> = collect_global_mcps(home)
+        .iter()
+        .map(|spec| probe_single_mcp_local_only(spec, home))
+        .collect();
+    let (skills, repo_backed, local_only, engine_skill_counts) =
+        read_local_cc_switch_skills_inventory(home);
+    let total_skills = skills.len();
+
+    // If a cached update radar exists, prefer its richer version/status data for plugins & mcps
+    let (marketplaces, plugins, mcps) = if let Some(ref rad) = cached_radar {
+        (
+            if rad.marketplaces.is_empty() {
+                local_mkts
+            } else {
+                rad.marketplaces.clone()
+            },
+            if rad.plugins.is_empty() {
+                local_plugins
+            } else {
+                rad.plugins.clone()
+            },
+            if rad.mcps.is_empty() {
+                local_mcps
+            } else {
+                rad.mcps.clone()
+            },
+        )
+    } else {
+        (local_mkts, local_plugins, local_mcps)
+    };
+
+    GlobalAiAssetsInventory {
+        marketplaces,
+        plugins,
+        mcps,
+        skills,
+        total_skills,
+        repo_backed_skills_count: repo_backed,
+        local_only_skills_count: local_only,
+        engine_skill_counts,
+        cached_radar,
+    }
+}
+
+pub fn get_global_ai_assets_inventory(db: &Database) -> Result<GlobalAiAssetsInventory, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    let cached_radar = get_cached_ai_update_radar(db);
+    Ok(get_global_ai_assets_inventory_at(&home, cached_radar))
 }

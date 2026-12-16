@@ -142,6 +142,7 @@ export function ProjectDetailPage({
   t3ActivityMap,
   onStealthChanged,
   onOpenInSessionsCenter,
+  onOpenAiAssets,
   onBack,
   onProjectUpdated,
   onStageChanged,
@@ -164,6 +165,7 @@ export function ProjectDetailPage({
     project: ProjectDetail["view"],
     engine?: AiEngine
   ) => void;
+  onOpenAiAssets?: () => void;
   onBack: () => void;
   onProjectUpdated: () => void;
   onStageChanged?: (updated: ProjectDetail["view"], prevStage: LifecycleStage) => void;
@@ -2211,6 +2213,7 @@ export function ProjectDetailPage({
                 enabledAiEngines,
               })}
               enabledAiEngines={enabledAiEngines}
+              onOpenAiAssets={onOpenAiAssets}
               onConfirm={onConfirm}
               onToast={onToast}
             />

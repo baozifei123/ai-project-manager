@@ -4128,6 +4128,14 @@ pub async fn run_cli_command(
 }
 
 #[tauri::command]
+pub async fn get_global_ai_assets_inventory(
+    db: State<'_, Database>,
+) -> Result<crate::ai_updates::GlobalAiAssetsInventory, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::ai_updates::get_global_ai_assets_inventory(&db)).await
+}
+
+#[tauri::command]
 pub async fn get_cached_ai_update_radar(
     db: State<'_, Database>,
 ) -> Result<Option<crate::ai_updates::AiUpdateRadarReport>, String> {
