@@ -14,6 +14,11 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  classifyFloatingBallSession,
+  floatingBallRowPresentation,
+  sortFloatingBallSessions,
+} from "../lib/floatingBallUtils";
 import type { FloatingBallDisplayMode } from "../types";
 import { BrandGlyph } from "./BrandLogo";
 
@@ -26,6 +31,7 @@ interface NotableBallSession {
   state: string;
   isLive: boolean;
   isUnread?: boolean;
+  needsReply?: boolean;
   updatedAt: string | null;
   engine: "claude" | "agy" | "t3";
   t3Provider?: string;
@@ -317,18 +323,13 @@ export function FloatingBallPage() {
               state: t.state,
               isLive: t.isLive,
               isUnread: t.isUnread,
+              needsReply: Boolean(t.needsReply),
               updatedAt: t.updatedAt,
               engine: "t3" as const,
               t3Provider: t.provider,
             })),
-          ].sort((a, b) => {
-            const rank = (x: NotableBallSession) =>
-              x.isLive && x.state === "blocked" ? 0 : x.isUnread ? 1 : 2;
-            const diff = rank(a) - rank(b);
-            if (diff !== 0) return diff;
-            return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
-          });
-          setNotableSessions(mergedNotable);
+          ];
+          setNotableSessions(sortFloatingBallSessions(mergedNotable));
 
           // Detect transitions into live `blocked` or `working -> done/idle` for gentle pulse & Windows toast
           const prevMap = prevStateByIdRef.current;
@@ -400,6 +401,7 @@ export function FloatingBallPage() {
             if (!initializedPollRef.current) continue;
             const prev = prevMap.get(key);
             const title = t.title || t.projectTitle;
+            const wasActive = prev === "working" || prev === "live_blocked";
             if (eff === "live_blocked" && prev !== "live_blocked") {
               if (notifyOn) {
                 api
@@ -409,13 +411,35 @@ export function FloatingBallPage() {
                   )
                   .catch(() => {});
               }
-            } else if (prev === "working" && eff === "completed") {
+            } else if (wasActive && eff === "failed") {
               anyJustDone = true;
               if (notifyOn) {
                 api
                   .sendDesktopNotification(
-                    "T3 Code 任务已完成",
-                    `会话「${title}」已完成本轮执行`
+                    "T3 Code 任务执行出错",
+                    `会话「${title}」执行失败，点击悬浮球可一键查看报错`
+                  )
+                  .catch(() => {});
+              }
+            } else if (wasActive && eff === "interrupted") {
+              anyJustDone = true;
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    "T3 Code 任务已中断",
+                    `会话「${title}」已中断，点击悬浮球可一键查看现场`
+                  )
+                  .catch(() => {});
+              }
+            } else if (wasActive && eff === "completed") {
+              anyJustDone = true;
+              if (notifyOn) {
+                api
+                  .sendDesktopNotification(
+                    t.needsReply ? "T3 Code 等待你的回复" : "T3 Code 任务已完成",
+                    t.needsReply
+                      ? `会话「${title}」已结束并等待你的确认或补充信息`
+                      : `会话「${title}」已完成本轮执行`
                   )
                   .catch(() => {});
               }
@@ -468,6 +492,13 @@ export function FloatingBallPage() {
 
   const blockedCount = notableSessions.filter(
     (a) => a.isLive && a.state === "blocked"
+  ).length;
+  const errorCount = notableSessions.filter((a) => {
+    const k = classifyFloatingBallSession(a);
+    return k === "failed" || k === "interrupted";
+  }).length;
+  const needsReplyCount = notableSessions.filter(
+    (a) => classifyFloatingBallSession(a) === "needs_reply"
   ).length;
   const unreadDoneCount = notableSessions.filter((a) => Boolean(a.isUnread)).length;
   const canToggleExpand = maxItems > 0 && notableSessions.length > maxItems;
@@ -934,6 +965,16 @@ export function FloatingBallPage() {
                     <Bell className="h-2.5 w-2.5 text-amber-400" />
                     <span className="text-amber-300">{blockedCount} 待确认</span>
                   </>
+                ) : errorCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+                    <span className="text-red-300">{errorCount} 异常</span>
+                  </>
+                ) : needsReplyCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-orange-400" />
+                    <span className="text-orange-300">{needsReplyCount} 待回复</span>
+                  </>
                 ) : unreadDoneCount > 0 ? (
                   <>
                     <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
@@ -950,8 +991,8 @@ export function FloatingBallPage() {
             <div className="mt-1.5 flex min-h-0 flex-1 flex-col border-t border-white/10 pt-1.5">
               <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 [scrollbar-width:thin]">
                 {visibleSessions.map((s) => {
-                  const isBlocked = s.isLive && s.state === "blocked";
                   const isUnread = Boolean(s.isUnread);
+                  const rowUi = floatingBallRowPresentation(s);
                   return (
                     <div
                       key={`${s.engine}:${s.id}`}
@@ -977,7 +1018,13 @@ export function FloatingBallPage() {
                         }}
                         title={
                           s.engine === "t3"
-                            ? `点击直达 T3 Code 该具体会话（自动消红点）`
+                            ? rowUi.kind === "failed"
+                              ? "该会话执行出错 · 点击直达 T3 Code 查看（自动消红点）"
+                              : rowUi.kind === "interrupted"
+                              ? "该会话已中断 · 点击直达 T3 Code 查看（自动消红点）"
+                              : rowUi.kind === "needs_reply"
+                              ? "该会话已结束并疑似等待你的回复/资料 · 点击直达 T3 Code（自动消红点）"
+                              : "点击直达 T3 Code 该具体会话（自动消红点）"
                             : s.engine === "agy"
                             ? `点击执行 agy -r ${s.id} 接管反重力会话`
                             : isUnread
@@ -988,17 +1035,7 @@ export function FloatingBallPage() {
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              isBlocked
-                                ? "bg-amber-400 shadow-[0_0_6px_#f59e0b]"
-                                : isUnread
-                                ? "bg-rose-400 shadow-[0_0_6px_#f43f5e]"
-                                : s.engine === "t3"
-                                ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
-                                : s.engine === "agy"
-                                ? "bg-indigo-400 shadow-[0_0_6px_#818cf8]"
-                                : "bg-sky-400 shadow-[0_0_6px_#38bdf8]"
-                            }`}
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${rowUi.dotClass}`}
                           />
                           {s.engine === "t3" && (
                             <span className="shrink-0 rounded bg-emerald-500/25 px-1 font-mono text-[9px] font-semibold text-emerald-200">
@@ -1015,24 +1052,10 @@ export function FloatingBallPage() {
                           </span>
                         </span>
                         <span
-                          className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${
-                            isBlocked
-                              ? "text-amber-300"
-                              : isUnread
-                              ? "text-rose-300"
-                              : s.engine === "t3"
-                              ? "text-emerald-300"
-                              : "text-sky-300"
-                          }`}
+                          className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${rowUi.actionClass}`}
                         >
                           <Terminal className="h-2.5 w-2.5" />
-                          {isBlocked
-                            ? "去确认"
-                            : isUnread
-                            ? "去查看"
-                            : s.engine === "t3"
-                            ? "切窗口"
-                            : "接入"}
+                          {rowUi.actionLabel}
                         </span>
                       </button>
                       {s.engine === "t3" && (

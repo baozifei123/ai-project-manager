@@ -490,10 +490,14 @@ pub struct T3FloatingBallSession {
     pub workspace_root: String,
     pub title: String,
     pub provider: String,
-    /// `"blocked"` | `"working"` | `"completed"`
+    /// `"blocked"` | `"working"` | `"failed"` | `"interrupted"` | `"completed"`
     pub state: String,
     pub is_live: bool,
     pub is_unread: bool,
+    /// Heuristic signal (zero-token, local SQLite read): true when an unread `completed`
+    /// thread's final assistant message appears to ask the user a question or request input.
+    #[serde(default)]
+    pub needs_reply: bool,
     pub updated_at: String,
     pub hosted_native_ids: Vec<String>,
 }
@@ -5250,6 +5254,206 @@ pub fn get_t3_floating_ball_snapshot(
     query_t3_floating_ball_snapshot_from_conn(&conn, env.server_online, baseline_at, watermarks)
 }
 
+/// Parse an RFC3339 timestamp into epoch milliseconds for exact cross-format comparison
+/// (avoids lexicographic bugs between `...Z` and `...+00:00` or differing fractional digits).
+fn parse_rfc3339_epoch_ms(ts: &str) -> Option<i64> {
+    let trimmed = ts.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+fn ts_gt(lhs: &str, rhs: &str) -> bool {
+    if lhs.trim().is_empty() {
+        return false;
+    }
+    if rhs.trim().is_empty() {
+        return true;
+    }
+    match (parse_rfc3339_epoch_ms(lhs), parse_rfc3339_epoch_ms(rhs)) {
+        (Some(a), Some(b)) => a > b,
+        _ => lhs > rhs,
+    }
+}
+
+fn ts_gte(lhs: &str, rhs: &str) -> bool {
+    if lhs.trim().is_empty() {
+        return false;
+    }
+    if rhs.trim().is_empty() {
+        return true;
+    }
+    match (parse_rfc3339_epoch_ms(lhs), parse_rfc3339_epoch_ms(rhs)) {
+        (Some(a), Some(b)) => a >= b,
+        _ => lhs >= rhs,
+    }
+}
+
+fn max_ts<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if ts_gt(a, b) {
+        a
+    } else if !b.trim().is_empty() {
+        b
+    } else {
+        a
+    }
+}
+
+/// Strip markdown link targets `](http...)` / `](file...)` so URL query `?` never fools
+/// end-of-sentence question detection.
+fn strip_markdown_link_urls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 2 < bytes.len() && bytes[i] == b']' && bytes[i + 1] == b'(' {
+            let rest = &s[i + 2..];
+            if rest.starts_with("http://")
+                || rest.starts_with("https://")
+                || rest.starts_with("file://")
+            {
+                if let Some(close) = rest.find(')') {
+                    out.push(']');
+                    i += 2 + close + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Zero-token heuristic: returns `true` when an assistant's final completed reply clearly
+/// ends by asking the user a question, requesting confirmation/choice, or asking for info.
+pub fn assistant_reply_looks_like_question(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.chars().count() < 3 {
+        return false;
+    }
+    // If the response ends with a fenced code block, treat it as a normal deliverable
+    if trimmed.ends_with("```") {
+        return false;
+    }
+
+    // Focus on the tail (~360 chars) / last 4 non-empty lines to avoid mid-body false positives
+    let tail_lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("---") && !l.starts_with("==="))
+        .collect();
+    if tail_lines.is_empty() {
+        return false;
+    }
+    let start_idx = tail_lines.len().saturating_sub(4);
+    let tail_joined = strip_markdown_link_urls(&tail_lines[start_idx..].join("\n"));
+
+    // 1. Last non-empty line ends with a question mark (after stripping trailing markdown wrappers)
+    if let Some(last_line) = tail_joined.lines().last() {
+        let cleaned_last = last_line.trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '*' | '_' | '`' | '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】')
+        });
+        if cleaned_last.ends_with('？') || cleaned_last.ends_with('?') {
+            return true;
+        }
+    }
+
+    // 2. Explicit decision / reply prompts in the final paragraph
+    let tail_lower = tail_joined.to_lowercase();
+    const ZH_CUES: &[&str] = &[
+        "请确认",
+        "请选择",
+        "请回复",
+        "请直接回复",
+        "请提供",
+        "需要你确认",
+        "需要您确认",
+        "需要提供",
+        "请告诉我",
+        "告诉我你的选择",
+        "确认后再",
+        "确认一下",
+        "拍板",
+        "选哪",
+        "优先做哪",
+        "按哪种",
+        "是否需要",
+        "是否继续",
+        "要不要",
+        "你希望",
+        "你倾向",
+    ];
+    if ZH_CUES.iter().any(|cue| tail_joined.contains(cue)) {
+        return true;
+    }
+    if tail_joined.contains("❓") && (tail_joined.contains("Q1") || tail_joined.contains("Q2")) {
+        return true;
+    }
+    const EN_CUES: &[&str] = &[
+        "please confirm",
+        "please choose",
+        "please reply",
+        "please let me know",
+        "let me know which",
+        "let me know if you'd like",
+        "let me know how you'd like",
+        "would you like me to",
+        "do you want me to",
+        "which option",
+        "how would you like to proceed",
+    ];
+    EN_CUES.iter().any(|cue| tail_lower.contains(cue))
+}
+
+fn load_latest_assistant_reply_text(
+    conn: &Connection,
+    thread_id: &str,
+    run_id: &str,
+) -> Option<String> {
+    if !table_exists(conn, "orchestration_v2_projection_messages") {
+        return None;
+    }
+    let has_search_text =
+        table_has_column(conn, "orchestration_v2_projection_messages", "search_text");
+    let has_run_id = table_has_column(conn, "orchestration_v2_projection_messages", "run_id");
+    let text_expr = if has_search_text {
+        "COALESCE(NULLIF(search_text, ''), json_extract(payload_json, '$.text'), '')"
+    } else {
+        "COALESCE(json_extract(payload_json, '$.text'), '')"
+    };
+
+    if has_run_id && !run_id.trim().is_empty() {
+        let sql = format!(
+            "SELECT {text_expr} FROM orchestration_v2_projection_messages
+             WHERE thread_id = ?1 AND run_id = ?2 AND role = 'assistant'
+             ORDER BY created_at DESC LIMIT 1"
+        );
+        if let Ok(text) = conn.query_row(&sql, rusqlite::params![thread_id, run_id], |r| {
+            r.get::<_, String>(0)
+        }) {
+            if !text.trim().is_empty() {
+                return Some(text);
+            }
+        }
+    }
+
+    let fallback_sql = format!(
+        "SELECT {text_expr} FROM orchestration_v2_projection_messages
+         WHERE thread_id = ?1 AND role = 'assistant'
+         ORDER BY created_at DESC LIMIT 1"
+    );
+    conn.query_row(&fallback_sql, rusqlite::params![thread_id], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .filter(|t| !t.trim().is_empty())
+}
+
 /// Core Floating Ball T3 snapshot query (separated so tests can verify live/blocked/unread
 /// invariants directly against a SQLite connection without requiring a running T3 daemon).
 pub fn query_t3_floating_ball_snapshot_from_conn(
@@ -5300,8 +5504,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
-    // 2. Latest run status + requested_at + completed_at per thread
+    // 2. Latest run id + status + requested_at + completed_at per thread
     struct LatestRunInfo {
+        run_id: String,
         status: String,
         requested_at: String,
         completed_at: String,
@@ -5311,7 +5516,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let has_req = table_has_column(conn, "orchestration_v2_projection_runs", "requested_at");
         let has_comp = table_has_column(conn, "orchestration_v2_projection_runs", "completed_at");
         let sql = format!(
-            "SELECT r.thread_id, r.status, {}, {}
+            "SELECT r.thread_id, COALESCE(r.run_id, ''), r.status, {}, {}
              FROM orchestration_v2_projection_runs r
              INNER JOIN (
                  SELECT thread_id, MAX(ordinal) AS max_ord
@@ -5326,14 +5531,16 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
+                    r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3).unwrap_or(None).unwrap_or_default(),
+                    r.get::<_, Option<String>>(4).unwrap_or(None).unwrap_or_default(),
                 ))
             }) {
-                for (tid, status, requested_at, completed_at) in rows.flatten() {
+                for (tid, run_id, status, requested_at, completed_at) in rows.flatten() {
                     latest_run_by_thread.insert(
                         tid,
                         LatestRunInfo {
+                            run_id,
                             status,
                             requested_at,
                             completed_at,
@@ -5433,7 +5640,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
         let settled_at = payload.get("settledAt").and_then(|v| v.as_str()).unwrap_or("");
         let unsettled_at = payload.get("unsettledAt").and_then(|v| v.as_str()).unwrap_or("");
-        let is_settled = !settled_at.is_empty() && (unsettled_at.is_empty() || settled_at > unsettled_at);
+        let is_settled =
+            !settled_at.is_empty() && (unsettled_at.is_empty() || ts_gt(settled_at, unsettled_at));
         if is_settled {
             continue;
         }
@@ -5456,6 +5664,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             .to_string();
 
         let latest_run = latest_run_by_thread.get(&thread_id);
+        let run_id = latest_run.map(|r| r.run_id.as_str()).unwrap_or("");
         let run_st = latest_run.map(|r| r.status.as_str()).unwrap_or("idle");
         let run_requested_at = latest_run.map(|r| r.requested_at.as_str()).unwrap_or("");
         let run_completed_at = latest_run.map(|r| r.completed_at.as_str()).unwrap_or("");
@@ -5471,33 +5680,40 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             && pending_request_at.get(&thread_id).is_some_and(|req_at| {
                 req_at.is_empty()
                     || run_requested_at.is_empty()
-                    || req_at.as_str() >= run_requested_at
+                    || ts_gte(req_at.as_str(), run_requested_at)
             });
 
-        let last_visited_at = payload
-            .get("lastVisitedAt")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        // Do NOT trust T3's `lastVisitedAt`: T3 automatically bumps `lastVisitedAt` ~15-60ms
+        // after completion on the active tab (even in background) and ~120s after completion on
+        // all idle background threads, which caused unread red dots to vanish silently.
+        // Instead rely solely on AI-PM's own `baseline_at` + `session_read_watermarks` (plus
+        // natural clearing when a new run starts, the thread is settled/archived, or 24h passes).
         let wm_key = format!("t3:{}", thread_id.to_lowercase());
         let local_seen = watermarks.get(&wm_key).map(|s| s.as_str()).unwrap_or("");
-        let effective_seen = [baseline_at, last_visited_at, local_seen]
-            .into_iter()
-            .max()
-            .unwrap_or("");
+        let effective_seen = max_ts(baseline_at, local_seen);
 
-        // True completion-based unread check: ONLY count threads whose latest run actually
-        // completed within 24h and strictly after `effective_seen`. Metadata-only updates
-        // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger!
+        // True terminal-run unread check: notify on `completed`, `failed`, and `interrupted`
+        // (keep user-initiated `cancelled` / `rolled_back` quiet). Metadata-only updates
+        // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger.
+        let is_notable_terminal = matches!(run_st, "completed" | "failed" | "interrupted");
         let is_unread = !is_blocked
             && !is_running
-            && run_st == "completed"
+            && is_notable_terminal
             && !run_completed_at.is_empty()
-            && run_completed_at >= cutoff_24h.as_str()
-            && run_completed_at > effective_seen;
+            && ts_gte(run_completed_at, &cutoff_24h)
+            && ts_gt(run_completed_at, effective_seen);
 
         if !is_blocked && !is_running && !is_unread {
             continue;
         }
+
+        let needs_reply = if is_unread && run_st == "completed" {
+            load_latest_assistant_reply_text(conn, &thread_id, run_id)
+                .map(|txt| assistant_reply_looks_like_question(&txt))
+                .unwrap_or(false)
+        } else {
+            false
+        };
 
         let (state, is_live) = if is_blocked {
             blocked_count += 1;
@@ -5509,7 +5725,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             ("working".to_string(), true)
         } else {
             unread_count += 1;
-            ("completed".to_string(), false)
+            (run_st.to_string(), false)
         };
 
         let hosted = native_ids_by_thread.remove(&thread_id).unwrap_or_default();
@@ -5533,6 +5749,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             state,
             is_live,
             is_unread,
+            needs_reply,
             updated_at: display_updated_at,
             hosted_native_ids: hosted,
         });
@@ -5542,15 +5759,25 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let rank = |s: &T3FloatingBallSession| {
             if s.is_live && s.state == "blocked" {
                 0
-            } else if s.is_unread {
+            } else if s.is_unread && matches!(s.state.as_str(), "failed" | "interrupted") {
                 1
-            } else {
+            } else if s.is_unread && s.needs_reply {
                 2
+            } else if s.is_unread {
+                3
+            } else {
+                4
             }
         };
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
+        rank(a).cmp(&rank(b)).then_with(|| {
+            if ts_gt(&b.updated_at, &a.updated_at) {
+                std::cmp::Ordering::Greater
+            } else if ts_gt(&a.updated_at, &b.updated_at) {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
     });
 
     Ok(T3FloatingBallSnapshot {

@@ -2046,9 +2046,10 @@ export interface T3FloatingBallSession {
   workspaceRoot: string;
   title: string;
   provider: string;
-  state: "blocked" | "working" | "completed" | string;
+  state: "blocked" | "working" | "failed" | "interrupted" | "completed" | string;
   isLive: boolean;
   isUnread: boolean;
+  needsReply?: boolean;
   updatedAt: string;
   hostedNativeIds: string[];
 }

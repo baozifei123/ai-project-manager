@@ -1973,10 +1973,21 @@ trust_level = "trusted"
     #[test]
     fn adv_18_floating_ball_blocked_and_unarchive_unread_invariants() {
         use ai_project_manager_lib::agent_stealth::resolve_effective_job_state;
-        use ai_project_manager_lib::t3code::query_t3_floating_ball_snapshot_from_conn;
+        use ai_project_manager_lib::t3code::{
+            assistant_reply_looks_like_question, query_t3_floating_ball_snapshot_from_conn,
+        };
         use chrono::{Duration, Utc};
         use rusqlite::Connection;
         use std::collections::HashMap;
+
+        // 0. Zero-token question/reply heuristic invariants
+        assert!(assistant_reply_looks_like_question("还需要您补充 2025 年明细账，是否现在发给我？"));
+        assert!(assistant_reply_looks_like_question("请确认按方案 A 还是方案 B 推进。"));
+        assert!(assistant_reply_looks_like_question("❓ **Q1** - 请直接回复各题选择"));
+        assert!(assistant_reply_looks_like_question("Would you like me to apply this patch?"));
+        assert!(!assistant_reply_looks_like_question("已完成全部改动并通过 54 项测试，见 [文档](https://example.com/doc?tab=1)。"));
+        assert!(!assistant_reply_looks_like_question("已输出配置：\n```json\n{\"ok\": true}\n```"));
+        assert!(!assistant_reply_looks_like_question("ok"));
 
         // 1. Dead Claude `blocked` job must downgrade to `stopped`; live `blocked` stays `blocked`
         assert_eq!(resolve_effective_job_state("blocked", None, false, None), "stopped");
@@ -1984,7 +1995,7 @@ trust_level = "trusted"
         assert_eq!(resolve_effective_job_state("blocked", None, true, None), "blocked");
         assert_eq!(resolve_effective_job_state("blocked", None, true, Some("busy")), "working");
 
-        // 2. Build synthetic T3 statev2.sqlite covering all restore/blocked/unread edge cases
+        // 2. Build synthetic T3 statev2.sqlite covering restore/blocked/unread/failed/interrupted/needsReply edge cases
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             r#"
@@ -2018,6 +2029,15 @@ trust_level = "trusted"
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE orchestration_v2_projection_messages (
+                message_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                run_id TEXT,
+                role TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                search_text TEXT NOT NULL DEFAULT ''
+            );
             "#,
         )
         .unwrap();
@@ -2033,7 +2053,7 @@ trust_level = "trusted"
         )
         .unwrap();
 
-        // Thread A: restored historical thread with stale pending request & interrupted run -> MUST NOT be blocked or unread!
+        // Thread A: restored historical thread with stale pending request & old interrupted run (< baseline) -> MUST NOT be blocked or unread!
         conn.execute(
             "INSERT INTO orchestration_v2_projection_threads VALUES
              ('th-stale-pending', 'p1', '旧归档残留pending', 'claudeAgent', ?1, NULL, NULL, '{}')",
@@ -2061,17 +2081,16 @@ trust_level = "trusted"
         )
         .unwrap();
 
-        // Thread C: previously visited completed thread whose updated_at was bumped by pin/unarchive -> MUST NOT re-light unread!
-        let payload_c = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(30));
+        // Thread C: previously read thread (in local watermark) whose updated_at was bumped by pin/unarchive -> MUST NOT re-light unread!
         conn.execute(
             "INSERT INTO orchestration_v2_projection_threads VALUES
-             ('th-visited-bumped', 'p1', '已看过被置顶刷时间', 'codex', ?1, NULL, NULL, ?2)",
-            [iso(1), payload_c],
+             ('th-watermarked-bumped', 'p1', '已读被置顶刷时间', 'codex', ?1, NULL, NULL, '{}')",
+            [iso(1)],
         )
         .unwrap();
         conn.execute(
             "INSERT INTO orchestration_v2_projection_runs VALUES
-             ('r-c1', 'th-visited-bumped', 1, 'completed', ?1, ?2)",
+             ('r-c1', 'th-watermarked-bumped', 1, 'completed', ?1, ?2)",
             [iso(50), iso(40)],
         )
         .unwrap();
@@ -2116,12 +2135,12 @@ trust_level = "trusted"
         )
         .unwrap();
 
-        // Thread F: genuinely newly completed thread (completed_at > lastVisitedAt & baseline) -> MUST be unread!
-        let payload_f = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(20));
+        // Thread F: newly completed thread whose `lastVisitedAt` was auto-bumped by T3 +120s AFTER completion -> MUST STILL be unread!
+        let payload_f = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(1));
         conn.execute(
             "INSERT INTO orchestration_v2_projection_threads VALUES
-             ('th-fresh-done', 'p1', '刚跑完新轮次', 'antigravity', ?1, NULL, NULL, ?2)",
-            [iso(3), payload_f],
+             ('th-fresh-done', 'p1', '后台跑完被T3自动刷lastVisitedAt', 'antigravity', ?1, NULL, NULL, ?2)",
+            [iso(1), payload_f],
         )
         .unwrap();
         conn.execute(
@@ -2130,32 +2149,122 @@ trust_level = "trusted"
             [iso(10), iso(3)],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES
+             ('m-f1', 'th-fresh-done', 'r-f1', 'assistant', ?1, '{}', '已完成附注底稿生成，所有勾稽均已通过。')",
+            [iso(3)],
+        )
+        .unwrap();
 
-        let empty_wm: HashMap<String, String> = HashMap::new();
-        let snap = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &empty_wm)
+        // Thread G: newly completed thread asking user a question -> unread + needs_reply=true!
+        let payload_g = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(4));
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-needs-reply', 'p1', '铸金试算附注填报与资料需求', 'antigravity', ?1, NULL, NULL, ?2)",
+            [iso(4), payload_g],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-g1', 'th-needs-reply', 1, 'completed', ?1, ?2)",
+            [iso(12), iso(4)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES
+             ('m-g1', 'th-needs-reply', 'r-g1', 'assistant', ?1, '{}', '已整理完初稿，请确认是否需要先补充关联方资料清单？')",
+            [iso(4)],
+        )
+        .unwrap();
+
+        // Thread H: newly failed run -> unread with state="failed"
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-fresh-failed', 'p1', '执行报错会话', 'codex', ?1, NULL, NULL, '{}')",
+            [iso(2)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-h1', 'th-fresh-failed', 1, 'failed', ?1, ?2)",
+            [iso(6), iso(2)],
+        )
+        .unwrap();
+
+        // Thread I: newly interrupted run -> unread with state="interrupted"
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-fresh-interrupted', 'p1', '中途中断会话', 'antigravity', ?1, NULL, NULL, '{}')",
+            [iso(5)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-i1', 'th-fresh-interrupted', 1, 'interrupted', ?1, ?2)",
+            [iso(8), iso(5)],
+        )
+        .unwrap();
+
+        // Thread J: user-cancelled run -> MUST stay quiet
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-cancelled', 'p1', '手动取消会话', 'codex', ?1, NULL, NULL, '{}')",
+            [iso(2)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-j1', 'th-cancelled', 1, 'cancelled', ?1, ?2)",
+            [iso(5), iso(2)],
+        )
+        .unwrap();
+
+        let mut base_wm: HashMap<String, String> = HashMap::new();
+        base_wm.insert("t3:th-watermarked-bumped".to_string(), iso(30));
+
+        let snap = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &base_wm)
             .unwrap();
 
         assert_eq!(snap.blocked_count, 1, "only live fresh pending thread may be blocked: {snap:?}");
         assert_eq!(snap.working_count, 1, "live running thread with stale req stays working: {snap:?}");
-        assert_eq!(snap.unread_count, 1, "only genuinely newly completed run may be unread: {snap:?}");
+        assert_eq!(snap.unread_count, 4, "failed + interrupted + needs_reply + done must all be unread: {snap:?}");
 
-        let ids: Vec<(&str, &str, bool)> = snap
-            .sessions
-            .iter()
-            .map(|s| (s.thread_id.as_str(), s.state.as_str(), s.is_unread))
-            .collect();
-        assert!(ids.contains(&("th-live-blocked", "blocked", false)));
-        assert!(ids.contains(&("th-live-old-req", "working", false)));
-        assert!(ids.contains(&("th-fresh-done", "completed", true)));
-        assert!(!ids.iter().any(|(id, _, _)| *id == "th-stale-pending"));
-        assert!(!ids.iter().any(|(id, _, _)| *id == "th-unarchived-import"));
-        assert!(!ids.iter().any(|(id, _, _)| *id == "th-visited-bumped"));
+        // Verify strict priority order: blocked -> failed/interrupted -> needs_reply -> completed -> working
+        let ordered_ids: Vec<&str> = snap.sessions.iter().map(|s| s.thread_id.as_str()).collect();
+        assert_eq!(
+            ordered_ids,
+            vec![
+                "th-live-blocked",
+                "th-fresh-failed",
+                "th-fresh-interrupted",
+                "th-needs-reply",
+                "th-fresh-done",
+                "th-live-old-req",
+            ]
+        );
 
-        // 3. Watermark written on silent project restore suppresses Thread F; newer run re-lights it!
-        let mut wm = HashMap::new();
+        let by_id = |id: &str| snap.sessions.iter().find(|s| s.thread_id == id).unwrap();
+        assert_eq!(by_id("th-fresh-failed").state, "failed");
+        assert!(by_id("th-fresh-failed").is_unread);
+        assert!(!by_id("th-fresh-failed").needs_reply);
+        assert_eq!(by_id("th-fresh-interrupted").state, "interrupted");
+        assert!(by_id("th-fresh-interrupted").is_unread);
+        assert!(by_id("th-needs-reply").needs_reply);
+        assert!(!by_id("th-fresh-done").needs_reply);
+
+        assert!(!ordered_ids.contains(&"th-stale-pending"));
+        assert!(!ordered_ids.contains(&"th-unarchived-import"));
+        assert!(!ordered_ids.contains(&"th-watermarked-bumped"));
+        assert!(!ordered_ids.contains(&"th-cancelled"));
+
+        // 3. Watermark written on click/restore suppresses Thread F; newer run re-lights it!
+        let mut wm = base_wm.clone();
         wm.insert("t3:th-fresh-done".to_string(), iso(2));
+        wm.insert("t3:th-needs-reply".to_string(), iso(2));
+        wm.insert("t3:th-fresh-failed".to_string(), iso(1));
+        wm.insert("t3:th-fresh-interrupted".to_string(), iso(1));
         let snap2 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wm).unwrap();
-        assert_eq!(snap2.unread_count, 0, "watermark must suppress restored thread unread");
+        assert_eq!(snap2.unread_count, 0, "watermarks must suppress read threads");
 
         conn.execute(
             "INSERT INTO orchestration_v2_projection_runs VALUES
@@ -2164,7 +2273,7 @@ trust_level = "trusted"
         )
         .unwrap();
         let snap3 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wm).unwrap();
-        assert_eq!(snap3.unread_count, 1, "new run after restore watermark must notify normally");
+        assert_eq!(snap3.unread_count, 1, "new run after watermark must notify normally");
     }
 
     #[test]
