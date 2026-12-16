@@ -1363,6 +1363,24 @@ pub struct AppSettings {
     /// Saved favorite CLI command recipes for quick execution in CLI Runner.
     #[serde(default)]
     pub cli_recipes: Vec<CliRecipe>,
+    /// T3 Code context warning threshold for Antigravity / Claude (tokens, default 150K).
+    #[serde(default = "default_t3_context_warn_tokens")]
+    pub t3_context_warn_tokens: u64,
+    /// T3 Code context critical threshold for Antigravity / Claude (tokens, default 250K).
+    #[serde(default = "default_t3_context_critical_tokens")]
+    pub t3_context_critical_tokens: u64,
+    /// T3 Code context warning threshold for Codex (tokens, default 120K).
+    #[serde(default = "default_t3_codex_context_warn_tokens")]
+    pub t3_codex_context_warn_tokens: u64,
+    /// T3 Code context critical threshold for Codex (tokens, default 180K).
+    #[serde(default = "default_t3_codex_context_critical_tokens")]
+    pub t3_codex_context_critical_tokens: u64,
+    /// Idle days threshold separating active bloated threads (compact) vs zombie bloated threads (settle).
+    #[serde(default = "default_t3_context_zombie_idle_days")]
+    pub t3_context_zombie_idle_days: u32,
+    /// Enable single-fire debounced desktop notification when an active T3 session crosses critical context threshold.
+    #[serde(default = "default_true")]
+    pub t3_context_notify_enabled: bool,
 }
 
 fn default_enabled_ai_engines() -> Vec<String> {
@@ -1395,6 +1413,26 @@ fn default_floating_ball_display_mode() -> String {
 
 fn default_floating_ball_max_items() -> u32 {
     4
+}
+
+fn default_t3_context_warn_tokens() -> u64 {
+    150_000
+}
+
+fn default_t3_context_critical_tokens() -> u64 {
+    250_000
+}
+
+fn default_t3_codex_context_warn_tokens() -> u64 {
+    120_000
+}
+
+fn default_t3_codex_context_critical_tokens() -> u64 {
+    180_000
+}
+
+fn default_t3_context_zombie_idle_days() -> u32 {
+    3
 }
 
 impl Default for AppSettings {
@@ -1433,6 +1471,12 @@ impl Default for AppSettings {
             prompt_progress_on_session_close: true,
             ignored_cli_commands: Vec::new(),
             cli_recipes: Vec::new(),
+            t3_context_warn_tokens: default_t3_context_warn_tokens(),
+            t3_context_critical_tokens: default_t3_context_critical_tokens(),
+            t3_codex_context_warn_tokens: default_t3_codex_context_warn_tokens(),
+            t3_codex_context_critical_tokens: default_t3_codex_context_critical_tokens(),
+            t3_context_zombie_idle_days: default_t3_context_zombie_idle_days(),
+            t3_context_notify_enabled: true,
         }
     }
 }

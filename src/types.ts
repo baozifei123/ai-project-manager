@@ -933,6 +933,12 @@ export interface AppSettings {
   promptProgressOnSessionClose?: boolean;
   ignoredCliCommands?: string[];
   cliRecipes?: CliRecipe[];
+  t3ContextWarnTokens?: number;
+  t3ContextCriticalTokens?: number;
+  t3CodexContextWarnTokens?: number;
+  t3CodexContextCriticalTokens?: number;
+  t3ContextZombieIdleDays?: number;
+  t3ContextNotifyEnabled?: boolean;
 }
 
 export interface T3ProjectActivitySummary {
@@ -1764,6 +1770,9 @@ export interface T3ThreadEntry {
   createdAt: string;
   updatedAt: string;
   linkedPrUrl: string | null;
+  activeProviderThreadId?: string | null;
+  contextUsedTokens?: number | null;
+  contextMaxTokens?: number | null;
 }
 
 export interface T3Overview {
@@ -2052,6 +2061,9 @@ export interface T3FloatingBallSession {
   needsReply?: boolean;
   updatedAt: string;
   hostedNativeIds: string[];
+  activeProviderThreadId?: string | null;
+  contextUsedTokens?: number | null;
+  contextMaxTokens?: number | null;
 }
 
 export interface T3FloatingBallSnapshot {

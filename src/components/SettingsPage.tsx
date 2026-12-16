@@ -582,6 +582,144 @@ export function SettingsPage({
                 </button>
               </div>
             </div>
+
+            <div className="sm:col-span-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-semibold text-[var(--text-primary)]">
+                    T3 会话上下文水位预警与防膨胀提醒
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                    零 Token 直读 T3 实时上下文大小，超预警线高亮、超红线单次桌面提醒，闲置超期归为僵尸膨胀建议零成本 Settle。
+                  </p>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={draft.t3ContextNotifyEnabled ?? true}
+                    onChange={(e) => {
+                      const next: AppSettings = {
+                        ...draft,
+                        t3ContextNotifyEnabled: e.target.checked,
+                      };
+                      setDraft(next);
+                      handleSaveSettings(next);
+                    }}
+                    className="rounded"
+                  />
+                  跨红线弹桌面提醒
+                </label>
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                <div>
+                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    AGY/Claude 橙线 (K)
+                  </label>
+                  <input
+                    type="number"
+                    min={30}
+                    max={990}
+                    step={10}
+                    value={Math.round((draft.t3ContextWarnTokens ?? 150000) / 1000)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        t3ContextWarnTokens: Math.max(30, Number(e.target.value) || 150) * 1000,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    AGY/Claude 红线 (K)
+                  </label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={1000}
+                    step={10}
+                    value={Math.round((draft.t3ContextCriticalTokens ?? 250000) / 1000)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        t3ContextCriticalTokens:
+                          Math.max(50, Number(e.target.value) || 250) * 1000,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    Codex 橙线 (K)
+                  </label>
+                  <input
+                    type="number"
+                    min={30}
+                    max={490}
+                    step={10}
+                    value={Math.round((draft.t3CodexContextWarnTokens ?? 120000) / 1000)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        t3CodexContextWarnTokens:
+                          Math.max(30, Number(e.target.value) || 120) * 1000,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    Codex 红线 (K)
+                  </label>
+                  <input
+                    type="number"
+                    min={50}
+                    max={500}
+                    step={10}
+                    value={Math.round((draft.t3CodexContextCriticalTokens ?? 180000) / 1000)}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        t3CodexContextCriticalTokens:
+                          Math.max(50, Number(e.target.value) || 180) * 1000,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    僵尸分界 (天)
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={draft.t3ContextZombieIdleDays ?? 3}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          t3ContextZombieIdleDays: Math.max(1, Number(e.target.value) || 3),
+                        })
+                      }
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveSettings(draft)}
+                      className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
             </>
             )}
 

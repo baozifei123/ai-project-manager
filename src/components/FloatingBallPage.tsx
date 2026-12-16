@@ -19,6 +19,14 @@ import {
   floatingBallRowPresentation,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
+import {
+  classifyT3ContextStatus,
+  DEFAULT_T3_CONTEXT_THRESHOLDS,
+  evaluateRedlineContextAlerts,
+  formatContextTokensCompact,
+  resolveT3ContextThresholds,
+  type T3ContextThresholdConfig,
+} from "../lib/t3codeUtils";
 import type { FloatingBallDisplayMode } from "../types";
 import { BrandGlyph } from "./BrandLogo";
 
@@ -35,6 +43,9 @@ interface NotableBallSession {
   updatedAt: string | null;
   engine: "claude" | "agy" | "t3";
   t3Provider?: string;
+  activeProviderThreadId?: string | null;
+  contextUsedTokens?: number | null;
+  contextMaxTokens?: number | null;
 }
 
 function t3ShortBadge(provider?: string): string {
@@ -98,6 +109,13 @@ export function FloatingBallPage() {
   const [recentCompletedPulse, setRecentCompletedPulse] = useState(false);
   const prevStateByIdRef = useRef<Map<string, string>>(new Map());
   const initializedPollRef = useRef(false);
+  const [contextConfig, setContextConfig] = useState<T3ContextThresholdConfig>(
+    DEFAULT_T3_CONTEXT_THRESHOLDS
+  );
+  const contextConfigRef = useRef<T3ContextThresholdConfig>(
+    DEFAULT_T3_CONTEXT_THRESHOLDS
+  );
+  const contextWatermarksRef = useRef<Record<string, number> | null>(null);
   const draggingRef = useRef(false);
   const collapseTimerRef = useRef<number | null>(null);
 
@@ -154,12 +172,33 @@ export function FloatingBallPage() {
         setShowT3(val);
       })
       .catch(() => {});
+    api
+      .getSettings()
+      .then((s) => {
+        if (!active) return;
+        const cfg = resolveT3ContextThresholds(s);
+        contextConfigRef.current = cfg;
+        setContextConfig(cfg);
+      })
+      .catch(() => {});
+    api
+      .getT3ContextAlertWatermarks()
+      .then((wm) => {
+        if (!active) return;
+        contextWatermarksRef.current = wm ?? {};
+      })
+      .catch(() => {
+        if (active && contextWatermarksRef.current === null) {
+          contextWatermarksRef.current = {};
+        }
+      });
 
     let unVis: (() => void) | null = null;
     let unEdge: (() => void) | null = null;
     let unMode: (() => void) | null = null;
     let unMax: (() => void) | null = null;
     let unShowT3: (() => void) | null = null;
+    let unSettings: (() => void) | null = null;
     listen<boolean>("main-window-visibility", (ev) => {
       setMainVisible(Boolean(ev.payload));
     })
@@ -206,6 +245,22 @@ export function FloatingBallPage() {
         else unShowT3 = fn;
       })
       .catch(() => {});
+    listen("settings-changed", () => {
+      api
+        .getSettings()
+        .then((s) => {
+          if (!active) return;
+          const cfg = resolveT3ContextThresholds(s);
+          contextConfigRef.current = cfg;
+          setContextConfig(cfg);
+        })
+        .catch(() => {});
+    })
+      .then((fn) => {
+        if (!active) fn();
+        else unSettings = fn;
+      })
+      .catch(() => {});
 
     return () => {
       active = false;
@@ -214,6 +269,7 @@ export function FloatingBallPage() {
       if (unMode) unMode();
       if (unMax) unMax();
       if (unShowT3) unShowT3();
+      if (unSettings) unSettings();
     };
   }, []);
 
@@ -327,6 +383,9 @@ export function FloatingBallPage() {
               updatedAt: t.updatedAt,
               engine: "t3" as const,
               t3Provider: t.provider,
+              activeProviderThreadId: t.activeProviderThreadId ?? null,
+              contextUsedTokens: t.contextUsedTokens ?? null,
+              contextMaxTokens: t.contextMaxTokens ?? null,
             })),
           ];
           setNotableSessions(sortFloatingBallSessions(mergedNotable));
@@ -448,6 +507,32 @@ export function FloatingBallPage() {
 
           prevStateByIdRef.current = nextMap;
           initializedPollRef.current = true;
+
+          // Debounced redline context bloat notification (with first-run silent baseline)
+          if (t3Sessions.length > 0 && contextWatermarksRef.current !== null) {
+            const evalRes = evaluateRedlineContextAlerts(
+              t3Sessions,
+              contextWatermarksRef.current,
+              contextConfigRef.current
+            );
+            if (evalRes.changed) {
+              contextWatermarksRef.current = evalRes.nextWatermarks;
+              api
+                .saveT3ContextAlertWatermarks(evalRes.nextWatermarks)
+                .catch(() => {});
+            }
+            if (notifyOn && evalRes.alerts.length > 0) {
+              for (const alert of evalRes.alerts) {
+                const sz = formatContextTokensCompact(alert.usedTokens);
+                api
+                  .sendDesktopNotification(
+                    `T3 会话上下文超红线（${sz}）`,
+                    `「${alert.title}」当前上下文已达 ${sz}，点击悬浮条红色水位胶囊可直跳 T3 执行 /compact 或 handoff`
+                  )
+                  .catch(() => {});
+              }
+            }
+          }
 
           if (anyJustDone) {
             setRecentCompletedPulse(true);
@@ -1058,6 +1143,54 @@ export function FloatingBallPage() {
                           {rowUi.actionLabel}
                         </span>
                       </button>
+                      {s.engine === "t3" &&
+                        s.contextUsedTokens != null &&
+                        s.contextUsedTokens > 0 &&
+                        (() => {
+                          const ctxStatus = classifyT3ContextStatus(
+                            {
+                              provider: s.t3Provider || "",
+                              contextUsedTokens: s.contextUsedTokens,
+                              idleDays: 0,
+                            },
+                            contextConfig
+                          );
+                          const sz = formatContextTokensCompact(s.contextUsedTokens);
+                          const cap = formatContextTokensCompact(s.contextMaxTokens);
+                          if (ctxStatus === "active_critical" || ctxStatus === "active_warn") {
+                            const isCrit = ctxStatus === "active_critical";
+                            return (
+                              <button
+                                type="button"
+                                data-testid={`floating-ball-ctx-${s.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
+                                }}
+                                title={`当前上下文 ${sz}${cap !== "—" ? ` / ${cap}` : ""} · ${
+                                  isCrit
+                                    ? "已超红线，点击直跳 T3 执行 /compact 或 handoff"
+                                    : "已达预警线，点击直跳 T3 查看"
+                                }`}
+                                className={`shrink-0 cursor-pointer rounded px-1 py-0.5 font-mono text-[9px] font-semibold transition focus:outline-none ${
+                                  isCrit
+                                    ? "bg-rose-500/25 text-rose-300 ring-1 ring-rose-400/45 hover:bg-rose-500/40"
+                                    : "bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35 hover:bg-amber-500/35"
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span
+                              title={`当前上下文 ${sz}${cap !== "—" ? ` / ${cap}` : ""}`}
+                              className="shrink-0 px-0.5 font-mono text-[9px] text-slate-500"
+                            >
+                              {sz}
+                            </span>
+                          );
+                        })()}
                       {s.engine === "t3" && (
                         <button
                           type="button"

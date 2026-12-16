@@ -3512,6 +3512,23 @@ pub async fn extract_t3_thread_summary(
 }
 
 #[tauri::command]
+pub async fn get_t3_context_alert_watermarks(
+    db: State<'_, Database>,
+) -> Result<std::collections::HashMap<String, u64>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.get_t3_context_alert_watermarks()).await
+}
+
+#[tauri::command]
+pub async fn save_t3_context_alert_watermarks(
+    db: State<'_, Database>,
+    watermarks: std::collections::HashMap<String, u64>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.save_t3_context_alert_watermarks(&watermarks)).await
+}
+
+#[tauri::command]
 pub async fn get_t3_floating_ball_snapshot(
     db: State<'_, Database>,
     home_override: Option<String>,

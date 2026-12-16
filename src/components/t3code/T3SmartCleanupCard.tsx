@@ -1,5 +1,6 @@
 import {
   Archive,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Sparkles,
@@ -8,7 +9,10 @@ import {
 import { useMemo, useState } from "react";
 import {
   computeSmartCleanupBuckets,
+  DEFAULT_T3_CONTEXT_THRESHOLDS,
+  formatContextTokensCompact,
   type SmartCleanupRuleConfig,
+  type T3ContextThresholdConfig,
 } from "../../lib/t3codeUtils";
 import type {
   T3Overview,
@@ -18,12 +22,14 @@ import type {
 
 export function T3SmartCleanupCard({
   overview,
+  contextConfig = DEFAULT_T3_CONTEXT_THRESHOLDS,
   busy,
   onSelectThreadIds,
   onRunThreadCleanup,
   onRunProjectCleanup,
 }: {
   overview: T3Overview;
+  contextConfig?: T3ContextThresholdConfig;
   busy: boolean;
   onSelectThreadIds: (ids: string[], label: string) => void;
   onRunThreadCleanup: (
@@ -52,15 +58,25 @@ export function T3SmartCleanupCard({
     "remove"
   );
 
+  const [zombieAction, setZombieAction] = useState<"settle" | "archive">("settle");
+
   const buckets = useMemo(
-    () => computeSmartCleanupBuckets(overview.threads, overview.projects, config),
-    [overview.threads, overview.projects, config]
+    () =>
+      computeSmartCleanupBuckets(
+        overview.threads,
+        overview.projects,
+        config,
+        contextConfig
+      ),
+    [overview.threads, overview.projects, config, contextConfig]
   );
 
   const totalActionable =
     buckets.tinyThreadIds.length +
     buckets.staleSettledThreadIds.length +
-    buckets.emptyProjectIds.length;
+    buckets.emptyProjectIds.length +
+    buckets.activeBloatedThreadIds.length +
+    buckets.zombieBloatedThreadIds.length;
 
   return (
     <div className="shrink-0 border-b border-[var(--border-hairline)] bg-gradient-to-r from-[var(--accent-soft)]/50 via-[var(--surface-panel)] to-[var(--surface-panel)] px-5 py-2.5">
@@ -73,6 +89,12 @@ export function T3SmartCleanupCard({
           <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span className="font-semibold text-[var(--text-primary)]">
             一键智能大扫除体检
+          </span>
+          <span className="rounded-full bg-orange-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-orange-700 dark:text-orange-300">
+            活跃膨胀 {buckets.activeBloatedThreadIds.length}
+          </span>
+          <span className="rounded-full bg-violet-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+            僵尸膨胀 {buckets.zombieBloatedThreadIds.length}
           </span>
           <span className="rounded-full bg-rose-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300">
             极短空会话 {buckets.tinyThreadIds.length}
@@ -91,7 +113,38 @@ export function T3SmartCleanupCard({
         </button>
 
         {!expanded && totalActionable > 0 && (
-          <div className="flex items-center gap-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {buckets.activeBloatedThreadIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectThreadIds(
+                    buckets.activeBloatedThreadIds,
+                    `已选中 ${buckets.activeBloatedThreadIds.length} 条活跃膨胀会话`
+                  )
+                }
+                className="rounded-md border border-orange-500/35 bg-orange-500/12 px-2 py-0.5 font-medium text-orange-700 hover:bg-orange-500/22 dark:text-orange-300"
+              >
+                筛选活跃膨胀 ({buckets.activeBloatedThreadIds.length})
+              </button>
+            )}
+            {buckets.zombieBloatedThreadIds.length > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  onRunThreadCleanup(
+                    buckets.zombieBloatedThreadIds,
+                    zombieAction,
+                    `上下文防膨胀 · 僵尸膨胀会话 (${buckets.zombieBloatedThreadIds.length} 条)`,
+                    false
+                  )
+                }
+                className="rounded-md border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 font-medium text-violet-700 hover:bg-violet-500/22 disabled:opacity-40 dark:text-violet-300"
+              >
+                零成本 Settle 僵尸 ({buckets.zombieBloatedThreadIds.length})
+              </button>
+            )}
             {buckets.tinyThreadIds.length > 0 && (
               <button
                 type="button"
@@ -342,6 +395,98 @@ export function T3SmartCleanupCard({
                 className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
               >
                 一键{emptyProjAction === "remove" ? "移除记录" : "归档"}
+              </button>
+            </div>
+          </div>
+
+          {/* Bucket 4: Active Bloated Threads */}
+          <div className="rounded-xl border border-orange-500/30 bg-[var(--surface-panel)] p-3 text-xs md:col-span-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--text-primary)]">
+                4. 活跃膨胀会话（建议进 T3 执行 /compact 或 handoff）
+              </span>
+              <span className="font-mono text-sm font-bold text-orange-600 dark:text-orange-400">
+                {buckets.activeBloatedThreadIds.length} 条
+              </span>
+            </div>
+            <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+              AGY/Claude ≥ {formatContextTokensCompact(contextConfig.warnTokens)}、Codex ≥{" "}
+              {formatContextTokensCompact(contextConfig.codexWarnTokens)} 且近{" "}
+              {contextConfig.zombieIdleDays} 天活跃。点击下方按钮在列表按上下文降序筛选，再点水位胶囊直跳 T3 对应线程自行压缩或整理交接。
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={buckets.activeBloatedThreadIds.length === 0}
+                onClick={() =>
+                  onSelectThreadIds(
+                    buckets.activeBloatedThreadIds,
+                    `已选中 ${buckets.activeBloatedThreadIds.length} 条活跃膨胀会话`
+                  )
+                }
+                className="rounded-lg border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-40"
+              >
+                在列表选中
+              </button>
+            </div>
+          </div>
+
+          {/* Bucket 5: Zombie Bloated Threads */}
+          <div className="rounded-xl border border-violet-500/30 bg-[var(--surface-panel)] p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--text-primary)]">
+                5. 僵尸膨胀会话（建议零成本 Settle）
+              </span>
+              <span className="font-mono text-sm font-bold text-violet-600 dark:text-violet-400">
+                {buckets.zombieBloatedThreadIds.length} 条
+              </span>
+            </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+              <span>超预警线且闲置 ≥ {contextConfig.zombieIdleDays} 天 · 动作:</span>
+              <select
+                value={zombieAction}
+                onChange={(e) =>
+                  setZombieAction(e.target.value as "settle" | "archive")
+                }
+                className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5"
+              >
+                <option value="settle">Settle（零成本防误续聊）</option>
+                <option value="archive">归档（可撤销）</option>
+              </select>
+            </div>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={buckets.zombieBloatedThreadIds.length === 0}
+                onClick={() =>
+                  onSelectThreadIds(
+                    buckets.zombieBloatedThreadIds,
+                    `已选中 ${buckets.zombieBloatedThreadIds.length} 条僵尸膨胀会话`
+                  )
+                }
+                className="rounded-lg border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--text-secondary)] disabled:opacity-40"
+              >
+                在列表选中
+              </button>
+              <button
+                type="button"
+                disabled={busy || buckets.zombieBloatedThreadIds.length === 0}
+                onClick={() =>
+                  onRunThreadCleanup(
+                    buckets.zombieBloatedThreadIds,
+                    zombieAction,
+                    `上下文防膨胀 · 僵尸膨胀会话 (${buckets.zombieBloatedThreadIds.length} 条)`,
+                    false
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+              >
+                {zombieAction === "settle" ? (
+                  <CheckCircle2 className="h-3 w-3" />
+                ) : (
+                  <Archive className="h-3 w-3" />
+                )}
+                一键{zombieAction === "settle" ? "Settle" : "归档"}
               </button>
             </div>
           </div>

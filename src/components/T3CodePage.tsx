@@ -12,11 +12,11 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { getCachedT3Overview, setCachedT3Overview } from "../lib/pageCache";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
-import { formatBytesCompact } from "../lib/t3codeUtils";
+import { formatBytesCompact, resolveT3ContextThresholds } from "../lib/t3codeUtils";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type {
   AppSettings,
@@ -70,6 +70,10 @@ export function T3CodePage({
   onAiPmProjectsChanged?: () => Promise<void>;
   onToast: T3ToastFn;
 }) {
+  const contextConfig = useMemo(
+    () => resolveT3ContextThresholds(settings),
+    [settings]
+  );
   const [subTab, setSubTab] = useState<T3SubTab>("threads");
   const [focusProjectId, setFocusProjectId] = useState<string | null>(null);
   const [cleanupReport, setCleanupReport] = useState<{
@@ -545,6 +549,7 @@ export function T3CodePage({
             {subTab === "threads" ? (
               <T3ThreadsPane
                 overview={overview}
+                contextConfig={contextConfig}
                 homeOverride={homeOverride}
                 initialProjectId={focusProjectId}
                 onClearInitialProject={() => setFocusProjectId(null)}

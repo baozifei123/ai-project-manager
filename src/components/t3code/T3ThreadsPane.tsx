@@ -33,10 +33,14 @@ import { HighlightSnippet } from "../HighlightSnippet";
 import { formatRelativeTime } from "../../lib/promptBundle";
 import { buildChangeDraftFromT3Thread } from "../../lib/sessionLinkage";
 import {
+  classifyT3ContextStatus,
   computeShiftRangeSelection,
+  DEFAULT_T3_CONTEXT_THRESHOLDS,
   filterT3Threads,
+  formatContextTokensCompact,
   groupT3ThreadsByProject,
   providerDisplayLabel,
+  type T3ContextThresholdConfig,
   type ThreadFilterState,
   type ThreadSortKey,
 } from "../../lib/t3codeUtils";
@@ -69,6 +73,7 @@ const LIGHTWEIGHT_UNDO_MAP: Partial<
 
 export function T3ThreadsPane({
   overview,
+  contextConfig = DEFAULT_T3_CONTEXT_THRESHOLDS,
   homeOverride,
   initialProjectId,
   onClearInitialProject,
@@ -84,6 +89,7 @@ export function T3ThreadsPane({
   onToast,
 }: {
   overview: T3Overview;
+  contextConfig?: T3ContextThresholdConfig;
   homeOverride: string | null;
   initialProjectId?: string | null;
   onClearInitialProject?: () => void;
@@ -227,9 +233,21 @@ export function T3ThreadsPane({
   }, [overview.threads]);
 
   const filtered = useMemo(
-    () => filterT3Threads(overview.threads, filter),
-    [overview.threads, filter]
+    () => filterT3Threads(overview.threads, filter, contextConfig),
+    [overview.threads, filter, contextConfig]
   );
+
+  const bloatCounts = useMemo(() => {
+    let active = 0;
+    let zombie = 0;
+    for (const t of overview.threads) {
+      if (t.isSubagent) continue;
+      const st = classifyT3ContextStatus(t, contextConfig);
+      if (st === "active_warn" || st === "active_critical") active += 1;
+      else if (st === "zombie_bloated") zombie += 1;
+    }
+    return { active, zombie };
+  }, [overview.threads, contextConfig]);
 
   const grouped = useMemo(
     () => (viewMode === "grouped" ? groupT3ThreadsByProject(filtered) : []),
@@ -877,6 +895,10 @@ export function T3ThreadsPane({
 
   const renderThreadRow = (t: T3ThreadEntry, showProjectBadge: boolean) => {
     const checked = selectedIds.has(t.threadId);
+    const ctxStatus = classifyT3ContextStatus(t, contextConfig);
+    const ctxUsedLabel = formatContextTokensCompact(t.contextUsedTokens);
+    const ctxMaxLabel = formatContextTokensCompact(t.contextMaxTokens);
+    const hasCtx = t.contextUsedTokens != null && t.contextUsedTokens > 0;
     return (
       <div
         key={t.threadId}
@@ -928,6 +950,39 @@ export function T3ThreadsPane({
                 Subagent
               </span>
             )}
+            {hasCtx && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  api
+                    .focusT3AppWindow(homeOverride, t.workspaceRoot || null, t.threadId)
+                    .then((msg) => onToast(msg, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                }}
+                title={
+                  ctxStatus === "zombie_bloated"
+                    ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 闲置 ${t.idleDays} 天，建议零成本 Settle 归档（点击在 T3 中打开）`
+                    : ctxStatus === "active_critical"
+                    ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 已超红线，点击直跳 T3 执行 /compact 或 handoff`
+                    : ctxStatus === "active_warn"
+                    ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 已达预警线，点击直跳 T3 查看`
+                    : `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""}（点击在 T3 中打开）`
+                }
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                  ctxStatus === "active_critical"
+                    ? "bg-rose-500/18 text-rose-700 ring-1 ring-rose-500/35 hover:bg-rose-500/30 dark:text-rose-300"
+                    : ctxStatus === "active_warn"
+                    ? "bg-amber-500/18 text-amber-800 ring-1 ring-amber-500/35 hover:bg-amber-500/30 dark:text-amber-300"
+                    : ctxStatus === "zombie_bloated"
+                    ? "bg-violet-500/18 text-violet-700 ring-1 ring-violet-500/35 hover:bg-violet-500/30 dark:text-violet-300"
+                    : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {ctxUsedLabel}
+                {ctxStatus === "zombie_bloated" ? " · 僵尸" : ""}
+              </button>
+            )}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
             {showProjectBadge && (
@@ -950,18 +1005,20 @@ export function T3ThreadsPane({
           </div>
         </div>
 
-        {/* Hover Quick Preview */}
-        <button
-          type="button"
-          title="预览最近对话内容（防误删）"
-          onClick={(e) => {
-            e.stopPropagation();
-            setPreviewThread(t);
-          }}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-75 transition hover:border-[var(--accent)] hover:text-[var(--accent)] group-hover:opacity-100"
-        >
-          <Eye className="h-3 w-3" /> 预览
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Hover Quick Preview */}
+          <button
+            type="button"
+            title="预览最近对话内容（防误删）"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPreviewThread(t);
+            }}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-75 transition hover:border-[var(--accent)] hover:text-[var(--accent)] group-hover:opacity-100"
+          >
+            <Eye className="h-3 w-3" /> 预览
+          </button>
+        </div>
       </div>
     );
   };
@@ -971,10 +1028,17 @@ export function T3ThreadsPane({
       {/* Smart Cleanup Diagnostic Card */}
       <T3SmartCleanupCard
         overview={overview}
+        contextConfig={contextConfig}
         busy={busy}
         onSelectThreadIds={(ids, msg) => {
           setSearchMode("title");
-          setFilter((f) => ({ ...f, statusFilter: "all", projectId: "all", query: "" }));
+          setFilter((f) => ({
+            ...f,
+            statusFilter: "all",
+            projectId: "all",
+            query: "",
+            sortBy: "context_desc",
+          }));
           setSelectedIds(new Set(ids));
           onToast(msg, "info");
         }}
@@ -1068,6 +1132,7 @@ export function T3ThreadsPane({
             className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
           >
             <option value="updated_desc">按最近更新</option>
+            <option value="context_desc">按上下文最大</option>
             <option value="idle_desc">按闲置最久</option>
             <option value="items_desc">按消息最多</option>
             <option value="project_asc">按项目归类</option>
@@ -1116,6 +1181,8 @@ export function T3ThreadsPane({
             {(
               [
                 ["active", `活跃 (${overview.activeThreads})`],
+                ["bloated_active", `活跃膨胀 (${bloatCounts.active})`],
+                ["bloated_zombie", `僵尸膨胀 (${bloatCounts.zombie})`],
                 ["settled", `已 Settle (${overview.settledThreads})`],
                 ["running", `运行中 (${overview.runningThreads})`],
                 ["pinned", "已置顶"],
@@ -1126,7 +1193,16 @@ export function T3ThreadsPane({
               <button
                 key={val}
                 type="button"
-                onClick={() => setFilter((f) => ({ ...f, statusFilter: val }))}
+                onClick={() =>
+                  setFilter((f) => ({
+                    ...f,
+                    statusFilter: val,
+                    sortBy:
+                      val === "bloated_active" || val === "bloated_zombie"
+                        ? "context_desc"
+                        : f.sortBy,
+                  }))
+                }
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   filter.statusFilter === val
                     ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]"

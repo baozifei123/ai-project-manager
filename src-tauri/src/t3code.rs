@@ -1,17 +1,19 @@
 use crate::antigravity;
-use crate::models::{normalize_display_path, path_key, ProjectRecord, SessionSummaryExtract};
+use crate::models::{
+    normalize_display_path, path_key, AppSettings, ProjectRecord, SessionSummaryExtract,
+};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Emitter;
 use tungstenite::client::IntoClientRequest;
@@ -147,6 +149,15 @@ pub struct T3ThreadEntry {
     pub created_at: String,
     pub updated_at: String,
     pub linked_pr_url: Option<String>,
+    /// Active provider thread ID in `orchestration_v2_projection_provider_threads` (used to track compaction resets).
+    #[serde(default)]
+    pub active_provider_thread_id: Option<String>,
+    /// Current prompt context size in tokens (from `contextUsage.usedTokens` or Claude JSONL tail fallback).
+    #[serde(default)]
+    pub context_used_tokens: Option<u64>,
+    /// Context window capacity in tokens (from `contextUsage.maxTokens` or fallback).
+    #[serde(default)]
+    pub context_max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -500,6 +511,12 @@ pub struct T3FloatingBallSession {
     pub needs_reply: bool,
     pub updated_at: String,
     pub hosted_native_ids: Vec<String>,
+    #[serde(default)]
+    pub active_provider_thread_id: Option<String>,
+    #[serde(default)]
+    pub context_used_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1429,6 +1446,8 @@ pub fn get_t3_overview(
         }
     }
 
+    let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(&conn);
+
     // 3. Load threads (prefer V2, fallback to V1 projection_threads)
     let mut threads: Vec<T3ThreadEntry> = Vec::new();
     let mut soft_deleted_threads: usize = 0;
@@ -1577,6 +1596,18 @@ pub fn get_t3_overview(
 
             let item_count = item_count_map.get(&thread_id).copied().unwrap_or(0);
             let idle_days = parse_iso_days_ago(&updated_at, now);
+            let active_pt_hint = payload
+                .get("activeProviderThreadId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let (active_provider_thread_id, context_used_tokens, context_max_tokens) =
+                resolve_t3_thread_context(
+                    &thread_id,
+                    &provider,
+                    active_pt_hint,
+                    &pt_ctx_by_id,
+                    &pt_ctx_latest_by_thread,
+                );
 
             threads.push(T3ThreadEntry {
                 thread_id,
@@ -1609,6 +1640,9 @@ pub fn get_t3_overview(
                 created_at,
                 updated_at,
                 linked_pr_url,
+                active_provider_thread_id,
+                context_used_tokens,
+                context_max_tokens,
             });
         }
     } else if table_exists(&conn, "projection_threads") {
@@ -1716,6 +1750,9 @@ pub fn get_t3_overview(
                         created_at,
                         updated_at,
                         linked_pr_url: None,
+                        active_provider_thread_id: None,
+                        context_used_tokens: None,
+                        context_max_tokens: None,
                     });
                 }
             }
@@ -5228,6 +5265,342 @@ pub fn extract_t3_thread_summary(
 }
 
 // ============================================================================
+// 7B. Per-Session Context Telemetry (Read-Only Water-Level Monitoring)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct ProviderThreadContextInfo {
+    provider_thread_id: String,
+    used_tokens: Option<u64>,
+    max_tokens: Option<u64>,
+    native_id: Option<String>,
+    updated_at: String,
+}
+
+type ClaudeJsonlIndexMap = HashMap<String, PathBuf>;
+type ClaudeJsonlCtxEntry = (u64, u64, Option<(u64, u64)>);
+type ClaudeJsonlCtxMap = HashMap<PathBuf, ClaudeJsonlCtxEntry>;
+
+static CLAUDE_JSONL_INDEX_CACHE: OnceLock<RwLock<Option<(Instant, ClaudeJsonlIndexMap)>>> =
+    OnceLock::new();
+static CLAUDE_JSONL_CTX_CACHE: OnceLock<RwLock<ClaudeJsonlCtxMap>> = OnceLock::new();
+
+fn claude_jsonl_index_cache() -> &'static RwLock<Option<(Instant, ClaudeJsonlIndexMap)>> {
+    CLAUDE_JSONL_INDEX_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn claude_jsonl_ctx_cache() -> &'static RwLock<ClaudeJsonlCtxMap> {
+    CLAUDE_JSONL_CTX_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn find_claude_jsonl_path(session_uuid: &str) -> Option<PathBuf> {
+    let key = session_uuid.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if let Ok(guard) = claude_jsonl_index_cache().read() {
+        if let Some((built_at, map)) = guard.as_ref() {
+            if built_at.elapsed() < Duration::from_secs(30) {
+                return map.get(&key).cloned();
+            }
+        }
+    }
+
+    let mut fresh: HashMap<String, PathBuf> = HashMap::new();
+    if let Some(home) = dirs::home_dir() {
+        let root = home.join(".claude").join("projects");
+        if root.is_dir() {
+            if let Ok(proj_dirs) = fs::read_dir(&root) {
+                for dir_entry in proj_dirs.flatten() {
+                    let p = dir_entry.path();
+                    if !p.is_dir() {
+                        continue;
+                    }
+                    if let Ok(files) = fs::read_dir(&p) {
+                        for f in files.flatten() {
+                            let fp = f.path();
+                            if fp.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                                if let Some(stem) = fp.file_stem().and_then(|s| s.to_str()) {
+                                    fresh.insert(stem.to_ascii_lowercase(), fp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let found = fresh.get(&key).cloned();
+    if let Ok(mut guard) = claude_jsonl_index_cache().write() {
+        *guard = Some((Instant::now(), fresh));
+    }
+    found
+}
+
+fn read_claude_jsonl_last_context_from_path(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let size = meta.len();
+    if size == 0 {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    if let Ok(guard) = claude_jsonl_ctx_cache().read() {
+        if let Some((cm, cs, cached)) = guard.get(path) {
+            if *cm == mtime && *cs == size {
+                return *cached;
+            }
+        }
+    }
+
+    let mut file = File::open(path).ok()?;
+    const TAIL_BYTES: u64 = 192 * 1024;
+    let start = size.saturating_sub(TAIL_BYTES);
+    let _ = file.seek(SeekFrom::Start(start));
+    let mut buf = Vec::with_capacity((size - start) as usize);
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+
+    let mut result: Option<(u64, u64)> = None;
+    for line in text.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') || !trimmed.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let msg = v.get("message").unwrap_or(&v);
+        let Some(usage) = msg.get("usage") else {
+            continue;
+        };
+        let input = usage
+            .get("input_tokens")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let cache_create = usage
+            .get("cache_creation_input_tokens")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let cache_read = usage
+            .get("cache_read_input_tokens")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0);
+        let used = input.saturating_add(cache_create).saturating_add(cache_read);
+        if used > 0 {
+            let model = msg
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let max_tokens = if model.contains("1m")
+                || model.contains("4-5")
+                || model.contains("4-6")
+                || model.contains("4.5")
+                || model.contains("4.6")
+                || model.contains("opus-4")
+                || model.contains("sonnet-4")
+                || model.contains("opus-5")
+                || model.contains("sonnet-5")
+            {
+                1_000_000
+            } else {
+                200_000
+            };
+            result = Some((used, max_tokens));
+            break;
+        }
+    }
+
+    if let Ok(mut guard) = claude_jsonl_ctx_cache().write() {
+        if guard.len() > 600 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (mtime, size, result));
+    }
+    result
+}
+
+fn load_t3_provider_thread_contexts(
+    conn: &Connection,
+) -> (
+    HashMap<String, ProviderThreadContextInfo>,
+    HashMap<String, ProviderThreadContextInfo>,
+) {
+    let mut by_pt_id: HashMap<String, ProviderThreadContextInfo> = HashMap::new();
+    let mut latest_by_thread: HashMap<String, ProviderThreadContextInfo> = HashMap::new();
+    if !table_exists(conn, "orchestration_v2_projection_provider_threads") {
+        return (by_pt_id, latest_by_thread);
+    }
+
+    let has_updated = table_has_column(conn, "orchestration_v2_projection_provider_threads", "updated_at");
+    let sql = if has_updated {
+        "SELECT provider_thread_id, thread_id, COALESCE(updated_at, ''), payload_json
+         FROM orchestration_v2_projection_provider_threads
+         WHERE thread_id IS NOT NULL"
+    } else {
+        "SELECT provider_thread_id, thread_id, '', payload_json
+         FROM orchestration_v2_projection_provider_threads
+         WHERE thread_id IS NOT NULL"
+    };
+
+    if let Ok(mut stmt) = conn.prepare(sql) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2).unwrap_or_default(),
+                r.get::<_, String>(3).unwrap_or_default(),
+            ))
+        }) {
+            for (pt_id, tid, updated_at, pj) in rows.flatten() {
+                let parsed: Value = serde_json::from_str(&pj).unwrap_or(Value::Null);
+                let ctx = parsed.get("contextUsage");
+                let used_tokens = ctx
+                    .and_then(|c| c.get("usedTokens"))
+                    .and_then(|v| v.as_u64());
+                let max_tokens = ctx
+                    .and_then(|c| c.get("maxTokens"))
+                    .and_then(|v| v.as_u64());
+                let native_id = parsed
+                    .get("nativeThreadRef")
+                    .and_then(|n| n.get("nativeId"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+
+                let info = ProviderThreadContextInfo {
+                    provider_thread_id: pt_id.clone(),
+                    used_tokens,
+                    max_tokens,
+                    native_id,
+                    updated_at: updated_at.clone(),
+                };
+                by_pt_id.insert(pt_id, info.clone());
+
+                let replace_latest = match latest_by_thread.get(&tid) {
+                    None => true,
+                    Some(prev) => {
+                        if !updated_at.is_empty() && !prev.updated_at.is_empty() {
+                            ts_gt(&updated_at, &prev.updated_at)
+                                || (updated_at == prev.updated_at
+                                    && info.used_tokens.is_some()
+                                    && prev.used_tokens.is_none())
+                        } else {
+                            info.used_tokens.is_some() && prev.used_tokens.is_none()
+                        }
+                    }
+                };
+                if replace_latest {
+                    latest_by_thread.insert(tid, info);
+                }
+            }
+        }
+    }
+
+    (by_pt_id, latest_by_thread)
+}
+
+fn resolve_t3_thread_context(
+    thread_id: &str,
+    provider: &str,
+    active_pt_hint: Option<&str>,
+    by_pt_id: &HashMap<String, ProviderThreadContextInfo>,
+    latest_by_thread: &HashMap<String, ProviderThreadContextInfo>,
+) -> (Option<String>, Option<u64>, Option<u64>) {
+    let matched = active_pt_hint
+        .and_then(|pt| by_pt_id.get(pt))
+        .or_else(|| latest_by_thread.get(thread_id));
+
+    let active_pt_id = active_pt_hint
+        .map(|s| s.to_string())
+        .or_else(|| matched.map(|m| m.provider_thread_id.clone()));
+
+    let mut used = matched.and_then(|m| m.used_tokens);
+    let mut max = matched.and_then(|m| m.max_tokens);
+
+    // Fallback for imported Claude CLI threads (`import:claudeAgent:<uuid>`) or native Claude threads
+    // whose T3 provider_thread has not yet written `contextUsage`.
+    if used.is_none() {
+        let is_claude = provider == "claudeAgent"
+            || provider == "claude"
+            || thread_id.starts_with("import:claudeAgent:");
+        if is_claude {
+            let uuid_candidate = thread_id
+                .strip_prefix("import:claudeAgent:")
+                .map(|s| s.to_string())
+                .or_else(|| matched.and_then(|m| m.native_id.clone()));
+            if let Some(uuid) = uuid_candidate {
+                if let Some(jsonl_path) = find_claude_jsonl_path(&uuid) {
+                    if let Some((u, m)) = read_claude_jsonl_last_context_from_path(&jsonl_path) {
+                        used = Some(u);
+                        if max.is_none() {
+                            max = Some(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (active_pt_id, used, max)
+}
+
+/// Engine-aware context bloat classification shared by CLI and tests.
+/// Returns `"normal"` | `"active_warn"` | `"active_critical"` | `"zombie_bloated"`.
+pub fn classify_t3_context_status(
+    provider: &str,
+    used_tokens: Option<u64>,
+    idle_days: i64,
+    is_archived: bool,
+    is_settled: bool,
+    settings: &AppSettings,
+) -> &'static str {
+    if is_archived || is_settled {
+        return "normal";
+    }
+    let Some(used) = used_tokens else {
+        return "normal";
+    };
+    let (warn, critical) = if provider.eq_ignore_ascii_case("codex") {
+        (
+            settings.t3_codex_context_warn_tokens,
+            settings.t3_codex_context_critical_tokens,
+        )
+    } else {
+        (
+            settings.t3_context_warn_tokens,
+            settings.t3_context_critical_tokens,
+        )
+    };
+    if used < warn {
+        return "normal";
+    }
+    if idle_days >= i64::from(settings.t3_context_zombie_idle_days) {
+        "zombie_bloated"
+    } else if used >= critical {
+        "active_critical"
+    } else {
+        "active_warn"
+    }
+}
+
+pub fn format_context_tokens_compact(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.2}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{}K", (tokens + 500) / 1_000)
+    } else {
+        format!("{tokens}")
+    }
+}
+
+// ============================================================================
 // 8. Floating Ball Real-Time Snapshot & Win32 T3 Window Focus
 // ============================================================================
 
@@ -5551,6 +5924,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
+    let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
+
     // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication)
     let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
     let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
@@ -5739,6 +6114,19 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             updated_at
         };
 
+        let active_pt_hint = payload
+            .get("activeProviderThreadId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+        let (active_provider_thread_id, context_used_tokens, context_max_tokens) =
+            resolve_t3_thread_context(
+                &thread_id,
+                &provider,
+                active_pt_hint,
+                &pt_ctx_by_id,
+                &pt_ctx_latest_by_thread,
+            );
+
         sessions.push(T3FloatingBallSession {
             thread_id,
             project_id,
@@ -5752,6 +6140,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             needs_reply,
             updated_at: display_updated_at,
             hosted_native_ids: hosted,
+            active_provider_thread_id,
+            context_used_tokens,
+            context_max_tokens,
         });
     }
 
@@ -7302,5 +7693,147 @@ mod tests {
         assert!(md.contains("重构登录流程"));
         assert!(md.contains("原会话 ID"));
         assert!(md.contains("拆分了鉴权中间件"));
+    }
+
+    #[test]
+    fn test_classify_t3_context_status_engine_aware_and_zombie() {
+        let settings = AppSettings::default();
+        // Antigravity / Claude thresholds: 150K warn, 250K critical, 3 days zombie
+        assert_eq!(
+            classify_t3_context_status("antigravity", Some(149_999), 0, false, false, &settings),
+            "normal"
+        );
+        assert_eq!(
+            classify_t3_context_status("antigravity", Some(150_000), 1, false, false, &settings),
+            "active_warn"
+        );
+        assert_eq!(
+            classify_t3_context_status("claudeAgent", Some(260_000), 2, false, false, &settings),
+            "active_critical"
+        );
+        assert_eq!(
+            classify_t3_context_status("antigravity", Some(320_000), 3, false, false, &settings),
+            "zombie_bloated"
+        );
+        // Settled / archived threads are never flagged as bloated
+        assert_eq!(
+            classify_t3_context_status("antigravity", Some(450_000), 0, false, true, &settings),
+            "normal"
+        );
+        assert_eq!(
+            classify_t3_context_status("antigravity", Some(450_000), 0, true, false, &settings),
+            "normal"
+        );
+        // Codex thresholds: 120K warn, 180K critical
+        assert_eq!(
+            classify_t3_context_status("codex", Some(119_000), 0, false, false, &settings),
+            "normal"
+        );
+        assert_eq!(
+            classify_t3_context_status("codex", Some(125_000), 0, false, false, &settings),
+            "active_warn"
+        );
+        assert_eq!(
+            classify_t3_context_status("codex", Some(185_000), 1, false, false, &settings),
+            "active_critical"
+        );
+    }
+
+    #[test]
+    fn test_t3_context_usage_in_snapshot() {
+        let conn = Connection::open_in_memory().unwrap();
+        let now = Utc::now();
+        let recent = (now - chrono::Duration::minutes(2)).to_rfc3339();
+        let baseline = (now - chrono::Duration::minutes(10)).to_rfc3339();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                archived_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                default_provider TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                requested_at TEXT,
+                completed_at TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                status TEXT,
+                updated_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            "#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'Demo', 'E:\\code\\demo', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES (?1, 'p1', 'Bloated', 'antigravity', ?2, NULL, NULL, ?3)",
+            rusqlite::params![
+                "t_bloated",
+                &recent,
+                r#"{"activeProviderThreadId":"pt_1","modelSelection":{"instanceId":"antigravity","model":"gemini-4-neon"}}"#
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't_bloated', 5, 'completed', ?1, ?1, ?2)",
+            rusqlite::params![&recent, r#"{"userMessageId":"user-msg-1"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt_1', 't_bloated', 'active', ?1, ?2)",
+            rusqlite::params![&recent, r#"{"contextUsage":{"usedTokens":285000,"maxTokens":1048576}}"#],
+        )
+        .unwrap();
+
+        let snap =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &HashMap::new())
+                .unwrap();
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].thread_id, "t_bloated");
+        assert_eq!(snap.sessions[0].context_used_tokens, Some(285_000));
+        assert_eq!(snap.sessions[0].context_max_tokens, Some(1_048_576));
+        assert_eq!(
+            snap.sessions[0].active_provider_thread_id.as_deref(),
+            Some("pt_1")
+        );
+    }
+
+    #[test]
+    fn test_read_claude_jsonl_last_context_from_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fp = tmp.path().join("demo-session.jsonl");
+        let content = concat!(
+            r#"{"type":"assistant","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":1000,"cache_creation_input_tokens":500,"cache_read_input_tokens":50000}}}"#,
+            "\n",
+            r#"{"type":"user","message":{"content":"continue"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"model":"claude-opus-4-6","usage":{"input_tokens":2000,"cache_creation_input_tokens":3000,"cache_read_input_tokens":210000}}}"#,
+            "\n"
+        );
+        fs::write(&fp, content).unwrap();
+        let res = read_claude_jsonl_last_context_from_path(&fp);
+        assert_eq!(res, Some((215_000, 1_000_000)));
     }
 }

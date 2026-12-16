@@ -106,6 +106,8 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
 
         "threads" => {
             let ov = t3code::get_t3_overview(t3_home.as_deref(), &projects)?;
+            let settings = db.get_settings().unwrap_or_default();
+            let only_bloated = args.has("bloated");
             let status_filter = args.get("status").unwrap_or("active").to_lowercase();
             let query = args.get("query").map(|s| s.to_lowercase());
             let limit: usize = args
@@ -151,14 +153,47 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                             || t.thread_id.to_lowercase().contains(q)
                     })
                 })
+                .map(|t| {
+                    let ctx_status = t3code::classify_t3_context_status(
+                        &t.provider,
+                        t.context_used_tokens,
+                        t.idle_days,
+                        t.is_archived,
+                        t.is_settled,
+                        &settings,
+                    );
+                    (t, ctx_status)
+                })
+                .filter(|(_, ctx_status)| !only_bloated || *ctx_status != "normal")
                 .collect();
+
+            if only_bloated {
+                list.sort_by(|(a, _), (b, _)| {
+                    b.context_used_tokens
+                        .unwrap_or(0)
+                        .cmp(&a.context_used_tokens.unwrap_or(0))
+                        .then_with(|| b.updated_at.cmp(&a.updated_at))
+                });
+            }
 
             list.truncate(limit);
             let lines: Vec<String> = list
                 .iter()
-                .map(|t| {
+                .map(|(t, ctx_status)| {
+                    let ctx_tag = match t.context_used_tokens {
+                        Some(used) => {
+                            let sz = t3code::format_context_tokens_compact(used);
+                            match *ctx_status {
+                                "active_critical" => format!(" · ctx {sz} [超红线]"),
+                                "active_warn" => format!(" · ctx {sz} [预警]"),
+                                "zombie_bloated" => format!(" · ctx {sz} [僵尸/建议Settle]"),
+                                _ => format!(" · ctx {sz}"),
+                            }
+                        }
+                        None => String::new(),
+                    };
                     format!(
-                        "[{}] {} · {}  (id: {})",
+                        "[{}] {} · {}{}  (id: {})",
                         if t.is_running {
                             "running"
                         } else if t.is_archived {
@@ -170,18 +205,46 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                         },
                         t.project_title,
                         t.title,
+                        ctx_tag,
                         t.thread_id
                     )
                 })
                 .collect();
-            let val = json!({ "ok": true, "total": list.len(), "threads": list });
+            let json_threads: Vec<serde_json::Value> = list
+                .iter()
+                .map(|(t, ctx_status)| {
+                    let mut obj = serde_json::to_value(t).unwrap_or_else(|_| json!({}));
+                    if let Some(map) = obj.as_object_mut() {
+                        map.insert(
+                            "contextStatus".to_string(),
+                            serde_json::Value::String((*ctx_status).to_string()),
+                        );
+                    }
+                    obj
+                })
+                .collect();
+            let val = json!({
+                "ok": true,
+                "total": json_threads.len(),
+                "bloatedOnly": only_bloated,
+                "threads": json_threads
+            });
             print_output(
                 as_json,
                 &val,
                 &if lines.is_empty() {
-                    "暂无匹配的 T3 线程".to_string()
+                    if only_bloated {
+                        "暂无超阈值膨胀的 T3 线程".to_string()
+                    } else {
+                        "暂无匹配的 T3 线程".to_string()
+                    }
                 } else {
-                    format!("共 {} 条 T3 线程：\n{}", lines.len(), lines.join("\n"))
+                    format!(
+                        "共 {} 条{}T3 线程：\n{}",
+                        lines.len(),
+                        if only_bloated { "膨胀 " } else { "" },
+                        lines.join("\n")
+                    )
                 },
             );
             Ok(())

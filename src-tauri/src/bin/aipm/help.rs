@@ -173,7 +173,7 @@ pub fn module_help(module: &str) -> &'static str {
   status                                         查看 T3 环境与线程/项目统计
   projects        [--archived] [--unmanaged]     列出 T3 项目或未纳管候选目录
   threads         [--project <target>] [--status active|running|settled|archived|all]
-                  [--query <q>] [--limit 30]
+                  [--bloated] [--query <q>] [--limit 30]
   thread-action   <archive|unarchive|settle|unsettle|pin|unpin>
                   --ids id1,id2 [--include-running] [--include-pinned] [--dry-run]
   project-action  <archive|unarchive|pin|unpin> --ids id1,id2 [--dry-run]

@@ -1414,6 +1414,8 @@ pub fn run() {
             commands::search_t3_messages,
             commands::export_t3_threads_markdown,
             commands::extract_t3_thread_summary,
+            commands::get_t3_context_alert_watermarks,
+            commands::save_t3_context_alert_watermarks,
             commands::get_t3_floating_ball_snapshot,
             commands::focus_t3_app_window,
             commands::floating_ball_open_t3_thread_preview,

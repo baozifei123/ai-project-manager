@@ -1,14 +1,25 @@
 import { describe, expect, it } from "vitest";
-import type { ExternalSessionItem, T3ProjectEntry, T3ThreadEntry, T3WorktreeEntry } from "../types";
+import type {
+  ExternalSessionItem,
+  T3FloatingBallSession,
+  T3ProjectEntry,
+  T3ThreadEntry,
+  T3WorktreeEntry,
+} from "../types";
 import {
+  classifyT3ContextStatus,
   computeShiftRangeSelection,
   computeSmartCleanupBuckets,
+  DEFAULT_T3_CONTEXT_THRESHOLDS,
+  evaluateRedlineContextAlerts,
   filterExternalSessions,
   filterT3Projects,
   filterT3Threads,
   formatBytesCompact,
+  formatContextTokensCompact,
   groupT3ThreadsByProject,
   pickSafeCleanableWorktrees,
+  resolveT3ContextThresholds,
 } from "./t3codeUtils";
 
 const sampleThreads: T3ThreadEntry[] = [
@@ -366,5 +377,173 @@ describe("t3codeUtils", () => {
     expect(buckets.tinyThreadIds).toEqual(["tiny1"]);
     expect(buckets.staleSettledThreadIds).toEqual(["settled_old"]);
     expect(buckets.emptyProjectIds).toEqual(["p_empty"]);
+  });
+
+  it("classifies context bloat with engine-aware thresholds and zombie cutoff", () => {
+    const cfg = resolveT3ContextThresholds({});
+    expect(formatContextTokensCompact(null)).toBe("—");
+    expect(formatContextTokensCompact(152_400)).toBe("152K");
+    expect(formatContextTokensCompact(1_048_576)).toBe("1.05M");
+
+    expect(
+      classifyT3ContextStatus(
+        { provider: "antigravity", contextUsedTokens: 149_000, idleDays: 0 },
+        cfg
+      )
+    ).toBe("normal");
+    expect(
+      classifyT3ContextStatus(
+        { provider: "antigravity", contextUsedTokens: 180_000, idleDays: 1 },
+        cfg
+      )
+    ).toBe("active_warn");
+    expect(
+      classifyT3ContextStatus(
+        { provider: "claudeAgent", contextUsedTokens: 280_000, idleDays: 2 },
+        cfg
+      )
+    ).toBe("active_critical");
+    expect(
+      classifyT3ContextStatus(
+        { provider: "antigravity", contextUsedTokens: 320_000, idleDays: 3 },
+        cfg
+      )
+    ).toBe("zombie_bloated");
+    // Codex has tighter defaults (120K / 180K)
+    expect(
+      classifyT3ContextStatus(
+        { provider: "codex", contextUsedTokens: 130_000, idleDays: 0 },
+        cfg
+      )
+    ).toBe("active_warn");
+    expect(
+      classifyT3ContextStatus(
+        { provider: "codex", contextUsedTokens: 190_000, idleDays: 1 },
+        cfg
+      )
+    ).toBe("active_critical");
+    // Settled / archived never trigger bloat status
+    expect(
+      classifyT3ContextStatus(
+        { provider: "antigravity", contextUsedTokens: 450_000, idleDays: 0, isSettled: true },
+        cfg
+      )
+    ).toBe("normal");
+  });
+
+  it("evaluates redline context alerts with silent first-run baseline, +100K escalation, and freshContext reset", () => {
+    const mkSess = (
+      id: string,
+      over: Partial<T3FloatingBallSession> = {}
+    ): T3FloatingBallSession => ({
+      threadId: id,
+      projectId: "p1",
+      projectTitle: "Demo",
+      workspaceRoot: "E:\\code\\demo",
+      title: `Thread ${id}`,
+      provider: "antigravity",
+      state: "completed",
+      isLive: false,
+      isUnread: true,
+      updatedAt: "2026-12-16T08:00:00Z",
+      hostedNativeIds: [],
+      activeProviderThreadId: "pt_1",
+      contextUsedTokens: 260_000,
+      contextMaxTokens: 1_048_576,
+      ...over,
+    });
+
+    // 1. First run after upgrade: silent baseline records already-bloated threads without firing alerts
+    const first = evaluateRedlineContextAlerts(
+      [mkSess("t_old", { contextUsedTokens: 310_000 })],
+      {},
+      DEFAULT_T3_CONTEXT_THRESHOLDS
+    );
+    expect(first.alerts).toHaveLength(0);
+    expect(first.changed).toBe(true);
+    expect(first.nextWatermarks["__baseline_initialized__"]).toBe(1);
+    expect(first.nextWatermarks["t_old::pt_1"]).toBe(310_000);
+
+    // 2. Same thread grows slightly (+30K < +100K) -> suppressed; running thread -> suppressed; new thread crossing redline -> fires once
+    const second = evaluateRedlineContextAlerts(
+      [
+        mkSess("t_old", { contextUsedTokens: 340_000 }),
+        mkSess("t_live", { isLive: true, state: "working", contextUsedTokens: 350_000 }),
+        mkSess("t_new", { contextUsedTokens: 265_000, activeProviderThreadId: "pt_a" }),
+        mkSess("t_codex", { provider: "codex", contextUsedTokens: 185_000, activeProviderThreadId: "pt_c" }),
+      ],
+      first.nextWatermarks,
+      DEFAULT_T3_CONTEXT_THRESHOLDS
+    );
+    expect(second.alerts.map((a) => a.threadId)).toEqual(["t_new", "t_codex"]);
+
+    // 3. +100K escalation on same provider_thread_id re-alerts once
+    const third = evaluateRedlineContextAlerts(
+      [mkSess("t_new", { contextUsedTokens: 370_000, activeProviderThreadId: "pt_a" })],
+      second.nextWatermarks,
+      DEFAULT_T3_CONTEXT_THRESHOLDS
+    );
+    expect(third.alerts.map((a) => a.threadId)).toEqual(["t_new"]);
+
+    // 4. After freshContext reset (new activeProviderThreadId = pt_b) climbing back to 260K alerts again
+    const fourth = evaluateRedlineContextAlerts(
+      [mkSess("t_new", { contextUsedTokens: 260_000, activeProviderThreadId: "pt_b" })],
+      third.nextWatermarks,
+      DEFAULT_T3_CONTEXT_THRESHOLDS
+    );
+    expect(fourth.alerts.map((a) => a.threadId)).toEqual(["t_new"]);
+  });
+
+  it("filters and buckets active bloated vs zombie bloated threads and sorts by context_desc", () => {
+    const mk = (id: string, over: Partial<T3ThreadEntry>): T3ThreadEntry => ({
+      ...sampleThreads[0],
+      threadId: id,
+      isRunning: false,
+      isSettled: false,
+      isArchived: false,
+      isPinned: false,
+      isSubagent: false,
+      provider: "antigravity",
+      idleDays: 0,
+      itemCount: 30,
+      ...over,
+    });
+    const list = [
+      mk("a_crit", { contextUsedTokens: 340_000, idleDays: 1 }),
+      mk("a_warn", { contextUsedTokens: 180_000, idleDays: 0 }),
+      mk("z_old", { contextUsedTokens: 420_000, idleDays: 5 }),
+      mk("ok", { contextUsedTokens: 60_000, idleDays: 0 }),
+    ];
+
+    const sorted = filterT3Threads(list, {
+      projectId: "all",
+      provider: "all",
+      statusFilter: "all",
+      minIdleDays: 0,
+      hideSubagents: true,
+      query: "",
+      sortBy: "context_desc",
+    });
+    expect(sorted.map((t) => t.threadId)).toEqual(["z_old", "a_crit", "a_warn", "ok"]);
+
+    const activeOnly = filterT3Threads(list, {
+      projectId: "all",
+      provider: "all",
+      statusFilter: "bloated_active",
+      minIdleDays: 0,
+      hideSubagents: true,
+      query: "",
+      sortBy: "context_desc",
+    });
+    expect(activeOnly.map((t) => t.threadId)).toEqual(["a_crit", "a_warn"]);
+
+    const buckets = computeSmartCleanupBuckets(list, [], {
+      tinyMaxItems: 2,
+      tinyMinIdleDays: 0,
+      staleSettledDays: 7,
+      keepRecentPerProject: 2,
+    });
+    expect(buckets.activeBloatedThreadIds).toEqual(["a_crit", "a_warn"]);
+    expect(buckets.zombieBloatedThreadIds).toEqual(["z_old"]);
   });
 });

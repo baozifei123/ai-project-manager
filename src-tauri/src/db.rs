@@ -2381,8 +2381,45 @@ impl Database {
                 "prompt_progress_on_session_close" => {
                     settings.prompt_progress_on_session_close = v != "false" && v != "0";
                 }
+                "t3_context_warn_tokens" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        settings.t3_context_warn_tokens = n.clamp(30_000, 1_000_000);
+                    }
+                }
+                "t3_context_critical_tokens" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        settings.t3_context_critical_tokens = n.clamp(50_000, 1_000_000);
+                    }
+                }
+                "t3_codex_context_warn_tokens" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        settings.t3_codex_context_warn_tokens = n.clamp(30_000, 500_000);
+                    }
+                }
+                "t3_codex_context_critical_tokens" => {
+                    if let Ok(n) = v.parse::<u64>() {
+                        settings.t3_codex_context_critical_tokens = n.clamp(50_000, 500_000);
+                    }
+                }
+                "t3_context_zombie_idle_days" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        settings.t3_context_zombie_idle_days = n.clamp(1, 60);
+                    }
+                }
+                "t3_context_notify_enabled" => {
+                    settings.t3_context_notify_enabled = v != "false" && v != "0";
+                }
                 _ => {}
             }
+        }
+        if settings.t3_context_critical_tokens < settings.t3_context_warn_tokens + 10_000 {
+            settings.t3_context_critical_tokens =
+                (settings.t3_context_warn_tokens + 10_000).min(1_000_000);
+        }
+        if settings.t3_codex_context_critical_tokens < settings.t3_codex_context_warn_tokens + 10_000
+        {
+            settings.t3_codex_context_critical_tokens =
+                (settings.t3_codex_context_warn_tokens + 10_000).min(500_000);
         }
         Ok(settings)
     }
@@ -2555,6 +2592,51 @@ impl Database {
             (
                 "prompt_progress_on_session_close",
                 settings.prompt_progress_on_session_close.to_string(),
+            ),
+            (
+                "t3_context_warn_tokens",
+                settings
+                    .t3_context_warn_tokens
+                    .clamp(30_000, 990_000)
+                    .to_string(),
+            ),
+            (
+                "t3_context_critical_tokens",
+                settings
+                    .t3_context_critical_tokens
+                    .clamp(
+                        settings.t3_context_warn_tokens.clamp(30_000, 990_000) + 10_000,
+                        1_000_000,
+                    )
+                    .to_string(),
+            ),
+            (
+                "t3_codex_context_warn_tokens",
+                settings
+                    .t3_codex_context_warn_tokens
+                    .clamp(30_000, 490_000)
+                    .to_string(),
+            ),
+            (
+                "t3_codex_context_critical_tokens",
+                settings
+                    .t3_codex_context_critical_tokens
+                    .clamp(
+                        settings.t3_codex_context_warn_tokens.clamp(30_000, 490_000) + 10_000,
+                        500_000,
+                    )
+                    .to_string(),
+            ),
+            (
+                "t3_context_zombie_idle_days",
+                settings
+                    .t3_context_zombie_idle_days
+                    .clamp(1, 60)
+                    .to_string(),
+            ),
+            (
+                "t3_context_notify_enabled",
+                settings.t3_context_notify_enabled.to_string(),
             ),
         ];
         for (k, v) in pairs {
@@ -2978,6 +3060,36 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(enabled)
+    }
+
+    /// Persistent redline notification watermarks for T3 context bloat alerts.
+    /// Map key: `"{threadId}::{activeProviderThreadId}"` -> last notified token count.
+    /// Special key `"__baseline_initialized__"` = `1` once first-run silent baseline completes.
+    pub fn get_t3_context_alert_watermarks(&self) -> Result<HashMap<String, u64>, String> {
+        let raw = self.get_setting("t3_context_alert_watermarks_json")?;
+        let Some(raw) = raw else {
+            return Ok(HashMap::new());
+        };
+        Ok(serde_json::from_str::<HashMap<String, u64>>(&raw).unwrap_or_default())
+    }
+
+    pub fn save_t3_context_alert_watermarks(
+        &self,
+        watermarks: &HashMap<String, u64>,
+    ) -> Result<(), String> {
+        let mut trimmed = watermarks.clone();
+        if trimmed.len() > 400 {
+            let init_val = trimmed.remove("__baseline_initialized__");
+            let mut entries: Vec<(String, u64)> = trimmed.into_iter().collect();
+            entries.sort_by_key(|a| std::cmp::Reverse(a.1));
+            entries.truncate(399);
+            trimmed = entries.into_iter().collect();
+            if let Some(v) = init_val {
+                trimmed.insert("__baseline_initialized__".to_string(), v);
+            }
+        }
+        let json = serde_json::to_string(&trimmed).map_err(|e| e.to_string())?;
+        self.set_setting("t3_context_alert_watermarks_json", &json)
     }
 
     /// Stored separately from `AppSettings` and intentionally excluded from `export_backup`
