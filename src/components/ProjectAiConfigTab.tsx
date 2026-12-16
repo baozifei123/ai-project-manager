@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   ArrowRight,
+  ArrowUpCircle,
   Code2,
   FileCode2,
   FileText,
@@ -31,6 +32,7 @@ import {
 import { MCP_GROUP_LABELS, formatEstTokens } from "../lib/aiConfigUtils";
 import type {
   AiEngine,
+  AiUpdateRadarReport,
   BehaviorLayerSnapshot,
   McpServerView,
   PluginItemView,
@@ -65,6 +67,11 @@ const SkillsAbilitiesPane = lazy(() =>
 const PresetManagerModal = lazy(() =>
   import("./ai-config/PresetManagerModal").then((m) => ({
     default: m.PresetManagerModal,
+  }))
+);
+const AiUpdateRadarDrawer = lazy(() =>
+  import("./ai-config/AiUpdateRadarDrawer").then((m) => ({
+    default: m.AiUpdateRadarDrawer,
   }))
 );
 
@@ -330,6 +337,23 @@ export function ProjectAiConfigTab({
     );
   });
   const [showPresets, setShowPresets] = useState(false);
+  const [showUpdateRadar, setShowUpdateRadar] = useState(false);
+  const [cachedUpdateRadar, setCachedUpdateRadar] =
+    useState<AiUpdateRadarReport | null>(null);
+
+  // Load 24h local SQLite cache on mount (zero network calls on startup)
+  useEffect(() => {
+    let active = true;
+    api
+      .getCachedAiUpdateRadar()
+      .then((rep) => {
+        if (active && rep) setCachedUpdateRadar(rep);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [showBudgetBreakdown, setShowBudgetBreakdown] = useState(false);
   const [creator, setCreator] = useState<CreatorState>(null);
   const [ruleDrafts, setRuleDrafts] = useState<{ allow: string; deny: string }>({
@@ -1351,6 +1375,28 @@ export function ProjectAiConfigTab({
 
           <button
             type="button"
+            data-testid="ai-open-update-radar"
+            onClick={() => setShowUpdateRadar(true)}
+            title="按需检查 Claude 插件、本地固定版 MCP 与 CC-Switch 上游 Skills 是否有新版本"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+          >
+            <ArrowUpCircle
+              className={`h-3.5 w-3.5 ${
+                cachedUpdateRadar && cachedUpdateRadar.totalOutdated > 0
+                  ? "text-amber-500"
+                  : "text-sky-500"
+              }`}
+            />
+            更新雷达
+            {cachedUpdateRadar && cachedUpdateRadar.totalOutdated > 0 && (
+              <span className="rounded-full bg-amber-500/20 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                {cachedUpdateRadar.totalOutdated}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="ai-open-presets"
             onClick={() => setShowPresets(true)}
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
@@ -2022,6 +2068,20 @@ export function ProjectAiConfigTab({
       )}
 
       {/* ---------------- Preset Manager Modal ---------------- */}
+      {showUpdateRadar && (
+        <Suspense fallback={null}>
+          <AiUpdateRadarDrawer
+            initialReport={cachedUpdateRadar}
+            onReportChange={(next) => setCachedUpdateRadar(next)}
+            onPluginsUpdated={() => {
+              void loadConfig(true);
+            }}
+            onToast={onToast}
+            onClose={() => setShowUpdateRadar(false)}
+          />
+        </Suspense>
+      )}
+
       {showPresets && (
         <Suspense fallback={null}>
           <PresetManagerModal

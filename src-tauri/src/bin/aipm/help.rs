@@ -82,14 +82,17 @@ pub fn module_help(module: &str) -> &'static str {
   - --rebuild 仅重建/刷新本地 FTS5 会话检索索引（不返回命中列表）。"#
         }
         "ai" => {
-            r#"aipm ai - 项目 AI 配置画像只读诊断
+            r#"aipm ai - 项目 AI 配置画像与更新雷达
 
 子命令:
-  profile [<id|name|path>] [--engine all|claude|agy|codex]
+  profile       [<id|name|path>] [--engine all|claude|agy|codex]
+  check-updates [--refresh]
 
 说明:
-  只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、
-  Agents / Rules / Workflows 与各引擎信任状态（完全替代原 MCP 的 get_project_ai_profile）。"#
+  - profile：只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、
+    Agents / Rules / Workflows 与各引擎信任状态。
+  - check-updates：按需检查 Claude 插件/市场、本地固定版本 MCP（npm/PyPI/Git/Release）与
+    CC-Switch GitHub 上游 Skills 是否有新版本（默认复用 24h 缓存，加 --refresh 强制实时检查）。"#
         }
         "doctor" => {
             r#"aipm doctor - 全局环境与四引擎健康体检

@@ -2141,3 +2141,93 @@ export interface CodexTrustOverview {
   managedUntrustedCount: number;
   configPath: string;
 }
+
+export interface PluginMarketplaceUpdateItem {
+  name: string;
+  repo: string | null;
+  branch: string | null;
+  localSha: string | null;
+  remoteSha: string | null;
+  lastUpdated: string | null;
+  status: "outdated" | "up_to_date" | "error";
+  detail: string | null;
+  repoUrl: string | null;
+}
+
+export interface PluginUpdateItem {
+  id: string;
+  name: string;
+  marketplace: string;
+  installedVersion: string | null;
+  installedSha: string | null;
+  latestSha: string | null;
+  lastUpdated: string | null;
+  status: "outdated" | "up_to_date" | "unknown";
+  detail: string | null;
+  repoUrl: string | null;
+}
+
+export interface McpUpdateItem {
+  name: string;
+  engines: string[];
+  sourceKind:
+    | "npm"
+    | "pypi"
+    | "git"
+    | "github_release"
+    | "remote"
+    | "dynamic"
+    | "manual";
+  packageName: string | null;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  status:
+    | "outdated"
+    | "up_to_date"
+    | "remote_managed"
+    | "dynamic"
+    | "manual"
+    | "error";
+  upgradeCommand: string | null;
+  releaseUrl: string | null;
+  detail: string | null;
+}
+
+export interface SkillRepoUpdateItem {
+  repo: string;
+  branch: string | null;
+  skillNames: string[];
+  localSyncedAt: string | null;
+  latestCommitSha: string | null;
+  latestCommitAt: string | null;
+  latestCommitMessage: string | null;
+  status: "outdated" | "up_to_date" | "unknown" | "error";
+  repoUrl: string;
+  commitsUrl: string;
+  detail: string | null;
+}
+
+export interface AiUpdateRadarReport {
+  checkedAt: string;
+  fromCache: boolean;
+  durationMs: number;
+  totalOutdated: number;
+  pluginsOutdated: number;
+  mcpsOutdated: number;
+  skillsOutdated: number;
+  marketplaces: PluginMarketplaceUpdateItem[];
+  plugins: PluginUpdateItem[];
+  mcps: McpUpdateItem[];
+  skills: SkillRepoUpdateItem[];
+  localOnlySkillsCount: number;
+  warnings: string[];
+}
+
+export interface PluginUpdateExecResult {
+  ok: boolean;
+  target: string;
+  command: string;
+  stdout: string;
+  stderr: string;
+  message: string;
+}

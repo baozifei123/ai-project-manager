@@ -4126,3 +4126,41 @@ pub async fn run_cli_command(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn get_cached_ai_update_radar(
+    db: State<'_, Database>,
+) -> Result<Option<crate::ai_updates::AiUpdateRadarReport>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || Ok(crate::ai_updates::get_cached_ai_update_radar(&db))).await
+}
+
+#[tauri::command]
+pub async fn check_ai_asset_updates(
+    db: State<'_, Database>,
+    force_refresh: bool,
+) -> Result<crate::ai_updates::AiUpdateRadarReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::ai_updates::check_ai_asset_updates(&db, force_refresh)).await
+}
+
+#[tauri::command]
+pub async fn update_claude_plugin_marketplace(
+    db: State<'_, Database>,
+    marketplace: Option<String>,
+) -> Result<crate::ai_updates::PluginUpdateExecResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        crate::ai_updates::update_claude_plugin_marketplace(&db, marketplace.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_claude_plugin(
+    db: State<'_, Database>,
+    plugin_id: String,
+) -> Result<crate::ai_updates::PluginUpdateExecResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::ai_updates::update_claude_plugin(&db, &plugin_id)).await
+}

@@ -100,6 +100,8 @@ import type {
   TokenUsageSeriesOverview,
   TokenUsageSeriesQuery,
   TokenRangeOverview,
+  AiUpdateRadarReport,
+  PluginUpdateExecResult,
 } from "./types";
 
 export const api = {
@@ -1432,6 +1434,16 @@ export const api = {
       cwd: cwd ?? null,
       timeoutSecs: timeoutSecs ?? null,
     }),
+  getCachedAiUpdateRadar: () =>
+    invoke<AiUpdateRadarReport | null>("get_cached_ai_update_radar"),
+  checkAiAssetUpdates: (forceRefresh: boolean) =>
+    invoke<AiUpdateRadarReport>("check_ai_asset_updates", { forceRefresh }),
+  updateClaudePluginMarketplace: (marketplace?: string | null) =>
+    invoke<PluginUpdateExecResult>("update_claude_plugin_marketplace", {
+      marketplace: marketplace ?? null,
+    }),
+  updateClaudePlugin: (pluginId: string) =>
+    invoke<PluginUpdateExecResult>("update_claude_plugin", { pluginId }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

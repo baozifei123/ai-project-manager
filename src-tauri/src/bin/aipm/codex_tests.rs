@@ -2166,4 +2166,98 @@ trust_level = "trusted"
         let snap3 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wm).unwrap();
         assert_eq!(snap3.unread_count, 1, "new run after restore watermark must notify normally");
     }
+
+    #[test]
+    fn adv_19_ai_update_radar_version_parsing_security_and_cache() {
+        use ai_project_manager_lib::ai_updates::{
+            extract_npm_package_dir, get_cached_ai_update_radar, invalidate_ai_update_radar_cache,
+            is_safe_plugin_identifier, is_version_newer, parse_github_repo_from_remote,
+            parse_python_metadata_name_version, AiUpdateRadarReport,
+        };
+
+        // 1. Version comparison invariants (semver, v-prefix, PEP 440 pre-releases, multi-digit)
+        assert!(is_version_newer("1.5.0", "1.6.0"));
+        assert!(is_version_newer("0.9.9", "0.10.0"));
+        assert!(!is_version_newer("0.10.0", "0.9.9"));
+        assert!(!is_version_newer("v1.12.1", "1.12.1"));
+        assert!(is_version_newer("0.0.1a4", "0.0.1"));
+        assert!(is_version_newer("0.0.1a4", "0.0.1a5"));
+        assert!(!is_version_newer("0.0.1", "0.0.1a4"));
+        assert!(!is_version_newer("1.2.3", "1.2.3"));
+
+        // 2. CLI flag & shell injection guard for plugin / marketplace IDs
+        assert!(is_safe_plugin_identifier("claude-hud@claude-hud"));
+        assert!(is_safe_plugin_identifier("feature-dev@claude-plugins-official"));
+        for bad in ["", "   ", "--evil", "foo; calc", "a & b", "../bad", "a/b"] {
+            assert!(
+                !is_safe_plugin_identifier(bad),
+                "must reject unsafe plugin id: {bad:?}"
+            );
+        }
+
+        // 3. Git remote URL -> GitHub slug parser
+        assert_eq!(
+            parse_github_repo_from_remote("https://github.com/anthropics/claude-plugins-official.git").as_deref(),
+            Some("anthropics/claude-plugins-official")
+        );
+        assert_eq!(
+            parse_github_repo_from_remote("git@github.com:kepano/obsidian-skills.git").as_deref(),
+            Some("kepano/obsidian-skills")
+        );
+        assert_eq!(parse_github_repo_from_remote("https://gitlab.com/a/b.git"), None);
+
+        // 4. Scoped npm package dir extraction & Python METADATA parsing
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-adv19-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let scoped = dir.join("node_modules").join("@scope").join("my-mcp");
+        fs::create_dir_all(scoped.join("bin")).unwrap();
+        fs::write(scoped.join("package.json"), r#"{"name":"@scope/my-mcp","version":"1.2.0"}"#).unwrap();
+        let nested_bin = scoped.join("bin").join("cli.js");
+        assert_eq!(
+            extract_npm_package_dir(&nested_bin.to_string_lossy()),
+            Some(scoped.clone())
+        );
+
+        let meta = "Metadata-Version: 2.3\nName: comfy-mcp\nVersion: 0.10.0\nSummary: test\n\nBody";
+        assert_eq!(
+            parse_python_metadata_name_version(meta),
+            Some(("comfy-mcp".to_string(), "0.10.0".to_string()))
+        );
+
+        // 5. SQLite 24h update radar cache roundtrip & invalidation
+        let db = Database::open_in_memory().unwrap();
+        assert!(get_cached_ai_update_radar(&db).is_none());
+        let sample = AiUpdateRadarReport {
+            checked_at: chrono::Utc::now().to_rfc3339(),
+            from_cache: false,
+            duration_ms: 420,
+            total_outdated: 2,
+            plugins_outdated: 1,
+            mcps_outdated: 1,
+            skills_outdated: 0,
+            marketplaces: vec![],
+            plugins: vec![],
+            mcps: vec![],
+            skills: vec![],
+            local_only_skills_count: 78,
+            warnings: vec![],
+        };
+        db.set_setting(
+            "ai_update_radar_cache",
+            &serde_json::to_string(&sample).unwrap(),
+        )
+        .unwrap();
+        let loaded = get_cached_ai_update_radar(&db).expect("cached report must load");
+        assert!(loaded.from_cache);
+        assert_eq!(loaded.total_outdated, 2);
+        assert_eq!(loaded.local_only_skills_count, 78);
+
+        invalidate_ai_update_radar_cache(&db);
+        assert!(get_cached_ai_update_radar(&db).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

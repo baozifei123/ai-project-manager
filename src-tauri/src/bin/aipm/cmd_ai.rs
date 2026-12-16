@@ -135,6 +135,56 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
             print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
+        "check-updates" | "updates" => {
+            let force_refresh = args.has("refresh") || args.has("force");
+            let rep = ai_project_manager_lib::ai_updates::check_ai_asset_updates(db, force_refresh)?;
+            let mut lines = vec![format!(
+                "AI 资产更新雷达（{}，耗时 {}ms）：共 {} 项可更新（插件 {} · MCP {} · Skills 仓库 {}）",
+                if rep.from_cache { "24h 缓存" } else { "实时检查" },
+                rep.duration_ms,
+                rep.total_outdated,
+                rep.plugins_outdated,
+                rep.mcps_outdated,
+                rep.skills_outdated
+            )];
+            for p in rep.plugins.iter().filter(|x| x.status == "outdated") {
+                lines.push(format!(
+                    "  [插件] {}  {} -> {}",
+                    p.id,
+                    p.installed_sha.as_deref().unwrap_or("-"),
+                    p.latest_sha.as_deref().unwrap_or("-")
+                ));
+            }
+            for m in rep.mcps.iter().filter(|x| x.status == "outdated") {
+                lines.push(format!(
+                    "  [MCP]  {} ({})  {} -> {}",
+                    m.name,
+                    m.source_kind,
+                    m.current_version.as_deref().unwrap_or("-"),
+                    m.latest_version.as_deref().unwrap_or("-")
+                ));
+            }
+            for s in rep.skills.iter().filter(|x| x.status == "outdated") {
+                lines.push(format!(
+                    "  [Skill 仓库] {} ({} 个 Skill)  最新提交 {}",
+                    s.repo,
+                    s.skill_names.len(),
+                    s.latest_commit_sha.as_deref().unwrap_or("-")
+                ));
+            }
+            if rep.total_outdated == 0 {
+                lines.push("  所有可检查的插件、本地 MCP 与上游 Skill 仓库均为最新。".to_string());
+            }
+            if rep.local_only_skills_count > 0 {
+                lines.push(format!(
+                    "  （已自动跳过 {} 个本地/自研 Skills，远程 HTTP MCP 自动标为服务端托管）",
+                    rep.local_only_skills_count
+                ));
+            }
+            let val = json!({ "ok": true, "report": rep });
+            print_output(as_json, &val, &lines.join("\n"));
+            Ok(())
+        }
         _ => Err(format!("未知 ai 子命令：{sub}\n\n{}", module_help("ai"))),
     }
 }

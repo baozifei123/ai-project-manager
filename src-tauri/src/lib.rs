@@ -2,6 +2,7 @@ pub mod actions;
 pub mod agent_stealth;
 pub mod ai_discovery;
 pub mod ai_registry;
+pub mod ai_updates;
 pub mod antigravity;
 pub mod claude_config;
 pub mod cli_toolbox;
@@ -1453,6 +1454,10 @@ pub fn run() {
             commands::sync_cli_skill_to_engines,
             commands::inspect_cli_commands,
             commands::run_cli_command,
+            commands::get_cached_ai_update_radar,
+            commands::check_ai_asset_updates,
+            commands::update_claude_plugin_marketplace,
+            commands::update_claude_plugin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

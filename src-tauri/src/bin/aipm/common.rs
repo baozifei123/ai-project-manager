@@ -106,6 +106,8 @@ fn is_known_bool_flag(name: &str) -> bool {
             | "full-history"
             | "rebuild"
             | "clean-legacy-mcp"
+            | "refresh"
+            | "force"
     )
 }
 
