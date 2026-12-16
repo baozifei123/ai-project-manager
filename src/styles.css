@@ -196,6 +196,63 @@
     );
   }
 
+  /* =====================================================================
+     Preset 4: Vanguard Industrial (Drafting Paper / Anodized Tungsten + Safety Orange)
+     ===================================================================== */
+  :root[data-preset="vanguard"] {
+    --surface-base: #ece8df;
+    --surface-sidebar: #f4f0e7;
+    --surface-panel: #f9f7f2;
+    --surface-elevated: #ffffff;
+    --surface-subtle: #e3ded3;
+    --surface-glass: rgba(249, 247, 242, 0.88);
+    --border-hairline: rgba(20, 20, 19, 0.12);
+    --border-strong: rgba(20, 20, 19, 0.28);
+    --text-primary: #141413;
+    --text-secondary: #4a4842;
+    --text-muted: #767268;
+    --accent: #e64200;
+    --accent-solid: #e64200;
+    --accent-solid-hover: #c93800;
+    --accent-soft: rgba(230, 66, 0, 0.1);
+    --accent-border: rgba(230, 66, 0, 0.34);
+    --ambient-glow: radial-gradient(
+      880px 300px at 52% -110px,
+      rgba(230, 66, 0, 0.065),
+      transparent 70%
+    );
+    --shadow-card:
+      0 1px 2px rgba(20, 20, 19, 0.05),
+      0 0 0 0.5px rgba(20, 20, 19, 0.04);
+    --shadow-card-hover:
+      0 6px 18px -6px rgba(20, 20, 19, 0.12),
+      0 2px 6px -2px rgba(20, 20, 19, 0.06);
+  }
+
+  .dark[data-preset="vanguard"] {
+    --surface-base: #0a0b0e;
+    --surface-sidebar: #0e1014;
+    --surface-panel: #12151b;
+    --surface-elevated: #181c24;
+    --surface-subtle: #1d222c;
+    --surface-glass: rgba(18, 21, 27, 0.86);
+    --border-hairline: rgba(243, 242, 238, 0.11);
+    --border-strong: rgba(243, 242, 238, 0.24);
+    --text-primary: #f3f2ee;
+    --text-secondary: #a9afb9;
+    --text-muted: #6c7380;
+    --accent: #ff5714;
+    --accent-solid: #ff4d00;
+    --accent-solid-hover: #e04300;
+    --accent-soft: rgba(255, 77, 0, 0.15);
+    --accent-border: rgba(255, 77, 0, 0.42);
+    --ambient-glow: radial-gradient(
+      900px 320px at 52% -110px,
+      rgba(255, 77, 0, 0.11),
+      transparent 72%
+    );
+  }
+
   html,
   body,
   #root {

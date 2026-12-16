@@ -61,6 +61,11 @@ const ProjectDetailPage = lazy(() =>
     default: m.ProjectDetailPage,
   }))
 );
+const ProjectMissionBlade = lazy(() =>
+  import("./components/ProjectMissionBlade").then((m) => ({
+    default: m.ProjectMissionBlade,
+  }))
+);
 const ReportPage = lazy(() =>
   import("./components/ReportPage").then((m) => ({ default: m.ReportPage }))
 );
@@ -136,6 +141,9 @@ const DEFAULT_SETTINGS: AppSettings = {
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("overview");
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
+    null
+  );
+  const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(
     null
   );
   const [focusT3ThreadId, setFocusT3ThreadId] = useState<string | null>(null);
@@ -1494,11 +1502,12 @@ export function App() {
   };
 
   const handleCycleVisualPreset = async () => {
-    const order: VisualPreset[] = ["neutral", "paper", "obsidian"];
+    const order: VisualPreset[] = ["neutral", "paper", "obsidian", "vanguard"];
     const names: Record<VisualPreset, string> = {
       neutral: "精密中性",
       paper: "暖纸柔光",
       obsidian: "深海曜石",
+      vanguard: "工业钨钢",
     };
     const cur = settings.visualPreset ?? "neutral";
     const nextPreset = order[(order.indexOf(cur) + 1) % order.length];
@@ -1741,83 +1750,128 @@ export function App() {
                 onToast={pushToast}
               />
             ) : activeTab === "overview" ? (
-              <OverviewPage
-                projects={projects}
-                defaultAiEngine={settings.defaultAiEngine ?? "claude"}
-                enabledAiEngines={getEnabledEngines(settings)}
-                stealthOverview={stealthOverview}
-                t3ActivityMap={t3ActivityMap}
-                unmanagedT3Projects={unmanagedT3Projects.filter(
-                  (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
-                )}
-                onAdoptUnmanagedT3={async (paths) => {
-                  try {
-                    const rep = await api.adoptT3ProjectsAsActive(paths);
-                    await Promise.all([scanAll(true), refreshT3LinkageState()]);
-                    pushToast(
-                      `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
-                      rep.failed > 0 ? "error" : "success"
-                    );
-                  } catch (err) {
-                    pushToast(`导入失败: ${String(err)}`, "error");
-                  }
-                }}
-                onDismissUnmanagedT3={(paths) => {
-                  setDismissedT3Keys((prev) => {
-                    const next = new Set(prev);
-                    for (const p of paths) next.add(normalizeWinPathKey(p));
-                    return next;
-                  });
-                }}
-                onStealthChanged={() => loadStealthOverview(true)}
-                onOpenProject={(id) => setSelectedProjectId(id)}
-                onOpenProjectInSessions={handleOpenProjectInSessions}
-                onQuickChangeStage={handleQuickChangeStage}
-                onQuickChangePriority={handleQuickChangePriority}
-                onQuickChangeGroup={handleQuickChangeGroup}
-                onQuickChangeProjectKind={handleQuickChangeProjectKind}
-                onTogglePin={handleTogglePin}
-                onToggleProtectProject={handleToggleProtectProject}
-                onToggleHideProject={handleToggleHideProject}
-                showHiddenSection={showOverviewHiddenSection}
-                onToggleShowHiddenSection={() =>
-                  setShowOverviewHiddenSection((v) => !v)
-                }
-                onCompleteNextChange={handleCompleteNextChange}
-                onQuickAddChange={handleQuickAddChange}
-                onNewProject={() => setNewProjectOpen(true)}
-                onAddManualProject={handleOpenBatchImport}
-                onOpenChangePool={() => setActiveTab("pool")}
-                onOpenReport={() => setActiveTab("report")}
-                onQuickCaptureForProject={(projectId) => {
-                  setQuickCaptureProjectId(projectId);
-                  setQuickCaptureOpen(true);
-                }}
-                onRemoveProject={handleRemoveProject}
-                onOpenExplorer={(path) =>
-                  api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
-                }
-                onOpenEditor={(path) =>
-                  api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
-                }
-                onOpenTerminal={(path) =>
-                  api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
-                }
-                onContinueClaude={handleContinueClaude}
-                onConfirm={setConfirmState}
-                onBatchDone={(fastOnly?: boolean) =>
-                  fastOnly ? syncFastSnapshot() : scanAll(true)
-                }
-                onBatchProjectsLinked={runBatchProjectsSessionLinkage}
-                onRestoreProjectSessions={handleRestoreProjectSessions}
-                onOpenT3Thread={(threadId) => {
-                  setFocusT3ThreadId(threadId);
-                  setActiveTab("sessions");
-                  setSelectedProjectId(null);
-                }}
-                t3HomeOverride={settings.t3codeHomePath?.trim() || null}
-                onToast={pushToast}
-              />
+              <div className="relative flex h-full w-full overflow-hidden">
+                <div className="min-w-0 flex-1 overflow-hidden">
+                  <OverviewPage
+                    projects={projects}
+                    defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+                    enabledAiEngines={getEnabledEngines(settings)}
+                    stealthOverview={stealthOverview}
+                    t3ActivityMap={t3ActivityMap}
+                    unmanagedT3Projects={unmanagedT3Projects.filter(
+                      (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
+                    )}
+                    onAdoptUnmanagedT3={async (paths) => {
+                      try {
+                        const rep = await api.adoptT3ProjectsAsActive(paths);
+                        await Promise.all([scanAll(true), refreshT3LinkageState()]);
+                        pushToast(
+                          `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
+                          rep.failed > 0 ? "error" : "success"
+                        );
+                      } catch (err) {
+                        pushToast(`导入失败: ${String(err)}`, "error");
+                      }
+                    }}
+                    onDismissUnmanagedT3={(paths) => {
+                      setDismissedT3Keys((prev) => {
+                        const next = new Set(prev);
+                        for (const p of paths) next.add(normalizeWinPathKey(p));
+                        return next;
+                      });
+                    }}
+                    onStealthChanged={() => loadStealthOverview(true)}
+                    onOpenProject={(id) => setInspectedProjectId(id)}
+                    onOpenProjectInSessions={handleOpenProjectInSessions}
+                    onQuickChangeStage={handleQuickChangeStage}
+                    onQuickChangePriority={handleQuickChangePriority}
+                    onQuickChangeGroup={handleQuickChangeGroup}
+                    onQuickChangeProjectKind={handleQuickChangeProjectKind}
+                    onTogglePin={handleTogglePin}
+                    onToggleProtectProject={handleToggleProtectProject}
+                    onToggleHideProject={handleToggleHideProject}
+                    showHiddenSection={showOverviewHiddenSection}
+                    onToggleShowHiddenSection={() =>
+                      setShowOverviewHiddenSection((v) => !v)
+                    }
+                    onCompleteNextChange={handleCompleteNextChange}
+                    onQuickAddChange={handleQuickAddChange}
+                    onNewProject={() => setNewProjectOpen(true)}
+                    onAddManualProject={handleOpenBatchImport}
+                    onOpenChangePool={() => setActiveTab("pool")}
+                    onOpenReport={() => setActiveTab("report")}
+                    onQuickCaptureForProject={(projectId) => {
+                      setQuickCaptureProjectId(projectId);
+                      setQuickCaptureOpen(true);
+                    }}
+                    onRemoveProject={handleRemoveProject}
+                    onOpenExplorer={(path) =>
+                      api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
+                    }
+                    onOpenEditor={(path) =>
+                      api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
+                    }
+                    onOpenTerminal={(path) =>
+                      api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
+                    }
+                    onContinueClaude={handleContinueClaude}
+                    onConfirm={setConfirmState}
+                    onBatchDone={(fastOnly?: boolean) =>
+                      fastOnly ? syncFastSnapshot() : scanAll(true)
+                    }
+                    onBatchProjectsLinked={runBatchProjectsSessionLinkage}
+                    onRestoreProjectSessions={handleRestoreProjectSessions}
+                    onOpenT3Thread={(threadId) => {
+                      setFocusT3ThreadId(threadId);
+                      setActiveTab("sessions");
+                      setSelectedProjectId(null);
+                    }}
+                    t3HomeOverride={settings.t3codeHomePath?.trim() || null}
+                    onToast={pushToast}
+                  />
+                </div>
+                {(() => {
+                  const inspected = inspectedProjectId
+                    ? projects.find((p) => p.id === inspectedProjectId) ?? null
+                    : null;
+                  if (!inspected) return null;
+                  return (
+                    <>
+                      {/* Narrow screen backdrop */}
+                      <div
+                        className="fixed inset-0 z-20 bg-black/35 backdrop-blur-[1px] lg:hidden"
+                        onClick={() => setInspectedProjectId(null)}
+                      />
+                      <div className="fixed inset-y-0 right-0 z-30 w-[min(92vw,410px)] shadow-2xl lg:static lg:z-auto lg:w-[390px] lg:shrink-0 lg:shadow-none xl:w-[420px]">
+                        <ProjectMissionBlade
+                          project={inspected}
+                          refreshNonce={refreshNonce}
+                          defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+                          enabledAiEngines={getEnabledEngines(settings)}
+                          stealthOverview={stealthOverview}
+                          t3ActivityMap={t3ActivityMap}
+                          onClose={() => setInspectedProjectId(null)}
+                          onOpenFullDetail={(id, tab) => {
+                            setDetailInitialTab(tab ?? null);
+                            setDetailInitialTabNonce((n) => n + 1);
+                            setSelectedProjectId(id);
+                          }}
+                          onOpenInSessionsCenter={(proj, engine) =>
+                            handleOpenProjectInSessions(proj, engine)
+                          }
+                          onQuickChangeStage={handleQuickChangeStage}
+                          onTogglePin={handleTogglePin}
+                          onRecordSessionProgress={setSessionProgressTarget}
+                          onProjectMutated={(id) => {
+                            void refreshSingleProject(id);
+                          }}
+                          onToast={pushToast}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
             ) : activeTab === "pool" ? (
               <ChangePoolPage
                 projects={projects}
@@ -1843,6 +1897,11 @@ export function App() {
                 onSettingsSaved={(s) => setSettings(s)}
                 onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
+                onInspectProject={(id) => {
+                  setSelectedProjectId(null);
+                  setActiveTab("overview");
+                  setInspectedProjectId(id);
+                }}
                 onAiPmProjectsChanged={() => scanAll(true)}
                 onConfirm={setConfirmState}
                 onToast={pushToast}

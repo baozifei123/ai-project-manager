@@ -2287,7 +2287,7 @@ impl Database {
                 }
                 "visual_preset" => {
                     settings.visual_preset = match v.as_str() {
-                        "paper" | "obsidian" | "neutral" => v,
+                        "paper" | "obsidian" | "vanguard" | "neutral" => v,
                         _ => "neutral".to_string(),
                     };
                 }
@@ -2448,7 +2448,7 @@ impl Database {
             (
                 "visual_preset",
                 match settings.visual_preset.as_str() {
-                    "paper" | "obsidian" | "neutral" => settings.visual_preset.clone(),
+                    "paper" | "obsidian" | "vanguard" | "neutral" => settings.visual_preset.clone(),
                     _ => "neutral".to_string(),
                 },
             ),

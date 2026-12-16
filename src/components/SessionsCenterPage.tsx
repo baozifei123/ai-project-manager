@@ -1,4 +1,4 @@
-import { EyeOff, Layers, RefreshCw, Sparkles, Terminal } from "lucide-react";
+import { EyeOff, Layers, Radio, RefreshCw, Sparkles, Terminal } from "lucide-react";
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { getEnabledEngines } from "../lib/aiEngine";
 import type {
@@ -12,6 +12,7 @@ import { AgySessionsPane } from "./AgySessionsPane";
 import { CodexSessionsPane } from "./CodexSessionsPane";
 import type { ConfirmState } from "./ConfirmModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
+import { UnifiedRadarTab } from "./UnifiedRadarTab";
 
 const AgentStealthPage = lazy(() =>
   import("./AgentStealthPage").then((m) => ({
@@ -24,7 +25,21 @@ const T3CodePage = lazy(() =>
   }))
 );
 
-const STORAGE_KEY = "ai-pm-sessions-center-engine-v1";
+const STORAGE_KEY = "ai-pm-sessions-center-engine-v2";
+
+type SessionsCenterTab = "radar" | AiEngine;
+
+const RADAR_TAB: {
+  id: SessionsCenterTab;
+  label: string;
+  desc: string;
+  icon: typeof Layers;
+} = {
+  id: "radar",
+  label: "四引擎脉冲",
+  desc: "跨 Claude / T3 / AGY / Codex 统一实时状态流与一键唤醒",
+  icon: Radio,
+};
 
 const ENGINE_TABS: {
   id: AiEngine;
@@ -78,6 +93,7 @@ export function SessionsCenterPage({
   onSettingsSaved,
   onReloadStealth,
   onRecordSessionProgress,
+  onInspectProject,
   onAiPmProjectsChanged,
   onConfirm,
   onToast,
@@ -94,6 +110,7 @@ export function SessionsCenterPage({
   onSettingsSaved: (s: AppSettings) => void;
   onReloadStealth: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
+  onInspectProject?: (projectId: string) => void;
   onAiPmProjectsChanged?: () => Promise<void>;
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (
@@ -107,12 +124,12 @@ export function SessionsCenterPage({
     [settings]
   );
 
-  const visibleTabs = useMemo(
-    () => ENGINE_TABS.filter((t) => enabledEngines.includes(t.id)),
-    [enabledEngines]
-  );
+  const visibleTabs = useMemo(() => {
+    const engineTabs = ENGINE_TABS.filter((t) => enabledEngines.includes(t.id));
+    return engineTabs.length > 1 ? [RADAR_TAB, ...engineTabs] : engineTabs;
+  }, [enabledEngines]);
 
-  const [activeEngine, setActiveEngine] = useState<AiEngine>(() => {
+  const [activeEngine, setActiveEngine] = useState<SessionsCenterTab>(() => {
     if (initialFocusT3ThreadId && enabledEngines.includes("t3")) {
       return "t3";
     }
@@ -123,15 +140,15 @@ export function SessionsCenterPage({
       return initialProjectFilter.engine;
     }
     try {
-      const saved = window.localStorage.getItem(STORAGE_KEY) as AiEngine | null;
-      if (saved && enabledEngines.includes(saved)) return saved;
+      const saved = window.localStorage.getItem(
+        STORAGE_KEY
+      ) as SessionsCenterTab | null;
+      if (saved === "radar" && enabledEngines.length > 1) return "radar";
+      if (saved && saved !== "radar" && enabledEngines.includes(saved)) {
+        return saved;
+      }
     } catch {}
-    if (
-      settings.defaultAiEngine &&
-      enabledEngines.includes(settings.defaultAiEngine)
-    ) {
-      return settings.defaultAiEngine;
-    }
+    if (enabledEngines.length > 1) return "radar";
     return enabledEngines[0] ?? "t3";
   });
 
@@ -151,8 +168,14 @@ export function SessionsCenterPage({
   }, [initialProjectFilter, enabledEngines]);
 
   useEffect(() => {
+    if (activeEngine === "radar") {
+      if (enabledEngines.length <= 1) {
+        setActiveEngine(enabledEngines[0] ?? "claude");
+      }
+      return;
+    }
     if (!enabledEngines.includes(activeEngine)) {
-      setActiveEngine(enabledEngines[0] ?? "claude");
+      setActiveEngine(enabledEngines.length > 1 ? "radar" : enabledEngines[0] ?? "claude");
     }
   }, [enabledEngines, activeEngine]);
 
@@ -160,7 +183,11 @@ export function SessionsCenterPage({
     try {
       window.localStorage.setItem(STORAGE_KEY, activeEngine);
     } catch {}
-    if (activeEngine === "claude" || activeEngine === "agy") {
+    if (
+      activeEngine === "radar" ||
+      activeEngine === "claude" ||
+      activeEngine === "agy"
+    ) {
       onReloadStealth(true);
     }
   }, [activeEngine, onReloadStealth]);
@@ -231,7 +258,19 @@ export function SessionsCenterPage({
             </div>
           }
         >
-          {activeEngine === "t3" ? (
+          {activeEngine === "radar" ? (
+            <UnifiedRadarTab
+              projects={projects}
+              settings={settings}
+              enabledEngines={enabledEngines}
+              stealthOverview={stealthOverview}
+              onReloadStealth={onReloadStealth}
+              onSwitchEngineTab={(eng) => setActiveEngine(eng)}
+              onInspectProject={onInspectProject}
+              onRecordSessionProgress={onRecordSessionProgress}
+              onToast={onToast}
+            />
+          ) : activeEngine === "t3" ? (
             <T3CodePage
               settings={settings}
               onSettingsSaved={onSettingsSaved}
