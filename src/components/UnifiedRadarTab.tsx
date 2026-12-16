@@ -14,6 +14,11 @@ import { api } from "../api";
 import { engineDisplayName, engineShortTag } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
+  classifyT3ContextStatus,
+  formatContextTokensCompact,
+  resolveT3ContextThresholds,
+} from "../lib/t3codeUtils";
+import {
   buildUnifiedRadarSessions,
   type RadarSessionStatus,
   type UnifiedRadarSession,
@@ -98,6 +103,10 @@ export function UnifiedRadarTab({
   const [query, setQuery] = useState("");
 
   const t3HomeOverride = settings.t3codeHomePath?.trim() || null;
+  const contextConfig = useMemo(
+    () => resolveT3ContextThresholds(settings),
+    [settings]
+  );
 
   const refreshAll = useCallback(
     async (silent = false) => {
@@ -391,6 +400,53 @@ export function UnifiedRadarTab({
                         {s.branch}
                       </span>
                     )}
+
+                    {s.engine === "t3" &&
+                      s.contextUsedTokens != null &&
+                      s.contextUsedTokens > 0 && (() => {
+                        const ctxStatus = classifyT3ContextStatus(
+                          {
+                            provider: s.t3Provider ?? "",
+                            contextUsedTokens: s.contextUsedTokens,
+                            idleDays: s.idleDays ?? 0,
+                            isArchived: s.status === "archived",
+                            isSettled: Boolean(s.isSettled),
+                          },
+                          contextConfig
+                        );
+                        const usedLabel = formatContextTokensCompact(s.contextUsedTokens);
+                        const maxLabel = formatContextTokensCompact(s.contextMaxTokens);
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleWakeSession(s);
+                            }}
+                            title={
+                              ctxStatus === "zombie_bloated"
+                                ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 闲置 ${s.idleDays ?? 0} 天，建议零成本 Settle 归档（点击在 T3 中打开）`
+                                : ctxStatus === "active_critical"
+                                ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 已超红线，点击直跳 T3 执行 /compact 或 handoff`
+                                : ctxStatus === "active_warn"
+                                ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 已达预警线，点击直跳 T3 查看`
+                                : `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""}（点击在 T3 中打开）`
+                            }
+                            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                              ctxStatus === "active_critical"
+                                ? "bg-rose-500/18 text-rose-700 ring-1 ring-rose-500/35 hover:bg-rose-500/30 dark:text-rose-300"
+                                : ctxStatus === "active_warn"
+                                ? "bg-amber-500/18 text-amber-800 ring-1 ring-amber-500/35 hover:bg-amber-500/30 dark:text-amber-300"
+                                : ctxStatus === "zombie_bloated"
+                                ? "bg-violet-500/18 text-violet-700 ring-1 ring-violet-500/35 hover:bg-violet-500/30 dark:text-violet-300"
+                                : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {usedLabel}
+                            {ctxStatus === "zombie_bloated" ? " · 僵尸" : ""}
+                          </button>
+                        );
+                      })()}
 
                     <span className="ml-auto font-mono text-[10.5px] text-[var(--text-muted)]">
                       {s.updatedTs ? formatRelativeTime(s.updatedTs) : ""}

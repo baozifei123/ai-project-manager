@@ -32,6 +32,11 @@ export interface UnifiedRadarSession {
   sessionId?: string | null;
   jobId?: string | null;
   t3ThreadId?: string | null;
+  t3Provider?: string | null;
+  contextUsedTokens?: number | null;
+  contextMaxTokens?: number | null;
+  idleDays?: number;
+  isSettled?: boolean;
   codexRolloutPath?: string | null;
 }
 
@@ -174,6 +179,11 @@ export function buildUnifiedRadarSessions(params: {
         isPinned: th.isPinned,
         branch: th.branch,
         t3ThreadId: th.threadId,
+        t3Provider: th.provider,
+        contextUsedTokens: th.contextUsedTokens ?? null,
+        contextMaxTokens: th.contextMaxTokens ?? null,
+        idleDays: th.idleDays,
+        isSettled: th.isSettled,
       });
     }
   }

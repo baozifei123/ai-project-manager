@@ -65,6 +65,8 @@ describe("buildUnifiedRadarSessions", () => {
           createdAt: "2026-12-16T09:30:00Z",
           updatedAt: "2026-12-16T10:05:00Z",
           linkedPrUrl: null,
+          contextUsedTokens: 265_000,
+          contextMaxTokens: 1_000_000,
         },
       ],
     } as unknown as T3Overview;
@@ -102,6 +104,11 @@ describe("buildUnifiedRadarSessions", () => {
     ]);
     expect(res.sessions[0].projectId).toBe("proj-1");
     expect(res.sessions[1].projectId).toBe("proj-1");
+    expect(res.sessions[1].t3Provider).toBe("anthropic");
+    expect(res.sessions[1].contextUsedTokens).toBe(265_000);
+    expect(res.sessions[1].contextMaxTokens).toBe(1_000_000);
+    expect(res.sessions[1].idleDays).toBe(0);
+    expect(res.sessions[1].isSettled).toBe(false);
     expect(res.stats.claude.blocked).toBe(1);
     expect(res.stats.t3.running).toBe(1);
     expect(res.stats.codex.total).toBe(1);
