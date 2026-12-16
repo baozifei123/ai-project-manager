@@ -49,6 +49,10 @@ import {
   useState,
 } from "react";
 import { api } from "../api";
+import {
+  preventDoubleClickSelection,
+  useClickVsDoubleClick,
+} from "../lib/clickVsDoubleClick";
 const BatchApplyPresetModal = lazy(() =>
   import("./ai-config/BatchApplyPresetModal").then((m) => ({
     default: m.BatchApplyPresetModal,
@@ -319,7 +323,9 @@ export function OverviewPage({
   onAdoptUnmanagedT3,
   onDismissUnmanagedT3,
   onStealthChanged,
+  inspectedProjectId = null,
   onOpenProject,
+  onDeepOpenProject,
   onOpenProjectInSessions,
   onQuickChangeStage,
   onQuickChangePriority,
@@ -359,7 +365,9 @@ export function OverviewPage({
   onAdoptUnmanagedT3?: (paths: string[]) => Promise<void>;
   onDismissUnmanagedT3?: (paths: string[]) => void;
   onStealthChanged: () => void;
+  inspectedProjectId?: string | null;
   onOpenProject: (id: string) => void;
+  onDeepOpenProject?: (id: string) => void;
   onOpenProjectInSessions?: (p: ProjectView, engine?: AiEngine) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
   onQuickChangePriority: (id: string, priority: Priority) => void;
@@ -405,6 +413,10 @@ export function OverviewPage({
   const agyEnabled = enabledAiEngines.includes("agy");
   const t3Enabled = enabledAiEngines.includes("t3");
   const codexEnabled = enabledAiEngines.includes("codex");
+  const rowGesture = useClickVsDoubleClick<string>(
+    (id) => onOpenProject(id),
+    (id) => (onDeepOpenProject ?? onOpenProject)(id)
+  );
   const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
@@ -2557,7 +2569,9 @@ export function OverviewPage({
               stealthOverview={stealthOverview}
               t3ActivityMap={t3ActivityMap}
               onRestoreProjectSessions={onRestoreProjectSessions}
+              inspectedProjectId={inspectedProjectId}
               onOpenProject={onOpenProject}
+              onDeepOpenProject={onDeepOpenProject}
               onTogglePin={onTogglePin}
               onQuickChangeStage={onQuickChangeStage}
               onQuickChangePriority={onQuickChangePriority}
@@ -2803,6 +2817,7 @@ export function OverviewPage({
                               data-testid={`overview-row-${p.id}`}
                               draggable={canManualReorder}
                               onDragStart={(e) => {
+                                rowGesture.cancel();
                                 if (!canManualReorder) return;
                                 setDraggingProjectId(p.id);
                                 e.dataTransfer.effectAllowed = "move";
@@ -2830,8 +2845,13 @@ export function OverviewPage({
                                 setDraggingProjectId(null);
                                 setDragOverProjectId(null);
                               }}
-                              onClick={() => onOpenProject(p.id)}
+                              onMouseDown={preventDoubleClickSelection}
+                              onClick={(e) => rowGesture.handleClick(p.id, e)}
+                              onDoubleClick={(e) =>
+                                rowGesture.handleDoubleClick(p.id, e)
+                              }
                               onContextMenu={(e) => {
+                                rowGesture.cancel();
                                 e.preventDefault();
                                 setRowMenu(null);
                                 setGroupPicker(null);
@@ -2846,7 +2866,11 @@ export function OverviewPage({
                                 setContextMenu({ project: p, x, y });
                               }}
                               className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
-                                checked ? "bg-[var(--accent-soft)]" : ""
+                                checked
+                                  ? "bg-[var(--accent-soft)]"
+                                  : inspectedProjectId === p.id
+                                  ? "bg-[var(--accent-soft)]/70 ring-1 ring-inset ring-[var(--accent-border)]"
+                                  : ""
                               } ${isDragging ? "opacity-45" : ""} ${
                                 isDragOver
                                   ? "bg-sky-500/8 ring-1 ring-inset ring-sky-500/70"
@@ -3511,6 +3535,7 @@ export function OverviewPage({
                             data-testid={`overview-card-${p.id}`}
                             draggable={canManualReorder}
                             onDragStart={(e) => {
+                              rowGesture.cancel();
                               if (!canManualReorder) return;
                               setDraggingProjectId(p.id);
                               e.dataTransfer.effectAllowed = "move";
@@ -3538,8 +3563,13 @@ export function OverviewPage({
                               setDraggingProjectId(null);
                               setDragOverProjectId(null);
                             }}
-                            onClick={() => onOpenProject(p.id)}
+                            onMouseDown={preventDoubleClickSelection}
+                            onClick={(e) => rowGesture.handleClick(p.id, e)}
+                            onDoubleClick={(e) =>
+                              rowGesture.handleDoubleClick(p.id, e)
+                            }
                             onContextMenu={(e) => {
+                              rowGesture.cancel();
                               e.preventDefault();
                               const x = Math.min(
                                 e.clientX,
@@ -3554,6 +3584,8 @@ export function OverviewPage({
                             className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
                               checked
                                 ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                                : inspectedProjectId === p.id
+                                ? "border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]"
                                 : isDragOver
                                 ? "border-sky-500 ring-1 ring-sky-500/40"
                                 : "border-[var(--border-hairline)]"
@@ -3960,8 +3992,14 @@ export function OverviewPage({
                     <div
                       key={p.id}
                       data-testid={`hidden-zone-row-${p.id}`}
-                      onClick={() => onOpenProject(p.id)}
-                      className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50"
+                      onMouseDown={preventDoubleClickSelection}
+                      onClick={(e) => rowGesture.handleClick(p.id, e)}
+                      onDoubleClick={(e) =>
+                        rowGesture.handleDoubleClick(p.id, e)
+                      }
+                      className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50 ${
+                        inspectedProjectId === p.id ? "bg-[var(--accent-soft)]/60" : ""
+                      }`}
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <span className="truncate font-medium text-[var(--text-secondary)]">

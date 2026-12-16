@@ -1781,7 +1781,12 @@ export function App() {
                       });
                     }}
                     onStealthChanged={() => loadStealthOverview(true)}
+                    inspectedProjectId={inspectedProjectId}
                     onOpenProject={(id) => setInspectedProjectId(id)}
+                    onDeepOpenProject={(id) => {
+                      setDetailInitialTab(null);
+                      setSelectedProjectId(id);
+                    }}
                     onOpenProjectInSessions={handleOpenProjectInSessions}
                     onQuickChangeStage={handleQuickChangeStage}
                     onQuickChangePriority={handleQuickChangePriority}
@@ -1908,9 +1913,30 @@ export function App() {
               />
             ) : activeTab === "report" ? (
               <ReportPage
+                projects={projects}
+                settings={settings}
                 enabledAiEngines={getEnabledEngines(settings)}
                 onOpenProject={(id) => {
                   setSelectedProjectId(id);
+                }}
+                onInspectProject={(id) => {
+                  setSelectedProjectId(null);
+                  setActiveTab("overview");
+                  setInspectedProjectId(id);
+                }}
+                onOpenProjectTab={(id, tab) => {
+                  setDetailInitialTab(tab);
+                  setDetailInitialTabNonce((n) => n + 1);
+                  setSelectedProjectId(id);
+                }}
+                onOpenSessionsRadar={() => {
+                  setSelectedProjectId(null);
+                  setActiveTab("sessions");
+                }}
+                onOpenT3Thread={(threadId) => {
+                  setFocusT3ThreadId(threadId);
+                  setSelectedProjectId(null);
+                  setActiveTab("sessions");
                 }}
                 onToast={pushToast}
               />

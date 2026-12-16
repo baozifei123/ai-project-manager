@@ -1282,6 +1282,7 @@ pub fn run() {
             commands::get_token_usage_overview,
             commands::get_token_usage_range,
             commands::get_token_usage_series,
+            commands::get_token_session_leaderboard,
             commands::get_token_cache_stats,
             commands::clear_token_usage_cache,
             commands::open_app_data_dir,

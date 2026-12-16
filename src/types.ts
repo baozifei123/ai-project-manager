@@ -796,6 +796,32 @@ export interface TokenRangeOverview {
   coverage: TokenRangeCoverage;
 }
 
+export interface TokenSessionRank {
+  sessionId: string;
+  jsonlPath: string;
+  title: string;
+  projectId: string | null;
+  projectName: string;
+  projectPath: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  totalTokens: number;
+  billedTokens: number;
+  cacheHitRate: number;
+  messages: number;
+  lastActiveTs: number;
+}
+
+export interface TokenSessionLeaderboard {
+  startDate: string;
+  endDate: string;
+  sessions: TokenSessionRank[];
+  totalSessionsScanned: number;
+  elapsedMs: number;
+}
+
 export type TokenSeriesPreset =
   | "today"
   | "24h"

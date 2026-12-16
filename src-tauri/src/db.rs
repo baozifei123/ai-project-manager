@@ -1518,43 +1518,89 @@ impl Database {
         &self,
         cutoff_iso: &str,
     ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), String> {
+        self.list_period_done_changes_and_progress_range(cutoff_iso, None)
+    }
+
+    pub fn list_period_done_changes_and_progress_range(
+        &self,
+        cutoff_iso: &str,
+        until_exclusive_iso: Option<&str>,
+    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut done_by_proj: HashMap<String, Vec<String>> = HashMap::new();
         {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT project_id, title
-                     FROM change_items
-                     WHERE status = 'done' AND completed_at >= ?1
-                     ORDER BY completed_at DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![cutoff_iso], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                done_by_proj.entry(row.0).or_default().push(row.1);
+            if let Some(until_iso) = until_exclusive_iso {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT project_id, title
+                         FROM change_items
+                         WHERE status = 'done' AND completed_at >= ?1 AND completed_at < ?2
+                         ORDER BY completed_at DESC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![cutoff_iso, until_iso], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    done_by_proj.entry(row.0).or_default().push(row.1);
+                }
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT project_id, title
+                         FROM change_items
+                         WHERE status = 'done' AND completed_at >= ?1
+                         ORDER BY completed_at DESC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![cutoff_iso], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    done_by_proj.entry(row.0).or_default().push(row.1);
+                }
             }
         }
         let mut progress_by_proj: HashMap<String, Vec<String>> = HashMap::new();
         {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT project_id, content
-                     FROM progress_entries
-                     WHERE created_at >= ?1
-                     ORDER BY created_at DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(params![cutoff_iso], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows.flatten() {
-                progress_by_proj.entry(row.0).or_default().push(row.1);
+            if let Some(until_iso) = until_exclusive_iso {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT project_id, content
+                         FROM progress_entries
+                         WHERE created_at >= ?1 AND created_at < ?2
+                         ORDER BY created_at DESC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![cutoff_iso, until_iso], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    progress_by_proj.entry(row.0).or_default().push(row.1);
+                }
+            } else {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT project_id, content
+                         FROM progress_entries
+                         WHERE created_at >= ?1
+                         ORDER BY created_at DESC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map(params![cutoff_iso], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    progress_by_proj.entry(row.0).or_default().push(row.1);
+                }
             }
         }
         Ok((done_by_proj, progress_by_proj))

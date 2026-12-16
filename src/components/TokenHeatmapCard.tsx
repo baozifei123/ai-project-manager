@@ -43,6 +43,7 @@ import {
   type MetricMode,
   type ProjectAggregate,
 } from "../lib/tokenHeatmap";
+import type { InsightsDateRange } from "../lib/tokenDiagnostics";
 import type {
   TokenSeriesAppFilter,
   TokenSeriesPreset,
@@ -138,9 +139,13 @@ function formatHourShort(bucket: string): string {
 export function TokenHeatmapCard({
   onOpenProject,
   onSummaryChange,
+  onEffectiveRangeChange,
+  clearPinnedDayNonce,
 }: {
   onOpenProject: (id: string) => void;
   onSummaryChange?: (summary: TokenSummaryInfo | null) => void;
+  onEffectiveRangeChange?: (range: InsightsDateRange) => void;
+  clearPinnedDayNonce?: number;
 }) {
   const [prefs, setPrefs] = useState<HeatmapPrefs>(restorePrefs);
   const [data, setData] = useState<TokenUsageSeriesOverview | null>(null);
@@ -460,6 +465,78 @@ export function TokenHeatmapCard({
     prefs.preset === "custom"
       ? `${prefs.customStart} ~ ${prefs.customEnd}`
       : SERIES_PRESET_LABELS[prefs.preset];
+
+  useEffect(() => {
+    if (!clearPinnedDayNonce) return;
+    setPinnedBucket(null);
+  }, [clearPinnedDayNonce]);
+
+  const effectiveRange = useMemo<InsightsDateRange>(() => {
+    const today = todayIso();
+    if (pinnedBucket) {
+      const day = pinnedBucket.slice(0, 10);
+      if (isIsoDate(day)) {
+        return {
+          startDate: day,
+          endDate: day,
+          label: `热力图单日 ${day}`,
+          isPinnedDay: true,
+          preset: "custom",
+        };
+      }
+    }
+    switch (prefs.preset) {
+      case "today":
+        return { startDate: today, endDate: today, label: "今天", preset: "today" };
+      case "24h":
+        return {
+          startDate: addDaysIso(today, -1),
+          endDate: today,
+          label: "近 24 小时",
+          preset: "custom",
+        };
+      case "14d":
+        return {
+          startDate: addDaysIso(today, -13),
+          endDate: today,
+          label: "近 14 天",
+          preset: "14d",
+        };
+      case "30d":
+        return {
+          startDate: addDaysIso(today, -29),
+          endDate: today,
+          label: "近 30 天",
+          preset: "30d",
+        };
+      case "all":
+        return {
+          startDate: "all",
+          endDate: today,
+          label: "全部历史",
+          preset: "all",
+        };
+      case "custom":
+        return {
+          startDate: prefs.customStart,
+          endDate: prefs.customEnd,
+          label:
+            prefs.customStart === prefs.customEnd
+              ? prefs.customStart
+              : `${prefs.customStart} ~ ${prefs.customEnd}`,
+          preset: "custom",
+        };
+    }
+  }, [prefs.preset, prefs.customStart, prefs.customEnd, pinnedBucket]);
+
+  const lastEmittedRangeKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (!onEffectiveRangeChange) return;
+    const key = `${effectiveRange.startDate}|${effectiveRange.endDate}|${effectiveRange.label}|${effectiveRange.isPinnedDay ? 1 : 0}`;
+    if (lastEmittedRangeKeyRef.current === key) return;
+    lastEmittedRangeKeyRef.current = key;
+    onEffectiveRangeChange(effectiveRange);
+  }, [onEffectiveRangeChange, effectiveRange]);
 
   useEffect(() => {
     if (!onSummaryChange) return;

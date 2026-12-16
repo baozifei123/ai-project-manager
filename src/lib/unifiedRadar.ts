@@ -38,6 +38,7 @@ export interface UnifiedRadarSession {
   idleDays?: number;
   isSettled?: boolean;
   codexRolloutPath?: string | null;
+  codexTokensUsed?: number | null;
 }
 
 export interface RadarEngineStat {
@@ -239,6 +240,7 @@ export function buildUnifiedRadarSessions(params: {
         isPinned: Boolean(c.isPinned),
         branch: c.gitBranch,
         codexRolloutPath: c.rolloutPath,
+        codexTokensUsed: c.tokensUsed > 0 ? c.tokensUsed : null,
       });
     }
   }

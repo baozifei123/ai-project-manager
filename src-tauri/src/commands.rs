@@ -1803,10 +1803,20 @@ pub async fn set_github_repo_visibility(
 #[tauri::command]
 pub async fn generate_period_report(
     db: State<'_, Database>,
-    days: i64,
+    days: Option<i64>,
+    start_date: Option<String>,
+    end_date: Option<String>,
 ) -> Result<PeriodReport, String> {
     let db = db.inner().clone();
-    run_blocking(move || git_ops::generate_period_report(&db, days)).await
+    run_blocking(move || {
+        git_ops::generate_period_report_range(
+            &db,
+            days.unwrap_or(7),
+            start_date.as_deref(),
+            end_date.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1835,6 +1845,27 @@ pub async fn get_token_usage_series(
 ) -> Result<crate::token_usage_series::TokenUsageSeriesOverview, String> {
     let db = db.inner().clone();
     run_blocking(move || crate::token_usage_series::get_token_usage_series(&db, query)).await
+}
+
+#[tauri::command]
+pub async fn get_token_session_leaderboard(
+    db: State<'_, Database>,
+    days: Option<u32>,
+    limit: Option<usize>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+) -> Result<crate::token_usage_range::TokenSessionLeaderboard, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        crate::token_usage_range::get_token_session_leaderboard_range(
+            &db,
+            days.unwrap_or(14),
+            limit.unwrap_or(20),
+            start_date.as_deref(),
+            end_date.as_deref(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

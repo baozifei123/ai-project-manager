@@ -5,15 +5,31 @@ import {
   Download,
   Eye,
   FileBarChart2,
+  Lightbulb,
   Pencil,
   RefreshCw,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
-import type { AiEngine, PeriodReport } from "../types";
+import type {
+  AiEngine,
+  AppSettings,
+  CodexSessionEntry,
+  PeriodReport,
+  ProjectView,
+} from "../types";
 import { AgyQuotaCard } from "./AgyQuotaCard";
 import { MarkdownPreview } from "./MarkdownPreview";
+import type { DetailTab } from "./ProjectDetailPage";
 import { TokenHeatmapCard } from "./TokenHeatmapCard";
+import { TokenInsightsPanel } from "./TokenInsightsPanel";
+import {
+  buildCrossEngineTopSessions,
+  buildProjectRoiRows,
+  formatDiagnosticsMarkdown,
+  generateTokenDiagnostics,
+  type InsightsDateRange,
+} from "../lib/tokenDiagnostics";
 import { formatTokenCount } from "../lib/tokenHeatmap";
 
 type EditorViewMode = "split" | "edit" | "preview";
@@ -27,12 +43,24 @@ const DAY_PRESETS = [
 ];
 
 export function ReportPage({
+  projects = [],
+  settings = null,
   enabledAiEngines = ["claude", "agy", "t3"],
   onOpenProject,
+  onInspectProject,
+  onOpenProjectTab,
+  onOpenSessionsRadar,
+  onOpenT3Thread,
   onToast,
 }: {
+  projects?: ProjectView[];
+  settings?: AppSettings | null;
   enabledAiEngines?: AiEngine[];
   onOpenProject?: (id: string) => void;
+  onInspectProject?: (id: string) => void;
+  onOpenProjectTab?: (id: string, tab: DetailTab) => void;
+  onOpenSessionsRadar?: () => void;
+  onOpenT3Thread?: (threadId: string) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [subTab, setSubTab] = useState<ReportSubTab>(() => {
@@ -52,6 +80,9 @@ export function ReportPage({
   const [report, setReport] = useState<PeriodReport | null>(null);
   const [markdownDraft, setMarkdownDraft] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
+  const [appendingDiag, setAppendingDiag] = useState<boolean>(false);
+  const [heatmapRange, setHeatmapRange] = useState<InsightsDateRange | null>(null);
+  const [clearPinnedDayNonce, setClearPinnedDayNonce] = useState<number>(0);
   const [viewMode, setViewMode] = useState<EditorViewMode>(() => {
     try {
       const v = window.localStorage.getItem("ai-pm-report-view-mode-v1");
@@ -114,6 +145,57 @@ export function ReportPage({
       onToast(`已导出报告到 ${filePath}`, "success");
     } catch (err) {
       onToast(`导出失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleAppendDiagnostics = async () => {
+    if (!report || appendingDiag) return;
+    setAppendingDiag(true);
+    try {
+      const t3HomeOverride = settings?.t3codeHomePath?.trim() || null;
+      const [board, codex, t3] = await Promise.all([
+        api.getTokenSessionLeaderboard(days, 20).catch(() => null),
+        enabledAiEngines.includes("codex")
+          ? api.listCodexSessions(false).catch(() => [] as CodexSessionEntry[])
+          : Promise.resolve([] as CodexSessionEntry[]),
+        enabledAiEngines.includes("t3")
+          ? api.getT3Overview(t3HomeOverride).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const claudeSessions = board?.sessions ?? [];
+      const cross = buildCrossEngineTopSessions({
+        claudeSessions,
+        codexSessions: codex,
+        t3Overview: t3,
+        projects,
+        settings,
+        days,
+      });
+      const roi = buildProjectRoiRows(report, claudeSessions);
+      const advices = generateTokenDiagnostics({
+        report,
+        claudeSessions,
+        crossSessions: cross,
+        roiRows: roi,
+        projects,
+      });
+      const section = formatDiagnosticsMarkdown({
+        days,
+        advices,
+        topSessions: cross,
+        roiRows: roi,
+      });
+      const marker = "## Token 效能诊断与省流建议";
+      setMarkdownDraft((prev) => {
+        const idx = prev.indexOf(marker);
+        const base = idx >= 0 ? prev.slice(0, idx).trimEnd() : prev.trimEnd();
+        return `${base}\n\n${section}`;
+      });
+      onToast("已将 Token 效能诊断与 Top 会话表附入周报", "success");
+    } catch (err) {
+      onToast(`生成诊断附录失败: ${String(err)}`, "error");
+    } finally {
+      setAppendingDiag(false);
     }
   };
 
@@ -210,7 +292,21 @@ export function ReportPage({
           className="flex-1 space-y-4 overflow-y-auto p-6"
         >
           <TokenHeatmapCard
-            onOpenProject={(id) => onOpenProject?.(id)}
+            onOpenProject={(id) => (onInspectProject ?? onOpenProject)?.(id)}
+            onEffectiveRangeChange={setHeatmapRange}
+            clearPinnedDayNonce={clearPinnedDayNonce}
+          />
+          <TokenInsightsPanel
+            projects={projects}
+            settings={settings}
+            enabledAiEngines={enabledAiEngines}
+            syncedRange={heatmapRange}
+            onClearPinnedDay={() => setClearPinnedDayNonce((n) => n + 1)}
+            onInspectProject={onInspectProject ?? onOpenProject}
+            onOpenProjectTab={onOpenProjectTab}
+            onOpenSessionsRadar={onOpenSessionsRadar}
+            onOpenT3Thread={onOpenT3Thread}
+            onToast={onToast}
           />
           {enabledAiEngines.includes("agy") && (
             <AgyQuotaCard onToast={onToast} />
@@ -302,6 +398,16 @@ export function ReportPage({
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={() => void handleAppendDiagnostics()}
+                disabled={loading || appendingDiag || !report}
+                title="把本周期本地规则诊断、Top 5 高耗会话与项目 ROI 附入 Markdown 周报"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-700 transition hover:bg-amber-500/18 disabled:opacity-50 dark:text-amber-300"
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+                {appendingDiag ? "诊断中..." : "附入效能诊断"}
+              </button>
               <button
                 type="button"
                 onClick={handleCopy}

@@ -100,6 +100,7 @@ import type {
   TokenUsageSeriesOverview,
   TokenUsageSeriesQuery,
   TokenRangeOverview,
+  TokenSessionLeaderboard,
   AiUpdateRadarReport,
   GlobalAiAssetsInventory,
   PluginUpdateExecResult,
@@ -671,14 +672,32 @@ export const api = {
       projectId,
       isPrivate,
     }),
-  generatePeriodReport: (days: number) =>
-    invoke<PeriodReport>("generate_period_report", { days }),
+  generatePeriodReport: (
+    days: number,
+    range?: { startDate?: string | null; endDate?: string | null }
+  ) =>
+    invoke<PeriodReport>("generate_period_report", {
+      days,
+      startDate: range?.startDate ?? null,
+      endDate: range?.endDate ?? null,
+    }),
   getTokenUsageOverview: (days = 84) =>
     invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
   getTokenUsageRange: (startDate: string, endDate: string) =>
     invoke<TokenRangeOverview>("get_token_usage_range", { startDate, endDate }),
   getTokenUsageSeries: (query: TokenUsageSeriesQuery) =>
     invoke<TokenUsageSeriesOverview>("get_token_usage_series", { query }),
+  getTokenSessionLeaderboard: (
+    days = 14,
+    limit = 20,
+    range?: { startDate?: string | null; endDate?: string | null }
+  ) =>
+    invoke<TokenSessionLeaderboard>("get_token_session_leaderboard", {
+      days,
+      limit,
+      startDate: range?.startDate ?? null,
+      endDate: range?.endDate ?? null,
+    }),
   getTokenCacheStats: () => invoke<TokenCacheStats>("get_token_cache_stats"),
   clearTokenUsageCache: () => invoke<number>("clear_token_usage_cache"),
   openAppDataDir: () => invoke<void>("open_app_data_dir"),

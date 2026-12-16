@@ -12,6 +12,10 @@ import { useMemo, useRef, useState } from "react";
 import { useContextMenu } from "./ContextMenu";
 import { ProjectContextMenu } from "./ProjectContextMenu";
 import {
+  preventDoubleClickSelection,
+  useClickVsDoubleClick,
+} from "../lib/clickVsDoubleClick";
+import {
   buildKanbanLanes,
   type KanbanLane,
   type KanbanLaneMode,
@@ -45,7 +49,9 @@ export function OverviewKanbanView({
   stealthOverview,
   t3ActivityMap,
   onRestoreProjectSessions,
+  inspectedProjectId = null,
   onOpenProject,
+  onDeepOpenProject,
   onTogglePin,
   onQuickChangeStage,
   onQuickChangePriority,
@@ -63,7 +69,9 @@ export function OverviewKanbanView({
   stealthOverview: AgentStealthOverview | null;
   t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
   onRestoreProjectSessions?: (projectId: string) => void;
+  inspectedProjectId?: string | null;
   onOpenProject: (id: string) => void;
+  onDeepOpenProject?: (id: string) => void;
   onTogglePin: (p: ProjectView) => void;
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
   onQuickChangePriority: (id: string, priority: Priority) => void;
@@ -83,6 +91,10 @@ export function OverviewKanbanView({
   const [renameDraft, setRenameDraft] = useState("");
   const didDragRef = useRef(false);
   const ctxMenu = useContextMenu<ProjectView>();
+  const cardGesture = useClickVsDoubleClick<string>(
+    (id) => onOpenProject(id),
+    (id) => (onDeepOpenProject ?? onOpenProject)(id)
+  );
 
   const allGroupNames = useMemo(
     () =>
@@ -345,6 +357,7 @@ export function OverviewKanbanView({
                         data-testid={`kanban-card-${p.id}`}
                         draggable
                         onDragStart={(e) => {
+                          cardGesture.cancel();
                           didDragRef.current = true;
                           setDraggingId(p.id);
                           e.dataTransfer.setData("text/plain", p.id);
@@ -357,14 +370,24 @@ export function OverviewKanbanView({
                             didDragRef.current = false;
                           }, 50);
                         }}
-                        onClick={() => {
+                        onMouseDown={preventDoubleClickSelection}
+                        onClick={(e) => {
                           if (didDragRef.current) return;
-                          onOpenProject(p.id);
+                          cardGesture.handleClick(p.id, e);
                         }}
-                        onContextMenu={(e) => ctxMenu.open(e, p)}
+                        onDoubleClick={(e) => {
+                          if (didDragRef.current) return;
+                          cardGesture.handleDoubleClick(p.id, e);
+                        }}
+                        onContextMenu={(e) => {
+                          cardGesture.cancel();
+                          ctxMenu.open(e, p);
+                        }}
                         className={`pm-card pm-card-interactive group cursor-grab rounded-xl border p-3 active:cursor-grabbing ${
                           isDragging
                             ? "border-[var(--accent)] opacity-45"
+                            : inspectedProjectId === p.id
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]"
                             : "border-[var(--border-hairline)]"
                         }`}
                       >

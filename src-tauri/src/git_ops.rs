@@ -537,12 +537,41 @@ fn local_day_start_utc_rfc3339(date: NaiveDate) -> String {
 }
 
 pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, String> {
-    let clamped_days = days.clamp(1, 365);
+    generate_period_report_range(db, days, None, None)
+}
+
+pub fn generate_period_report_range(
+    db: &Database,
+    days: i64,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Result<PeriodReport, String> {
     let today = Local::now().date_naive();
-    let start_day = today - Duration::days(clamped_days - 1);
+    let parse_opt_date = |raw: Option<&str>| -> Option<NaiveDate> {
+        raw.map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+    };
+    let is_all_time = start_date
+        .map(|s| s.trim().eq_ignore_ascii_case("all"))
+        .unwrap_or(false)
+        || (start_date.is_none() && end_date.is_none() && days <= 0);
+    let end_day = parse_opt_date(end_date).unwrap_or(today).min(today);
+    let start_day = if is_all_time {
+        NaiveDate::from_ymd_opt(2020, 1, 1)
+            .unwrap_or(end_day)
+            .min(end_day)
+    } else if let Some(s) = parse_opt_date(start_date) {
+        s.min(end_day)
+    } else {
+        let clamped_days = days.clamp(1, 3650);
+        end_day - Duration::days(clamped_days - 1)
+    };
+    let span_days = ((end_day - start_day).num_days() + 1).max(1);
     let cutoff_iso = local_day_start_utc_rfc3339(start_day);
+    let until_exclusive_iso = local_day_start_utc_rfc3339(end_day + Duration::days(1));
     let since_date = start_day.format("%Y-%m-%d").to_string();
-    let until_date = today.format("%Y-%m-%d").to_string();
+    let until_date = end_day.format("%Y-%m-%d").to_string();
 
     // Reuse cached range token usage so report totals match the Today heatmap 1:1.
     let mut total_tokens = 0u64;
@@ -579,7 +608,7 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
 
     // Pre-fetch SQLite progress & completed changes in 2 indexed queries (replaces 2P+1 N+1 queries)
     let (mut done_by_proj, mut progress_by_proj) =
-        db.list_period_done_changes_and_progress(&cutoff_iso)?;
+        db.list_period_done_changes_and_progress_range(&cutoff_iso, Some(&until_exclusive_iso))?;
     let mut project_db_data = Vec::with_capacity(projects.len());
     for proj in projects {
         let completed_changes = done_by_proj.remove(&proj.id).unwrap_or_default();
@@ -589,6 +618,7 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     }
 
     let since_arg = format!("--since={cutoff_iso}");
+    let before_arg = format!("--before={until_exclusive_iso}");
 
     // Collect git commits in parallel across projects
     let mut report_items: Vec<PeriodReportProjectItem> = project_db_data
@@ -599,7 +629,7 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
             if !proj.is_missing && dir.join(".git").exists() {
                 if let Ok(log_out) = run_git_ok(
                     &proj.path,
-                    &["log", &since_arg, "--no-merges", "--format=%h %s"],
+                    &["log", &since_arg, &before_arg, "--no-merges", "--format=%h %s"],
                 ) {
                     for line in log_out.lines() {
                         let t = line.trim();
@@ -648,9 +678,14 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     let active_project_count = report_items.len() as u32;
 
     let mut md = Vec::new();
-    md.push(format!(
-        "# AI 项目进展复盘（{since_date} ~ {until_date}，近 {clamped_days} 天）"
-    ));
+    let heading_range = if is_all_time {
+        format!("全部历史 ~ {until_date}")
+    } else if end_day != today {
+        format!("{since_date} ~ {until_date}，共 {span_days} 天")
+    } else {
+        format!("{since_date} ~ {until_date}，近 {span_days} 天")
+    };
+    md.push(format!("# AI 项目进展复盘（{heading_range}）"));
     md.push(String::new());
     md.push(format!(
         "- 活跃项目：**{active_project_count}** 个 · 已完成待改项：**{total_completed_changes}** 项 · 进度日志：**{total_progress_entries}** 条 · Git 提交：**{total_commits}** 次"
@@ -705,7 +740,7 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     }
 
     Ok(PeriodReport {
-        days: clamped_days,
+        days: span_days,
         since_date,
         until_date,
         active_project_count,
