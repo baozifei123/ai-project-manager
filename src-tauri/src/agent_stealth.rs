@@ -674,7 +674,7 @@ fn collect_live_sessions_unified(
 
 /// Resolve accurate real-time session state combining `state.json`, `tempo`, PID liveness,
 /// and `~/.claude/sessions/<pid>.json` `status` (`busy`/`idle`).
-fn resolve_effective_job_state(
+pub fn resolve_effective_job_state(
     raw_state: &str,
     tempo: Option<&str>,
     is_live: bool,
@@ -691,7 +691,7 @@ fn resolve_effective_job_state(
         }
         return raw_state.to_string();
     }
-    if raw_state == "working" {
+    if matches!(raw_state, "working" | "blocked") {
         return "stopped".to_string();
     }
     raw_state.to_string()

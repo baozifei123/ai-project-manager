@@ -1969,4 +1969,201 @@ trust_level = "trusted"
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn adv_18_floating_ball_blocked_and_unarchive_unread_invariants() {
+        use ai_project_manager_lib::agent_stealth::resolve_effective_job_state;
+        use ai_project_manager_lib::t3code::query_t3_floating_ball_snapshot_from_conn;
+        use chrono::{Duration, Utc};
+        use rusqlite::Connection;
+        use std::collections::HashMap;
+
+        // 1. Dead Claude `blocked` job must downgrade to `stopped`; live `blocked` stays `blocked`
+        assert_eq!(resolve_effective_job_state("blocked", None, false, None), "stopped");
+        assert_eq!(resolve_effective_job_state("working", None, false, None), "stopped");
+        assert_eq!(resolve_effective_job_state("blocked", None, true, None), "blocked");
+        assert_eq!(resolve_effective_job_state("blocked", None, true, Some("busy")), "working");
+
+        // 2. Build synthetic T3 statev2.sqlite covering all restore/blocked/unread edge cases
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                archived_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                default_provider TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                requested_at TEXT,
+                completed_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_runtime_requests (
+                runtime_request_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            "#,
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let iso = |mins_ago: i64| (now - Duration::minutes(mins_ago)).to_rfc3339();
+        let baseline = iso(120);
+
+        conn.execute(
+            "INSERT INTO projection_projects (project_id, title, workspace_root, archived_at)
+             VALUES ('p1', '恢复项目', 'E:\\code\\demo', NULL)",
+            [],
+        )
+        .unwrap();
+
+        // Thread A: restored historical thread with stale pending request & interrupted run -> MUST NOT be blocked or unread!
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-stale-pending', 'p1', '旧归档残留pending', 'claudeAgent', ?1, NULL, NULL, '{}')",
+            [iso(1)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-a1', 'th-stale-pending', 1, 'interrupted', ?1, ?2)",
+            [iso(600), iso(595)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+             ('req-a1', 'th-stale-pending', 'pending', ?1)",
+            [iso(596)],
+        )
+        .unwrap();
+
+        // Thread B: restored imported thread (no runs at all) whose updated_at was bumped to NOW by thread.unarchive -> MUST NOT be unread!
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-unarchived-import', 'p1', '11月老导入会话', 'claudeAgent', ?1, NULL, NULL, '{}')",
+            [iso(1)],
+        )
+        .unwrap();
+
+        // Thread C: previously visited completed thread whose updated_at was bumped by pin/unarchive -> MUST NOT re-light unread!
+        let payload_c = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(30));
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-visited-bumped', 'p1', '已看过被置顶刷时间', 'codex', ?1, NULL, NULL, ?2)",
+            [iso(1), payload_c],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-c1', 'th-visited-bumped', 1, 'completed', ?1, ?2)",
+            [iso(50), iso(40)],
+        )
+        .unwrap();
+
+        // Thread D: genuinely live running thread with an OLD stale pending request (before current run) -> working, NOT blocked!
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-live-old-req', 'p1', '新一轮运行中', 'codex', ?1, NULL, NULL, '{}')",
+            [iso(1)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-d1', 'th-live-old-req', 2, 'running', ?1, NULL)",
+            [iso(5)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+             ('req-d-old', 'th-live-old-req', 'pending', ?1)",
+            [iso(60)],
+        )
+        .unwrap();
+
+        // Thread E: genuinely live running thread with a FRESH pending request -> MUST be blocked!
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-live-blocked', 'p1', '真实待确认', 'antigravity', ?1, NULL, NULL, '{}')",
+            [iso(1)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-e1', 'th-live-blocked', 1, 'running', ?1, NULL)",
+            [iso(5)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+             ('req-e-fresh', 'th-live-blocked', 'pending', ?1)",
+            [iso(2)],
+        )
+        .unwrap();
+
+        // Thread F: genuinely newly completed thread (completed_at > lastVisitedAt & baseline) -> MUST be unread!
+        let payload_f = format!(r#"{{"lastVisitedAt":"{}"}}"#, iso(20));
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES
+             ('th-fresh-done', 'p1', '刚跑完新轮次', 'antigravity', ?1, NULL, NULL, ?2)",
+            [iso(3), payload_f],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-f1', 'th-fresh-done', 1, 'completed', ?1, ?2)",
+            [iso(10), iso(3)],
+        )
+        .unwrap();
+
+        let empty_wm: HashMap<String, String> = HashMap::new();
+        let snap = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &empty_wm)
+            .unwrap();
+
+        assert_eq!(snap.blocked_count, 1, "only live fresh pending thread may be blocked: {snap:?}");
+        assert_eq!(snap.working_count, 1, "live running thread with stale req stays working: {snap:?}");
+        assert_eq!(snap.unread_count, 1, "only genuinely newly completed run may be unread: {snap:?}");
+
+        let ids: Vec<(&str, &str, bool)> = snap
+            .sessions
+            .iter()
+            .map(|s| (s.thread_id.as_str(), s.state.as_str(), s.is_unread))
+            .collect();
+        assert!(ids.contains(&("th-live-blocked", "blocked", false)));
+        assert!(ids.contains(&("th-live-old-req", "working", false)));
+        assert!(ids.contains(&("th-fresh-done", "completed", true)));
+        assert!(!ids.iter().any(|(id, _, _)| *id == "th-stale-pending"));
+        assert!(!ids.iter().any(|(id, _, _)| *id == "th-unarchived-import"));
+        assert!(!ids.iter().any(|(id, _, _)| *id == "th-visited-bumped"));
+
+        // 3. Watermark written on silent project restore suppresses Thread F; newer run re-lights it!
+        let mut wm = HashMap::new();
+        wm.insert("t3:th-fresh-done".to_string(), iso(2));
+        let snap2 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wm).unwrap();
+        assert_eq!(snap2.unread_count, 0, "watermark must suppress restored thread unread");
+
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES
+             ('r-f2', 'th-fresh-done', 2, 'completed', ?1, ?2)",
+            [iso(1), iso(0)],
+        )
+        .unwrap();
+        let snap3 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wm).unwrap();
+        assert_eq!(snap3.unread_count, 1, "new run after restore watermark must notify normally");
+    }
 }

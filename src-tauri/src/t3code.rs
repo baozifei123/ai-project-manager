@@ -1146,6 +1146,18 @@ fn table_exists(conn: &Connection, table_name: &str) -> bool {
     .is_ok()
 }
 
+fn table_has_column(conn: &Connection, table_name: &str, col_name: &str) -> bool {
+    let sql = format!("PRAGMA table_info({table_name})");
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    let found = rows.flatten().any(|c| c.eq_ignore_ascii_case(col_name));
+    found
+}
+
 fn parse_iso_days_ago(iso: &str, now: DateTime<Utc>) -> i64 {
     if let Ok(dt) = DateTime::parse_from_rfc3339(iso) {
         let secs = (now - dt.with_timezone(&Utc)).num_seconds();
@@ -2763,7 +2775,20 @@ pub fn run_t3_project_batch(
                 text_arg: None,
                 replace_with: None,
             };
-            let _ = run_t3_thread_batch(app, &t_req, ai_pm_projects);
+            if let Ok(t_rep) = run_t3_thread_batch(app, &t_req, ai_pm_projects) {
+                if let Some(d) = db {
+                    let restored_wm_ids: Vec<String> = t_rep
+                        .items
+                        .iter()
+                        .filter(|it| it.status == "ok")
+                        .map(|it| format!("t3:{}", it.id))
+                        .collect();
+                    if !restored_wm_ids.is_empty() {
+                        let now_iso = Utc::now().to_rfc3339();
+                        let _ = d.mark_agent_sessions_read(&restored_wm_ids, &now_iso);
+                    }
+                }
+            }
         }
     }
 
@@ -5222,9 +5247,20 @@ pub fn get_t3_floating_ball_snapshot(
     }
 
     let conn = open_state_db_readonly(&t3_home)?;
-    if !table_exists(&conn, "orchestration_v2_projection_threads") {
+    query_t3_floating_ball_snapshot_from_conn(&conn, env.server_online, baseline_at, watermarks)
+}
+
+/// Core Floating Ball T3 snapshot query (separated so tests can verify live/blocked/unread
+/// invariants directly against a SQLite connection without requiring a running T3 daemon).
+pub fn query_t3_floating_ball_snapshot_from_conn(
+    conn: &Connection,
+    server_online: bool,
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+) -> Result<T3FloatingBallSnapshot, String> {
+    if !table_exists(conn, "orchestration_v2_projection_threads") {
         return Ok(T3FloatingBallSnapshot {
-            server_online: env.server_online,
+            server_online,
             live_count: 0,
             working_count: 0,
             blocked_count: 0,
@@ -5237,37 +5273,72 @@ pub fn get_t3_floating_ball_snapshot(
     let now = Utc::now();
     let cutoff_24h = (now - chrono::Duration::hours(24)).to_rfc3339();
 
-    // 1. Pending runtime requests (approvals / questions = blocked)
-    let mut blocked_threads: HashSet<String> = HashSet::new();
-    if env.server_online && table_exists(&conn, "orchestration_v2_projection_runtime_requests") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for tid in rows.flatten() {
-                    blocked_threads.insert(tid);
+    // 1. Latest pending runtime request timestamp per thread (approvals / user_input).
+    // NOTE: A pending request ONLY marks a thread as `blocked` when the thread ALSO has an
+    // active live run (`running`/`waiting`/...) whose `requested_at <= pending.created_at`.
+    // This prevents stale/archived/interrupted threads from ever surfacing as phantom "待确认".
+    let mut pending_request_at: HashMap<String, String> = HashMap::new();
+    if server_online && table_exists(conn, "orchestration_v2_projection_runtime_requests") {
+        let has_created =
+            table_has_column(conn, "orchestration_v2_projection_runtime_requests", "created_at");
+        let sql = if has_created {
+            "SELECT thread_id, COALESCE(MAX(created_at), '') FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending' GROUP BY thread_id"
+        } else {
+            "SELECT DISTINCT thread_id, '' FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'"
+        };
+        if let Ok(mut stmt) = conn.prepare(sql) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1).unwrap_or(None).unwrap_or_default(),
+                ))
+            }) {
+                for (tid, created) in rows.flatten() {
+                    pending_request_at.insert(tid, created);
                 }
             }
         }
     }
 
-    // 2. Latest run status per thread
-    let mut latest_run_status: HashMap<String, String> = HashMap::new();
-    if table_exists(&conn, "orchestration_v2_projection_runs") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT r.thread_id, r.status
+    // 2. Latest run status + requested_at + completed_at per thread
+    struct LatestRunInfo {
+        status: String,
+        requested_at: String,
+        completed_at: String,
+    }
+    let mut latest_run_by_thread: HashMap<String, LatestRunInfo> = HashMap::new();
+    if table_exists(conn, "orchestration_v2_projection_runs") {
+        let has_req = table_has_column(conn, "orchestration_v2_projection_runs", "requested_at");
+        let has_comp = table_has_column(conn, "orchestration_v2_projection_runs", "completed_at");
+        let sql = format!(
+            "SELECT r.thread_id, r.status, {}, {}
              FROM orchestration_v2_projection_runs r
              INNER JOIN (
                  SELECT thread_id, MAX(ordinal) AS max_ord
                  FROM orchestration_v2_projection_runs
                  GROUP BY thread_id
              ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
-        ) {
+            if has_req { "COALESCE(r.requested_at, '')" } else { "''" },
+            if has_comp { "COALESCE(r.completed_at, '')" } else { "''" },
+        );
+        if let Ok(mut stmt) = conn.prepare(&sql) {
             if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
+                    r.get::<_, Option<String>>(3).unwrap_or(None).unwrap_or_default(),
+                ))
             }) {
-                for (tid, st) in rows.flatten() {
-                    latest_run_status.insert(tid, st);
+                for (tid, status, requested_at, completed_at) in rows.flatten() {
+                    latest_run_by_thread.insert(
+                        tid,
+                        LatestRunInfo {
+                            status,
+                            requested_at,
+                            completed_at,
+                        },
+                    );
                 }
             }
         }
@@ -5276,7 +5347,7 @@ pub fn get_t3_floating_ball_snapshot(
     // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication)
     let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
     let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
-    if table_exists(&conn, "orchestration_v2_projection_provider_threads") {
+    if table_exists(conn, "orchestration_v2_projection_provider_threads") {
         if let Ok(mut stmt) = conn.prepare(
             "SELECT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
              FROM orchestration_v2_projection_provider_threads
@@ -5384,16 +5455,24 @@ pub fn get_t3_floating_ball_snapshot(
             .unwrap_or(&default_provider)
             .to_string();
 
-        let run_st = latest_run_status
-            .get(&thread_id)
-            .map(|s| s.as_str())
-            .unwrap_or("idle");
-        let is_running = env.server_online
+        let latest_run = latest_run_by_thread.get(&thread_id);
+        let run_st = latest_run.map(|r| r.status.as_str()).unwrap_or("idle");
+        let run_requested_at = latest_run.map(|r| r.requested_at.as_str()).unwrap_or("");
+        let run_completed_at = latest_run.map(|r| r.completed_at.as_str()).unwrap_or("");
+
+        let is_running = server_online
             && matches!(
                 run_st,
                 "running" | "preparing" | "starting" | "queued" | "waiting"
             );
-        let is_blocked = env.server_online && blocked_threads.contains(&thread_id);
+        // Strict live-blocked check: thread must be actively running/waiting AND have a pending
+        // runtime request belonging to the current run (never stale historical pending rows).
+        let is_blocked = is_running
+            && pending_request_at.get(&thread_id).is_some_and(|req_at| {
+                req_at.is_empty()
+                    || run_requested_at.is_empty()
+                    || req_at.as_str() >= run_requested_at
+            });
 
         let last_visited_at = payload
             .get("lastVisitedAt")
@@ -5406,11 +5485,15 @@ pub fn get_t3_floating_ball_snapshot(
             .max()
             .unwrap_or("");
 
-        let is_recent_24h = updated_at.as_str() >= cutoff_24h.as_str();
+        // True completion-based unread check: ONLY count threads whose latest run actually
+        // completed within 24h and strictly after `effective_seen`. Metadata-only updates
+        // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger!
         let is_unread = !is_blocked
             && !is_running
-            && is_recent_24h
-            && updated_at.as_str() > effective_seen;
+            && run_st == "completed"
+            && !run_completed_at.is_empty()
+            && run_completed_at >= cutoff_24h.as_str()
+            && run_completed_at > effective_seen;
 
         if !is_blocked && !is_running && !is_unread {
             continue;
@@ -5434,6 +5517,12 @@ pub fn get_t3_floating_ball_snapshot(
             all_hosted_native_ids.insert(nid.to_lowercase());
         }
 
+        let display_updated_at = if is_unread && !run_completed_at.is_empty() {
+            run_completed_at.to_string()
+        } else {
+            updated_at
+        };
+
         sessions.push(T3FloatingBallSession {
             thread_id,
             project_id,
@@ -5444,7 +5533,7 @@ pub fn get_t3_floating_ball_snapshot(
             state,
             is_live,
             is_unread,
-            updated_at,
+            updated_at: display_updated_at,
             hosted_native_ids: hosted,
         });
     }
@@ -5465,7 +5554,7 @@ pub fn get_t3_floating_ball_snapshot(
     });
 
     Ok(T3FloatingBallSnapshot {
-        server_online: env.server_online,
+        server_online,
         live_count,
         working_count,
         blocked_count,
@@ -6461,6 +6550,17 @@ pub fn sync_projects_to_sessions(
                     for (p_path, ids) in &consumed_by_path {
                         let _ = db.consume_project_t3_archive_snapshot_ids(p_path, ids);
                     }
+                    // Silently mark reactivated historical T3 threads as read so restoring a
+                    // project to `active` never bursts stale red dots or toast notifications.
+                    if !rep.t3_threads_unarchived_ids.is_empty() {
+                        let wm_keys: Vec<String> = rep
+                            .t3_threads_unarchived_ids
+                            .iter()
+                            .map(|tid| format!("t3:{tid}"))
+                            .collect();
+                        let now_iso = Utc::now().to_rfc3339();
+                        let _ = db.mark_agent_sessions_read(&wm_keys, &now_iso);
+                    }
                     rep.t3_threads_unarchived = rep.t3_threads_unarchived_ids.len();
                 }
                 Err(e) => rep.errors.push(format!("T3 恢复线程失败: {e}")),
@@ -6550,6 +6650,10 @@ pub fn sync_projects_to_sessions(
                             &p_path,
                             &stealth_rep.succeeded,
                         );
+                        // Silently mark restored historical Claude sessions as read so project
+                        // reactivation never bursts stale red dots on the floating ball.
+                        let now_iso = Utc::now().to_rfc3339();
+                        let _ = db.mark_agent_sessions_read(&stealth_rep.succeeded, &now_iso);
                         rep.claude_restored += stealth_rep.succeeded.len();
                         rep.claude_restored_ids.extend(stealth_rep.succeeded);
                     } else if !had_failures && !snap.is_empty() {
