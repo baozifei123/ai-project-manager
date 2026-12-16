@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   Copy,
   Database,
   Download,
@@ -43,12 +44,16 @@ export function SettingsPage({
   onSettingsSaved,
   onRescanRequired,
   onConfirm,
+  onOpenUpdateRadar,
+  updateRadarOutdatedCount = 0,
   onToast,
 }: {
   settings: AppSettings;
   onSettingsSaved: (next: AppSettings) => void;
   onRescanRequired: () => void;
   onConfirm: (cfg: ConfirmState) => void;
+  onOpenUpdateRadar?: () => void;
+  updateRadarOutdatedCount?: number;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -329,6 +334,22 @@ export function SettingsPage({
                     ? codexCli.version || "codex 已安装"
                     : "未检测到 Codex"}
                 </span>
+              )}
+              {onOpenUpdateRadar && (
+                <button
+                  type="button"
+                  data-testid="settings-open-update-radar"
+                  onClick={onOpenUpdateRadar}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                >
+                  <ArrowUpCircle className="h-3 w-3" />
+                  <span>AI 资产更新雷达</span>
+                  {updateRadarOutdatedCount > 0 && (
+                    <span className="rounded-full bg-amber-500 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-slate-950">
+                      {updateRadarOutdatedCount}
+                    </span>
+                  )}
+                </button>
               )}
             </div>
           </div>

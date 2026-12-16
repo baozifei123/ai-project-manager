@@ -1,4 +1,5 @@
 import {
+  ArrowUpCircle,
   FileBarChart2,
   FolderKanban,
   Keyboard,
@@ -24,6 +25,8 @@ export function Sidebar({
   onOpenCommandPalette,
   onOpenQuickCapture,
   onOpenShortcuts,
+  onOpenUpdateRadar,
+  updateRadarOutdatedCount = 0,
   projects,
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthHiddenCount,
@@ -41,6 +44,8 @@ export function Sidebar({
   onOpenCommandPalette: () => void;
   onOpenQuickCapture?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenUpdateRadar?: () => void;
+  updateRadarOutdatedCount?: number;
   projects: ProjectView[];
   enabledAiEngines?: AiEngine[];
   stealthHiddenCount: number;
@@ -315,7 +320,56 @@ export function Sidebar({
         <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
           {primaryNavItems.map(renderNavButton)}
         </div>
-        <div className="border-t border-[var(--border-hairline)]/60 pt-1.5">
+        <div className="space-y-0.5 border-t border-[var(--border-hairline)]/60 pt-1.5">
+          {onOpenUpdateRadar && (
+            collapsed ? (
+              <button
+                type="button"
+                data-testid="sidebar-update-radar-btn"
+                onClick={onOpenUpdateRadar}
+                title={
+                  updateRadarOutdatedCount > 0
+                    ? `AI 资产更新雷达（${updateRadarOutdatedCount} 项可更新）`
+                    : "AI 资产更新雷达（插件 / MCP / Skills）"
+                }
+                aria-label="AI 资产更新雷达"
+                className="relative mx-auto flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+              >
+                <ArrowUpCircle
+                  className={`h-4 w-4 ${
+                    updateRadarOutdatedCount > 0 ? "text-amber-500" : "opacity-75"
+                  }`}
+                />
+                {updateRadarOutdatedCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-amber-500 px-0.5 font-mono text-[9px] leading-none font-semibold text-slate-950">
+                    {updateRadarOutdatedCount > 99 ? "99" : updateRadarOutdatedCount}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="sidebar-update-radar-btn"
+                onClick={onOpenUpdateRadar}
+                title="按需检查 Claude 插件、本地固定版 MCP 与 CC-Switch 上游 Skills 是否有新版本"
+                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <ArrowUpCircle
+                    className={`h-4 w-4 shrink-0 ${
+                      updateRadarOutdatedCount > 0 ? "text-amber-500" : "opacity-75"
+                    }`}
+                  />
+                  更新雷达
+                </span>
+                {updateRadarOutdatedCount > 0 && (
+                  <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-amber-700 dark:text-amber-300">
+                    {updateRadarOutdatedCount}
+                  </span>
+                )}
+              </button>
+            )
+          )}
           {renderNavButton(settingsNavItem)}
         </div>
       </nav>

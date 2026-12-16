@@ -76,12 +76,18 @@ const ShortcutHelpModal = lazy(() =>
     default: m.ShortcutHelpModal,
   }))
 );
+const AiUpdateRadarDrawer = lazy(() =>
+  import("./components/ai-config/AiUpdateRadarDrawer").then((m) => ({
+    default: m.AiUpdateRadarDrawer,
+  }))
+);
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
 import {
   projectTitle,
   type ActionJobEvent,
   type AgentStealthOverview,
   type AiEngine,
+  type AiUpdateRadarReport,
   type AppSettings,
   type AutoHideRunInfo,
   type ChangeKind,
@@ -139,6 +145,23 @@ export function App() {
     boundCount: number;
     alertCount: number;
   }>({ boundCount: 0, alertCount: 0 });
+  const [updateRadarOpen, setUpdateRadarOpen] = useState(false);
+  const [cachedUpdateRadar, setCachedUpdateRadar] =
+    useState<AiUpdateRadarReport | null>(null);
+
+  // Load 24h local SQLite update radar cache once on startup (zero network calls)
+  useEffect(() => {
+    let active = true;
+    api
+      .getCachedAiUpdateRadar()
+      .then((rep) => {
+        if (active && rep) setCachedUpdateRadar(rep);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
@@ -1511,6 +1534,8 @@ export function App() {
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
         onOpenShortcuts={() => setShortcutHelpOpen(true)}
+        onOpenUpdateRadar={() => setUpdateRadarOpen(true)}
+        updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
         projects={projects}
         enabledAiEngines={getEnabledEngines(settings)}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
@@ -1799,6 +1824,8 @@ export function App() {
                 }}
                 onRescanRequired={() => scanAll(false)}
                 onConfirm={setConfirmState}
+                onOpenUpdateRadar={() => setUpdateRadarOpen(true)}
+                updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
                 onToast={pushToast}
               />
             )}
@@ -1808,6 +1835,18 @@ export function App() {
       </main>
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
+
+      {updateRadarOpen && (
+        <Suspense fallback={null}>
+          <AiUpdateRadarDrawer
+            initialReport={cachedUpdateRadar}
+            onReportChange={(next) => setCachedUpdateRadar(next)}
+            onPluginsUpdated={() => {}}
+            onToast={pushToast}
+            onClose={() => setUpdateRadarOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <QuickCaptureModal
         open={quickCaptureOpen}
