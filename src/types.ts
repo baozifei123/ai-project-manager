@@ -887,7 +887,7 @@ export interface ProjectDetail {
   detectedCommands: RunbookCommand[];
 }
 
-export type VisualPreset = "neutral" | "paper" | "obsidian";
+export type VisualPreset = "neutral" | "paper" | "obsidian" | "vanguard";
 
 export type FloatingBallDisplayMode = "hover" | "active" | "always";
 

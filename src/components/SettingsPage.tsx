@@ -1412,7 +1412,7 @@ export function SettingsPage({
             <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
               视觉风格预设（支持浅色与深色自动适配）
             </label>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
               {(
                 [
                   {
@@ -1438,6 +1438,14 @@ export function SettingsPage({
                     bg: "bg-[#f0f4f8] dark:bg-[#070a12]",
                     bar: "bg-[#f7fafe] dark:bg-[#0a0f1c]",
                     accent: "bg-[#6366f1]",
+                  },
+                  {
+                    id: "vanguard",
+                    name: "工业钨钢",
+                    desc: "图纸白 / 钨钢黑 · 安全橙",
+                    bg: "bg-[#ece8df] dark:bg-[#0a0b0e]",
+                    bar: "bg-[#f4f0e7] dark:bg-[#0e1014]",
+                    accent: "bg-[#ff4d00]",
                   },
                 ] as const
               ).map((preset) => {
