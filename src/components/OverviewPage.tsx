@@ -53,6 +53,10 @@ import {
   preventDoubleClickSelection,
   useClickVsDoubleClick,
 } from "../lib/clickVsDoubleClick";
+import {
+  matchProjectAlertStatus,
+  type CrossEngineAlertSummary,
+} from "../lib/unifiedRadar";
 const BatchApplyPresetModal = lazy(() =>
   import("./ai-config/BatchApplyPresetModal").then((m) => ({
     default: m.BatchApplyPresetModal,
@@ -319,6 +323,8 @@ export function OverviewPage({
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthOverview,
   t3ActivityMap,
+  crossEngineAlerts = null,
+  onOpenSessionsRadar,
   unmanagedT3Projects = [],
   onAdoptUnmanagedT3,
   onDismissUnmanagedT3,
@@ -361,6 +367,8 @@ export function OverviewPage({
   enabledAiEngines?: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
+  crossEngineAlerts?: CrossEngineAlertSummary | null;
+  onOpenSessionsRadar?: () => void;
   unmanagedT3Projects?: UnmanagedT3ProjectCandidate[];
   onAdoptUnmanagedT3?: (paths: string[]) => Promise<void>;
   onDismissUnmanagedT3?: (paths: string[]) => void;
@@ -417,6 +425,7 @@ export function OverviewPage({
     (id) => onOpenProject(id),
     (id) => (onDeepOpenProject ?? onOpenProject)(id)
   );
+  const [activeAiOnly, setActiveAiOnly] = useState(false);
   const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
@@ -1165,6 +1174,9 @@ export function OverviewPage({
       if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14)) {
         return false;
       }
+      if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts)) {
+        return false;
+      }
       if (tagFilter && !p.tags.includes(tagFilter)) {
         return false;
       }
@@ -1212,6 +1224,8 @@ export function OverviewPage({
     healthFilter,
     attentionOnly,
     dormantOnly,
+    activeAiOnly,
+    crossEngineAlerts,
     agentFilter,
     tagFilter,
     hideStealthProjects,
@@ -1223,6 +1237,91 @@ export function OverviewPage({
     () => buildProjectGroups(filtered, groupBy),
     [filtered, groupBy]
   );
+
+  const navigableProjects = useMemo(
+    () =>
+      groups.flatMap((g) =>
+        groupBy !== "none" && collapsedGroups.has(g.key) ? [] : g.items
+      ),
+    [groups, groupBy, collapsedGroups]
+  );
+
+  // Keyboard inspection flow: ArrowUp/Down (or J/K) switches right blade, Enter deep-dives
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        filterOpen ||
+        displayOpen ||
+        rowMenu ||
+        contextMenu ||
+        groupPicker ||
+        tagPicker ||
+        saveViewOpen ||
+        quickAddTarget
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      const el = (e.target as HTMLElement | null) ?? (document.activeElement as HTMLElement | null);
+      const tag = el?.tagName ?? "";
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "Enter") {
+        if (!inspectedProjectId) return;
+        if (tag === "BUTTON" || tag === "A") return;
+        e.preventDefault();
+        (onDeepOpenProject ?? onOpenProject)(inspectedProjectId);
+        return;
+      }
+      const isDown = e.key === "ArrowDown" || e.key === "j" || e.key === "J";
+      const isUp = e.key === "ArrowUp" || e.key === "k" || e.key === "K";
+      if (!isDown && !isUp) return;
+      if (navigableProjects.length === 0) return;
+      e.preventDefault();
+      const idx = inspectedProjectId
+        ? navigableProjects.findIndex((p) => p.id === inspectedProjectId)
+        : -1;
+      const nextIdx =
+        idx < 0
+          ? isDown
+            ? 0
+            : navigableProjects.length - 1
+          : isDown
+          ? Math.min(navigableProjects.length - 1, idx + 1)
+          : Math.max(0, idx - 1);
+      const nextProj = navigableProjects[nextIdx];
+      if (!nextProj || nextProj.id === inspectedProjectId) return;
+      onOpenProject(nextProj.id);
+      window.requestAnimationFrame(() => {
+        const node = document.querySelector(
+          `[data-testid="overview-row-${nextProj.id}"], [data-testid="overview-card-${nextProj.id}"], [data-testid="kanban-card-${nextProj.id}"]`
+        );
+        node?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    navigableProjects,
+    inspectedProjectId,
+    onOpenProject,
+    onDeepOpenProject,
+    filterOpen,
+    displayOpen,
+    rowMenu,
+    contextMenu,
+    groupPicker,
+    tagPicker,
+    saveViewOpen,
+    quickAddTarget,
+  ]);
 
   useEffect(() => {
     if (!batchMode) return;
@@ -1365,6 +1464,8 @@ export function OverviewPage({
       if (attentionOnly && !hasAnyHealthAttention(p)) return false;
       if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14))
         return false;
+      if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts))
+        return false;
       if (tagFilter && !p.tags.includes(tagFilter)) return false;
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (
@@ -1408,6 +1509,8 @@ export function OverviewPage({
     healthFilter,
     attentionOnly,
     dormantOnly,
+    activeAiOnly,
+    crossEngineAlerts,
     agentFilter,
     tagFilter,
     hideStealthProjects,
@@ -2545,6 +2648,64 @@ export function OverviewPage({
         </div>
       )}
 
+      {((crossEngineAlerts &&
+        (crossEngineAlerts.blockedCount > 0 ||
+          crossEngineAlerts.runningCount > 0 ||
+          crossEngineAlerts.redlineCount > 0)) ||
+        activeAiOnly) && (
+        <div
+          data-testid="overview-live-ai-strip"
+          className="mx-6 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 px-3 py-1.5 text-[11.5px]"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              LIVE AI
+            </span>
+            {(crossEngineAlerts?.blockedCount ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-medium text-rose-600 dark:text-rose-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-500" />
+                待介入 {crossEngineAlerts!.blockedCount}
+              </span>
+            )}
+            {(crossEngineAlerts?.runningCount ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                运行中 {crossEngineAlerts!.runningCount}
+              </span>
+            )}
+            {(crossEngineAlerts?.redlineCount ?? 0) > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                上下文红线 {crossEngineAlerts!.redlineCount}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="overview-active-ai-toggle"
+              onClick={() => setActiveAiOnly((v) => !v)}
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                activeAiOnly
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {activeAiOnly ? "已筛选：仅看活跃 AI ×" : "仅看活跃 AI"}
+            </button>
+            {onOpenSessionsRadar && (
+              <button
+                type="button"
+                onClick={onOpenSessionsRadar}
+                className="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+              >
+                脉冲雷达
+                <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <div
         ref={scrollRef}
@@ -2811,6 +2972,10 @@ export function OverviewPage({
                           const isDragOver =
                             dragOverProjectId === p.id &&
                             draggingProjectId !== p.id;
+                          const alertStatus = matchProjectAlertStatus(
+                            p.path,
+                            crossEngineAlerts
+                          );
                           return (
                             <tr
                               key={p.id}
@@ -2866,6 +3031,14 @@ export function OverviewPage({
                                 setContextMenu({ project: p, x, y });
                               }}
                               className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
+                                alertStatus === "blocked"
+                                  ? "border-l-2 border-l-rose-500"
+                                  : alertStatus === "redline"
+                                  ? "border-l-2 border-l-amber-500"
+                                  : alertStatus === "running"
+                                  ? "border-l-2 border-l-emerald-500"
+                                  : ""
+                              } ${
                                 checked
                                   ? "bg-[var(--accent-soft)]"
                                   : inspectedProjectId === p.id
@@ -3529,6 +3702,10 @@ export function OverviewPage({
                         const isDragOver =
                           dragOverProjectId === p.id &&
                           draggingProjectId !== p.id;
+                        const alertStatus = matchProjectAlertStatus(
+                          p.path,
+                          crossEngineAlerts
+                        );
                         return (
                           <div
                             key={p.id}
@@ -3582,6 +3759,14 @@ export function OverviewPage({
                               setContextMenu({ project: p, x, y });
                             }}
                             className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
+                              alertStatus === "blocked"
+                                ? "border-l-2 border-l-rose-500"
+                                : alertStatus === "redline"
+                                ? "border-l-2 border-l-amber-500"
+                                : alertStatus === "running"
+                                ? "border-l-2 border-l-emerald-500"
+                                : ""
+                            } ${
                               checked
                                 ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                                 : inspectedProjectId === p.id

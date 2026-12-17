@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
 import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
@@ -88,6 +88,7 @@ const AiAssetsPage = lazy(() =>
   }))
 );
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
+import { computeCrossEngineAlertSummary } from "./lib/unifiedRadar";
 import {
   projectTitle,
   type ActionJobEvent,
@@ -102,6 +103,7 @@ import {
   type ProjectKind,
   type ProjectView,
   type StealthActionReport,
+  type T3Overview,
   type T3ProjectActivitySummary,
   type UnmanagedT3ProjectCandidate,
   type VisualPreset,
@@ -218,6 +220,7 @@ export function App() {
   const [t3ActivityMap, setT3ActivityMap] = useState<
     Record<string, T3ProjectActivitySummary>
   >({});
+  const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
   const [unmanagedT3Projects, setUnmanagedT3Projects] = useState<
     UnmanagedT3ProjectCandidate[]
   >([]);
@@ -447,6 +450,7 @@ export function App() {
     const enabled = getEnabledEngines(curSettings);
     if (!enabled.includes("t3")) {
       setT3ActivityMap({});
+      setT3Overview(null);
       setUnmanagedT3Projects([]);
       return;
     }
@@ -467,11 +471,13 @@ export function App() {
           pullingT3StateRef.current = false;
         }
       }
-      const [actMap, unmanaged] = await Promise.all([
+      const [actMap, unmanaged, t3Ov] = await Promise.all([
         api.listT3ProjectActivityMap(home).catch(() => ({})),
         api.listUnmanagedT3Projects(home).catch(() => []),
+        api.getT3Overview(home).catch(() => null),
       ]);
       setT3ActivityMap(actMap);
+      setT3Overview(t3Ov);
       const cleanCandidates = unmanaged.filter(
         (c) => !c.isUserHome && !c.managedParent
       );
@@ -1582,6 +1588,22 @@ export function App() {
     });
   };
 
+  const enabledEngines = useMemo(
+    () => getEnabledEngines(settings),
+    [settings]
+  );
+
+  const crossEngineAlerts = useMemo(
+    () =>
+      computeCrossEngineAlertSummary({
+        stealthOverview,
+        t3Overview,
+        enabledEngines,
+        settings,
+      }),
+    [stealthOverview, t3Overview, enabledEngines, settings]
+  );
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--surface-base)] text-[var(--text-primary)]">
       <Sidebar
@@ -1592,9 +1614,10 @@ export function App() {
         onOpenShortcuts={() => setShortcutHelpOpen(true)}
         updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
         projects={projects}
-        enabledAiEngines={getEnabledEngines(settings)}
+        enabledAiEngines={enabledEngines}
         stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
         stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
+        crossEngineAlerts={crossEngineAlerts}
         cliBoundCount={cliBadgeStats.boundCount}
         cliAlertCount={cliBadgeStats.alertCount}
         scanning={scanning}
@@ -1758,6 +1781,11 @@ export function App() {
                     enabledAiEngines={getEnabledEngines(settings)}
                     stealthOverview={stealthOverview}
                     t3ActivityMap={t3ActivityMap}
+                    crossEngineAlerts={crossEngineAlerts}
+                    onOpenSessionsRadar={() => {
+                      setSessionsProjectFilter(null);
+                      handleSelectTab("sessions");
+                    }}
                     unmanagedT3Projects={unmanagedT3Projects.filter(
                       (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
                     )}

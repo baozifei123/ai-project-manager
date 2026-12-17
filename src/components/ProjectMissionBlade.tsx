@@ -76,6 +76,18 @@ export interface ProjectMissionBladeProps {
   ) => void;
 }
 
+const BLADE_DETAIL_CACHE_MAX = 40;
+const bladeDetailCache = new Map<string, ProjectDetail>();
+
+function writeBladeDetailCache(id: string, data: ProjectDetail) {
+  if (bladeDetailCache.has(id)) bladeDetailCache.delete(id);
+  bladeDetailCache.set(id, data);
+  if (bladeDetailCache.size > BLADE_DETAIL_CACHE_MAX) {
+    const oldest = bladeDetailCache.keys().next().value;
+    if (oldest !== undefined) bladeDetailCache.delete(oldest);
+  }
+}
+
 export function ProjectMissionBlade({
   project,
   refreshNonce,
@@ -92,8 +104,12 @@ export function ProjectMissionBlade({
   onProjectMutated,
   onToast,
 }: ProjectMissionBladeProps) {
-  const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [detail, setDetail] = useState<ProjectDetail | null>(
+    () => bladeDetailCache.get(project.id) ?? null
+  );
+  const [loading, setLoading] = useState(
+    () => !bladeDetailCache.has(project.id)
+  );
   const [activeEngine, setActiveEngine] = useState<AiEngine>(() =>
     resolveEffectiveEngine(project, {
       defaultAiEngine,
@@ -118,14 +134,17 @@ export function ProjectMissionBlade({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    const cached = bladeDetailCache.get(project.id) ?? null;
+    setDetail(cached);
+    setLoading(!cached);
     api
       .getProjectDetail(project.id)
       .then((res) => {
+        writeBladeDetailCache(project.id, res);
         if (!cancelled) setDetail(res);
       })
       .catch(() => {
-        if (!cancelled) setDetail(null);
+        if (!cancelled && !cached) setDetail(null);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -184,18 +203,23 @@ export function ProjectMissionBlade({
     [t3ActivityMap, project.path]
   );
 
+  const activeDetail =
+    detail && detail.view.id === project.id ? detail : null;
+
   const openChanges = useMemo(
     () =>
-      (detail?.changeItems ?? []).filter(
+      (activeDetail?.changeItems ?? []).filter(
         (c) => c.status === "open" || c.status === "in_progress"
       ),
-    [detail]
+    [activeDetail]
   );
   const doneCount = useMemo(
-    () => (detail?.changeItems ?? []).filter((c) => c.status === "done").length,
-    [detail]
+    () =>
+      (activeDetail?.changeItems ?? []).filter((c) => c.status === "done")
+        .length,
+    [activeDetail]
   );
-  const progressEntries = detail?.progressEntries ?? [];
+  const progressEntries = activeDetail?.progressEntries ?? [];
 
   const handleSelectEngine = async (engine: AiEngine) => {
     setActiveEngine(engine);

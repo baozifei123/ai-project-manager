@@ -1,5 +1,7 @@
 import {
   Activity,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Copy,
   Download,
@@ -30,7 +32,13 @@ import {
   generateTokenDiagnostics,
   type InsightsDateRange,
 } from "../lib/tokenDiagnostics";
-import { formatTokenCount } from "../lib/tokenHeatmap";
+import {
+  addDaysIso,
+  dayCount,
+  formatTokenCount,
+  isIsoDate,
+  todayIso,
+} from "../lib/tokenHeatmap";
 
 type EditorViewMode = "split" | "edit" | "preview";
 type ReportSubTab = "report" | "analytics";
@@ -77,6 +85,11 @@ export function ReportPage({
     } catch {}
     return 7;
   });
+  const [reportRangeMode, setReportRangeMode] = useState<"preset" | "custom">("preset");
+  const [reportCustomStart, setReportCustomStart] = useState<string>(() =>
+    addDaysIso(todayIso(), -6)
+  );
+  const [reportCustomEnd, setReportCustomEnd] = useState<string>(() => todayIso());
   const [report, setReport] = useState<PeriodReport | null>(null);
   const [markdownDraft, setMarkdownDraft] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
@@ -101,12 +114,24 @@ export function ReportPage({
   }, [subTab, days, viewMode]);
 
   const generate = useCallback(
-    async (targetDays: number) => {
+    async (
+      targetDays: number,
+      customRange?: { startDate: string; endDate: string } | null
+    ) => {
       const reqId = requestIdRef.current + 1;
       requestIdRef.current = reqId;
       setLoading(true);
       try {
-        const res = await api.generatePeriodReport(targetDays);
+        const span =
+          customRange &&
+          isIsoDate(customRange.startDate) &&
+          isIsoDate(customRange.endDate)
+            ? Math.max(1, dayCount(customRange.startDate, customRange.endDate))
+            : targetDays;
+        const res = await api.generatePeriodReport(
+          span,
+          customRange ?? undefined
+        );
         if (requestIdRef.current !== reqId) return;
         setReport(res);
         setMarkdownDraft(res.markdown);
@@ -122,8 +147,41 @@ export function ReportPage({
 
   useEffect(() => {
     if (subTab !== "report") return;
-    generate(days);
-  }, [subTab, days, generate]);
+    if (reportRangeMode === "custom") {
+      void generate(days, {
+        startDate: reportCustomStart,
+        endDate: reportCustomEnd,
+      });
+    } else {
+      void generate(days, null);
+    }
+  }, [
+    subTab,
+    days,
+    reportRangeMode,
+    reportCustomStart,
+    reportCustomEnd,
+    generate,
+  ]);
+
+  const shiftReportCustomRange = (dir: -1 | 1) => {
+    const today = todayIso();
+    const span =
+      isIsoDate(reportCustomStart) && isIsoDate(reportCustomEnd)
+        ? Math.max(1, dayCount(reportCustomStart, reportCustomEnd))
+        : 7;
+    let nextEnd = addDaysIso(reportCustomEnd, dir * span);
+    let nextStart = addDaysIso(reportCustomStart, dir * span);
+    if (nextEnd > today) {
+      nextEnd = today;
+      nextStart = addDaysIso(today, -(span - 1));
+    }
+    if (nextStart < "2020-01-01") {
+      nextStart = "2020-01-01";
+    }
+    setReportCustomStart(nextStart);
+    setReportCustomEnd(nextEnd);
+  };
 
   const handleCopy = async () => {
     try {
@@ -153,8 +211,12 @@ export function ReportPage({
     setAppendingDiag(true);
     try {
       const t3HomeOverride = settings?.t3codeHomePath?.trim() || null;
+      const diagRange = {
+        startDate: report.sinceDate,
+        endDate: report.untilDate,
+      };
       const [board, codex, t3] = await Promise.all([
-        api.getTokenSessionLeaderboard(days, 20).catch(() => null),
+        api.getTokenSessionLeaderboard(report.days || days, 20, diagRange).catch(() => null),
         enabledAiEngines.includes("codex")
           ? api.listCodexSessions(false).catch(() => [] as CodexSessionEntry[])
           : Promise.resolve([] as CodexSessionEntry[]),
@@ -169,7 +231,9 @@ export function ReportPage({
         t3Overview: t3,
         projects,
         settings,
-        days,
+        days: report.days || days,
+        startDate: report.sinceDate,
+        endDate: report.untilDate,
       });
       const roi = buildProjectRoiRows(report, claudeSessions);
       const advices = generateTokenDiagnostics({
@@ -180,7 +244,7 @@ export function ReportPage({
         projects,
       });
       const section = formatDiagnosticsMarkdown({
-        days,
+        days: report.days || days,
         advices,
         topSessions: cross,
         roiRows: roi,
@@ -259,9 +323,12 @@ export function ReportPage({
                   key={p.days}
                   type="button"
                   data-testid={`report-preset-${p.days}`}
-                  onClick={() => setDays(p.days)}
+                  onClick={() => {
+                    setReportRangeMode("preset");
+                    setDays(p.days);
+                  }}
                   className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-                    days === p.days
+                    reportRangeMode === "preset" && days === p.days
                       ? "border-violet-500/50 bg-violet-500/12 text-violet-700 dark:text-violet-300"
                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                   }`}
@@ -271,7 +338,85 @@ export function ReportPage({
               ))}
               <button
                 type="button"
-                onClick={() => generate(days)}
+                data-testid="report-preset-custom"
+                onClick={() => {
+                  if (reportRangeMode !== "custom" && report) {
+                    if (isIsoDate(report.sinceDate) && isIsoDate(report.untilDate)) {
+                      setReportCustomStart(report.sinceDate);
+                      setReportCustomEnd(report.untilDate);
+                    }
+                  }
+                  setReportRangeMode("custom");
+                }}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                  reportRangeMode === "custom"
+                    ? "border-violet-500/50 bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                }`}
+              >
+                自定义
+              </button>
+              {reportRangeMode === "custom" && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    title="上一等长周期"
+                    onClick={() => shiftReportCustomRange(-1)}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="date"
+                    data-testid="report-custom-start"
+                    aria-label="复盘开始日期"
+                    value={reportCustomStart}
+                    min="2020-01-01"
+                    max={reportCustomEnd}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!isIsoDate(v) || v > reportCustomEnd) return;
+                      setReportCustomStart(v);
+                    }}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 font-mono text-[11px] text-[var(--text-secondary)] outline-none focus:border-violet-500/60"
+                  />
+                  <span className="text-[10px] text-[var(--text-muted)]">至</span>
+                  <input
+                    type="date"
+                    data-testid="report-custom-end"
+                    aria-label="复盘结束日期"
+                    value={reportCustomEnd}
+                    min={reportCustomStart}
+                    max={todayIso()}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const capped = v > todayIso() ? todayIso() : v;
+                      if (!isIsoDate(capped) || capped < reportCustomStart) return;
+                      setReportCustomEnd(capped);
+                    }}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 font-mono text-[11px] text-[var(--text-secondary)] outline-none focus:border-violet-500/60"
+                  />
+                  <button
+                    type="button"
+                    title="下一等长周期"
+                    disabled={reportCustomEnd >= todayIso()}
+                    onClick={() => shiftReportCustomRange(1)}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void generate(
+                    days,
+                    reportRangeMode === "custom"
+                      ? { startDate: reportCustomStart, endDate: reportCustomEnd }
+                      : null
+                  )
+                }
                 disabled={loading}
                 className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                 title="重新汇总"

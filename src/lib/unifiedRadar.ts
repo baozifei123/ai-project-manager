@@ -1,8 +1,13 @@
 import { normalizeWinPathKey } from "./stealthUtils";
 import {
+  classifyT3ContextStatus,
+  resolveT3ContextThresholds,
+} from "./t3codeUtils";
+import {
   projectTitle,
   type AgentStealthOverview,
   type AiEngine,
+  type AppSettings,
   type CodexSessionEntry,
   type ProjectView,
   type T3Overview,
@@ -272,4 +277,150 @@ export function buildUnifiedRadarSessions(params: {
   }
 
   return { sessions: out, stats };
+}
+
+export interface CrossEngineAlertSummary {
+  blockedCount: number;
+  runningCount: number;
+  redlineCount: number;
+  claudeBlockedCount: number;
+  claudeRunningCount: number;
+  t3BlockedCount: number;
+  t3RunningCount: number;
+  t3RedlineCount: number;
+  agyBlockedCount: number;
+  agyRunningCount: number;
+  blockedProjectKeys: Set<string>;
+  runningProjectKeys: Set<string>;
+  redlineProjectKeys: Set<string>;
+}
+
+export function computeCrossEngineAlertSummary(params: {
+  stealthOverview: AgentStealthOverview | null;
+  t3Overview: T3Overview | null;
+  enabledEngines: AiEngine[];
+  settings?: AppSettings | null;
+}): CrossEngineAlertSummary {
+  const { stealthOverview, t3Overview, enabledEngines, settings } = params;
+  const enabled = new Set<AiEngine>(enabledEngines);
+  const ctxCfg = resolveT3ContextThresholds(settings ?? undefined);
+
+  const blockedProjectKeys = new Set<string>();
+  const runningProjectKeys = new Set<string>();
+  const redlineProjectKeys = new Set<string>();
+
+  let claudeBlockedCount = 0;
+  let claudeRunningCount = 0;
+  let t3BlockedCount = 0;
+  let t3RunningCount = 0;
+  let t3RedlineCount = 0;
+  let agyBlockedCount = 0;
+  let agyRunningCount = 0;
+
+  if (enabled.has("claude") && stealthOverview) {
+    let unreadAccounted = 0;
+    for (const a of stealthOverview.visibleAgents ?? []) {
+      const st = a.state.toLowerCase();
+      const key = a.cwd ? normalizeWinPathKey(a.cwd) : "";
+      const isBlocked = st === "blocked" || Boolean(a.isUnread);
+      if (isBlocked) {
+        claudeBlockedCount += 1;
+        if (a.isUnread) unreadAccounted += 1;
+        if (key) blockedProjectKeys.add(key);
+      } else if (st === "working") {
+        claudeRunningCount += 1;
+        if (key) runningProjectKeys.add(key);
+      }
+    }
+    const extraUnread = Math.max(
+      0,
+      (stealthOverview.unreadCount ?? 0) - unreadAccounted
+    );
+    claudeBlockedCount += extraUnread;
+  }
+
+  if (enabled.has("t3") && t3Overview) {
+    for (const th of t3Overview.threads ?? []) {
+      if (th.isArchived) continue;
+      const key = th.workspaceRoot ? normalizeWinPathKey(th.workspaceRoot) : "";
+      const st = th.latestRunStatus.toLowerCase();
+      if (th.isRunning) {
+        t3RunningCount += 1;
+        if (key) runningProjectKeys.add(key);
+      } else if (
+        st.includes("error") ||
+        st.includes("fail") ||
+        st.includes("interrupt") ||
+        st.includes("wait")
+      ) {
+        t3BlockedCount += 1;
+        if (key) blockedProjectKeys.add(key);
+      }
+      const ctxStatus = classifyT3ContextStatus(
+        {
+          provider: th.provider,
+          contextUsedTokens: th.contextUsedTokens,
+          idleDays: th.idleDays,
+          isArchived: th.isArchived,
+          isSettled: th.isSettled,
+        },
+        ctxCfg
+      );
+      if (ctxStatus === "active_critical") {
+        t3RedlineCount += 1;
+        if (key) redlineProjectKeys.add(key);
+      }
+    }
+  }
+
+  if (enabled.has("agy") && stealthOverview?.agySessions) {
+    for (const a of stealthOverview.agySessions) {
+      const key = a.cwd ? normalizeWinPathKey(a.cwd) : "";
+      if (a.state === "blocked") {
+        agyBlockedCount += 1;
+        if (key) blockedProjectKeys.add(key);
+      } else if (a.state === "working") {
+        agyRunningCount += 1;
+        if (key) runningProjectKeys.add(key);
+      }
+    }
+  }
+
+  return {
+    blockedCount: claudeBlockedCount + t3BlockedCount + agyBlockedCount,
+    runningCount: claudeRunningCount + t3RunningCount + agyRunningCount,
+    redlineCount: t3RedlineCount,
+    claudeBlockedCount,
+    claudeRunningCount,
+    t3BlockedCount,
+    t3RunningCount,
+    t3RedlineCount,
+    agyBlockedCount,
+    agyRunningCount,
+    blockedProjectKeys,
+    runningProjectKeys,
+    redlineProjectKeys,
+  };
+}
+
+function setMatchesProjectPath(keys: Set<string>, projectKey: string): boolean {
+  if (keys.size === 0 || !projectKey) return false;
+  if (keys.has(projectKey)) return true;
+  const prefix = `${projectKey}/`;
+  for (const k of keys) {
+    if (k.startsWith(prefix)) return true;
+  }
+  return false;
+}
+
+export function matchProjectAlertStatus(
+  projectPath: string,
+  alerts?: CrossEngineAlertSummary | null
+): "blocked" | "redline" | "running" | null {
+  if (!alerts) return null;
+  const key = normalizeWinPathKey(projectPath);
+  if (setMatchesProjectPath(alerts.blockedProjectKeys, key)) return "blocked";
+  if (setMatchesProjectPath(alerts.redlineProjectKeys, key)) return "redline";
+  if (setMatchesProjectPath(alerts.runningProjectKeys, key)) return "running";
+  return null;
 }

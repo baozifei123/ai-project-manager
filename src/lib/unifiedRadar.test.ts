@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildUnifiedRadarSessions } from "./unifiedRadar";
+import {
+  buildUnifiedRadarSessions,
+  computeCrossEngineAlertSummary,
+  matchProjectAlertStatus,
+} from "./unifiedRadar";
 import type {
   AgentStealthOverview,
   CodexSessionEntry,
@@ -112,5 +116,56 @@ describe("buildUnifiedRadarSessions", () => {
     expect(res.stats.claude.blocked).toBe(1);
     expect(res.stats.t3.running).toBe(1);
     expect(res.stats.codex.total).toBe(1);
+  });
+
+  it("computes cross-engine alert summary including T3 redline and matches project paths", () => {
+    const stealth = {
+      unreadCount: 1,
+      visibleAgents: [
+        {
+          id: "j-1",
+          cwd: "E:\\code\\demo-app",
+          state: "blocked",
+          isUnread: true,
+        },
+      ],
+      hiddenAgents: [],
+      agySessions: [
+        {
+          id: "agy-1",
+          cwd: "E:\\code\\other-app",
+          state: "working",
+        },
+      ],
+    } as unknown as AgentStealthOverview;
+
+    const t3 = {
+      threads: [
+        {
+          threadId: "t-1",
+          workspaceRoot: "E:/code/demo-app/subpkg",
+          provider: "anthropic",
+          latestRunStatus: "running",
+          isRunning: true,
+          isArchived: false,
+          isSettled: false,
+          idleDays: 0,
+          contextUsedTokens: 450_000,
+        },
+      ],
+    } as unknown as T3Overview;
+
+    const summary = computeCrossEngineAlertSummary({
+      stealthOverview: stealth,
+      t3Overview: t3,
+      enabledEngines: ["claude", "t3", "agy"],
+    });
+
+    expect(summary.blockedCount).toBe(1);
+    expect(summary.runningCount).toBe(2);
+    expect(summary.redlineCount).toBe(1);
+    expect(matchProjectAlertStatus("E:\\code\\demo-app", summary)).toBe("blocked");
+    expect(matchProjectAlertStatus("E:\\code\\other-app", summary)).toBe("running");
+    expect(matchProjectAlertStatus("E:\\code\\idle-app", summary)).toBeNull();
   });
 });

@@ -14,6 +14,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { BrandLogo } from "./BrandLogo";
+import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
 import type { AiEngine, ProjectView } from "../types";
 import { formatRelativeTime } from "../lib/promptBundle";
 
@@ -30,6 +31,7 @@ export function Sidebar({
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthHiddenCount,
   stealthUnreadCount = 0,
+  crossEngineAlerts = null,
   cliBoundCount = 0,
   cliAlertCount = 0,
   scanning,
@@ -48,6 +50,7 @@ export function Sidebar({
   enabledAiEngines?: AiEngine[];
   stealthHiddenCount: number;
   stealthUnreadCount?: number;
+  crossEngineAlerts?: CrossEngineAlertSummary | null;
   cliBoundCount?: number;
   cliAlertCount?: number;
   scanning: boolean;
@@ -68,6 +71,31 @@ export function Sidebar({
     0
   );
   const claudeEnabled = enabledAiEngines.includes("claude");
+  const sessionAlertCount = crossEngineAlerts
+    ? crossEngineAlerts.blockedCount + crossEngineAlerts.redlineCount
+    : claudeEnabled
+    ? stealthUnreadCount
+    : 0;
+  const sessionRunningCount = crossEngineAlerts?.runningCount ?? 0;
+  const sessionTooltipParts: string[] = [];
+  if (crossEngineAlerts) {
+    if (crossEngineAlerts.blockedCount > 0) {
+      sessionTooltipParts.push(`待介入 ${crossEngineAlerts.blockedCount}`);
+    }
+    if (crossEngineAlerts.runningCount > 0) {
+      sessionTooltipParts.push(`运行中 ${crossEngineAlerts.runningCount}`);
+    }
+    if (crossEngineAlerts.redlineCount > 0) {
+      sessionTooltipParts.push(`上下文红线 ${crossEngineAlerts.redlineCount}`);
+    }
+  }
+  if (stealthHiddenCount > 0) {
+    sessionTooltipParts.push(`隐身 ${stealthHiddenCount}`);
+  }
+  const sessionTooltip =
+    sessionTooltipParts.length > 0
+      ? `会话中心 · ${sessionTooltipParts.join(" · ")}`
+      : "会话中心";
 
   const primaryNavItems: {
     id: NavTab;
@@ -98,17 +126,18 @@ export function Sidebar({
       label: "会话中心",
       icon: Layers,
       badge:
-        claudeEnabled && stealthUnreadCount > 0
-          ? stealthUnreadCount
+        sessionAlertCount > 0
+          ? sessionAlertCount
+          : sessionRunningCount > 0
+          ? sessionRunningCount
           : undefined,
       badgeTone:
-        stealthUnreadCount > 0
+        sessionAlertCount > 0
           ? "bg-rose-500 text-white font-semibold"
+          : sessionRunningCount > 0
+          ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold"
           : undefined,
-      tooltip:
-        stealthHiddenCount > 0
-          ? `会话中心 · ${stealthHiddenCount} 个隐身会话`
-          : "会话中心",
+      tooltip: sessionTooltip,
     },
     {
       id: "report",
