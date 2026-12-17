@@ -501,15 +501,29 @@ pub struct T3FloatingBallSession {
     pub workspace_root: String,
     pub title: String,
     pub provider: String,
-    /// `"blocked"` | `"working"` | `"failed"` | `"interrupted"` | `"completed"`
+    /// `"blocked"` | `"working"` | `"rate_limited"` | `"failed"` | `"interrupted"` | `"completed"`
     pub state: String,
     pub is_live: bool,
     pub is_unread: bool,
+    /// True when an unresolved `rate_limited` or `failed` run is kept persistently visible
+    /// in the floating ball even after being marked read, until retried/settled/archived/dismissed.
+    #[serde(default)]
+    pub is_sticky_issue: bool,
     /// Heuristic signal (zero-token, local SQLite read): true when an unread `completed`
     /// thread's final assistant message appears to ask the user a question or request input.
     #[serde(default)]
     pub needs_reply: bool,
     pub updated_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub latest_run_id: Option<String>,
+    #[serde(default)]
+    pub failure_class: Option<String>,
+    #[serde(default)]
+    pub failure_message: Option<String>,
+    #[serde(default)]
+    pub reset_at: Option<String>,
     pub hosted_native_ids: Vec<String>,
     #[serde(default)]
     pub active_provider_thread_id: Option<String>,
@@ -5791,20 +5805,13 @@ pub fn assistant_reply_looks_like_question(text: &str) -> bool {
     }
     let start_idx = tail_lines.len().saturating_sub(4);
     let tail_joined = strip_markdown_link_urls(&tail_lines[start_idx..].join("\n"));
-
-    // 1. Last non-empty line ends with a question mark (after stripping trailing markdown wrappers)
-    if let Some(last_line) = tail_joined.lines().last() {
-        let cleaned_last = last_line.trim_end_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '*' | '_' | '`' | '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】')
-        });
-        if cleaned_last.ends_with('？') || cleaned_last.ends_with('?') {
-            return true;
-        }
-    }
-
-    // 2. Explicit decision / reply prompts in the final paragraph
     let tail_lower = tail_joined.to_lowercase();
-    const ZH_CUES: &[&str] = &[
+
+    // Strong structured decision markers always count (e.g. grill-me rounds / explicit option choices)
+    if tail_joined.contains("❓") && (tail_joined.contains("Q1") || tail_joined.contains("Q2")) {
+        return true;
+    }
+    const STRONG_DECISION_CUES: &[&str] = &[
         "请确认",
         "请选择",
         "请回复",
@@ -5813,24 +5820,75 @@ pub fn assistant_reply_looks_like_question(text: &str) -> bool {
         "需要你确认",
         "需要您确认",
         "需要提供",
-        "请告诉我",
         "告诉我你的选择",
         "确认后再",
-        "确认一下",
         "拍板",
         "选哪",
         "优先做哪",
         "按哪种",
+        "你倾向",
+    ];
+    if STRONG_DECISION_CUES.iter().any(|cue| tail_joined.contains(cue)) {
+        return true;
+    }
+
+    // Filter out polite sign-off / courtesy offers at the end of a completed deliverable so
+    // persistent "待拍板" never gets cluttered by "anything else I can help with?"
+    const POLITE_CLOSING_ZH: &[&str] = &[
+        "还有什么我可以帮",
+        "还有什么需要",
+        "还需要我帮",
+        "还有其他需要",
+        "需要我顺手",
+        "需要我帮你打包",
+        "需要我帮你提交",
+        "需要我直接",
+        "随时告诉我",
+        "随时叫我",
+        "如有需要",
+        "如需调整",
+        "如需进一步",
+    ];
+    const POLITE_CLOSING_EN: &[&str] = &[
+        "anything else i can help",
+        "anything else you'd like",
+        "anything else you need",
+        "let me know if you need anything",
+        "let me know if there's anything else",
+        "feel free to ask",
+        "how else can i help",
+        "would you like me to help with anything else",
+    ];
+    let last_line = tail_joined.lines().last().unwrap_or("");
+    let last_line_lower = last_line.to_lowercase();
+    let last_is_polite_offer = POLITE_CLOSING_ZH
+        .iter()
+        .any(|p| last_line.contains(p))
+        || POLITE_CLOSING_EN
+            .iter()
+            .any(|p| last_line_lower.contains(p));
+    if last_is_polite_offer {
+        return false;
+    }
+
+    // 1. Last non-empty line ends with a question mark (after stripping trailing markdown wrappers)
+    let cleaned_last = last_line.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '*' | '_' | '`' | '"' | '\'' | '”' | '’' | ')' | '）' | ']' | '】')
+    });
+    if cleaned_last.ends_with('？') || cleaned_last.ends_with('?') {
+        return true;
+    }
+
+    // 2. Explicit decision / reply prompts in the final paragraph
+    const ZH_CUES: &[&str] = &[
+        "请告诉我",
+        "确认一下",
         "是否需要",
         "是否继续",
         "要不要",
         "你希望",
-        "你倾向",
     ];
     if ZH_CUES.iter().any(|cue| tail_joined.contains(cue)) {
-        return true;
-    }
-    if tail_joined.contains("❓") && (tail_joined.contains("Q1") || tail_joined.contains("Q2")) {
         return true;
     }
     const EN_CUES: &[&str] = &[
@@ -5839,10 +5897,7 @@ pub fn assistant_reply_looks_like_question(text: &str) -> bool {
         "please reply",
         "please let me know",
         "let me know which",
-        "let me know if you'd like",
         "let me know how you'd like",
-        "would you like me to",
-        "do you want me to",
         "which option",
         "how would you like to proceed",
     ];
@@ -5992,10 +6047,107 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
 
+    // 2b. Batch-load structured failure details (`usage_limit`, `resetAt`, `message`) for
+    // recent failed runs so floating ball can distinguish rate-limited runs and keep them
+    // persistently visible until resolved or explicitly dismissed.
+    struct FailureDetail {
+        class: Option<String>,
+        message: Option<String>,
+        reset_at: Option<String>,
+        is_rate_limited: bool,
+    }
+    let cutoff_72h = (now - chrono::Duration::hours(72)).to_rfc3339();
+    let mut failure_by_run_id: HashMap<String, FailureDetail> = HashMap::new();
+    let mut failure_by_thread_id: HashMap<String, FailureDetail> = HashMap::new();
+    if table_exists(conn, "orchestration_v2_projection_turn_items") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT thread_id, COALESCE(run_id, ''), payload_json
+             FROM orchestration_v2_projection_turn_items
+             WHERE type = 'error'
+               AND status = 'failed'
+               AND updated_at >= ?1
+             ORDER BY updated_at ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map([&cutoff_72h], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2).unwrap_or_default(),
+                ))
+            }) {
+                for (tid, rid, pj) in rows.flatten() {
+                    let v: Value = serde_json::from_str(&pj).unwrap_or(Value::Null);
+                    let f = v.get("failure");
+                    let class = f
+                        .and_then(|x| x.get("class"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let code = f
+                        .and_then(|x| x.get("code"))
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    let title = v
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    let msg_raw = f
+                        .and_then(|x| x.get("message"))
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| (!title.trim().is_empty()).then_some(title));
+                    let message = msg_raw.map(|s| {
+                        let trimmed = s.trim();
+                        if trimmed.chars().count() > 180 {
+                            let mut out: String = trimmed.chars().take(180).collect();
+                            out.push('…');
+                            out
+                        } else {
+                            trimmed.to_string()
+                        }
+                    });
+                    let reset_at = f
+                        .and_then(|x| x.get("resetAt"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let class_l = class.as_deref().unwrap_or("").to_lowercase();
+                    let code_l = code.to_lowercase();
+                    let title_l = title.to_lowercase();
+                    let is_rate_limited = matches!(
+                        class_l.as_str(),
+                        "usage_limit" | "rate_limit" | "quota_exceeded"
+                    ) || code_l.contains("limit")
+                        || code_l.contains("quota")
+                        || code_l.contains("429")
+                        || title_l.contains("usage limit")
+                        || title_l.contains("rate limit");
+                    let detail = FailureDetail {
+                        class: class.clone(),
+                        message: message.clone(),
+                        reset_at: reset_at.clone(),
+                        is_rate_limited,
+                    };
+                    if !rid.is_empty() {
+                        failure_by_run_id.insert(
+                            rid,
+                            FailureDetail {
+                                class,
+                                message,
+                                reset_at,
+                                is_rate_limited,
+                            },
+                        );
+                    }
+                    failure_by_thread_id.insert(tid, detail);
+                }
+            }
+        }
+    }
+
     // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication).
-    // Align window to 48h (matching candidate thread window below) so sessions finishing >24h
+    // Align window to 72h (matching candidate thread window below) so sessions finishing >24h
     // after provider-thread creation never appear twice.
-    let cutoff_48h = (now - chrono::Duration::hours(48)).to_rfc3339();
     let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
     let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
     if table_exists(conn, "orchestration_v2_projection_provider_threads") {
@@ -6005,7 +6157,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
              WHERE thread_id IS NOT NULL
                AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1)",
         ) {
-            if let Ok(rows) = stmt.query_map([&cutoff_48h], |r| {
+            if let Ok(rows) = stmt.query_map([&cutoff_72h], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1).unwrap_or(None),
@@ -6021,7 +6173,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
-    // 4. Query non-deleted, non-archived candidate threads (either recent 48h or live)
+    // 4. Query non-deleted, non-archived candidate threads (either recent 72h or live)
     let mut stmt = conn
         .prepare(
             "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
@@ -6048,7 +6200,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         .map_err(|e| format!("查询 T3 悬浮窗会话失败: {e}"))?;
 
     let rows = stmt
-        .query_map([&cutoff_48h], |r| {
+        .query_map([&cutoff_72h], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -6143,28 +6295,67 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let local_seen = watermarks.get(&wm_key).map(|s| s.as_str()).unwrap_or("");
         let effective_seen = max_ts(baseline_at, local_seen);
 
+        let dismiss_key = format!("t3-dismiss:{}", thread_id.to_lowercase());
+        let dismissed_at = watermarks.get(&dismiss_key).map(|s| s.as_str()).unwrap_or("");
+        let is_dismissed =
+            !dismissed_at.is_empty() && !run_completed_at.is_empty() && ts_gte(dismissed_at, run_completed_at);
+
         // True terminal-run unread check: notify on `completed`, `failed`, and `interrupted`
         // (keep user-initiated `cancelled` / `rolled_back` quiet). Metadata-only updates
         // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger.
         let is_notable_terminal = matches!(run_st, "completed" | "failed" | "interrupted");
         let is_unread = !is_blocked
             && !is_running
+            && !is_dismissed
             && is_notable_terminal
             && !run_completed_at.is_empty()
             && ts_gte(run_completed_at, &cutoff_24h)
             && ts_gt(run_completed_at, effective_seen);
 
-        if !is_blocked && !is_running && !is_unread {
-            continue;
-        }
+        // Unresolved `failed` / `usage_limit` runs stay persistently visible in the floating ball
+        // (up to 72h) even after the user peeks at T3 or clicks "mark all read", clearing only when
+        // a new run starts, the thread is settled/archived, or the user explicitly dismisses it.
+        let is_sticky_failed = !is_blocked
+            && !is_running
+            && run_st == "failed"
+            && !run_completed_at.is_empty()
+            && ts_gte(run_completed_at, &cutoff_72h)
+            && !is_dismissed;
 
-        let needs_reply = if is_unread && run_st == "completed" {
+        // Genuine decision questions (`needs_reply`) also stay persistently visible for up to 24h
+        // after the user peeks into T3 ("待拍板"), clearing only when they reply (new run),
+        // settle/archive, or click ✓/× (`t3-dismiss:<tid>`).
+        let candidate_completed_question = !is_blocked
+            && !is_running
+            && !is_dismissed
+            && run_st == "completed"
+            && !run_completed_at.is_empty()
+            && ts_gte(run_completed_at, &cutoff_24h);
+        let needs_reply = if candidate_completed_question {
             load_latest_assistant_reply_text(conn, &thread_id, run_id)
                 .map(|txt| assistant_reply_looks_like_question(&txt))
                 .unwrap_or(false)
         } else {
             false
         };
+        let is_sticky_issue = is_sticky_failed || needs_reply;
+
+        if !is_blocked && !is_running && !is_unread && !is_sticky_issue {
+            continue;
+        }
+
+        let failure_detail = if run_st == "failed" {
+            if !run_id.is_empty() {
+                failure_by_run_id
+                    .get(run_id)
+                    .or_else(|| failure_by_thread_id.get(&thread_id))
+            } else {
+                failure_by_thread_id.get(&thread_id)
+            }
+        } else {
+            None
+        };
+        let is_rate_limited = failure_detail.is_some_and(|d| d.is_rate_limited);
 
         let (state, is_live) = if is_blocked {
             blocked_count += 1;
@@ -6175,8 +6366,15 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             live_count += 1;
             ("working".to_string(), true)
         } else {
-            unread_count += 1;
-            (run_st.to_string(), false)
+            if is_unread {
+                unread_count += 1;
+            }
+            let st = if run_st == "failed" && is_rate_limited {
+                "rate_limited".to_string()
+            } else {
+                run_st.to_string()
+            };
+            (st, false)
         };
 
         let hosted = native_ids_by_thread.remove(&thread_id).unwrap_or_default();
@@ -6184,7 +6382,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             all_hosted_native_ids.insert(nid.to_lowercase());
         }
 
-        let display_updated_at = if is_unread && !run_completed_at.is_empty() {
+        let display_updated_at = if (is_unread || is_sticky_issue) && !run_completed_at.is_empty() {
             run_completed_at.to_string()
         } else {
             updated_at
@@ -6213,8 +6411,18 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             state,
             is_live,
             is_unread,
+            is_sticky_issue,
             needs_reply,
             updated_at: display_updated_at,
+            started_at: if is_running && !run_requested_at.is_empty() {
+                Some(run_requested_at.to_string())
+            } else {
+                None
+            },
+            latest_run_id: (!run_id.is_empty()).then(|| run_id.to_string()),
+            failure_class: failure_detail.and_then(|d| d.class.clone()),
+            failure_message: failure_detail.and_then(|d| d.message.clone()),
+            reset_at: failure_detail.and_then(|d| d.reset_at.clone()),
             hosted_native_ids: hosted,
             active_provider_thread_id,
             context_used_tokens,
@@ -6226,14 +6434,20 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let rank = |s: &T3FloatingBallSession| {
             if s.is_live && s.state == "blocked" {
                 0
-            } else if s.is_unread && matches!(s.state.as_str(), "failed" | "interrupted") {
+            } else if s.state == "rate_limited" {
                 1
-            } else if s.is_unread && s.needs_reply {
+            } else if (s.is_unread || s.is_sticky_issue)
+                && matches!(s.state.as_str(), "failed" | "interrupted")
+            {
                 2
-            } else if s.is_unread {
+            } else if s.is_unread && s.needs_reply {
                 3
-            } else {
+            } else if s.is_unread {
                 4
+            } else if s.is_live {
+                5
+            } else {
+                6
             }
         };
         rank(a).cmp(&rank(b)).then_with(|| {
@@ -7939,6 +8153,80 @@ mod tests {
             "thread:subagent:abc",
             &serde_json::json!({}),
             None
+        ));
+    }
+
+    #[test]
+    fn test_sticky_rate_limited_session_persists_after_read_until_dismissed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT, title TEXT, workspace_root TEXT, archived_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, run_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);",
+        )
+        .unwrap();
+        let recent = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        let after_read = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'Game', 'E:\\code\\game', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('t_lim', 'p1', 'Rate Limited Thread', 'codex', ?1, NULL, NULL, '{}')",
+            rusqlite::params![&recent],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('run_21', 't_lim', 21, 'failed', ?1, ?1, '{}')",
+            rusqlite::params![&recent],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_turn_items VALUES ('item_1', 't_lim', 'run_21', 'error', 'failed', ?1, ?2)",
+            rusqlite::params![
+                &recent,
+                r#"{"title":"Usage limit reached","failure":{"class":"usage_limit","code":"usageLimitExceeded","message":"Out of credits","resetAt":"2026-12-17T07:14:28.000Z"}}"#
+            ],
+        )
+        .unwrap();
+
+        // Even after marking read / advancing baseline_at past run_completed_at, sticky rate_limited persists!
+        let mut wms = HashMap::new();
+        wms.insert("t3:t_lim".to_string(), after_read.clone());
+        let snap = query_t3_floating_ball_snapshot_from_conn(&conn, true, &after_read, &wms).unwrap();
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].state, "rate_limited");
+        assert!(!snap.sessions[0].is_unread);
+        assert!(snap.sessions[0].is_sticky_issue);
+        assert_eq!(
+            snap.sessions[0].reset_at.as_deref(),
+            Some("2026-12-17T07:14:28.000Z")
+        );
+
+        // Once explicitly dismissed via t3-dismiss:<tid>, it clears cleanly
+        wms.insert("t3-dismiss:t_lim".to_string(), after_read.clone());
+        let snap2 = query_t3_floating_ball_snapshot_from_conn(&conn, true, &after_read, &wms).unwrap();
+        assert!(snap2.sessions.is_empty());
+    }
+
+    #[test]
+    fn test_question_detector_filters_polite_offers_and_keeps_real_decisions() {
+        assert!(!assistant_reply_looks_like_question(
+            "已完成全部修复并打包。\n还有什么我可以帮你的吗？"
+        ));
+        assert!(!assistant_reply_looks_like_question(
+            "测试全部通过。需要我顺手提交一个 master commit 吗？"
+        ));
+        assert!(!assistant_reply_looks_like_question(
+            "All checks passed. Let me know if you need anything else!"
+        ));
+        assert!(assistant_reply_looks_like_question(
+            "❓ **Q1** - 是否保留方案 A？\n请确认你的选择。"
+        ));
+        assert!(assistant_reply_looks_like_question(
+            "这两套方案各有取舍，你更倾向方案 A 还是方案 B？"
         ));
     }
 }

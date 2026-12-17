@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   classifyFloatingBallSession,
   floatingBallRowPresentation,
+  formatElapsedCompact,
+  formatResetClock,
   resolveFloatingBallCollapsedTone,
   sortFloatingBallSessions,
   type FloatingBallSessionLike,
@@ -152,5 +154,55 @@ describe("floatingBallUtils", () => {
       tone: "idle",
       badgeCount: 0,
     });
+    expect(
+      resolveFloatingBallCollapsedTone({ ...base, rateLimitedCount: 1 })
+    ).toEqual({ tone: "rate_limited", badgeCount: 1 });
+    expect(
+      resolveFloatingBallCollapsedTone({
+        ...base,
+        errorCount: 1,
+        rateLimitReadyCount: 2,
+      })
+    ).toEqual({ tone: "rate_limit_ready", badgeCount: 2 });
+  });
+
+  it("distinguishes sticky rate_limited vs rate_limit_ready and formats elapsed time", () => {
+    const futureNow = Date.parse("2026-12-17T06:00:00Z");
+    const afterResetNow = Date.parse("2026-12-17T07:30:00Z");
+    const item = mk({
+      id: "lim",
+      state: "rate_limited",
+      isLive: false,
+      isUnread: false,
+      isStickyIssue: true,
+      resetAt: "2026-12-17T07:14:28Z",
+    });
+
+    expect(classifyFloatingBallSession(item, futureNow)).toBe("rate_limited");
+    expect(floatingBallRowPresentation(item, futureNow).actionLabel).toContain("受限");
+    expect(classifyFloatingBallSession(item, afterResetNow)).toBe("rate_limit_ready");
+    expect(floatingBallRowPresentation(item, afterResetNow).actionLabel).toBe("已恢复·重试");
+    expect(formatResetClock("2026-12-17T07:14:28Z", afterResetNow)?.ready).toBe(true);
+    expect(
+      formatElapsedCompact("2026-12-17T05:45:00Z", Date.parse("2026-12-17T06:00:00Z"))
+    ).toBe("15m");
+  });
+
+  it("downgrades seen sticky needs_reply to calm pending_decision ranked after working", () => {
+    const working = mk({ id: "w", state: "working", isLive: true });
+    const seenDecision = mk({
+      id: "dec",
+      state: "completed",
+      isLive: false,
+      isUnread: false,
+      isStickyIssue: true,
+      needsReply: true,
+    });
+    expect(classifyFloatingBallSession(seenDecision)).toBe("pending_decision");
+    expect(floatingBallRowPresentation(seenDecision).actionLabel).toBe("待拍板");
+    expect(sortFloatingBallSessions([seenDecision, working]).map((x) => x.id)).toEqual([
+      "w",
+      "dec",
+    ]);
   });
 });

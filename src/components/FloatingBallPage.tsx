@@ -12,12 +12,15 @@ import {
   Pin,
   Plus,
   Terminal,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { getEnabledEngines } from "../lib/aiEngine";
 import {
   classifyFloatingBallSession,
   floatingBallRowPresentation,
+  formatElapsedCompact,
+  formatResetClock,
   resolveFloatingBallCollapsedTone,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
@@ -41,8 +44,14 @@ interface NotableBallSession {
   state: string;
   isLive: boolean;
   isUnread?: boolean;
+  isStickyIssue?: boolean;
   needsReply?: boolean;
   updatedAt: string | null;
+  startedAt?: string | null;
+  latestRunId?: string | null;
+  failureClass?: string | null;
+  failureMessage?: string | null;
+  resetAt?: string | null;
   engine: "claude" | "agy" | "t3";
   t3Provider?: string;
   activeProviderThreadId?: string | null;
@@ -107,6 +116,12 @@ export function FloatingBallPage() {
   const enabledEnginesRef = useRef<AiEngine[]>(["claude", "agy", "t3"]);
   const [listExpanded, setListExpanded] = useState(false);
   const pollReqIdRef = useRef(0);
+  const mountedAtMsRef = useRef<number>(Date.now());
+  const notifiedTerminalKeysRef = useRef<Set<string>>(new Set());
+  const notifiedResetRunKeysRef = useRef<Set<string>>(new Set());
+  const contextMenuOpenRef = useRef(false);
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+  const enabledEnginesKey = enabledEngines.join(",");
   const lastAutoModeRef = useRef<"active" | "hover">("active");
   const [edge, setEdge] = useState<DockEdge>("right");
   const [mainVisible, setMainVisible] = useState(true);
@@ -411,8 +426,14 @@ export function FloatingBallPage() {
               state: t.state,
               isLive: t.isLive,
               isUnread: t.isUnread,
+              isStickyIssue: Boolean(t.isStickyIssue),
               needsReply: Boolean(t.needsReply),
               updatedAt: t.updatedAt,
+              startedAt: t.startedAt ?? null,
+              latestRunId: t.latestRunId ?? null,
+              failureClass: t.failureClass ?? null,
+              failureMessage: t.failureMessage ?? null,
+              resetAt: t.resetAt ?? null,
               engine: "t3" as const,
               t3Provider: t.provider,
               activeProviderThreadId: t.activeProviderThreadId ?? null,
@@ -493,6 +514,19 @@ export function FloatingBallPage() {
             const prev = prevMap.get(key);
             const title = t.title || t.projectTitle;
             const wasActive = prev === "working" || prev === "live_blocked";
+            const updatedMs = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
+            // Short-run / instant-failure fallback: if a fresh terminal unread event arrived
+            // after this floating ball mounted, notify even if we never caught its `working` poll.
+            const isFreshUnseenTerminal =
+              prev === undefined &&
+              t.isUnread &&
+              Number.isFinite(updatedMs) &&
+              updatedMs >= mountedAtMsRef.current - 5_000;
+            const terminalNotifyKey = `${key}:${t.latestRunId || t.updatedAt}:${eff}`;
+            const shouldFireTerminal =
+              (wasActive || isFreshUnseenTerminal) &&
+              !notifiedTerminalKeysRef.current.has(terminalNotifyKey);
+
             if (eff === "live_blocked" && prev !== "live_blocked") {
               if (notifyOn) {
                 api
@@ -502,17 +536,35 @@ export function FloatingBallPage() {
                   )
                   .catch(() => {});
               }
-            } else if (wasActive && eff === "failed") {
+            } else if (shouldFireTerminal && eff === "rate_limited") {
+              notifiedTerminalKeysRef.current.add(terminalNotifyKey);
+              anyJustDone = true;
+              if (notifyOn) {
+                const resetInfo = formatResetClock(t.resetAt);
+                api
+                  .sendDesktopNotification(
+                    "T3 Code 额度受限",
+                    resetInfo && !resetInfo.ready
+                      ? `会话「${title}」已触发额度受限（预计 ${resetInfo.clockText} 恢复），将常驻悬浮窗提醒`
+                      : `会话「${title}」已触发额度受限，将常驻悬浮窗提醒直至解决`
+                  )
+                  .catch(() => {});
+              }
+            } else if (shouldFireTerminal && eff === "failed") {
+              notifiedTerminalKeysRef.current.add(terminalNotifyKey);
               anyJustDone = true;
               if (notifyOn) {
                 api
                   .sendDesktopNotification(
                     "T3 Code 任务执行出错",
-                    `会话「${title}」执行失败，点击悬浮球可一键查看报错`
+                    t.failureMessage
+                      ? `会话「${title}」失败：${t.failureMessage}`
+                      : `会话「${title}」执行失败，点击悬浮球可一键查看报错`
                   )
                   .catch(() => {});
               }
-            } else if (wasActive && eff === "interrupted") {
+            } else if (shouldFireTerminal && eff === "interrupted") {
+              notifiedTerminalKeysRef.current.add(terminalNotifyKey);
               anyJustDone = true;
               if (notifyOn) {
                 api
@@ -522,7 +574,8 @@ export function FloatingBallPage() {
                   )
                   .catch(() => {});
               }
-            } else if (wasActive && eff === "completed") {
+            } else if (shouldFireTerminal && eff === "completed") {
+              notifiedTerminalKeysRef.current.add(terminalNotifyKey);
               anyJustDone = true;
               if (notifyOn) {
                 api
@@ -622,7 +675,39 @@ export function FloatingBallPage() {
       if (unStealth) unStealth();
       if (unT3) unT3();
     };
-  }, [showT3, enabledEngines]);
+  }, [showT3, enabledEnginesKey]);
+
+  // Lightweight 30s ticker for live running elapsed time + `resetAt` quota recovery flip
+  const needsClockTick = notableSessions.some(
+    (s) =>
+      (s.isLive && Boolean(s.startedAt)) ||
+      (s.state === "rate_limited" && Boolean(s.resetAt))
+  );
+  useEffect(() => {
+    if (!needsClockTick) return;
+    const id = window.setInterval(() => setClockNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [needsClockTick]);
+
+  // One-time desktop notification when a rate-limited session crosses its `resetAt` recovery time
+  useEffect(() => {
+    if (!isDesktopNotifyEnabled()) return;
+    for (const s of notableSessions) {
+      if (s.state !== "rate_limited" || !s.resetAt) continue;
+      const resetMs = Date.parse(s.resetAt);
+      if (!Number.isFinite(resetMs) || resetMs > clockNowMs) continue;
+      if (resetMs < mountedAtMsRef.current - 60_000) continue;
+      const runKey = s.latestRunId || `${s.id}:${s.resetAt}`;
+      if (notifiedResetRunKeysRef.current.has(runKey)) continue;
+      notifiedResetRunKeysRef.current.add(runKey);
+      api
+        .sendDesktopNotification(
+          "T3 Code 额度已恢复，可重试",
+          `会话「${s.name || s.id}」的受限时间已结束，点击悬浮窗可一键切回 T3 继续执行`
+        )
+        .catch(() => {});
+    }
+  }, [notableSessions, clockNowMs]);
 
   const markSessionsReadOptimistic = (ids: string[]) => {
     if (ids.length === 0) return;
@@ -636,6 +721,7 @@ export function FloatingBallPage() {
         .filter(
           (s) =>
             Boolean(s.isUnread) ||
+            Boolean(s.isStickyIssue) ||
             (s.isLive && (s.state === "working" || s.state === "blocked"))
         )
     );
@@ -648,29 +734,51 @@ export function FloatingBallPage() {
       prev
         .map((s) => ({ ...s, isUnread: false }))
         .filter(
-          (s) => s.isLive && (s.state === "working" || s.state === "blocked")
+          (s) =>
+            Boolean(s.isStickyIssue) ||
+            (s.isLive && (s.state === "working" || s.state === "blocked"))
         )
     );
     api.markAllAgentSessionsRead().catch(() => {});
   };
 
-  const blockedCount = notableSessions.filter(
+  const dismissStickyIssueOptimistic = (s: NotableBallSession) => {
+    pollReqIdRef.current += 1;
+    setNotableSessions((prev) =>
+      prev.filter((item) => !(item.engine === s.engine && item.id === s.id))
+    );
+    api
+      .markAgentSessionsRead([`t3-dismiss:${s.id}`, s.markReadId])
+      .catch(() => {});
+  };
+
+  const sortedNotable = sortFloatingBallSessions(notableSessions, clockNowMs);
+  const blockedCount = sortedNotable.filter(
     (a) => a.isLive && a.state === "blocked"
   ).length;
-  const errorCount = notableSessions.filter((a) => {
-    const k = classifyFloatingBallSession(a);
+  const rateLimitReadyCount = sortedNotable.filter(
+    (a) => classifyFloatingBallSession(a, clockNowMs) === "rate_limit_ready"
+  ).length;
+  const rateLimitedCount = sortedNotable.filter(
+    (a) => classifyFloatingBallSession(a, clockNowMs) === "rate_limited"
+  ).length;
+  const errorCount = sortedNotable.filter((a) => {
+    const k = classifyFloatingBallSession(a, clockNowMs);
     return k === "failed" || k === "interrupted";
   }).length;
-  const needsReplyCount = notableSessions.filter(
-    (a) => classifyFloatingBallSession(a) === "needs_reply"
+  const needsReplyCount = sortedNotable.filter(
+    (a) => classifyFloatingBallSession(a, clockNowMs) === "needs_reply"
   ).length;
-  const unreadDoneCount = notableSessions.filter((a) => Boolean(a.isUnread)).length;
-  const canToggleExpand = maxItems > 0 && notableSessions.length > maxItems;
+  const pendingDecisionCount = sortedNotable.filter(
+    (a) => classifyFloatingBallSession(a, clockNowMs) === "pending_decision"
+  ).length;
+  const unreadDoneCount = sortedNotable.filter((a) => Boolean(a.isUnread)).length;
+  const canToggleExpand = maxItems > 0 && sortedNotable.length > maxItems;
   const visibleSessions =
     maxItems === 0 || listExpanded
-      ? notableSessions
-      : notableSessions.slice(0, maxItems);
-  const overflowCount = Math.max(0, notableSessions.length - visibleSessions.length);
+      ? sortedNotable
+      : sortedNotable.slice(0, maxItems);
+  const overflowCount = Math.max(0, sortedNotable.length - visibleSessions.length);
 
   // Auto-reset inline expansion when count drops back within default limit,
   // or when leaving hover in "hover" display mode.
@@ -714,9 +822,9 @@ export function FloatingBallPage() {
 
   const scheduleCollapseDock = () => {
     clearCollapseTimer();
-    if (draggingRef.current) return;
+    if (draggingRef.current || contextMenuOpenRef.current) return;
     collapseTimerRef.current = window.setTimeout(() => {
-      if (draggingRef.current) return;
+      if (draggingRef.current || contextMenuOpenRef.current) return;
       setHovered(false);
     }, 220);
   };
@@ -838,13 +946,24 @@ export function FloatingBallPage() {
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
-    api.showFloatingBallMenu().catch(() => {});
+    clearCollapseTimer();
+    contextMenuOpenRef.current = true;
+    api
+      .showFloatingBallMenu()
+      .catch(() => {})
+      .finally(() => {
+        window.setTimeout(() => {
+          contextMenuOpenRef.current = false;
+        }, 180);
+      });
   };
 
   const isHorizontal = edge === "top";
   const collapsedIndicator = resolveFloatingBallCollapsedTone({
     blockedCount,
+    rateLimitReadyCount,
     errorCount,
+    rateLimitedCount,
     needsReplyCount,
     unreadDoneCount,
     recentCompletedPulse,
@@ -855,8 +974,12 @@ export function FloatingBallPage() {
   const filamentClass =
     collapsedIndicator.tone === "blocked"
       ? `${gradDir} from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]`
+      : collapsedIndicator.tone === "rate_limit_ready"
+      ? `${gradDir} from-emerald-400 to-lime-300 shadow-[0_0_10px_rgba(52,211,153,0.95)]`
       : collapsedIndicator.tone === "error"
       ? `${gradDir} from-red-500 to-rose-500 shadow-[0_0_10px_rgba(239,68,68,0.95)]`
+      : collapsedIndicator.tone === "rate_limited"
+      ? `${gradDir} from-fuchsia-400 to-purple-400 shadow-[0_0_10px_rgba(232,121,249,0.9)]`
       : collapsedIndicator.tone === "needs_reply"
       ? `${gradDir} from-orange-400 to-amber-300 shadow-[0_0_10px_rgba(251,146,60,0.9)]`
       : collapsedIndicator.tone === "unread"
@@ -891,10 +1014,24 @@ export function FloatingBallPage() {
       >
         {collapsedIndicator.badgeCount}
       </span>
+    ) : collapsedIndicator.tone === "rate_limit_ready" ? (
+      <span
+        data-testid="floating-ball-reset-ready-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-emerald-400 px-0.5 font-mono text-[9px] font-bold text-slate-950 shadow-[0_0_8px_#10b981]"
+      >
+        {collapsedIndicator.badgeCount}
+      </span>
     ) : collapsedIndicator.tone === "error" ? (
       <span
         data-testid="floating-ball-error-dot"
         className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-red-500 px-0.5 font-mono text-[9px] font-bold text-white shadow-[0_0_8px_#ef4444]"
+      >
+        {collapsedIndicator.badgeCount}
+      </span>
+    ) : collapsedIndicator.tone === "rate_limited" ? (
+      <span
+        data-testid="floating-ball-limited-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-fuchsia-500 px-0.5 font-mono text-[9px] font-bold text-white shadow-[0_0_8px_#d946ef]"
       >
         {collapsedIndicator.badgeCount}
       </span>
@@ -962,8 +1099,12 @@ export function FloatingBallPage() {
           className={`relative ml-1 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
             collapsedIndicator.tone === "blocked"
               ? "border-amber-400/85 ring-2 ring-amber-400/35 opacity-100"
+              : collapsedIndicator.tone === "rate_limit_ready"
+              ? "border-emerald-400/90 ring-2 ring-emerald-400/40 opacity-100"
               : collapsedIndicator.tone === "error"
               ? "border-red-500/90 ring-2 ring-red-500/40 opacity-100"
+              : collapsedIndicator.tone === "rate_limited"
+              ? "border-fuchsia-400/85 ring-2 ring-fuchsia-400/35 opacity-100"
               : collapsedIndicator.tone === "needs_reply"
               ? "border-orange-400/85 ring-2 ring-orange-400/35 opacity-100"
               : collapsedIndicator.tone === "unread"
@@ -983,10 +1124,24 @@ export function FloatingBallPage() {
             >
               {collapsedIndicator.badgeCount}
             </span>
+          ) : collapsedIndicator.tone === "rate_limit_ready" ? (
+            <span
+              data-testid="floating-ball-reset-ready-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-emerald-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 ring-1 ring-[#0d111a]"
+            >
+              {collapsedIndicator.badgeCount}
+            </span>
           ) : collapsedIndicator.tone === "error" ? (
             <span
               data-testid="floating-ball-error-badge"
               className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-bold text-white ring-1 ring-[#0d111a]"
+            >
+              {collapsedIndicator.badgeCount}
+            </span>
+          ) : collapsedIndicator.tone === "rate_limited" ? (
+            <span
+              data-testid="floating-ball-limited-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-fuchsia-500 px-1 font-mono text-[9.5px] font-bold text-white ring-1 ring-[#0d111a]"
             >
               {collapsedIndicator.badgeCount}
             </span>
@@ -1163,10 +1318,20 @@ export function FloatingBallPage() {
                     <Bell className="h-2.5 w-2.5 text-amber-400" />
                     <span className="text-amber-300">{blockedCount} 待确认</span>
                   </>
+                ) : rateLimitReadyCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                    <span className="text-emerald-300">{rateLimitReadyCount} 可重试</span>
+                  </>
                 ) : errorCount > 0 ? (
                   <>
                     <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
                     <span className="text-red-300">{errorCount} 异常</span>
+                  </>
+                ) : rateLimitedCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-fuchsia-400" />
+                    <span className="text-fuchsia-300">{rateLimitedCount} 受限</span>
                   </>
                 ) : needsReplyCount > 0 ? (
                   <>
@@ -1177,6 +1342,15 @@ export function FloatingBallPage() {
                   <>
                     <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
                     <span className="text-rose-300">{unreadDoneCount} 刚完成</span>
+                  </>
+                ) : workingCount > 0 ? (
+                  <span>{workingCount} 运行中</span>
+                ) : pendingDecisionCount > 0 ? (
+                  <>
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-300/75" />
+                    <span className="text-amber-200/85">
+                      {pendingDecisionCount} 待拍板
+                    </span>
                   </>
                 ) : (
                   <span>{workingCount} 运行中</span>
@@ -1190,7 +1364,38 @@ export function FloatingBallPage() {
               <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5 [scrollbar-width:thin]">
                 {visibleSessions.map((s) => {
                   const isUnread = Boolean(s.isUnread);
-                  const rowUi = floatingBallRowPresentation(s);
+                  const isSticky = Boolean(s.isStickyIssue);
+                  const rowUi = floatingBallRowPresentation(s, clockNowMs);
+                  const elapsed =
+                    s.isLive && s.state === "working"
+                      ? formatElapsedCompact(s.startedAt, clockNowMs)
+                      : null;
+                  const resetInfo =
+                    s.state === "rate_limited"
+                      ? formatResetClock(s.resetAt, clockNowMs)
+                      : null;
+                  const rowTooltip =
+                    s.engine === "t3"
+                      ? rowUi.kind === "rate_limit_ready"
+                        ? `配额受限已于 ${resetInfo?.clockText ?? ""} 恢复 · 点击直达 T3 Code 继续重试${s.failureMessage ? `\n原原因：${s.failureMessage}` : ""}`
+                        : rowUi.kind === "rate_limited"
+                        ? `额度受限常驻提醒${resetInfo ? `（预计 ${resetInfo.clockText} 恢复）` : ""} · 解决或手动点 × 前一直保留${s.failureMessage ? `\n原因：${s.failureMessage}` : ""}`
+                        : rowUi.kind === "failed"
+                        ? `执行出错常驻提醒 · 重新运行或点 × 前一直保留${s.failureMessage ? `\n原因：${s.failureMessage}` : ""}`
+                        : rowUi.kind === "interrupted"
+                        ? "该会话已中断 · 点击直达 T3 Code 查看（自动消红点）"
+                        : rowUi.kind === "needs_reply"
+                        ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
+                        : rowUi.kind === "pending_decision"
+                        ? "你已查看过此提问，暂未回复 · 发出新消息 / Settle 或点右侧 ✓ 即可清除"
+                        : elapsed
+                        ? `运行中（已耗时 ${elapsed}）· 点击直达 T3 Code 该具体会话`
+                        : "点击直达 T3 Code 该具体会话（自动消红点）"
+                      : s.engine === "agy"
+                      ? `点击执行 agy -r ${s.id} 接管反重力会话`
+                      : isUnread
+                      ? `点击切回原终端或接管刚完成的会话（自动消红点）`
+                      : `点击优先切回原终端，无原窗口时执行 claude attach ${s.id}`;
                   return (
                     <div
                       key={`${s.engine}:${s.id}`}
@@ -1220,21 +1425,7 @@ export function FloatingBallPage() {
                               .catch(() => {});
                           }
                         }}
-                        title={
-                          s.engine === "t3"
-                            ? rowUi.kind === "failed"
-                              ? "该会话执行出错 · 点击直达 T3 Code 查看（自动消红点）"
-                              : rowUi.kind === "interrupted"
-                              ? "该会话已中断 · 点击直达 T3 Code 查看（自动消红点）"
-                              : rowUi.kind === "needs_reply"
-                              ? "该会话已结束并疑似等待你的回复/资料 · 点击直达 T3 Code（自动消红点）"
-                              : "点击直达 T3 Code 该具体会话（自动消红点）"
-                            : s.engine === "agy"
-                            ? `点击执行 agy -r ${s.id} 接管反重力会话`
-                            : isUnread
-                            ? `点击切回原终端或接管刚完成的会话（自动消红点）`
-                            : `点击优先切回原终端，无原窗口时执行 claude attach ${s.id}`
-                        }
+                        title={rowTooltip}
                         className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 px-2 py-1 text-left text-[11px] text-slate-200 focus:outline-none"
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
@@ -1255,11 +1446,18 @@ export function FloatingBallPage() {
                             {s.name || s.id}
                           </span>
                         </span>
-                        <span
-                          className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] ${rowUi.actionClass}`}
-                        >
-                          <Terminal className="h-2.5 w-2.5" />
-                          {rowUi.actionLabel}
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10px]">
+                          {elapsed && (
+                            <span className="font-mono text-[9px] text-slate-400">
+                              {elapsed}
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-0.5 ${rowUi.actionClass}`}
+                          >
+                            <Terminal className="h-2.5 w-2.5" />
+                            {rowUi.actionLabel}
+                          </span>
                         </span>
                       </button>
                       {s.engine === "t3" &&
@@ -1372,21 +1570,60 @@ export function FloatingBallPage() {
                           <FileCheck2 className="h-3 w-3" />
                         </button>
                       )}
-                      {isUnread && (
+                      {isSticky && rowUi.kind === "pending_decision" ? (
+                        <button
+                          type="button"
+                          data-testid={`floating-ball-dismiss-${s.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            dismissStickyIssueOptimistic(s);
+                          }}
+                          title="标记已处理（移出待拍板，不再提醒）"
+                          aria-label="标记已处理"
+                          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-75 transition hover:bg-emerald-500/20 hover:text-emerald-300 hover:opacity-100 focus:outline-none"
+                        >
+                          <Check className="h-3 w-3" />
+                        </button>
+                      ) : isSticky &&
+                        (rowUi.kind === "rate_limited" ||
+                          rowUi.kind === "rate_limit_ready" ||
+                          rowUi.kind === "failed") ? (
+                        <button
+                          type="button"
+                          data-testid={`floating-ball-dismiss-${s.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            dismissStickyIssueOptimistic(s);
+                          }}
+                          title="忽略此受限/出错常驻提醒（本次不再显示，下次新跑异常仍会提醒）"
+                          aria-label="忽略异常提醒"
+                          className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-75 transition hover:bg-rose-500/25 hover:text-rose-300 hover:opacity-100 focus:outline-none"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      ) : isUnread ? (
                         <button
                           type="button"
                           data-testid={`floating-ball-mark-read-${s.id}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            markSessionsReadOptimistic([s.markReadId]);
+                            if (s.isStickyIssue && s.needsReply) {
+                              dismissStickyIssueOptimistic(s);
+                            } else {
+                              markSessionsReadOptimistic([s.markReadId]);
+                            }
                           }}
-                          title="标记已读（清除红点，不打开终端）"
+                          title={
+                            s.isStickyIssue && s.needsReply
+                              ? "标记已处理（移出待回复，不再保留）"
+                              : "标记已读（清除红点，不打开终端）"
+                          }
                           aria-label="标记已读"
                           className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-400 opacity-70 transition hover:bg-emerald-500/20 hover:text-emerald-300 hover:opacity-100 focus:outline-none"
                         >
                           <Check className="h-3 w-3" />
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   );
                 })}

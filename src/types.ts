@@ -2081,11 +2081,24 @@ export interface T3FloatingBallSession {
   workspaceRoot: string;
   title: string;
   provider: string;
-  state: "blocked" | "working" | "failed" | "interrupted" | "completed" | string;
+  state:
+    | "blocked"
+    | "working"
+    | "rate_limited"
+    | "failed"
+    | "interrupted"
+    | "completed"
+    | string;
   isLive: boolean;
   isUnread: boolean;
+  isStickyIssue?: boolean;
   needsReply?: boolean;
   updatedAt: string;
+  startedAt?: string | null;
+  latestRunId?: string | null;
+  failureClass?: string | null;
+  failureMessage?: string | null;
+  resetAt?: string | null;
   hostedNativeIds: string[];
   activeProviderThreadId?: string | null;
   contextUsedTokens?: number | null;
