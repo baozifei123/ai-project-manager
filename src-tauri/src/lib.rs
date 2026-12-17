@@ -24,7 +24,7 @@ pub mod token_usage_series;
 use db::Database;
 use models::{FloatingBallPosition, WindowGeometry};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -48,6 +48,7 @@ pub struct FloatingBallTrayMenuItem {
 
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 static FB_DRAG_ORIGIN: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static FB_LAST_EXTRA_ROWS: AtomicU32 = AtomicU32::new(0);
 
 pub fn stealth_boss_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyH)
@@ -271,14 +272,14 @@ fn dock_floating_ball_geometry(
     let edge = normalize_edge(edge);
 
     let mon_logical_h = (msize.height as f64) / scale.max(0.5);
-    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 24.0) / FB_EXPANDED_ROW_H)
+    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 28.0) / FB_EXPANDED_ROW_H)
         .floor()
         .clamp(4.0, 11.0) as u32;
     let clamped_rows = extra_rows.min(max_fit_rows);
     let expanded_size = if clamped_rows > 0 {
         (
             FB_EXPANDED_LIST_W,
-            FB_EXPANDED_H + 24.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
+            FB_EXPANDED_H + 28.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
         )
     } else {
         (FB_EXPANDED_W, FB_EXPANDED_H)
@@ -417,8 +418,13 @@ fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
         cur_pos.map(|p| p.x)
     };
     let expanded = target_edge == "free";
+    let preserved_rows = if expanded {
+        FB_LAST_EXTRA_ROWS.load(Ordering::Relaxed)
+    } else {
+        0
+    };
     if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &w, target_edge, expanded, 0, cur_x, cur_y)
+        dock_floating_ball_geometry(app, &w, target_edge, expanded, preserved_rows, cur_x, cur_y)
     {
         apply_dock_geometry(&w, pos, size, false);
         if let Some(db) = app.try_state::<Database>() {
@@ -594,8 +600,17 @@ pub fn set_floating_ball_expanded_state(
     };
     let cur_pos = win.outer_position().ok();
     let cur_size = win.outer_size().ok();
-    let cur_y = cur_pos.map(|p| p.y);
+    let saved_pos = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_floating_ball_position());
+    // Always anchor vertical position to the user's saved drag anchor when available so
+    // expanding a tall list near the bottom of the screen never permanently drifts the bar upward.
+    let pref_y = saved_pos
+        .as_ref()
+        .map(|p| p.y)
+        .or_else(|| cur_pos.map(|p| p.y));
     let clamped_rows = extra_rows.min(11);
+    FB_LAST_EXTRA_ROWS.store(if expanded { clamped_rows } else { 0 }, Ordering::Relaxed);
     let expanded_w = if clamped_rows > 0 {
         FB_EXPANDED_LIST_W
     } else {
@@ -624,8 +639,8 @@ pub fn set_floating_ball_expanded_state(
             _ => None,
         }
     } else if edge == "free" {
-        app.try_state::<Database>()
-            .and_then(|db| db.get_floating_ball_position())
+        saved_pos
+            .as_ref()
             .map(|p| p.x)
             .or_else(|| cur_pos.map(|p| p.x))
     } else {
@@ -633,7 +648,7 @@ pub fn set_floating_ball_expanded_state(
     };
 
     if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &win, &edge, expanded, clamped_rows, pref_x, cur_y)
+        dock_floating_ball_geometry(app, &win, &edge, expanded, clamped_rows, pref_x, pref_y)
     {
         apply_dock_geometry(&win, pos, size, expanded && (edge == "right" || edge == "top"));
     }
@@ -690,8 +705,13 @@ pub fn snap_and_save_floating_ball_position(app: &tauri::AppHandle) -> Result<St
     };
 
     let expanded = size.width > 80;
+    let preserved_rows = if expanded {
+        FB_LAST_EXTRA_ROWS.load(Ordering::Relaxed)
+    } else {
+        0
+    };
     if let Some((snap_pos, snap_size)) =
-        dock_floating_ball_geometry(app, &win, edge, expanded, 0, Some(pos.x), Some(pos.y))
+        dock_floating_ball_geometry(app, &win, edge, expanded, preserved_rows, Some(pos.x), Some(pos.y))
     {
         apply_dock_geometry(&win, snap_pos, snap_size, false);
         if let Some(db) = app.try_state::<Database>() {

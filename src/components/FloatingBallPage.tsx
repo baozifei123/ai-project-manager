@@ -14,9 +14,11 @@ import {
   Terminal,
 } from "lucide-react";
 import { api } from "../api";
+import { getEnabledEngines } from "../lib/aiEngine";
 import {
   classifyFloatingBallSession,
   floatingBallRowPresentation,
+  resolveFloatingBallCollapsedTone,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
 import {
@@ -27,7 +29,7 @@ import {
   resolveT3ContextThresholds,
   type T3ContextThresholdConfig,
 } from "../lib/t3codeUtils";
-import type { FloatingBallDisplayMode } from "../types";
+import type { AiEngine, FloatingBallDisplayMode } from "../types";
 import { BrandGlyph } from "./BrandLogo";
 
 interface NotableBallSession {
@@ -97,7 +99,14 @@ export function FloatingBallPage() {
   const [maxItems, setMaxItems] = useState<number>(4);
   const [showT3, setShowT3] = useState<boolean>(true);
   const showT3Ref = useRef<boolean>(true);
+  const [enabledEngines, setEnabledEngines] = useState<AiEngine[]>([
+    "claude",
+    "agy",
+    "t3",
+  ]);
+  const enabledEnginesRef = useRef<AiEngine[]>(["claude", "agy", "t3"]);
   const [listExpanded, setListExpanded] = useState(false);
+  const pollReqIdRef = useRef(0);
   const lastAutoModeRef = useRef<"active" | "hover">("active");
   const [edge, setEdge] = useState<DockEdge>("right");
   const [mainVisible, setMainVisible] = useState(true);
@@ -179,6 +188,9 @@ export function FloatingBallPage() {
         const cfg = resolveT3ContextThresholds(s);
         contextConfigRef.current = cfg;
         setContextConfig(cfg);
+        const eng = getEnabledEngines(s);
+        enabledEnginesRef.current = eng;
+        setEnabledEngines(eng);
       })
       .catch(() => {});
     api
@@ -253,6 +265,9 @@ export function FloatingBallPage() {
           const cfg = resolveT3ContextThresholds(s);
           contextConfigRef.current = cfg;
           setContextConfig(cfg);
+          const eng = getEnabledEngines(s);
+          enabledEnginesRef.current = eng;
+          setEnabledEngines(eng);
         })
         .catch(() => {});
     })
@@ -278,41 +293,56 @@ export function FloatingBallPage() {
     let active = true;
     let pulseTimer: number | null = null;
     let pollTimer: number | null = null;
+    let eventCoalesceTimer: number | null = null;
     const scheduleNextPoll = (hasLiveActive: boolean) => {
       if (!active) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
-      // OS notify watcher pushes real-time file changes; fallback poll only catches silent PID exit
-      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 20000 : 60000);
+      // OS notify watcher pushes bounded real-time changes (<=1.2s); fallback poll catches silent PID exit
+      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 6000 : 45000);
     };
     const refreshStatus = () => {
       if (pollTimer !== null) {
         window.clearTimeout(pollTimer);
         pollTimer = null;
       }
+      const reqId = ++pollReqIdRef.current;
+      const engSet = new Set<AiEngine>(enabledEnginesRef.current);
+      const claudeEnabled = engSet.has("claude");
+      const agyEnabled = engSet.has("agy");
+      const t3Enabled = showT3Ref.current && engSet.has("t3");
+
       Promise.all([
-        api.getAgentStealthOverview(),
-        showT3Ref.current
+        claudeEnabled || agyEnabled
+          ? api.getAgentStealthOverview().catch(() => null)
+          : Promise.resolve(null),
+        t3Enabled
           ? api.getT3FloatingBallSnapshot().catch(() => null)
           : Promise.resolve(null),
       ])
         .then(([ov, t3Snap]) => {
-          if (!active) return;
+          if (!active || reqId !== pollReqIdRef.current) return;
           const hostedSet = new Set(
             (t3Snap?.hostedNativeIds ?? []).map((id) => id.toLowerCase())
           );
 
-          // Exact deduplication: hide underlying Claude / AGY entries hosted by T3 Code
-          const claudeVisible = ov.visibleAgents.filter((a) => {
-            if (hostedSet.size === 0) return true;
-            const sid = a.sessionId?.toLowerCase();
-            if (sid && hostedSet.has(sid)) return false;
-            if (hostedSet.has(a.id.toLowerCase())) return false;
-            return true;
-          });
-          const agyList = (ov.agySessions ?? []).filter(
-            (s) => !hostedSet.has(s.id.toLowerCase())
-          );
-          const t3Sessions = t3Snap?.sessions ?? [];
+          // Exact deduplication + honor enabledAiEngines toggles
+          const claudeVisible =
+            claudeEnabled && ov
+              ? ov.visibleAgents.filter((a) => {
+                  if (hostedSet.size === 0) return true;
+                  const sid = a.sessionId?.toLowerCase();
+                  if (sid && hostedSet.has(sid)) return false;
+                  if (hostedSet.has(a.id.toLowerCase())) return false;
+                  return true;
+                })
+              : [];
+          const agyList =
+            agyEnabled && ov
+              ? (ov.agySessions ?? []).filter(
+                  (s) => !hostedSet.has(s.id.toLowerCase())
+                )
+              : [];
+          const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
 
           const claudeLive = claudeVisible.filter((a) => a.isLive).length;
           const claudeWorking = claudeVisible.filter(
@@ -322,15 +352,17 @@ export function FloatingBallPage() {
           const agyWorkingCount = agyList.filter(
             (s) => s.isLive && s.state === "working"
           ).length;
-          const t3LiveCount = t3Snap?.liveCount ?? 0;
-          const t3WorkingCount = t3Snap?.workingCount ?? 0;
+          const t3LiveCount = t3Enabled ? (t3Snap?.liveCount ?? 0) : 0;
+          const t3WorkingCount = t3Enabled ? (t3Snap?.workingCount ?? 0) : 0;
 
           setLiveCount(claudeLive + agyLiveCount + t3LiveCount);
           setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount);
-          setHiddenCount(ov.hiddenCount);
+          setHiddenCount(claudeEnabled && ov ? ov.hiddenCount : 0);
           setGlobalHiddenCount(
-            ov.globalHiddenCount ??
-              ov.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length
+            claudeEnabled && ov
+              ? ov.globalHiddenCount ??
+                  ov.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length
+              : 0
           );
 
           const mergedNotable: NotableBallSession[] = [
@@ -558,12 +590,27 @@ export function FloatingBallPage() {
           scheduleNextPoll(false);
         });
     };
+    const triggerCoalescedRefresh = () => {
+      if (!active) return;
+      if (eventCoalesceTimer !== null) window.clearTimeout(eventCoalesceTimer);
+      eventCoalesceTimer = window.setTimeout(() => {
+        eventCoalesceTimer = null;
+        if (active) refreshStatus();
+      }, 60);
+    };
     refreshStatus();
     let unStealth: (() => void) | null = null;
-    listen("agent-stealth-changed", () => refreshStatus())
+    let unT3: (() => void) | null = null;
+    listen("agent-stealth-changed", triggerCoalescedRefresh)
       .then((fn) => {
         if (!active) fn();
         else unStealth = fn;
+      })
+      .catch(() => {});
+    listen("t3-state-changed", triggerCoalescedRefresh)
+      .then((fn) => {
+        if (!active) fn();
+        else unT3 = fn;
       })
       .catch(() => {});
 
@@ -571,9 +618,41 @@ export function FloatingBallPage() {
       active = false;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+      if (eventCoalesceTimer !== null) window.clearTimeout(eventCoalesceTimer);
       if (unStealth) unStealth();
+      if (unT3) unT3();
     };
-  }, [showT3]);
+  }, [showT3, enabledEngines]);
+
+  const markSessionsReadOptimistic = (ids: string[]) => {
+    if (ids.length === 0) return;
+    pollReqIdRef.current += 1;
+    const idSet = new Set(ids.map((x) => x.toLowerCase()));
+    setNotableSessions((prev) =>
+      prev
+        .map((s) =>
+          idSet.has(s.markReadId.toLowerCase()) ? { ...s, isUnread: false } : s
+        )
+        .filter(
+          (s) =>
+            Boolean(s.isUnread) ||
+            (s.isLive && (s.state === "working" || s.state === "blocked"))
+        )
+    );
+    api.markAgentSessionsRead(ids).catch(() => {});
+  };
+
+  const markAllSessionsReadOptimistic = () => {
+    pollReqIdRef.current += 1;
+    setNotableSessions((prev) =>
+      prev
+        .map((s) => ({ ...s, isUnread: false }))
+        .filter(
+          (s) => s.isLive && (s.state === "working" || s.state === "blocked")
+        )
+    );
+    api.markAllAgentSessionsRead().catch(() => {});
+  };
 
   const blockedCount = notableSessions.filter(
     (a) => a.isLive && a.state === "blocked"
@@ -763,30 +842,32 @@ export function FloatingBallPage() {
   };
 
   const isHorizontal = edge === "top";
+  const collapsedIndicator = resolveFloatingBallCollapsedTone({
+    blockedCount,
+    errorCount,
+    needsReplyCount,
+    unreadDoneCount,
+    recentCompletedPulse,
+    liveCount,
+    hiddenCount,
+  });
+  const gradDir = isHorizontal ? "bg-gradient-to-r" : "bg-gradient-to-b";
   const filamentClass =
-    blockedCount > 0
-      ? isHorizontal
-        ? "bg-gradient-to-r from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
-        : "bg-gradient-to-b from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]"
-      : unreadDoneCount > 0
-      ? isHorizontal
-        ? "bg-gradient-to-r from-rose-400 to-pink-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]"
-        : "bg-gradient-to-b from-rose-400 to-pink-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]"
-      : recentCompletedPulse
-      ? isHorizontal
-        ? "bg-gradient-to-r from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
-        : "bg-gradient-to-b from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
-      : liveCount > 0
-      ? isHorizontal
-        ? "bg-gradient-to-r from-sky-400 to-emerald-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]"
-        : "bg-gradient-to-b from-sky-400 to-emerald-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]"
-      : hiddenCount > 0
-      ? isHorizontal
-        ? "bg-gradient-to-r from-violet-400 to-indigo-400 shadow-[0_0_8px_rgba(167,139,250,0.75)]"
-        : "bg-gradient-to-b from-violet-400 to-indigo-400 shadow-[0_0_8px_rgba(167,139,250,0.75)]"
-      : isHorizontal
-      ? "bg-gradient-to-r from-amber-300/90 to-slate-300/65 shadow-[0_0_6px_rgba(245,158,11,0.5)]"
-      : "bg-gradient-to-b from-amber-300/90 to-slate-300/65 shadow-[0_0_6px_rgba(245,158,11,0.5)]";
+    collapsedIndicator.tone === "blocked"
+      ? `${gradDir} from-amber-400 to-orange-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]`
+      : collapsedIndicator.tone === "error"
+      ? `${gradDir} from-red-500 to-rose-500 shadow-[0_0_10px_rgba(239,68,68,0.95)]`
+      : collapsedIndicator.tone === "needs_reply"
+      ? `${gradDir} from-orange-400 to-amber-300 shadow-[0_0_10px_rgba(251,146,60,0.9)]`
+      : collapsedIndicator.tone === "unread"
+      ? `${gradDir} from-rose-400 to-pink-400 shadow-[0_0_10px_rgba(251,113,133,0.9)]`
+      : collapsedIndicator.tone === "done_pulse"
+      ? `${gradDir} from-emerald-400 to-teal-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]`
+      : collapsedIndicator.tone === "live"
+      ? `${gradDir} from-sky-400 to-emerald-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]`
+      : collapsedIndicator.tone === "stealth"
+      ? `${gradDir} from-violet-400 to-indigo-400 shadow-[0_0_8px_rgba(167,139,250,0.75)]`
+      : `${gradDir} from-amber-300/90 to-slate-300/65 shadow-[0_0_6px_rgba(245,158,11,0.5)]`;
 
   const containerAlign =
     edge === "left" || edge === "free"
@@ -803,28 +884,42 @@ export function FloatingBallPage() {
       : "mt-1";
 
   const statusDot =
-    blockedCount > 0 ? (
+    collapsedIndicator.tone === "blocked" ? (
       <span
         data-testid="floating-ball-blocked-dot"
         className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-amber-500 px-0.5 font-mono text-[9px] font-bold text-slate-950 shadow-[0_0_8px_#f59e0b]"
       >
-        {blockedCount}
+        {collapsedIndicator.badgeCount}
       </span>
-    ) : unreadDoneCount > 0 ? (
+    ) : collapsedIndicator.tone === "error" ? (
+      <span
+        data-testid="floating-ball-error-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-red-500 px-0.5 font-mono text-[9px] font-bold text-white shadow-[0_0_8px_#ef4444]"
+      >
+        {collapsedIndicator.badgeCount}
+      </span>
+    ) : collapsedIndicator.tone === "needs_reply" ? (
+      <span
+        data-testid="floating-ball-reply-dot"
+        className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-orange-400 px-0.5 font-mono text-[9px] font-bold text-slate-950 shadow-[0_0_8px_#fb923c]"
+      >
+        {collapsedIndicator.badgeCount}
+      </span>
+    ) : collapsedIndicator.tone === "unread" ? (
       <span
         data-testid="floating-ball-unread-dot"
         className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-rose-500 px-0.5 font-mono text-[9px] font-bold text-white shadow-[0_0_8px_#f43f5e]"
       >
-        {unreadDoneCount}
+        {collapsedIndicator.badgeCount}
       </span>
-    ) : recentCompletedPulse ? (
+    ) : collapsedIndicator.tone === "done_pulse" ? (
       <span
         data-testid="floating-ball-done-dot"
         className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
       >
         <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
       </span>
-    ) : liveCount > 0 ? (
+    ) : collapsedIndicator.tone === "live" ? (
       <span
         data-testid="floating-ball-live-dot"
         className="absolute top-0.5 right-0.5 flex h-2 w-2 items-center justify-center"
@@ -835,7 +930,7 @@ export function FloatingBallPage() {
           }`}
         />
       </span>
-    ) : hiddenCount > 0 ? (
+    ) : collapsedIndicator.tone === "stealth" ? (
       <span
         data-testid="floating-ball-stealth-dot"
         className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-violet-400 shadow-[0_0_5px_#a78bfa]"
@@ -865,11 +960,15 @@ export function FloatingBallPage() {
           title="单击唤起/收起主界面 · 移入展开快捷功能 · 按住拖动可自由定位或贴边收纳"
           aria-label="AI 项目管理器 悬浮球"
           className={`relative ml-1 flex h-11 w-11 cursor-grab items-center justify-center rounded-full border bg-[radial-gradient(circle_at_30%_25%,#222836_0%,#0d111a_68%,#07090f_100%)] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] transition-all duration-200 hover:opacity-100 active:scale-95 active:cursor-grabbing focus:outline-none ${
-            blockedCount > 0
+            collapsedIndicator.tone === "blocked"
               ? "border-amber-400/85 ring-2 ring-amber-400/35 opacity-100"
-              : unreadDoneCount > 0
+              : collapsedIndicator.tone === "error"
+              ? "border-red-500/90 ring-2 ring-red-500/40 opacity-100"
+              : collapsedIndicator.tone === "needs_reply"
+              ? "border-orange-400/85 ring-2 ring-orange-400/35 opacity-100"
+              : collapsedIndicator.tone === "unread"
               ? "border-rose-400/85 ring-2 ring-rose-400/35 opacity-100"
-              : recentCompletedPulse
+              : collapsedIndicator.tone === "done_pulse"
               ? "border-emerald-400/80 ring-2 ring-emerald-400/30 opacity-100"
               : mainVisible
               ? "border-slate-500/55 opacity-92"
@@ -877,21 +976,35 @@ export function FloatingBallPage() {
           }`}
         >
           <BrandGlyph className="h-5 w-5" />
-          {blockedCount > 0 ? (
+          {collapsedIndicator.tone === "blocked" ? (
             <span
               data-testid="floating-ball-blocked-badge"
               className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 ring-1 ring-[#0d111a]"
             >
-              {blockedCount}
+              {collapsedIndicator.badgeCount}
             </span>
-          ) : unreadDoneCount > 0 ? (
+          ) : collapsedIndicator.tone === "error" ? (
+            <span
+              data-testid="floating-ball-error-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9.5px] font-bold text-white ring-1 ring-[#0d111a]"
+            >
+              {collapsedIndicator.badgeCount}
+            </span>
+          ) : collapsedIndicator.tone === "needs_reply" ? (
+            <span
+              data-testid="floating-ball-reply-badge"
+              className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-orange-400 px-1 font-mono text-[9.5px] font-bold text-slate-950 ring-1 ring-[#0d111a]"
+            >
+              {collapsedIndicator.badgeCount}
+            </span>
+          ) : collapsedIndicator.tone === "unread" ? (
             <span
               data-testid="floating-ball-unread-badge"
               className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9.5px] font-bold text-white ring-1 ring-[#0d111a]"
             >
-              {unreadDoneCount}
+              {collapsedIndicator.badgeCount}
             </span>
-          ) : liveCount > 0 ? (
+          ) : collapsedIndicator.tone === "live" ? (
             <span
               data-testid="floating-ball-live-dot"
               className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
@@ -1089,13 +1202,19 @@ export function FloatingBallPage() {
                           if (s.engine === "t3") {
                             api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
                             if (isUnread) {
-                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                              markSessionsReadOptimistic([s.markReadId]);
                             }
                           } else if (s.engine === "agy") {
+                            if (isUnread) {
+                              markSessionsReadOptimistic([s.markReadId]);
+                            }
                             api
                               .openAgyResumeTerminal(s.cwd ?? "", s.id)
                               .catch(() => {});
                           } else {
+                            if (isUnread) {
+                              markSessionsReadOptimistic([s.markReadId]);
+                            }
                             api
                               .openClaudeAttachTerminal(s.cwd ?? "", s.id, s.sessionId)
                               .catch(() => {});
@@ -1198,7 +1317,7 @@ export function FloatingBallPage() {
                             e.stopPropagation();
                             api.floatingBallOpenT3ThreadPreview(s.id).catch(() => {});
                             if (isUnread) {
-                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                              markSessionsReadOptimistic([s.markReadId]);
                             }
                           }}
                           title="在 AI 项目管理器中快速预览最近对话"
@@ -1215,7 +1334,7 @@ export function FloatingBallPage() {
                           onClick={(e) => {
                             e.stopPropagation();
                             if (isUnread) {
-                              api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                              markSessionsReadOptimistic([s.markReadId]);
                             }
                             const payload =
                               s.engine === "t3"
@@ -1259,7 +1378,7 @@ export function FloatingBallPage() {
                           data-testid={`floating-ball-mark-read-${s.id}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            api.markAgentSessionsRead([s.markReadId]).catch(() => {});
+                            markSessionsReadOptimistic([s.markReadId]);
                           }}
                           title="标记已读（清除红点，不打开终端）"
                           aria-label="标记已读"
@@ -1304,7 +1423,7 @@ export function FloatingBallPage() {
                       type="button"
                       data-testid="floating-ball-mark-all-read"
                       onClick={() => {
-                        api.markAllAgentSessionsRead().catch(() => {});
+                        markAllSessionsReadOptimistic();
                       }}
                       title="清除全部未读红点"
                       className={`inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-[10px] font-medium text-rose-300 transition hover:bg-rose-500/25 focus:outline-none ${

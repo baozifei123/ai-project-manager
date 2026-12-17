@@ -116,3 +116,46 @@ export function floatingBallRowPresentation(s: FloatingBallSessionLike): {
       };
   }
 }
+
+export type FloatingBallCollapsedTone =
+  | "blocked"
+  | "error"
+  | "needs_reply"
+  | "unread"
+  | "done_pulse"
+  | "live"
+  | "stealth"
+  | "idle";
+
+export function resolveFloatingBallCollapsedTone(counts: {
+  blockedCount: number;
+  errorCount: number;
+  needsReplyCount: number;
+  unreadDoneCount: number;
+  recentCompletedPulse: boolean;
+  liveCount: number;
+  hiddenCount: number;
+}): { tone: FloatingBallCollapsedTone; badgeCount: number } {
+  if (counts.blockedCount > 0) {
+    return { tone: "blocked", badgeCount: counts.blockedCount };
+  }
+  if (counts.errorCount > 0) {
+    return { tone: "error", badgeCount: counts.errorCount };
+  }
+  if (counts.needsReplyCount > 0) {
+    return { tone: "needs_reply", badgeCount: counts.needsReplyCount };
+  }
+  if (counts.unreadDoneCount > 0) {
+    return { tone: "unread", badgeCount: counts.unreadDoneCount };
+  }
+  if (counts.recentCompletedPulse) {
+    return { tone: "done_pulse", badgeCount: 0 };
+  }
+  if (counts.liveCount > 0) {
+    return { tone: "live", badgeCount: 0 };
+  }
+  if (counts.hiddenCount > 0) {
+    return { tone: "stealth", badgeCount: 0 };
+  }
+  return { tone: "idle", badgeCount: 0 };
+}

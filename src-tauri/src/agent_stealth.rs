@@ -1552,7 +1552,13 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 {
                     watching_any = true;
                 }
-                let t3_userdata_dir = crate::t3code::resolve_t3_home(None).join("userdata");
+                let t3_home_override = app
+                    .try_state::<crate::db::Database>()
+                    .and_then(|db| db.get_settings().ok())
+                    .map(|s| s.t3code_home_path)
+                    .filter(|s| !s.trim().is_empty());
+                let t3_userdata_dir =
+                    crate::t3code::resolve_t3_home(t3_home_override.as_deref()).join("userdata");
                 if t3_userdata_dir.is_dir()
                     && watcher
                         .watch(&t3_userdata_dir, RecursiveMode::NonRecursive)
@@ -1651,7 +1657,10 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 true
             };
 
-            // Debounce burst file writes (350ms quiet window) so rapid JSONL appends coalesce into 1 emit
+            // Bounded debounce (350ms quiet window, capped at 1200ms max wait) so rapid
+            // streaming WAL/JSONL writes coalesce cleanly without ever starving UI updates.
+            const QUIET_WINDOW: std::time::Duration = std::time::Duration::from_millis(350);
+            const MAX_COALESCE_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
             while let Ok(first) = rx.recv() {
                 let Ok(ev) = first else {
                     continue;
@@ -1659,24 +1668,34 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 if !is_relevant_event(&ev) {
                     continue;
                 }
+                let batch_started = std::time::Instant::now();
                 let mut saw_ai_cfg = is_ai_config_event(&ev);
                 let mut saw_t3 = is_t3_event(&ev);
                 let mut saw_db = is_db_event(&ev);
                 let mut saw_stealth = !saw_ai_cfg && !saw_db;
-                while let Ok(next) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
-                    if let Ok(nev) = next {
-                        if is_relevant_event(&nev) {
-                            if is_ai_config_event(&nev) {
-                                saw_ai_cfg = true;
-                            } else if is_db_event(&nev) {
-                                saw_db = true;
-                            } else {
-                                if is_t3_event(&nev) {
-                                    saw_t3 = true;
+                loop {
+                    let elapsed = batch_started.elapsed();
+                    if elapsed >= MAX_COALESCE_WAIT {
+                        break;
+                    }
+                    let wait = QUIET_WINDOW.min(MAX_COALESCE_WAIT - elapsed);
+                    match rx.recv_timeout(wait) {
+                        Ok(Ok(nev)) => {
+                            if is_relevant_event(&nev) {
+                                if is_ai_config_event(&nev) {
+                                    saw_ai_cfg = true;
+                                } else if is_db_event(&nev) {
+                                    saw_db = true;
+                                } else {
+                                    if is_t3_event(&nev) {
+                                        saw_t3 = true;
+                                    }
+                                    saw_stealth = true;
                                 }
-                                saw_stealth = true;
                             }
                         }
+                        Ok(Err(_)) => continue,
+                        Err(_) => break,
                     }
                 }
                 if saw_ai_cfg {

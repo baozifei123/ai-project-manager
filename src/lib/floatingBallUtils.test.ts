@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyFloatingBallSession,
   floatingBallRowPresentation,
+  resolveFloatingBallCollapsedTone,
   sortFloatingBallSessions,
   type FloatingBallSessionLike,
 } from "./floatingBallUtils";
@@ -105,5 +106,51 @@ describe("floatingBallUtils", () => {
         })
       ).actionLabel
     ).toBe("待回复");
+  });
+
+  it("prioritizes collapsed indicator tone: blocked > error > needs_reply > unread > done_pulse > live > stealth > idle", () => {
+    const base = {
+      blockedCount: 0,
+      errorCount: 0,
+      needsReplyCount: 0,
+      unreadDoneCount: 0,
+      recentCompletedPulse: false,
+      liveCount: 0,
+      hiddenCount: 0,
+    };
+    expect(
+      resolveFloatingBallCollapsedTone({
+        ...base,
+        blockedCount: 1,
+        errorCount: 2,
+        needsReplyCount: 3,
+        unreadDoneCount: 4,
+      })
+    ).toEqual({ tone: "blocked", badgeCount: 1 });
+    expect(
+      resolveFloatingBallCollapsedTone({
+        ...base,
+        errorCount: 2,
+        needsReplyCount: 3,
+        unreadDoneCount: 5,
+      })
+    ).toEqual({ tone: "error", badgeCount: 2 });
+    expect(
+      resolveFloatingBallCollapsedTone({
+        ...base,
+        needsReplyCount: 2,
+        unreadDoneCount: 4,
+      })
+    ).toEqual({ tone: "needs_reply", badgeCount: 2 });
+    expect(
+      resolveFloatingBallCollapsedTone({ ...base, unreadDoneCount: 3 })
+    ).toEqual({ tone: "unread", badgeCount: 3 });
+    expect(
+      resolveFloatingBallCollapsedTone({ ...base, liveCount: 2 })
+    ).toEqual({ tone: "live", badgeCount: 0 });
+    expect(resolveFloatingBallCollapsedTone(base)).toEqual({
+      tone: "idle",
+      badgeCount: 0,
+    });
   });
 });

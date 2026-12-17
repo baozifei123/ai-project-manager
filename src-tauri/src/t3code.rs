@@ -686,13 +686,13 @@ fn read_runtime_metadata(t3_home: &Path) -> Option<RuntimeMetadata> {
 fn check_tcp_alive(host: &str, port: u16) -> bool {
     let addr_str = format!("{host}:{port}");
     if let Ok(sock) = addr_str.parse::<SocketAddr>() {
-        return TcpStream::connect_timeout(&sock, Duration::from_millis(300)).is_ok();
+        return TcpStream::connect_timeout(&sock, Duration::from_millis(500)).is_ok();
     }
     // Fallback for hostnames like localhost
     use std::net::ToSocketAddrs;
     if let Ok(addrs) = addr_str.to_socket_addrs() {
         for sock in addrs {
-            if TcpStream::connect_timeout(&sock, Duration::from_millis(300)).is_ok() {
+            if TcpStream::connect_timeout(&sock, Duration::from_millis(500)).is_ok() {
                 return true;
             }
         }
@@ -1581,13 +1581,8 @@ pub fn get_t3_overview(
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&Utc) > now)
                 .unwrap_or(false);
-            let is_subagent = subagent_thread_ids.contains(&thread_id)
-                || payload
-                    .get("lineage")
-                    .and_then(|l| l.get("parentThreadId"))
-                    .and_then(|v| v.as_str())
-                    .map(|s| !s.is_empty())
-                    .unwrap_or(false);
+            let is_subagent =
+                is_t3_subagent_thread(&thread_id, &payload, Some(&subagent_thread_ids));
 
             let (project_title, workspace_root) = project_map
                 .get(&project_id)
@@ -5604,6 +5599,75 @@ pub fn format_context_tokens_compact(tokens: u64) -> String {
 // 8. Floating Ball Real-Time Snapshot & Win32 T3 Window Focus
 // ============================================================================
 
+fn is_t3_subagent_thread(
+    thread_id: &str,
+    payload: &Value,
+    subagent_ids: Option<&HashSet<String>>,
+) -> bool {
+    if thread_id.starts_with("thread:subagent:") {
+        return true;
+    }
+    if subagent_ids.is_some_and(|set| set.contains(thread_id)) {
+        return true;
+    }
+    let Some(lineage) = payload.get("lineage") else {
+        return false;
+    };
+    let has_parent = lineage
+        .get("parentThreadId")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_parent {
+        return false;
+    }
+    if let Some(rel) = lineage
+        .get("relationshipToParent")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return rel.eq_ignore_ascii_case("subagent")
+            || rel.eq_ignore_ascii_case("delegate")
+            || rel.eq_ignore_ascii_case("child");
+    }
+    if payload.get("forkedFrom").is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    let created_by = payload
+        .get("createdBy")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    !created_by.eq_ignore_ascii_case("user")
+}
+
+static T3_FB_PROBE_STATE: OnceLock<Mutex<(Option<std::time::Instant>, u8)>> = OnceLock::new();
+
+fn resolve_t3_floating_ball_online(raw_online: bool, has_runtime_file: bool) -> bool {
+    let state = T3_FB_PROBE_STATE.get_or_init(|| Mutex::new((None, 0)));
+    let Ok(mut guard) = state.lock() else {
+        return raw_online;
+    };
+    if raw_online {
+        *guard = (Some(std::time::Instant::now()), 0);
+        return true;
+    }
+    if !has_runtime_file {
+        // Server cleanly exited and removed runtime metadata
+        *guard = (None, 0);
+        return false;
+    }
+    let (last_ok, misses) = *guard;
+    if let Some(ts) = last_ok {
+        if ts.elapsed() <= Duration::from_secs(15) && misses < 1 {
+            // Absorb a single transient TCP probe hiccup while server-runtime.json is still present
+            *guard = (Some(ts), misses.saturating_add(1));
+            return true;
+        }
+    }
+    *guard = (last_ok, misses.saturating_add(1));
+    false
+}
+
 pub fn get_t3_floating_ball_snapshot(
     home_override: Option<&str>,
     baseline_at: &str,
@@ -5611,9 +5675,11 @@ pub fn get_t3_floating_ball_snapshot(
 ) -> Result<T3FloatingBallSnapshot, String> {
     let env = get_t3_environment_status(home_override);
     let t3_home = PathBuf::from(&env.t3_home);
+    let effective_online =
+        resolve_t3_floating_ball_online(env.server_online, env.server_origin.is_some());
     if !env.state_db_exists {
         return Ok(T3FloatingBallSnapshot {
-            server_online: env.server_online,
+            server_online: effective_online,
             live_count: 0,
             working_count: 0,
             blocked_count: 0,
@@ -5624,7 +5690,7 @@ pub fn get_t3_floating_ball_snapshot(
     }
 
     let conn = open_state_db_readonly(&t3_home)?;
-    query_t3_floating_ball_snapshot_from_conn(&conn, env.server_online, baseline_at, watermarks)
+    query_t3_floating_ball_snapshot_from_conn(&conn, effective_online, baseline_at, watermarks)
 }
 
 /// Parse an RFC3339 timestamp into epoch milliseconds for exact cross-format comparison
@@ -5926,7 +5992,10 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
 
-    // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication)
+    // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication).
+    // Align window to 48h (matching candidate thread window below) so sessions finishing >24h
+    // after provider-thread creation never appear twice.
+    let cutoff_48h = (now - chrono::Duration::hours(48)).to_rfc3339();
     let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
     let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
     if table_exists(conn, "orchestration_v2_projection_provider_threads") {
@@ -5936,7 +6005,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
              WHERE thread_id IS NOT NULL
                AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1)",
         ) {
-            if let Ok(rows) = stmt.query_map([&cutoff_24h], |r| {
+            if let Ok(rows) = stmt.query_map([&cutoff_48h], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1).unwrap_or(None),
@@ -5953,7 +6022,6 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     }
 
     // 4. Query non-deleted, non-archived candidate threads (either recent 48h or live)
-    let cutoff_48h = (now - chrono::Duration::hours(48)).to_rfc3339();
     let mut stmt = conn
         .prepare(
             "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
@@ -5994,6 +6062,19 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         })
         .map_err(|e| format!("读取 T3 悬浮窗会话失败: {e}"))?;
 
+    let mut subagent_thread_ids: HashSet<String> = HashSet::new();
+    if table_exists(conn, "orchestration_v2_projection_subagents") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT child_thread_id FROM orchestration_v2_projection_subagents WHERE child_thread_id IS NOT NULL",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                for tid in rows.flatten() {
+                    subagent_thread_ids.insert(tid);
+                }
+            }
+        }
+    }
+
     let mut sessions: Vec<T3FloatingBallSession> = Vec::new();
     let mut live_count = 0usize;
     let mut working_count = 0usize;
@@ -6020,14 +6101,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         if is_settled {
             continue;
         }
-        // Skip subagent threads in floating ball
-        let is_subagent = payload
-            .get("lineage")
-            .and_then(|l| l.get("parentThreadId"))
-            .and_then(|v| v.as_str())
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-        if is_subagent {
+        // Skip genuine subagent threads in floating ball, but NEVER drop user-created
+        // fork / handoff / compact threads (`relationshipToParent: "fork"`).
+        if is_t3_subagent_thread(&thread_id, &payload, Some(&subagent_thread_ids)) {
             continue;
         }
 
@@ -7835,5 +7911,34 @@ mod tests {
         fs::write(&fp, content).unwrap();
         let res = read_claude_jsonl_last_context_from_path(&fp);
         assert_eq!(res, Some((215_000, 1_000_000)));
+    }
+
+    #[test]
+    fn test_is_t3_subagent_thread_distinguishes_fork_from_subagent() {
+        let fork_payload = serde_json::json!({
+            "createdBy": "user",
+            "lineage": {
+                "parentThreadId": "parent-1",
+                "relationshipToParent": "fork",
+                "rootThreadId": "parent-1"
+            },
+            "forkedFrom": { "type": "run", "threadId": "parent-1" }
+        });
+        assert!(!is_t3_subagent_thread("5cbf5a9c", &fork_payload, None));
+
+        let subagent_payload = serde_json::json!({
+            "createdBy": "agent",
+            "lineage": {
+                "parentThreadId": "parent-1",
+                "relationshipToParent": "subagent",
+                "rootThreadId": "parent-1"
+            }
+        });
+        assert!(is_t3_subagent_thread("sub-1", &subagent_payload, None));
+        assert!(is_t3_subagent_thread(
+            "thread:subagent:abc",
+            &serde_json::json!({}),
+            None
+        ));
     }
 }
