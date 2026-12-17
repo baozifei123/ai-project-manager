@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyFloatingBallSession,
+  extractSessionProjectLabel,
   floatingBallRowPresentation,
+  floatingBallStatusSublabel,
   formatElapsedCompact,
   formatResetClock,
   resolveFloatingBallCollapsedTone,
+  resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
   type FloatingBallSessionLike,
 } from "./floatingBallUtils";
@@ -204,5 +207,52 @@ describe("floatingBallUtils", () => {
       "w",
       "dec",
     ]);
+  });
+
+  it("extracts project leaf labels and resolves independent floating ball theme modes", () => {
+    expect(extractSessionProjectLabel("E:\\code\\AI项目管理器\\")).toBe("AI项目管理器");
+    expect(extractSessionProjectLabel("/Users/dev/demo-app")).toBe("demo-app");
+    expect(extractSessionProjectLabel("C:\\")).toBeNull();
+    expect(extractSessionProjectLabel(null)).toBeNull();
+
+    const main = {
+      theme: "light" as const,
+      visualPreset: "paper" as const,
+      uiDensity: "compact" as const,
+    };
+    expect(resolveFloatingBallThemeTarget("obsidian", main)).toEqual({
+      theme: "dark",
+      visualPreset: "neutral",
+      uiDensity: "comfortable",
+    });
+    expect(resolveFloatingBallThemeTarget("light", main)).toEqual({
+      theme: "light",
+      visualPreset: "neutral",
+      uiDensity: "comfortable",
+    });
+    expect(resolveFloatingBallThemeTarget("follow", main)).toEqual({
+      theme: "light",
+      visualPreset: "paper",
+      uiDensity: "comfortable",
+    });
+  });
+
+  it("formats concise 2nd-line status sublabels with elapsed time", () => {
+    const now = Date.parse("2026-12-17T06:00:00Z");
+    const working = mk({
+      id: "w1",
+      state: "working",
+      isLive: true,
+      startedAt: "2026-12-17T05:56:00Z",
+    });
+    expect(floatingBallStatusSublabel(working, now).label).toBe("运行 4m");
+    const reply = mk({
+      id: "r1",
+      state: "completed",
+      isLive: false,
+      isUnread: true,
+      needsReply: true,
+    });
+    expect(floatingBallStatusSublabel(reply, now).label).toBe("待回复");
   });
 });

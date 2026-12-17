@@ -1,0 +1,763 @@
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  ArrowUpRight,
+  Bell,
+  Blocks,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  HardDrive,
+  Loader2,
+  Minus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Sparkles,
+  Square,
+  Terminal,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
+import type { UnmanagedT3ProjectCandidate } from "../types";
+import type { JobRecord } from "./ActionJobDrawer";
+import { BrandLogo } from "./BrandLogo";
+import type { NavTab } from "./Sidebar";
+
+const TAB_LABELS: Record<NavTab, string> = {
+  overview: "工作台",
+  pool: "待改池",
+  sessions: "会话中心",
+  report: "复盘统计",
+  cli: "CLI 工具箱",
+  assets: "AI 资产",
+  settings: "设置",
+};
+
+export interface TmpWarnStats {
+  totalBytes: number;
+  cleanableDirCount: number;
+  skippedLiveCount: number;
+}
+
+export interface TitleBarProps {
+  activeTab: NavTab;
+  selectedProjectTitle: string | null;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  onGoBack: () => void;
+  onGoForward: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenQuickCapture: () => void;
+  crossEngineAlerts: CrossEngineAlertSummary | null;
+  onOpenSessionsRadar: () => void;
+  jobs: JobRecord[];
+  onDismissJob: (jobId: string) => void;
+  unmanagedT3Projects: UnmanagedT3ProjectCandidate[];
+  t3Enabled: boolean;
+  onAdoptUnmanagedT3: (paths: string[]) => void;
+  onOpenBatchImport: () => void;
+  onDismissUnmanagedT3: (paths: string[]) => void;
+  tmpWarnStats: TmpWarnStats | null;
+  tmpCleaning: boolean;
+  onRequestCleanTmp: () => void;
+  onSnoozeTmpWarn: () => void;
+  updateRadarOutdatedCount: number;
+  onOpenAiAssets: () => void;
+  cliAlertCount: number;
+  onOpenCliToolbox: () => void;
+  spotlightConflictMessage?: string | null;
+  onOpenDesktopSettings?: () => void;
+}
+
+export function TitleBar({
+  activeTab,
+  selectedProjectTitle,
+  sidebarCollapsed,
+  onToggleSidebar,
+  canGoBack,
+  canGoForward,
+  onGoBack,
+  onGoForward,
+  onOpenCommandPalette,
+  onOpenQuickCapture,
+  crossEngineAlerts,
+  onOpenSessionsRadar,
+  jobs,
+  onDismissJob,
+  unmanagedT3Projects,
+  t3Enabled,
+  onAdoptUnmanagedT3,
+  onOpenBatchImport,
+  onDismissUnmanagedT3,
+  tmpWarnStats,
+  tmpCleaning,
+  onRequestCleanTmp,
+  onSnoozeTmpWarn,
+  updateRadarOutdatedCount,
+  onOpenAiAssets,
+  cliAlertCount,
+  onOpenCliToolbox,
+  spotlightConflictMessage = null,
+  onOpenDesktopSettings,
+}: TitleBarProps) {
+  const [maximized, setMaximized] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+  const jobsRef = useRef<HTMLDivElement>(null);
+  const prevFailedJobCountRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    try {
+      const win = getCurrentWindow();
+      win
+        .isMaximized()
+        .then((val) => {
+          if (active) setMaximized(val);
+        })
+        .catch(() => {});
+    } catch {
+      // non-Tauri test/browser fallback
+    }
+    let unlisten: (() => void) | null = null;
+    try {
+      listen<boolean>("main-window-maximized", (ev) => {
+        if (active && typeof ev.payload === "boolean") {
+          setMaximized(ev.payload);
+        }
+      })
+        .then((fn) => {
+          if (!active) fn();
+          else unlisten = fn;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore
+    }
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  // Auto-open jobs popover only when a background job newly fails
+  useEffect(() => {
+    const failedCount = jobs.filter((j) => j.status === "failed").length;
+    if (failedCount > prevFailedJobCountRef.current) {
+      setJobsOpen(true);
+      setNotifOpen(false);
+    }
+    prevFailedJobCountRef.current = failedCount;
+    if (jobs.length === 0) {
+      setJobsOpen(false);
+    }
+  }, [jobs]);
+
+  // Close popovers on outside click / Escape
+  useEffect(() => {
+    if (!notifOpen && !jobsOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (notifOpen && notifRef.current && !notifRef.current.contains(target)) {
+        setNotifOpen(false);
+      }
+      if (jobsOpen && jobsRef.current && !jobsRef.current.contains(target)) {
+        setJobsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNotifOpen(false);
+        setJobsOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [notifOpen, jobsOpen]);
+
+  const handleDragMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, a, input, select, [data-no-drag]")) return;
+    if (e.detail === 2) {
+      try {
+        void getCurrentWindow().toggleMaximize();
+      } catch {}
+      return;
+    }
+    try {
+      void getCurrentWindow().startDragging();
+    } catch {}
+  };
+
+  const handleMinimize = () => {
+    try {
+      void getCurrentWindow().minimize();
+    } catch {}
+  };
+
+  const handleToggleMaximize = () => {
+    try {
+      void getCurrentWindow().toggleMaximize();
+    } catch {}
+  };
+
+  const handleClose = () => {
+    try {
+      void getCurrentWindow().close();
+    } catch {}
+  };
+
+  const blockedCount = crossEngineAlerts?.blockedCount ?? 0;
+  const runningCount = crossEngineAlerts?.runningCount ?? 0;
+  const redlineCount = crossEngineAlerts?.redlineCount ?? 0;
+  const hasLivePulse = blockedCount > 0 || runningCount > 0 || redlineCount > 0;
+
+  const runningJobsCount = jobs.filter((j) => j.status === "running").length;
+  const failedJobsCount = jobs.filter((j) => j.status === "failed").length;
+
+  const showT3Notice = t3Enabled && unmanagedT3Projects.length > 0;
+  const notificationCount =
+    (showT3Notice ? 1 : 0) +
+    (tmpWarnStats ? 1 : 0) +
+    (spotlightConflictMessage ? 1 : 0) +
+    (updateRadarOutdatedCount > 0 ? 1 : 0) +
+    (cliAlertCount > 0 ? 1 : 0);
+
+  const tabLabel = TAB_LABELS[activeTab];
+
+  return (
+    <header
+      data-testid="app-titlebar"
+      onMouseDown={handleDragMouseDown}
+      className="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-sidebar)]/95 pr-0 pl-2.5 select-none backdrop-blur-md"
+    >
+      {/* Left Zone: Brand + Sidebar Toggle + History Back/Forward */}
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+        <div className="flex items-center gap-2 pr-1">
+          <BrandLogo className="h-[22px] w-[22px] shrink-0 drop-shadow-2xs" />
+          <span className="hidden text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
+            AI 项目管理器
+          </span>
+        </div>
+
+        <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
+
+        <button
+          type="button"
+          data-testid="titlebar-toggle-sidebar"
+          onClick={onToggleSidebar}
+          title={sidebarCollapsed ? "展开侧边栏 (Ctrl+B)" : "收起侧边栏 (Ctrl+B)"}
+          aria-label={sidebarCollapsed ? "展开侧边栏" : "收起侧边栏"}
+          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="h-3.5 w-3.5" />
+          ) : (
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        <div className="flex items-center">
+          <button
+            type="button"
+            data-testid="titlebar-nav-back"
+            disabled={!canGoBack}
+            onClick={onGoBack}
+            title="后退 (Alt+←)"
+            aria-label="后退"
+            className="flex h-7 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-30"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="titlebar-nav-forward"
+            disabled={!canGoForward}
+            onClick={onGoForward}
+            title="前进 (Alt+→)"
+            aria-label="前进"
+            className="flex h-7 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-30"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Center Zone: Unified Command / Breadcrumb Pill + Quick Capture */}
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5 px-2">
+        <button
+          type="button"
+          data-testid="titlebar-command-pill"
+          onClick={onOpenCommandPalette}
+          title="打开命令面板与跨项目检索 (Ctrl+K)"
+          className="group flex h-7 w-full max-w-[440px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/85 px-2.5 text-[11.5px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <Search className="h-3 w-3 shrink-0 opacity-70 transition group-hover:text-[var(--accent)] group-hover:opacity-100" />
+            <span className="shrink-0 font-medium text-[var(--text-secondary)]">
+              {tabLabel}
+            </span>
+            {selectedProjectTitle ? (
+              <>
+                <span className="text-[var(--text-muted)]/50">/</span>
+                <span className="truncate font-medium text-[var(--text-primary)]">
+                  {selectedProjectTitle}
+                </span>
+              </>
+            ) : (
+              <span className="truncate text-[var(--text-muted)]/80">
+                · 搜索项目、会话或命令...
+              </span>
+            )}
+          </span>
+          <kbd className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-[var(--text-muted)]">
+            Ctrl K
+          </kbd>
+        </button>
+
+        <button
+          type="button"
+          data-testid="titlebar-quick-capture"
+          onClick={onOpenQuickCapture}
+          title="全局快速记待改 (Ctrl+Shift+N)"
+          aria-label="快速记待改"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/85 text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Right Zone: Live Pulse + Background Jobs + Notification Center + Native Controls */}
+      <div className="flex shrink-0 items-center gap-1">
+        {/* Live Four-Engine Pulse Pill (silent when idle) */}
+        {hasLivePulse && (
+          <button
+            type="button"
+            data-testid="titlebar-live-pulse"
+            onClick={onOpenSessionsRadar}
+            title="四引擎实时状态 · 点击直达脉冲雷达"
+            className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${
+              blockedCount > 0
+                ? "border-rose-500/35 bg-rose-500/12 text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                : redlineCount > 0
+                ? "border-amber-500/35 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/18 dark:text-emerald-300"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                blockedCount > 0
+                  ? "animate-pulse bg-rose-500"
+                  : redlineCount > 0
+                  ? "bg-amber-500"
+                  : "animate-pulse bg-emerald-500"
+              }`}
+            />
+            {blockedCount > 0 && <span>待介入 {blockedCount}</span>}
+            {runningCount > 0 && (
+              <span>{blockedCount > 0 ? `· 运行 ${runningCount}` : `运行中 ${runningCount}`}</span>
+            )}
+            {redlineCount > 0 && blockedCount === 0 && runningCount === 0 && (
+              <span>红线 {redlineCount}</span>
+            )}
+          </button>
+        )}
+
+        {/* Background Jobs Pill (replaces bottom-right floating drawer) */}
+        {jobs.length > 0 && (
+          <div className="relative" ref={jobsRef} data-no-drag>
+            <button
+              type="button"
+              data-testid="titlebar-jobs-btn"
+              onClick={() => {
+                setNotifOpen(false);
+                setJobsOpen((v) => !v);
+              }}
+              title="后台任务日志"
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition ${
+                failedJobsCount > 0
+                  ? "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300"
+                  : runningJobsCount > 0
+                  ? "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {runningJobsCount > 0 ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : failedJobsCount > 0 ? (
+                <XCircle className="h-3 w-3" />
+              ) : (
+                <CheckCircle2 className="h-3 w-3 text-emerald-500" />
+              )}
+              <span className="font-mono text-[10.5px]">
+                {runningJobsCount > 0 ? `${runningJobsCount}` : `${jobs.length}`}
+              </span>
+            </button>
+
+            {jobsOpen && (
+              <div
+                data-testid="titlebar-jobs-popover"
+                className="pm-popover absolute top-full right-0 z-50 mt-1.5 w-[400px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl"
+              >
+                <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    后台任务（{jobs.length}）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setJobsOpen(false)}
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-72 divide-y divide-[var(--border-hairline)] overflow-y-auto">
+                  {jobs.map((job) => (
+                    <div key={job.jobId} className="p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2 text-xs">
+                          {job.status === "running" && (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500" />
+                          )}
+                          {job.status === "succeeded" && (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          )}
+                          {job.status === "failed" && (
+                            <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                          )}
+                          <span className="truncate font-medium text-[var(--text-primary)]">
+                            {job.projectName}
+                          </span>
+                          <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                            {job.action}
+                          </span>
+                        </div>
+                        {job.status !== "running" && (
+                          <button
+                            type="button"
+                            onClick={() => onDismissJob(job.jobId)}
+                            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                            title="关闭记录"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {job.message && (
+                        <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                          {job.message}
+                        </p>
+                      )}
+                      {job.lines.length > 0 && (
+                        <pre className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-[var(--surface-base)] p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                          {job.lines.slice(-16).join("\n")}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Unified Notification Center Bell */}
+        <div className="relative" ref={notifRef} data-no-drag>
+          <button
+            type="button"
+            data-testid="titlebar-notifications-btn"
+            onClick={() => {
+              setJobsOpen(false);
+              setNotifOpen((v) => !v);
+            }}
+            title={
+              notificationCount > 0
+                ? `系统提醒 (${notificationCount})`
+                : "系统提醒（暂无待处理）"
+            }
+            aria-label="系统提醒"
+            className={`relative flex h-7 w-7 items-center justify-center rounded-md transition ${
+              notifOpen
+                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                : notificationCount > 0
+                ? "text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Bell className="h-3.5 w-3.5" />
+            {notificationCount > 0 && (
+              <span
+                data-testid="titlebar-notifications-badge"
+                className="absolute top-1 right-1 flex h-2 w-2 rounded-full bg-amber-500 ring-2 ring-[var(--surface-sidebar)]"
+              />
+            )}
+          </button>
+
+          {notifOpen && (
+            <div
+              data-testid="titlebar-notifications-popover"
+              className="pm-popover absolute top-full right-0 z-50 mt-1.5 w-[380px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  系统提醒
+                  {notificationCount > 0 && (
+                    <span className="ml-1.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300">
+                      {notificationCount}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen(false)}
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {notificationCount === 0 ? (
+                <div className="px-4 py-7 text-center text-xs text-[var(--text-muted)]">
+                  一切正常，暂无待处理的系统提醒
+                </div>
+              ) : (
+                <div className="max-h-[65vh] divide-y divide-[var(--border-hairline)] overflow-y-auto">
+                  {showT3Notice && (
+                    <div
+                      data-testid="notif-unmanaged-t3"
+                      className="space-y-2 p-3.5 text-xs"
+                    >
+                      <div className="flex items-start gap-2">
+                        <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            发现 {unmanagedT3Projects.length} 个未托管的 T3 Code 项目
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
+                            {unmanagedT3Projects
+                              .slice(0, 3)
+                              .map((c) => `${c.title || c.folderName} (${c.totalThreads})`)
+                              .join("、")}
+                            {unmanagedT3Projects.length > 3
+                              ? ` 等 ${unmanagedT3Projects.length} 个`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 pl-5">
+                        <button
+                          type="button"
+                          data-testid="t3-discovery-adopt-all"
+                          onClick={() => {
+                            onAdoptUnmanagedT3(unmanagedT3Projects.map((c) => c.path));
+                            setNotifOpen(false);
+                          }}
+                          className="rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-700"
+                        >
+                          一键全部导入
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            onOpenBatchImport();
+                          }}
+                          className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          查看选择
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onDismissUnmanagedT3(unmanagedT3Projects.map((c) => c.path))
+                          }
+                          className="rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        >
+                          暂不提示
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {tmpWarnStats && (
+                    <div
+                      data-testid="notif-tmp-disk-warn"
+                      className="space-y-2 p-3.5 text-xs"
+                    >
+                      <div className="flex items-start gap-2">
+                        <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            后台任务 <code className="font-mono">tmp/</code> 缓存已占{" "}
+                            <span className="font-mono text-amber-600 dark:text-amber-300">
+                              {(tmpWarnStats.totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {tmpWarnStats.cleanableDirCount} 个已停止任务目录可安全清理，绝不删除卡片与对话历史
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 pl-5">
+                        <button
+                          type="button"
+                          disabled={tmpCleaning}
+                          onClick={() => {
+                            setNotifOpen(false);
+                            onRequestCleanTmp();
+                          }}
+                          className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+                        >
+                          {tmpCleaning ? "清理中..." : "一键安全清理"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onSnoozeTmpWarn}
+                          className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
+                        >
+                          7 天内不再提醒
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {spotlightConflictMessage && (
+                    <div
+                      data-testid="notif-spotlight-conflict"
+                      className="space-y-2 p-3.5 text-xs"
+                    >
+                      <div className="flex items-start gap-2">
+                        <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-[var(--text-primary)]">
+                            全局轻浮窗热键冲突
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {spotlightConflictMessage}
+                          </p>
+                        </div>
+                      </div>
+                      {onOpenDesktopSettings && (
+                        <div className="pl-5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              onOpenDesktopSettings();
+                            }}
+                            className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+                          >
+                            前往设置换绑
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {updateRadarOutdatedCount > 0 && (
+                    <div className="flex items-center justify-between gap-2 p-3.5 text-xs">
+                      <div className="flex items-center gap-2">
+                        <Blocks className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        <span className="text-[var(--text-primary)]">
+                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项 AI 资产可更新
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          onOpenAiAssets();
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                      >
+                        查看
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {cliAlertCount > 0 && (
+                    <div className="flex items-center justify-between gap-2 p-3.5 text-xs">
+                      <div className="flex items-center gap-2">
+                        <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                        <span className="text-[var(--text-primary)]">
+                          有 <strong className="font-mono">{cliAlertCount}</strong> 个伴生 CLI 需更新或重装
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          onOpenCliToolbox();
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                      >
+                        前往
+                        <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <span className="mx-1 h-3.5 w-px bg-[var(--border-hairline)]" />
+
+        {/* Native Windows-Style Window Controls */}
+        <div className="flex h-10 items-stretch">
+          <button
+            type="button"
+            data-testid="window-minimize-btn"
+            onClick={handleMinimize}
+            title="最小化"
+            aria-label="最小化"
+            className="flex w-10 items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="window-maximize-btn"
+            onClick={handleToggleMaximize}
+            title={maximized ? "向下还原" : "最大化"}
+            aria-label={maximized ? "向下还原" : "最大化"}
+            className="flex w-10 items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            {maximized ? (
+              <Copy className="h-3 w-3 -scale-x-100" />
+            ) : (
+              <Square className="h-3 w-3" />
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="window-close-btn"
+            onClick={handleClose}
+            title="关闭"
+            aria-label="关闭"
+            className="flex w-11 items-center justify-center text-[var(--text-secondary)] transition hover:bg-rose-600 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}

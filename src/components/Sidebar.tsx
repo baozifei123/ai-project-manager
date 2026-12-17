@@ -1,33 +1,55 @@
 import {
   Blocks,
+  ChevronDown,
+  ChevronRight,
   FileBarChart2,
   FolderKanban,
   Keyboard,
   Layers,
   ListChecks,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
+  Pin,
   RefreshCw,
-  Search,
   Settings,
   Terminal,
 } from "lucide-react";
-import { BrandLogo } from "./BrandLogo";
-import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
-import type { AiEngine, ProjectView } from "../types";
+import { useEffect, useMemo, useState } from "react";
 import { formatRelativeTime } from "../lib/promptBundle";
+import {
+  matchProjectAlertStatus,
+  type CrossEngineAlertSummary,
+} from "../lib/unifiedRadar";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
+import {
+  STAGE_META,
+  projectTitle,
+  type AgentStealthOverview,
+  type AiEngine,
+  type ProjectView,
+  type T3ProjectActivitySummary,
+} from "../types";
 
-export type NavTab = "overview" | "pool" | "sessions" | "report" | "cli" | "assets" | "settings";
+export type NavTab =
+  | "overview"
+  | "pool"
+  | "sessions"
+  | "report"
+  | "cli"
+  | "assets"
+  | "settings";
+
+const PINS_COLLAPSED_KEY = "ai-pm-sidebar-pins-collapsed-v1";
 
 export function Sidebar({
   activeTab,
+  selectedProjectId = null,
+  inspectedProjectId = null,
   onSelectTab,
-  onOpenCommandPalette,
-  onOpenQuickCapture,
+  onOpenPinnedProject,
   onOpenShortcuts,
   updateRadarOutdatedCount = 0,
   projects,
+  stealthOverview = null,
+  t3ActivityMap = null,
   enabledAiEngines = ["claude", "agy", "t3"],
   stealthHiddenCount,
   stealthUnreadCount = 0,
@@ -38,15 +60,17 @@ export function Sidebar({
   lastScannedAt,
   onRefreshAll,
   collapsed,
-  onToggleCollapsed,
 }: {
   activeTab: NavTab;
+  selectedProjectId?: string | null;
+  inspectedProjectId?: string | null;
   onSelectTab: (tab: NavTab) => void;
-  onOpenCommandPalette: () => void;
-  onOpenQuickCapture?: () => void;
+  onOpenPinnedProject?: (projectId: string) => void;
   onOpenShortcuts?: () => void;
   updateRadarOutdatedCount?: number;
   projects: ProjectView[];
+  stealthOverview?: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null;
   enabledAiEngines?: AiEngine[];
   stealthHiddenCount: number;
   stealthUnreadCount?: number;
@@ -57,8 +81,23 @@ export function Sidebar({
   lastScannedAt: string | null;
   onRefreshAll: () => void;
   collapsed: boolean;
-  onToggleCollapsed: () => void;
 }) {
+  const [pinsCollapsed, setPinsCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(PINS_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINS_COLLAPSED_KEY, pinsCollapsed ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }, [pinsCollapsed]);
+
   const nonArchivedCount = projects.filter(
     (p) => p.stage !== "archived" && !p.isHidden
   ).length;
@@ -97,19 +136,24 @@ export function Sidebar({
       ? `会话中心 · ${sessionTooltipParts.join(" · ")}`
       : "会话中心";
 
-  const primaryNavItems: {
+  type NavItemDef = {
     id: NavTab;
     label: string;
     icon: typeof FolderKanban;
     badge?: number;
     badgeTone?: string;
     tooltip?: string;
-  }[] = [
+  };
+
+  const coreNavItems: NavItemDef[] = [
     {
       id: "overview",
       label: "工作台",
       icon: FolderKanban,
-      tooltip: nonArchivedCount > 0 ? `工作台 · ${nonArchivedCount} 个活跃项目` : "工作台",
+      tooltip:
+        nonArchivedCount > 0
+          ? `工作台 · ${nonArchivedCount} 个活跃项目`
+          : "工作台",
     },
     {
       id: "pool",
@@ -139,6 +183,9 @@ export function Sidebar({
           : undefined,
       tooltip: sessionTooltip,
     },
+  ];
+
+  const assetNavItems: NavItemDef[] = [
     {
       id: "report",
       label: "复盘统计",
@@ -162,7 +209,8 @@ export function Sidebar({
       id: "assets",
       label: "AI 资产",
       icon: Blocks,
-      badge: updateRadarOutdatedCount > 0 ? updateRadarOutdatedCount : undefined,
+      badge:
+        updateRadarOutdatedCount > 0 ? updateRadarOutdatedCount : undefined,
       badgeTone:
         updateRadarOutdatedCount > 0
           ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
@@ -170,24 +218,36 @@ export function Sidebar({
     },
   ];
 
-  const settingsNavItem = {
-    id: "settings" as NavTab,
+  const settingsNavItem: NavItemDef = {
+    id: "settings",
     label: "设置",
     icon: Settings,
-    badge: undefined as number | undefined,
-    badgeTone: undefined as string | undefined,
-    tooltip: undefined as string | undefined,
   };
 
-  const renderNavButton = (item: (typeof primaryNavItems)[number]) => {
+  const pinnedProjects = useMemo(() => {
+    return projects
+      .filter((p) => p.isPinned && p.stage !== "archived" && !p.isHidden)
+      .sort((a, b) => {
+        const so = (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+        if (so !== 0) return so;
+        return (
+          effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+          effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
+        );
+      })
+      .slice(0, 8);
+  }, [projects, stealthOverview, t3ActivityMap]);
+
+  const renderNavButton = (item: NavItemDef) => {
     const Icon = item.icon;
-    const active = activeTab === item.id;
+    const active = activeTab === item.id && !selectedProjectId;
     const baseTip = item.tooltip ?? item.label;
 
     if (collapsed) {
       return (
         <button
           key={item.id}
+          type="button"
           onClick={() => onSelectTab(item.id)}
           title={`${baseTip}${
             item.badge !== undefined ? ` · ${item.badge}` : ""
@@ -222,9 +282,11 @@ export function Sidebar({
     return (
       <button
         key={item.id}
+        type="button"
         onClick={() => onSelectTab(item.id)}
         title={item.tooltip}
-        className={`relative flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
+        aria-current={active ? "page" : undefined}
+        className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition ${
           active
             ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"
             : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
@@ -238,7 +300,7 @@ export function Sidebar({
         )}
         <span className="flex items-center gap-2.5">
           <Icon
-            className={`h-4 w-4 shrink-0 transition-colors ${
+            className={`h-3.5 w-3.5 shrink-0 transition-colors ${
               active ? "text-[var(--accent)]" : "opacity-75"
             }`}
           />
@@ -262,106 +324,139 @@ export function Sidebar({
 
   return (
     <aside
+      data-testid="app-sidebar"
       className={`flex h-full shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-sidebar)] transition-[width] duration-200 ${
         collapsed ? "w-14" : "w-52"
       }`}
     >
-      {/* Brand + collapse toggle */}
-      {collapsed ? (
-        <div className="flex justify-center px-2 py-3.5">
-          <button
-            onClick={onToggleCollapsed}
-            title="展开侧边栏 (Ctrl+B)"
-            aria-label="展开侧边栏"
-            aria-expanded={false}
-            className="flex h-8 w-8 items-center justify-center rounded-xl transition hover:brightness-110"
-          >
-            <BrandLogo className="h-8 w-8 drop-shadow-xs" />
-          </button>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2.5 px-3.5 py-3.5">
-          <BrandLogo className="h-7 w-7 shrink-0 drop-shadow-xs" />
-          <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-tight text-[var(--text-primary)]">
-            AI 项目管理器
-          </span>
-          <button
-            onClick={onToggleCollapsed}
-            title="收起侧边栏 (Ctrl+B)"
-            aria-label="收起侧边栏"
-            aria-expanded={true}
-            className="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <PanelLeftClose className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Quick Search + Global Quick Capture */}
-      {collapsed ? (
-        <div className="flex flex-col items-center gap-1 pb-2">
-          <button
-            onClick={onOpenCommandPalette}
-            title="快速跳转 (Ctrl+K)"
-            aria-label="快速跳转"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <Search className="h-4 w-4" />
-          </button>
-          {onOpenQuickCapture && (
-            <button
-              type="button"
-              data-testid="sidebar-quick-capture-btn"
-              onClick={onOpenQuickCapture}
-              title="全局快速记待改 (Ctrl+Shift+N)"
-              aria-label="快速记待改"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] shadow-2xs transition hover:border-sky-500/40 hover:text-sky-600 dark:hover:text-sky-400"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="flex items-center gap-1.5 px-3 pb-2.5">
-          <button
-            onClick={onOpenCommandPalette}
-            className="flex min-w-0 flex-1 items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] shadow-2xs transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 shrink-0 opacity-75" />
-              <span className="truncate">快速跳转</span>
-            </span>
-            <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1 py-0.5 font-mono text-[10px] leading-none">
-              ⌘K
-            </kbd>
-          </button>
-          {onOpenQuickCapture && (
-            <button
-              type="button"
-              data-testid="sidebar-quick-capture-btn"
-              onClick={onOpenQuickCapture}
-              title="全局快速记待改 (Ctrl+Shift+N)"
-              aria-label="快速记待改"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] shadow-2xs transition hover:border-sky-500/45 hover:bg-sky-500/8 hover:text-sky-600 dark:hover:text-sky-400"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Navigation: 5 primary workspaces + separated Settings */}
+      {/* Navigation: Core Flow + Assets & Review + Pinned Projects + Settings */}
       <nav
         className={
           collapsed
-            ? "flex flex-1 flex-col justify-between px-2 py-1"
-            : "flex flex-1 flex-col justify-between px-2.5 py-1"
+            ? "flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-2 py-2.5"
+            : "flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-2.5 py-2.5"
         }
       >
-        <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
-          {primaryNavItems.map(renderNavButton)}
+        <div className="space-y-3">
+          {/* Group 1: Core Flow */}
+          <div data-testid="sidebar-group-core">
+            {!collapsed && (
+              <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+                核心流
+              </div>
+            )}
+            <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
+              {coreNavItems.map(renderNavButton)}
+            </div>
+          </div>
+
+          {/* Group 2: Review & Assets */}
+          <div
+            data-testid="sidebar-group-assets"
+            className={
+              collapsed
+                ? "border-t border-[var(--border-hairline)]/60 pt-2.5"
+                : ""
+            }
+          >
+            {!collapsed && (
+              <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+                复盘与资产
+              </div>
+            )}
+            <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
+              {assetNavItems.map(renderNavButton)}
+            </div>
+          </div>
+
+          {/* Group 3: Collapsible Pinned Projects Quick-Jump */}
+          {!collapsed && pinnedProjects.length > 0 && onOpenPinnedProject && (
+            <div
+              data-testid="sidebar-pinned-section"
+              className="border-t border-[var(--border-hairline)]/60 pt-2.5"
+            >
+              <button
+                type="button"
+                data-testid="sidebar-pinned-toggle"
+                onClick={() => setPinsCollapsed((v) => !v)}
+                className="mb-1 flex w-full items-center justify-between px-2 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+              >
+                <span className="inline-flex items-center gap-1">
+                  <Pin className="h-2.5 w-2.5 text-amber-500" />
+                  置顶项目
+                </span>
+                {pinsCollapsed ? (
+                  <ChevronRight className="h-3 w-3" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
+
+              {!pinsCollapsed && (
+                <div className="space-y-0.5">
+                  {pinnedProjects.map((p) => {
+                    const title = projectTitle(p);
+                    const pending = p.openChangeCount + p.inProgressChangeCount;
+                    const alertStatus = matchProjectAlertStatus(
+                      p.path,
+                      crossEngineAlerts
+                    );
+                    const isActive =
+                      selectedProjectId === p.id ||
+                      (!selectedProjectId &&
+                        activeTab === "overview" &&
+                        inspectedProjectId === p.id);
+                    const dotCls =
+                      alertStatus === "blocked"
+                        ? "animate-pulse bg-rose-500 shadow-[0_0_5px_rgba(244,63,94,0.8)]"
+                        : alertStatus === "redline"
+                        ? "bg-amber-500"
+                        : alertStatus === "running"
+                        ? "animate-pulse bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
+                        : STAGE_META[p.stage].dotClass;
+
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        data-testid={`sidebar-pinned-project-${p.id}`}
+                        onClick={() => onOpenPinnedProject(p.id)}
+                        title={`${title}${
+                          p.nextChange ? `\n下一步：${p.nextChange.title}` : ""
+                        }`}
+                        className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
+                          isActive
+                            ? "bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`}
+                          />
+                          <span className="truncate">{title}</span>
+                        </span>
+                        {pending > 0 && (
+                          <span
+                            className={`shrink-0 font-mono text-[10px] ${
+                              p.highPriorityCount > 0
+                                ? "font-semibold text-rose-500 dark:text-rose-400"
+                                : "text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {pending}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
-        <div className="border-t border-[var(--border-hairline)]/60 pt-1.5">
+
+        <div className="mt-2 border-t border-[var(--border-hairline)]/60 pt-1.5">
           {renderNavButton(settingsNavItem)}
         </div>
       </nav>
@@ -370,6 +465,7 @@ export function Sidebar({
       {collapsed ? (
         <div className="flex flex-col items-center gap-1 border-t border-[var(--border-hairline)] py-2">
           <button
+            type="button"
             onClick={onRefreshAll}
             disabled={scanning}
             title={
@@ -397,19 +493,11 @@ export function Sidebar({
               <Keyboard className="h-3.5 w-3.5" />
             </button>
           )}
-          <button
-            onClick={onToggleCollapsed}
-            title="展开侧边栏 (Ctrl+B)"
-            aria-label="展开侧边栏"
-            aria-expanded={false}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <PanelLeftOpen className="h-3.5 w-3.5" />
-          </button>
         </div>
       ) : (
-        <div className="flex items-center gap-1 border-t border-[var(--border-hairline)] px-3 py-2.5">
+        <div className="flex items-center gap-1 border-t border-[var(--border-hairline)] px-2.5 py-2">
           <button
+            type="button"
             onClick={onRefreshAll}
             disabled={scanning}
             title={
@@ -417,7 +505,7 @@ export function Sidebar({
                 ? `上次扫描：${formatRelativeTime(lastScannedAt)}`
                 : "刷新全部项目状态"
             }
-            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <span className="flex items-center gap-2">
               <RefreshCw

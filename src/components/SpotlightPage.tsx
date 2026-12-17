@@ -1,0 +1,190 @@
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api";
+import { getEnabledEngines } from "../lib/aiEngine";
+import { applyDocumentTheme } from "../lib/themeSync";
+import type { AppSettings, ProjectView } from "../types";
+import { CommandPalette } from "./CommandPalette";
+
+const DEFAULT_SPOTLIGHT_SETTINGS: AppSettings = {
+  editorCommand: 'code "{path}"',
+  terminalCommand: 'wt.exe -d "{path}"',
+  theme: "system",
+  staleThresholdMinutes: 10,
+  closeToTray: true,
+  launchAtLogin: false,
+  releaseKeepVersions: 3,
+  stealthShortcutEnabled: true,
+  spotlightShortcutEnabled: true,
+  spotlightShortcut: "Alt+Space",
+  visualPreset: "neutral",
+};
+
+export function SpotlightPage() {
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(
+    DEFAULT_SPOTLIGHT_SETTINGS
+  );
+  const [initialQuery, setInitialQuery] = useState("");
+  const [focusNonce, setFocusNonce] = useState(0);
+
+  // Transparent frameless viewport with zero scrollbars
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const root = document.getElementById("root");
+    html.style.background = "transparent";
+    body.style.background = "transparent";
+    body.style.overflow = "hidden";
+    body.style.margin = "0";
+    if (root) root.style.background = "transparent";
+  }, []);
+
+  // Sync theme + visualPreset with main app settings
+  useEffect(() => applyDocumentTheme(settings), [settings.theme, settings.visualPreset]);
+
+  const refreshWarmSnapshot = useCallback(async () => {
+    const [projRes, setRes] = await Promise.allSettled([
+      api.listProjectsFast(),
+      api.getSettings(),
+    ]);
+    if (projRes.status === "fulfilled") {
+      setProjects(projRes.value);
+    }
+    if (setRes.status === "fulfilled") {
+      setSettings(setRes.value);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshWarmSnapshot();
+  }, [refreshWarmSnapshot]);
+
+  // Listen to backend spotlight-opened & settings-changed events
+  useEffect(() => {
+    let disposed = false;
+    let unlistenOpened: (() => void) | null = null;
+    let unlistenSettings: (() => void) | null = null;
+
+    listen<{ initialQuery?: string }>("spotlight-opened", (ev) => {
+      const q =
+        typeof ev.payload?.initialQuery === "string"
+          ? ev.payload.initialQuery
+          : "";
+      setInitialQuery(q);
+      setFocusNonce((n) => n + 1);
+      // Quietly refresh cached projects in background without blocking 0ms first frame
+      api
+        .listProjectsFast()
+        .then((rows) => {
+          if (!disposed) setProjects(rows);
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenOpened = fn;
+    });
+
+    listen("settings-changed", () => {
+      api
+        .getSettings()
+        .then((s) => {
+          if (!disposed) setSettings(s);
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenSettings = fn;
+    });
+
+    return () => {
+      disposed = true;
+      if (unlistenOpened) unlistenOpened();
+      if (unlistenSettings) unlistenSettings();
+    };
+  }, []);
+
+  const hideSelf = useCallback(() => {
+    api.hideSpotlightWindow().catch(() => {});
+  }, []);
+
+  const dispatchMainAction = useCallback((payload: Record<string, unknown>) => {
+    api.spotlightDispatchMainAction(payload).catch(() => {});
+  }, []);
+
+  return (
+    <div className="flex h-screen w-screen flex-col bg-transparent p-2.5">
+      <CommandPalette
+        open
+        standalone
+        initialQuery={initialQuery}
+        focusNonce={focusNonce}
+        onClose={hideSelf}
+        projects={projects}
+        defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+        enabledAiEngines={getEnabledEngines(settings)}
+        onOpenProject={(id) =>
+          dispatchMainAction({ type: "open_project", projectId: id })
+        }
+        onOpenProjectTab={(id, tab) =>
+          dispatchMainAction({
+            type: "open_project_tab",
+            projectId: id,
+            tab,
+          })
+        }
+        onOpenEditor={(path) => {
+          api.openInEditor(path).catch(() => {});
+        }}
+        onOpenTerminal={(path) => {
+          api.openInTerminal(path).catch(() => {});
+        }}
+        onOpenExplorer={(path) => {
+          api.openInExplorer(path).catch(() => {});
+        }}
+        onQuickAddChange={async (projectId, title, priority = "medium") => {
+          await api.createChangeItem({
+            projectId,
+            title,
+            kind: "feature",
+            priority,
+          });
+          api.listProjectsFast().then(setProjects).catch(() => {});
+        }}
+        onQuickChangeStage={async (projectId, stage) => {
+          await api.updateProject({ id: projectId, stage });
+          api.listProjectsFast().then(setProjects).catch(() => {});
+        }}
+        onTogglePin={async (p) => {
+          await api.updateProject({ id: p.id, isPinned: !p.isPinned });
+          api.listProjectsFast().then(setProjects).catch(() => {});
+        }}
+        onSelectTab={(tab) =>
+          dispatchMainAction({ type: "select_tab", tab })
+        }
+        onRefreshAll={() => dispatchMainAction({ type: "refresh_all" })}
+        onAddManualProject={() => dispatchMainAction({ type: "batch_import" })}
+        onQuickCapture={() => {
+          setInitialQuery("+ ");
+          setFocusNonce((n) => n + 1);
+        }}
+        onSmartHideStale={() => dispatchMainAction({ type: "smart_hide" })}
+        onSyncAllSessions={() => dispatchMainAction({ type: "sync_sessions" })}
+        onCycleVisualPreset={() => dispatchMainAction({ type: "cycle_preset" })}
+        onToggleFloatingBall={() =>
+          dispatchMainAction({ type: "toggle_floating_ball" })
+        }
+        onOpenCliToolbox={() =>
+          dispatchMainAction({ type: "select_tab", tab: "cli" })
+        }
+        onOpenAiAssets={() =>
+          dispatchMainAction({ type: "select_tab", tab: "assets" })
+        }
+        onOpenT3Thread={(threadId) =>
+          dispatchMainAction({ type: "open_t3_thread", threadId })
+        }
+        t3HomeOverride={settings.t3codeHomePath?.trim() || null}
+      />
+    </div>
+  );
+}

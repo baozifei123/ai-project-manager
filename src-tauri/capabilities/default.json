@@ -1,11 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for main and floating-ball windows",
-  "windows": ["main", "floating-ball"],
+  "description": "Capability for main, floating-ball, and spotlight windows",
+  "windows": ["main", "floating-ball", "spotlight"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized",
     "dialog:default"
   ]
 }

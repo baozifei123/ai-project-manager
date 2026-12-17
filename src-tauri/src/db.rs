@@ -2314,6 +2314,25 @@ impl Database {
                 "stealth_shortcut_enabled" => {
                     settings.stealth_shortcut_enabled = v != "false" && v != "0";
                 }
+                "spotlight_shortcut_enabled" => {
+                    settings.spotlight_shortcut_enabled = v != "false" && v != "0";
+                }
+                "spotlight_shortcut" => {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        settings.spotlight_shortcut = trimmed.to_string();
+                    }
+                }
+                "ui_density" => {
+                    settings.ui_density = if v.trim() == "compact" {
+                        "compact".to_string()
+                    } else {
+                        "comfortable".to_string()
+                    };
+                }
+                "subtle_audio_enabled" => {
+                    settings.subtle_audio_enabled = v == "true" || v == "1";
+                }
                 "floating_ball_enabled" => {
                     settings.floating_ball_enabled = v != "false" && v != "0";
                 }
@@ -2321,6 +2340,13 @@ impl Database {
                     settings.floating_ball_display_mode = match v.as_str() {
                         "hover" | "active" | "always" => v,
                         _ => "active".to_string(),
+                    };
+                }
+                "floating_ball_theme" => {
+                    settings.floating_ball_theme = match v.trim() {
+                        "follow" => "follow".to_string(),
+                        "light" => "light".to_string(),
+                        _ => "obsidian".to_string(),
                     };
                 }
                 "floating_ball_max_items" => {
@@ -2510,6 +2536,30 @@ impl Database {
                 settings.stealth_shortcut_enabled.to_string(),
             ),
             (
+                "spotlight_shortcut_enabled",
+                settings.spotlight_shortcut_enabled.to_string(),
+            ),
+            (
+                "spotlight_shortcut",
+                if settings.spotlight_shortcut.trim().is_empty() {
+                    "Alt+Space".to_string()
+                } else {
+                    settings.spotlight_shortcut.trim().to_string()
+                },
+            ),
+            (
+                "ui_density",
+                if settings.ui_density.trim() == "compact" {
+                    "compact".to_string()
+                } else {
+                    "comfortable".to_string()
+                },
+            ),
+            (
+                "subtle_audio_enabled",
+                settings.subtle_audio_enabled.to_string(),
+            ),
+            (
                 "floating_ball_enabled",
                 settings.floating_ball_enabled.to_string(),
             ),
@@ -2518,6 +2568,14 @@ impl Database {
                 match settings.floating_ball_display_mode.as_str() {
                     "hover" | "active" | "always" => settings.floating_ball_display_mode.clone(),
                     _ => "active".to_string(),
+                },
+            ),
+            (
+                "floating_ball_theme",
+                match settings.floating_ball_theme.trim() {
+                    "follow" => "follow".to_string(),
+                    "light" => "light".to_string(),
+                    _ => "obsidian".to_string(),
                 },
             ),
             (
@@ -3049,6 +3107,69 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(normalized.to_string())
+    }
+
+    pub fn get_floating_ball_theme(&self) -> String {
+        let Ok(conn) = self.conn.lock() else {
+            return "obsidian".to_string();
+        };
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_theme'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match raw.as_deref() {
+            Some("follow") => "follow".to_string(),
+            Some("light") => "light".to_string(),
+            _ => "obsidian".to_string(),
+        }
+    }
+
+    pub fn set_floating_ball_theme(&self, theme: &str) -> Result<String, String> {
+        let normalized = match theme.trim() {
+            "follow" => "follow",
+            "light" => "light",
+            _ => "obsidian",
+        };
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('floating_ball_theme', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![normalized],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(normalized.to_string())
+    }
+
+    pub fn get_floating_ball_two_line(&self) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'floating_ball_two_line'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        matches!(raw.as_deref(), Some("true") | Some("1"))
+    }
+
+    pub fn set_floating_ball_two_line(&self, enabled: bool) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('floating_ball_two_line', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![if enabled { "true" } else { "false" }],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(enabled)
     }
 
     pub fn get_floating_ball_max_items(&self) -> u32 {

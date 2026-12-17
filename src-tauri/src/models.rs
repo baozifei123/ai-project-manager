@@ -761,6 +761,17 @@ pub struct ProjectView {
     pub claude_activity: ClaudeActivitySummary,
     #[serde(default)]
     pub agy_activity: AgyActivitySummary,
+    #[serde(default)]
+    pub codex_activity: CodexActivitySummary,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexActivitySummary {
+    pub last_active_ts: Option<i64>,
+    pub last_session_id: Option<String>,
+    pub last_title: Option<String>,
+    pub session_count: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1297,9 +1308,15 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub stealth_shortcut_enabled: bool,
     #[serde(default = "default_true")]
+    pub spotlight_shortcut_enabled: bool,
+    #[serde(default = "default_spotlight_shortcut")]
+    pub spotlight_shortcut: String,
+    #[serde(default = "default_true")]
     pub floating_ball_enabled: bool,
     #[serde(default = "default_floating_ball_display_mode")]
     pub floating_ball_display_mode: String,
+    #[serde(default = "default_floating_ball_theme")]
+    pub floating_ball_theme: String,
     /// Max visible rows before inline expand (`0` means show all; default `4`).
     #[serde(default = "default_floating_ball_max_items")]
     pub floating_ball_max_items: u32,
@@ -1307,6 +1324,10 @@ pub struct AppSettings {
     pub auto_trust_managed_projects: bool,
     #[serde(default = "default_visual_preset")]
     pub visual_preset: String,
+    #[serde(default = "default_ui_density")]
+    pub ui_density: String,
+    #[serde(default)]
+    pub subtle_audio_enabled: bool,
     #[serde(default)]
     pub extra_skill_dirs: Vec<String>,
     /// Global default AI CLI engine: `"claude"` (default), `"agy"`, or `"t3"`.
@@ -1407,8 +1428,29 @@ fn default_visual_preset() -> String {
     "neutral".to_string()
 }
 
+fn default_ui_density() -> String {
+    "comfortable".to_string()
+}
+
+fn default_spotlight_shortcut() -> String {
+    "Alt+Space".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotlightShortcutStatus {
+    pub enabled: bool,
+    pub shortcut: String,
+    pub registered: bool,
+    pub conflict_message: Option<String>,
+}
+
 fn default_floating_ball_display_mode() -> String {
     "active".to_string()
+}
+
+fn default_floating_ball_theme() -> String {
+    "obsidian".to_string()
 }
 
 fn default_floating_ball_max_items() -> u32 {
@@ -1447,11 +1489,16 @@ impl Default for AppSettings {
             silent_launch_at_login: true,
             release_keep_versions: 3,
             stealth_shortcut_enabled: true,
+            spotlight_shortcut_enabled: true,
+            spotlight_shortcut: default_spotlight_shortcut(),
             floating_ball_enabled: true,
             floating_ball_display_mode: default_floating_ball_display_mode(),
+            floating_ball_theme: default_floating_ball_theme(),
             floating_ball_max_items: default_floating_ball_max_items(),
             auto_trust_managed_projects: true,
             visual_preset: default_visual_preset(),
+            ui_density: default_ui_density(),
+            subtle_audio_enabled: false,
             extra_skill_dirs: Vec::new(),
             default_ai_engine: default_ai_engine_claude(),
             agy_default_mode: String::new(),

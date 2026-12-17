@@ -361,6 +361,55 @@
     box-shadow: var(--shadow-popover);
     animation: pm-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
+
+  /* Mission blade slide-in */
+  .pm-blade-in {
+    animation: pm-blade-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* Matching structured skeleton shimmer */
+  .pm-skeleton {
+    background: linear-gradient(
+      90deg,
+      var(--surface-subtle) 0%,
+      color-mix(in srgb, var(--surface-subtle) 65%, var(--surface-panel)) 50%,
+      var(--surface-subtle) 100%
+    );
+    background-size: 200% 100%;
+    animation: pm-skeleton-shimmer 1.4s ease-in-out infinite;
+  }
+}
+
+/* Global Compact Display Density */
+:root[data-density="compact"] table td,
+:root[data-density="compact"] table th {
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+}
+
+:root[data-density="compact"] [data-testid="app-sidebar"] nav button {
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+
+@keyframes pm-blade-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pm-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 @keyframes pm-popover-in {
@@ -387,7 +436,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pm-popover,
-  .pm-toast {
+  .pm-toast,
+  .pm-blade-in,
+  .pm-skeleton {
     animation: none;
   }
 }
@@ -396,6 +447,63 @@
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
+}
+
+/* =====================================================================
+   Floating Ball Dedicated Micro-HUD Surface & Delicate Typography
+   (Pure neutral carbon / clean white — zero muddy blue/purple cast)
+   ===================================================================== */
+.fb-root {
+  font-family:
+    "PingFang SC",
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Noto Sans SC",
+    "Segoe UI Variable",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    sans-serif;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-fb-surface="obsidian"] {
+  --fb-bg: rgba(16, 17, 20, 0.94);
+  --fb-border: rgba(255, 255, 255, 0.11);
+  --fb-divider: rgba(255, 255, 255, 0.07);
+  --fb-row-hover: rgba(255, 255, 255, 0.065);
+  --fb-overlay-bg: rgba(20, 21, 25, 0.96);
+  --fb-preview-bg: rgba(255, 255, 255, 0.035);
+  --fb-text: rgba(244, 244, 246, 0.88);
+  --fb-text-strong: rgba(255, 255, 255, 0.98);
+  --fb-text-muted: rgba(158, 163, 174, 0.78);
+  --fb-specular: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+}
+
+:root[data-fb-surface="light"] {
+  --fb-bg: rgba(252, 252, 253, 0.96);
+  --fb-border: rgba(15, 23, 42, 0.11);
+  --fb-divider: rgba(15, 23, 42, 0.07);
+  --fb-row-hover: rgba(15, 23, 42, 0.045);
+  --fb-overlay-bg: rgba(252, 252, 253, 0.97);
+  --fb-preview-bg: rgba(15, 23, 42, 0.03);
+  --fb-text: rgba(24, 24, 27, 0.88);
+  --fb-text-strong: rgba(9, 9, 11, 0.98);
+  --fb-text-muted: rgba(113, 113, 122, 0.85);
+  --fb-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+:root[data-fb-surface="follow"] {
+  --fb-bg: var(--surface-elevated);
+  --fb-border: var(--border-strong);
+  --fb-divider: var(--border-hairline);
+  --fb-row-hover: var(--surface-subtle);
+  --fb-overlay-bg: var(--surface-elevated);
+  --fb-preview-bg: var(--surface-base);
+  --fb-text: var(--text-primary);
+  --fb-text-strong: var(--text-primary);
+  --fb-text-muted: var(--text-muted);
+  --fb-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 ::-webkit-scrollbar-track {

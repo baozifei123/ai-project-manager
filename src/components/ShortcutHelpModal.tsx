@@ -13,6 +13,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ["Ctrl", "K"], desc: "打开全局命令面板 / 快速跳转项目" },
       { keys: ["Ctrl", "1 ~ 7"], desc: "切换工作台 / 待改池 / 会话中心 / 复盘统计 / CLI 工具箱 / AI 资产 / 设置" },
       { keys: ["Ctrl", "B"], desc: "折叠或展开左侧导航栏" },
+      { keys: ["Alt", "← / →"], desc: "页面与项目访问历史后退 / 前进" },
       { keys: ["/"], desc: "聚焦当前页面搜索框" },
       { keys: ["↑ / ↓", "J / K"], desc: "在工作台快速上下切换右侧作战舱锁定项目" },
       { keys: ["Enter"], desc: "深潜进入当前工作台锁定项目的完整详情页" },
@@ -24,7 +25,11 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
     title: "高频效率操作",
     items: [
       { keys: ["Ctrl", "Shift", "N"], desc: "全局快速录入待改项" },
-      { keys: ["Ctrl", "Enter"], desc: "命令面板中直接续聊选中项目的 Claude 会话" },
+      { keys: ["Ctrl", "Z"], desc: "5 秒内一键撤销最近一次阶段/置顶/隐藏/勾选操作" },
+      { keys: ["P / N"], desc: "工作台锁定项目后：P 快捷置顶，N 为该项目速记待改" },
+      { keys: ["Tab"], desc: "命令面板/轻浮窗中原地展开选中项目的专属动作" },
+      { keys: ["+ / >"], desc: "命令面板输入 + @项目 内容 !高 速记待改，> 过滤全局命令" },
+      { keys: ["Ctrl", "Enter"], desc: "命令面板中按项目默认引擎直接续聊" },
       { keys: ["Alt", "Enter"], desc: "命令面板中直接在编辑器打开选中项目" },
       { keys: ["右键行/卡"], desc: "打开项目快捷菜单（续聊 / 保护 / 隐藏 / 阶段）" },
     ],
@@ -32,6 +37,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
   {
     title: "系统级全局热键（最小化到托盘也可用）",
     items: [
+      { keys: ["Alt", "Space"], desc: "瞬弹独立全局轻浮窗（秒搜项目/会话、Tab 项目动作、+ 速记，可在设置换绑）" },
       { keys: ["Alt", "Shift", "P"], desc: "一键唤起或隐藏主窗口" },
       { keys: ["Alt", "Shift", "H"], desc: "Agent 视图一键全局隐身 / 恢复（可在设置关闭）" },
     ],

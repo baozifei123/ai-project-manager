@@ -46,6 +46,7 @@ import {
   resolvePrimaryInitDocName,
   writeIncludePromptContextPref,
 } from "../lib/promptBundle";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import {
   buildChangeDraftFromT3Thread,
   lookupT3ActivityForProject,
@@ -79,6 +80,7 @@ import {
   type Priority,
   type ProjectDetail,
   type ProjectKind,
+  type ProjectView,
   type RunbookCommand,
   type T3ProjectActivitySummary,
   type T3ThreadItem,
@@ -132,6 +134,8 @@ function loadDetailTab(projectId: string): DetailTab {
 
 export function ProjectDetailPage({
   projectId,
+  allProjects = [],
+  onSwitchProject,
   refreshNonce,
   initialTab,
   initialTabNonce,
@@ -153,6 +157,8 @@ export function ProjectDetailPage({
   onToast,
 }: {
   projectId: string;
+  allProjects?: ProjectView[];
+  onSwitchProject?: (nextProjectId: string, keepTab: DetailTab) => void;
   refreshNonce: number;
   initialTab?: DetailTab | null;
   initialTabNonce?: number;
@@ -1253,6 +1259,52 @@ export function ProjectDetailPage({
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
+
+            {onSwitchProject && allProjects.length > 1 && (
+              <select
+                data-testid="detail-project-switcher"
+                aria-label="同 Tab 跨项目速切"
+                title="保持当前 Tab 直接切换至其他项目"
+                value={projectId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  if (nextId && nextId !== projectId) {
+                    onSwitchProject(nextId, activeTab);
+                  }
+                }}
+                className="max-w-[160px] cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                {[...allProjects]
+                  .filter((p) => !p.isHidden && p.stage !== "archived")
+                  .sort((a, b) => {
+                    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+                    return (
+                      effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+                      effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
+                    );
+                  })
+                  .map((p) => (
+                    <option
+                      key={p.id}
+                      value={p.id}
+                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                    >
+                      {p.isPinned ? "★ " : ""}
+                      {projectTitle(p)}
+                    </option>
+                  ))}
+                {!allProjects.some(
+                  (p) => p.id === projectId && !p.isHidden && p.stage !== "archived"
+                ) && (
+                  <option
+                    value={projectId}
+                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                  >
+                    {title}
+                  </option>
+                )}
+              </select>
+            )}
 
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {editingName ? (

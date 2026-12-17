@@ -34,6 +34,7 @@ import type {
   DiscoveredAgentDir,
   ExternalLocalSkillItem,
   FloatingBallDisplayMode,
+  FloatingBallThemeMode,
   GitMergeResult,
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
@@ -67,6 +68,7 @@ import type {
   ScanRoot,
   SessionLinkageSyncReport,
   SkillItemInfo,
+  SpotlightShortcutStatus,
   StealthActionReport,
   T3BatchActionReport,
   T3BatchStartThreadsRequest,
@@ -882,16 +884,30 @@ export const api = {
     }),
   toggleMainWindow: () => invoke<void>("toggle_main_window_cmd"),
   isMainWindowVisible: () => invoke<boolean>("is_main_window_visible"),
+  getSpotlightShortcutStatus: () =>
+    invoke<SpotlightShortcutStatus>("get_spotlight_shortcut_status"),
+  openSpotlightWindow: (initialQuery?: string | null) =>
+    invoke<void>("open_spotlight_window", {
+      initialQuery: initialQuery ?? null,
+    }),
+  hideSpotlightWindow: () => invoke<void>("hide_spotlight_window"),
+  spotlightDispatchMainAction: (payload: Record<string, unknown>) =>
+    invoke<void>("spotlight_dispatch_main_action", { payload }),
   snapAndSaveFloatingBallPos: () =>
     invoke<string>("snap_and_save_floating_ball_pos"),
   beginFloatingBallDrag: () => invoke<void>("begin_floating_ball_drag"),
   moveFloatingBallBy: (dxPx: number, dyPx: number) =>
     invoke<void>("move_floating_ball_by", { dxPx, dyPx }),
   endFloatingBallDrag: () => invoke<string>("end_floating_ball_drag"),
-  setFloatingBallExpanded: (expanded: boolean, extraRows?: number) =>
+  setFloatingBallExpanded: (
+    expanded: boolean,
+    extraRows?: number,
+    extraHeightPx?: number
+  ) =>
     invoke<string>("set_floating_ball_expanded", {
       expanded,
       extraRows: extraRows ?? 0,
+      extraHeightPx: extraHeightPx ?? 0,
     }),
   sendDesktopNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),
@@ -903,6 +919,14 @@ export const api = {
     invoke<FloatingBallDisplayMode>("get_floating_ball_display_mode"),
   setFloatingBallDisplayMode: (mode: FloatingBallDisplayMode) =>
     invoke<FloatingBallDisplayMode>("set_floating_ball_display_mode", { mode }),
+  getFloatingBallTheme: () =>
+    invoke<FloatingBallThemeMode>("get_floating_ball_theme"),
+  setFloatingBallTheme: (theme: FloatingBallThemeMode) =>
+    invoke<FloatingBallThemeMode>("set_floating_ball_theme", { theme }),
+  getFloatingBallTwoLine: () =>
+    invoke<boolean>("get_floating_ball_two_line"),
+  setFloatingBallTwoLine: (enabled: boolean) =>
+    invoke<boolean>("set_floating_ball_two_line", { enabled }),
   getFloatingBallMaxItems: () =>
     invoke<number>("get_floating_ball_max_items"),
   setFloatingBallMaxItems: (maxItems: number) =>

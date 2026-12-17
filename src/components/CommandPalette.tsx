@@ -1,8 +1,11 @@
 import {
+  ArrowLeft,
   Blocks,
+  ChevronRight,
   Code2,
   EyeOff,
   FolderKanban,
+  FolderOpen,
   FolderPlus,
   ListChecks,
   MessageSquare,
@@ -16,30 +19,48 @@ import {
   Settings,
   Sparkles,
   Terminal,
+  X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { formatRelativeTime } from "../lib/promptBundle";
-import { HighlightSnippet } from "./HighlightSnippet";
 import {
+  engineDisplayName,
+  launchEngineContinue,
+  resolveEffectiveEngine,
+} from "../lib/aiEngine";
+import {
+  detectCommandInputMode,
+  parseQuickCaptureInput,
+} from "../lib/commandEngineUtils";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
+import { formatRelativeTime } from "../lib/promptBundle";
+import {
+  PRIORITY_META,
   PRIORITY_RANK,
   STAGE_META,
   projectTitle,
+  type AgentStealthOverview,
+  type AiEngine,
+  type LifecycleStage,
+  type Priority,
   type ProjectView,
   type SessionSearchHit,
   type T3MessageSearchHit,
+  type T3ProjectActivitySummary,
 } from "../types";
+import { HighlightSnippet } from "./HighlightSnippet";
 import type { DetailTab } from "./ProjectDetailPage";
 import type { NavTab } from "./Sidebar";
 
 interface PaletteItem {
   id: string;
-  kind: "action" | "project" | "session";
+  kind: "action" | "project" | "session" | "project_action";
   title: string;
   subtitle: string;
   badge?: string;
   dotClass?: string;
   pinned?: boolean;
+  project?: ProjectView;
   projectId?: string;
   projectPath?: string;
   hasGit?: boolean;
@@ -64,6 +85,12 @@ function sessionStateMeta(
           label: "Codex",
           cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
         };
+  }
+  if (engine === "agy") {
+    return {
+      label: "反重力",
+      cls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+    };
   }
   switch (state) {
     case "blocked":
@@ -95,39 +122,33 @@ function sessionStateMeta(
   }
 }
 
-export function CommandPalette({
-  open,
-  onClose,
-  projects,
-  onOpenProject,
-  onOpenProjectTab,
-  onContinueClaude,
-  onOpenEditor,
-  onSelectTab,
-  onRefreshAll,
-  onAddManualProject,
-  onQuickCapture,
-  onSmartHideStale,
-  onSyncAllSessions,
-  onToggleOverviewHidden,
-  onCycleVisualPreset,
-  onToggleFloatingBall,
-  onOpenShortcuts,
-  onOpenCliToolbox,
-  onOpenAiAssets,
-  onCheckAiUpdates,
-  onStealthChanged,
-  onOpenT3Thread,
-  t3HomeOverride,
-  onToast,
-}: {
+export interface CommandPaletteProps {
   open: boolean;
+  standalone?: boolean;
+  initialQuery?: string;
+  focusNonce?: number;
   onClose: () => void;
   projects: ProjectView[];
+  stealthOverview?: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null;
+  defaultAiEngine?: AiEngine;
+  enabledAiEngines?: AiEngine[];
   onOpenProject: (id: string) => void;
   onOpenProjectTab?: (id: string, tab: DetailTab) => void;
   onContinueClaude?: (path: string) => void;
   onOpenEditor?: (path: string) => void;
+  onOpenTerminal?: (path: string) => void;
+  onOpenExplorer?: (path: string) => void;
+  onQuickAddChange?: (
+    projectId: string,
+    title: string,
+    priority?: Priority
+  ) => Promise<void> | void;
+  onQuickChangeStage?: (
+    projectId: string,
+    stage: LifecycleStage
+  ) => Promise<void> | void;
+  onTogglePin?: (project: ProjectView) => Promise<void> | void;
   onSelectTab: (tab: NavTab) => void;
   onRefreshAll: () => void;
   onAddManualProject: () => void;
@@ -136,6 +157,7 @@ export function CommandPalette({
   onSyncAllSessions?: () => void;
   onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
+  onToggleUiDensity?: () => void;
   onToggleFloatingBall?: () => void;
   onOpenShortcuts?: () => void;
   onOpenCliToolbox?: () => void;
@@ -145,9 +167,54 @@ export function CommandPalette({
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
-}) {
-  const [query, setQuery] = useState("");
+}
+
+export function CommandPalette({
+  open,
+  standalone = false,
+  initialQuery = "",
+  focusNonce = 0,
+  onClose,
+  projects,
+  stealthOverview,
+  t3ActivityMap,
+  defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
+  onOpenProject,
+  onOpenProjectTab,
+  onContinueClaude,
+  onOpenEditor,
+  onOpenTerminal,
+  onOpenExplorer,
+  onQuickAddChange,
+  onQuickChangeStage,
+  onTogglePin,
+  onSelectTab,
+  onRefreshAll,
+  onAddManualProject,
+  onQuickCapture,
+  onSmartHideStale,
+  onSyncAllSessions,
+  onToggleOverviewHidden,
+  onCycleVisualPreset,
+  onToggleUiDensity,
+  onToggleFloatingBall,
+  onOpenShortcuts,
+  onOpenCliToolbox,
+  onOpenAiAssets,
+  onCheckAiUpdates,
+  onStealthChanged,
+  onOpenT3Thread,
+  t3HomeOverride,
+  onToast,
+}: CommandPaletteProps) {
+  const [query, setQuery] = useState(initialQuery);
   const [mode, setMode] = useState<"all" | "sessions">("all");
+  const [drilledProject, setDrilledProject] = useState<ProjectView | null>(null);
+  const [captureProjectOverrideId, setCaptureProjectOverrideId] = useState<
+    string | null
+  >(null);
+  const [captureSubmitting, setCaptureSubmitting] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
   const [t3Hits, setT3Hits] = useState<T3MessageSearchHit[]>([]);
@@ -158,18 +225,108 @@ export function CommandPalette({
 
   useEffect(() => {
     if (open) {
-      setQuery("");
+      setQuery(initialQuery);
       setMode("all");
+      setDrilledProject(null);
+      setCaptureProjectOverrideId(null);
       setActiveIdx(0);
       setSessionHits([]);
       setT3Hits([]);
-      window.setTimeout(() => inputRef.current?.focus(), 10);
+      window.setTimeout(() => {
+        inputRef.current?.focus();
+        if (initialQuery) {
+          const len = initialQuery.length;
+          inputRef.current?.setSelectionRange(len, len);
+        }
+      }, 10);
     }
-  }, [open]);
+  }, [open, initialQuery, focusNonce]);
 
-  // Debounced cross-project session full-text search when query >= 2 chars (or >= 1 char in sessions mode)
+  const inputModeInfo = useMemo(
+    () =>
+      drilledProject
+        ? { mode: "all" as const, body: query.trim() }
+        : detectCommandInputMode(query),
+    [query, drilledProject]
+  );
+
+  const parsedCapture = useMemo(() => {
+    if (inputModeInfo.mode !== "capture") return null;
+    return parseQuickCaptureInput(
+      inputModeInfo.body,
+      projects,
+      captureProjectOverrideId
+    );
+  }, [inputModeInfo, projects, captureProjectOverrideId]);
+
+  const launchProjectEngine = useCallback(
+    (project: ProjectView, engineOverride?: AiEngine) => {
+      const eff =
+        engineOverride ??
+        resolveEffectiveEngine(project, { defaultAiEngine, enabledAiEngines });
+      if (eff === "claude" && onContinueClaude && !engineOverride) {
+        onContinueClaude(project.path);
+        return;
+      }
+      launchEngineContinue(eff, project.path, projectTitle(project))
+        .then(() => {
+          onToast?.(
+            `已使用 ${engineDisplayName(eff)} 打开「${projectTitle(project)}」`,
+            "success"
+          );
+        })
+        .catch((err) => onToast?.(String(err), "error"));
+    },
+    [defaultAiEngine, enabledAiEngines, onContinueClaude, onToast]
+  );
+
+  const submitInlineCapture = useCallback(async () => {
+    if (!parsedCapture || captureSubmitting) return;
+    const targetProject = parsedCapture.matchedProject;
+    if (!targetProject) {
+      onToast?.("请先输入有效项目或导入至少一个项目", "info");
+      return;
+    }
+    if (!parsedCapture.title) {
+      onToast?.("请输入待改项内容", "info");
+      return;
+    }
+    setCaptureSubmitting(true);
+    try {
+      if (onQuickAddChange) {
+        await onQuickAddChange(
+          targetProject.id,
+          parsedCapture.title,
+          parsedCapture.priority
+        );
+      } else {
+        await api.createChangeItem({
+          projectId: targetProject.id,
+          title: parsedCapture.title,
+          kind: "feature",
+          priority: parsedCapture.priority,
+        });
+        onToast?.(
+          `已记入「${projectTitle(targetProject)}」：${parsedCapture.title}`,
+          "success"
+        );
+      }
+      onClose();
+    } catch (err) {
+      onToast?.(`创建待改项失败: ${String(err)}`, "error");
+    } finally {
+      setCaptureSubmitting(false);
+    }
+  }, [parsedCapture, captureSubmitting, onQuickAddChange, onToast, onClose]);
+
+  // Debounced cross-project 4-engine session full-text search
   useEffect(() => {
-    if (!open) return;
+    if (!open || drilledProject || inputModeInfo.mode !== "all") {
+      setSessionHits([]);
+      setT3Hits([]);
+      setSessionSearching(false);
+      return;
+    }
     const trimmed = query.trim();
     const minLen = mode === "sessions" ? 1 : 2;
     if (trimmed.length < minLen) {
@@ -212,60 +369,278 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, mode, t3HomeOverride]);
+  }, [open, query, mode, t3HomeOverride, drilledProject, inputModeInfo.mode]);
 
   const items = useMemo<PaletteItem[]>(() => {
-    const q = query.trim().toLowerCase();
-
-    const projectItems: PaletteItem[] = [...projects]
-      .sort((a, b) => {
-        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-        const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-        if (pr !== 0) return pr;
-        return (
-          (b.claudeActivity.lastActiveTs ?? 0) -
-          (a.claudeActivity.lastActiveTs ?? 0)
-        );
-      })
-      .filter((p) => {
-        if (!q) return p.stage !== "archived" && !p.isHidden;
-        const hay = [
-          p.displayName ?? "",
-          p.folderName,
-          p.path,
-          p.groupName ?? "",
-          p.currentFocus,
-          p.nextChange?.title ?? "",
-          p.tags.join(" "),
-        ]
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(q);
-      })
-      .slice(0, 12)
-      .map((p) => {
-        const pending = p.openChangeCount + p.inProgressChangeCount;
-        const subtitleCore = p.nextChange?.title || p.currentFocus || p.path;
-        return {
-          id: `proj:${p.id}`,
-          kind: "project",
-          title: projectTitle(p),
-          subtitle: p.groupName ? `[${p.groupName}] ${subtitleCore}` : subtitleCore,
-          badge: pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
-          dotClass: STAGE_META[p.stage].dotClass,
-          pinned: p.isPinned,
-          projectId: p.id,
-          projectPath: p.isMissing ? undefined : p.path,
-          hasGit:
-            !p.isMissing &&
-            p.projectKind !== "general" &&
-            p.health.git.initialized,
+    // Mode 1: Drilled into a specific project (Raycast-style sub-actions)
+    if (drilledProject) {
+      const p = drilledProject;
+      const title = projectTitle(p);
+      const q = query.trim().toLowerCase();
+      const effEngine = resolveEffectiveEngine(p, {
+        defaultAiEngine,
+        enabledAiEngines,
+      });
+      const subActions: PaletteItem[] = [
+        ...(!p.isMissing
+          ? [
+              {
+                id: "drill:continue-default",
+                kind: "project_action" as const,
+                title: `使用默认引擎续聊 (${engineDisplayName(effEngine)})`,
+                subtitle: `在 ${p.path} 启动或续聊 ${engineDisplayName(effEngine)}`,
+                badge: "Ctrl+Enter",
+                onSelect: () => {
+                  onClose();
+                  launchProjectEngine(p);
+                },
+              },
+              ...enabledAiEngines
+                .filter((eng) => eng !== effEngine)
+                .map((eng) => ({
+                  id: `drill:engine-${eng}`,
+                  kind: "project_action" as const,
+                  title: `使用 ${engineDisplayName(eng)} 续聊`,
+                  subtitle: `切换到 ${engineDisplayName(eng)} 打开该项目`,
+                  onSelect: () => {
+                    onClose();
+                    launchProjectEngine(p, eng);
+                  },
+                })),
+            ]
+          : []),
+        {
+          id: "drill:quick-todo",
+          kind: "project_action",
+          title: `给「${title}」速记一条待改项`,
+          subtitle: "切换到 + 速记模式，支持 !高 / !低 优先级标签",
+          badge: "+",
+          onSelect: () => {
+            setDrilledProject(null);
+            setCaptureProjectOverrideId(p.id);
+            setQuery(`+ `);
+            window.setTimeout(() => inputRef.current?.focus(), 10);
+          },
+        },
+        ...(!p.isMissing
+          ? [
+              {
+                id: "drill:editor",
+                kind: "project_action" as const,
+                title: "在编辑器中打开",
+                subtitle: p.path,
+                badge: "Alt+Enter",
+                onSelect: () => {
+                  onClose();
+                  if (onOpenEditor) {
+                    onOpenEditor(p.path);
+                  } else {
+                    api
+                      .openInEditor(p.path)
+                      .catch((err) => onToast?.(String(err), "error"));
+                  }
+                },
+              },
+              {
+                id: "drill:terminal",
+                kind: "project_action" as const,
+                title: "在终端中打开",
+                subtitle: p.path,
+                onSelect: () => {
+                  onClose();
+                  if (onOpenTerminal) {
+                    onOpenTerminal(p.path);
+                  } else {
+                    api
+                      .openInTerminal(p.path)
+                      .catch((err) => onToast?.(String(err), "error"));
+                  }
+                },
+              },
+              {
+                id: "drill:explorer",
+                kind: "project_action" as const,
+                title: "在资源管理器中定位文件夹",
+                subtitle: p.path,
+                onSelect: () => {
+                  onClose();
+                  if (onOpenExplorer) {
+                    onOpenExplorer(p.path);
+                  } else {
+                    api
+                      .openInExplorer(p.path)
+                      .catch((err) => onToast?.(String(err), "error"));
+                  }
+                },
+              },
+            ]
+          : []),
+        {
+          id: "drill:detail-overview",
+          kind: "project_action",
+          title: "打开项目完整详情页",
+          subtitle: "查看进度日志、全部待改、会话与发布交付",
           onSelect: () => {
             onClose();
             onOpenProject(p.id);
           },
-        };
-      });
+        },
+        ...(onOpenProjectTab
+          ? [
+              {
+                id: "drill:tab-ai",
+                kind: "project_action" as const,
+                title: "打开 AI 画像与 MCP / Skills 配置",
+                subtitle: "管理该项目的 Claude / AGY / Codex 能力与规则",
+                onSelect: () => {
+                  onClose();
+                  onOpenProjectTab(p.id, "ai_profile");
+                },
+              },
+              ...(p.health?.git?.initialized
+                ? [
+                    {
+                      id: "drill:tab-git",
+                      kind: "project_action" as const,
+                      title: "打开 Git 工作流",
+                      subtitle: "查看改动、提交、切换分支与推送",
+                      onSelect: () => {
+                        onClose();
+                        onOpenProjectTab(p.id, "git_workflow");
+                      },
+                    },
+                  ]
+                : []),
+              {
+                id: "drill:tab-docs",
+                kind: "project_action" as const,
+                title: "打开文档与记忆（AGENTS.md / Memory）",
+                subtitle: "查阅项目规范文档与 AI 持久记忆",
+                onSelect: () => {
+                  onClose();
+                  onOpenProjectTab(p.id, "docs_memory");
+                },
+              },
+            ]
+          : []),
+        {
+          id: "drill:toggle-pin",
+          kind: "project_action",
+          title: p.isPinned ? "取消置顶该项目" : "置顶该项目到侧边栏与顶部",
+          subtitle: p.isPinned ? "当前已置顶" : "置顶后在侧边栏任意页面 1 秒直达",
+          onSelect: () => {
+            onClose();
+            if (onTogglePin) {
+              void onTogglePin(p);
+            } else {
+              api
+                .updateProject({ id: p.id, isPinned: !p.isPinned })
+                .then(() =>
+                  onToast?.(
+                    p.isPinned ? `已取消置顶「${title}」` : `已置顶「${title}」`,
+                    "success"
+                  )
+                )
+                .catch((err) => onToast?.(String(err), "error"));
+            }
+          },
+        },
+        ...(["active", "maintained", "paused"] as LifecycleStage[])
+          .filter((st) => st !== p.stage)
+          .map((st) => ({
+            id: `drill:stage-${st}`,
+            kind: "project_action" as const,
+            title: `将阶段切换为「${STAGE_META[st].label}」`,
+            subtitle: `当前阶段：${STAGE_META[p.stage].label}`,
+            onSelect: () => {
+              onClose();
+              if (onQuickChangeStage) {
+                void onQuickChangeStage(p.id, st);
+              } else {
+                api
+                  .updateProject({ id: p.id, stage: st })
+                  .then(() =>
+                    onToast?.(
+                      `已将「${title}」切换为${STAGE_META[st].label}`,
+                      "success"
+                    )
+                  )
+                  .catch((err) => onToast?.(String(err), "error"));
+              }
+            },
+          })),
+      ];
+      return subActions.filter(
+        (a) =>
+          !q ||
+          a.title.toLowerCase().includes(q) ||
+          a.subtitle.toLowerCase().includes(q)
+      );
+    }
+
+    // Mode 2: `+ ` Quick Capture Mode
+    if (inputModeInfo.mode === "capture") {
+      return [];
+    }
+
+    const q = inputModeInfo.body.toLowerCase();
+
+    const projectItems: PaletteItem[] =
+      inputModeInfo.mode === "commands"
+        ? []
+        : [...projects]
+            .sort((a, b) => {
+              if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+              const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+              if (pr !== 0) return pr;
+              return (
+                effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+                effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
+              );
+            })
+            .filter((p) => {
+              if (!q) return p.stage !== "archived" && !p.isHidden;
+              const hay = [
+                p.displayName ?? "",
+                p.folderName,
+                p.path,
+                p.groupName ?? "",
+                p.currentFocus,
+                p.nextChange?.title ?? "",
+                p.tags.join(" "),
+              ]
+                .join(" ")
+                .toLowerCase();
+              return hay.includes(q);
+            })
+            .slice(0, 12)
+            .map((p) => {
+              const pending = p.openChangeCount + p.inProgressChangeCount;
+              const subtitleCore = p.nextChange?.title || p.currentFocus || p.path;
+              return {
+                id: `proj:${p.id}`,
+                kind: "project",
+                title: projectTitle(p),
+                subtitle: p.groupName
+                  ? `[${p.groupName}] ${subtitleCore}`
+                  : subtitleCore,
+                badge:
+                  pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
+                dotClass: STAGE_META[p.stage].dotClass,
+                pinned: p.isPinned,
+                project: p,
+                projectId: p.id,
+                projectPath: p.isMissing ? undefined : p.path,
+                hasGit:
+                  !p.isMissing &&
+                  p.projectKind !== "general" &&
+                  p.health.git.initialized,
+                onSelect: () => {
+                  onClose();
+                  onOpenProject(p.id);
+                },
+              };
+            });
 
     const rawActions: PaletteItem[] = [
       ...(onQuickCapture
@@ -274,10 +649,10 @@ export function CommandPalette({
               id: "act:capture",
               kind: "action" as const,
               title: "快速记一条待改项",
-              subtitle: "Ctrl+Shift+N · 在任意页面 1 秒记录待改需求",
+              subtitle: "直接输入 + 内容（支持 @项目 !高）或按 Ctrl+Shift+N",
               onSelect: () => {
-                onClose();
-                onQuickCapture();
+                setQuery("+ ");
+                window.setTimeout(() => inputRef.current?.focus(), 10);
               },
             },
           ]
@@ -330,10 +705,25 @@ export function CommandPalette({
               id: "act:preset",
               kind: "action" as const,
               title: "切换界面视觉风格预设",
-              subtitle: "在精密中性 / 暖纸柔光 / 深海曜石之间快速循环切换",
+              subtitle:
+                "在精密中性 / 暖纸柔光 / 深海曜石 / 工业先锋之间快速循环切换",
               onSelect: () => {
                 onClose();
                 onCycleVisualPreset();
+              },
+            },
+          ]
+        : []),
+      ...(onToggleUiDensity
+        ? [
+            {
+              id: "act:density",
+              kind: "action" as const,
+              title: "切换界面显示密度（舒适 / 紧凑）",
+              subtitle: "收紧或放宽列表行高与间距，适配多项目或小屏视图",
+              onSelect: () => {
+                onClose();
+                onToggleUiDensity();
               },
             },
           ]
@@ -472,19 +862,24 @@ export function CommandPalette({
         id: "act:settings",
         kind: "action",
         title: "打开设置",
-        subtitle: "配置活跃 AI 引擎、扫描目录、悬浮条、无头 CLI 与数据备份",
+        subtitle: "配置活跃 AI 引擎、扫描目录、悬浮条、全局轻浮窗与数据备份",
         onSelect: () => {
           onClose();
           onSelectTab("settings");
         },
       },
     ];
+
     const actions = rawActions.filter(
       (a) =>
         !q ||
         a.title.toLowerCase().includes(q) ||
         a.subtitle.toLowerCase().includes(q)
     );
+
+    if (inputModeInfo.mode === "commands") {
+      return actions;
+    }
 
     const sessionItems: PaletteItem[] = sessionHits.map((hit) => {
       const leaf = hit.cwd
@@ -564,13 +959,24 @@ export function CommandPalette({
     }
     return [...projectItems, ...combinedSessions, ...actions];
   }, [
+    drilledProject,
+    inputModeInfo,
     projects,
     query,
     mode,
     sessionHits,
     t3Hits,
+    defaultAiEngine,
+    enabledAiEngines,
+    launchProjectEngine,
     onClose,
     onOpenProject,
+    onOpenProjectTab,
+    onOpenEditor,
+    onOpenTerminal,
+    onOpenExplorer,
+    onTogglePin,
+    onQuickChangeStage,
     onOpenT3Thread,
     onSelectTab,
     onRefreshAll,
@@ -580,6 +986,7 @@ export function CommandPalette({
     onSyncAllSessions,
     onToggleOverviewHidden,
     onCycleVisualPreset,
+    onToggleUiDensity,
     onToggleFloatingBall,
     onOpenShortcuts,
     onOpenCliToolbox,
@@ -587,13 +994,15 @@ export function CommandPalette({
     onCheckAiUpdates,
     onStealthChanged,
     onToast,
+    stealthOverview,
+    t3ActivityMap,
   ]);
 
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [query]);
+  }, [query, drilledProject]);
 
   useEffect(() => {
     if (!open) return;
@@ -610,8 +1019,36 @@ export function CommandPalette({
     }
     if (e.key === "Escape") {
       e.preventDefault();
+      if (drilledProject) {
+        setDrilledProject(null);
+        setQuery("");
+        return;
+      }
       onClose();
-    } else if (e.key === "ArrowDown") {
+      return;
+    }
+    if (e.key === "Backspace" && query.length === 0 && drilledProject) {
+      e.preventDefault();
+      setDrilledProject(null);
+      return;
+    }
+
+    // Inline Quick Capture submit
+    if (inputModeInfo.mode === "capture") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submitInlineCapture();
+      } else if (e.key === "Tab" && parsedCapture && parsedCapture.candidateProjects.length > 1) {
+        e.preventDefault();
+        const list = parsedCapture.candidateProjects;
+        const curIdx = list.findIndex((p) => p.id === parsedCapture.matchedProject?.id);
+        const nextProj = list[(curIdx + 1) % list.length];
+        if (nextProj) setCaptureProjectOverrideId(nextProj.id);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
       e.preventDefault();
       setActiveIdx((i) => (items.length === 0 ? 0 : (i + 1) % items.length));
     } else if (e.key === "ArrowUp") {
@@ -619,34 +1056,51 @@ export function CommandPalette({
       setActiveIdx((i) =>
         items.length === 0 ? 0 : (i - 1 + items.length) % items.length
       );
+    } else if (
+      (e.key === "Tab" || (e.key === "ArrowRight" && query.length === 0)) &&
+      !drilledProject &&
+      items[activeIdx]?.kind === "project" &&
+      items[activeIdx]?.project
+    ) {
+      e.preventDefault();
+      setDrilledProject(items[activeIdx].project!);
+      setQuery("");
+      setActiveIdx(0);
     } else if (e.key === "Enter" && items[activeIdx]) {
       e.preventDefault();
       const cur = items[activeIdx];
-      if (
-        cur.kind === "project" &&
-        cur.projectPath &&
-        (e.ctrlKey || e.metaKey) &&
-        onContinueClaude
-      ) {
-        onClose();
-        onContinueClaude(cur.projectPath);
-        return;
-      }
-      if (
-        cur.kind === "project" &&
-        cur.projectPath &&
-        e.altKey &&
-        onOpenEditor
-      ) {
-        onClose();
-        onOpenEditor(cur.projectPath);
-        return;
+      if (cur.kind === "project" && cur.project && !cur.project.isMissing) {
+        if (e.ctrlKey || e.metaKey) {
+          onClose();
+          launchProjectEngine(cur.project);
+          return;
+        }
+        if (e.altKey) {
+          onClose();
+          if (onOpenEditor) {
+            onOpenEditor(cur.project.path);
+          } else {
+            api
+              .openInEditor(cur.project.path)
+              .catch((err) => onToast?.(String(err), "error"));
+          }
+          return;
+        }
       }
       cur.onSelect();
     }
   };
 
   const renderActionIcon = (id: string) => {
+    if (id.startsWith("drill:continue") || id.startsWith("drill:engine")) {
+      return <Play className="h-3.5 w-3.5 text-emerald-500" />;
+    }
+    if (id === "drill:quick-todo") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "drill:editor") return <Code2 className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "drill:terminal") return <Terminal className="h-3.5 w-3.5 text-amber-500" />;
+    if (id === "drill:explorer") return <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />;
+    if (id === "drill:toggle-pin") return <Pin className="h-3.5 w-3.5 text-amber-500" />;
+    if (id.startsWith("drill:")) return <ChevronRight className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
     if (id === "act:sync-sessions") return <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />;
@@ -662,39 +1116,71 @@ export function CommandPalette({
     return <Settings className="h-3.5 w-3.5" />;
   };
 
-  return (
+  const panel = (
     <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[13vh] backdrop-blur-[2px]"
-      onClick={onClose}
+      data-testid="command-palette"
+      className={`pm-popover flex w-full flex-col overflow-hidden rounded-2xl ${
+        standalone
+          ? "h-full border border-[var(--border-strong)]"
+          : "max-w-xl"
+      }`}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={handleKeyDown}
     >
-      <div
-        data-testid="command-palette"
-        className="pm-popover w-full max-w-xl overflow-hidden rounded-2xl"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
-      >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3">
-          <Search className="h-4 w-4 text-[var(--text-muted)]" />
-          <input
-            ref={inputRef}
-            data-testid="command-palette-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              mode === "sessions"
-                ? "输入对话关键词全文检索四引擎历史会话（Enter 智能接入/续聊）"
-                : "搜索项目、历史会话或命令（Enter 详情/接入 · Ctrl+Enter 续聊）"
-            }
-            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          />
-          <kbd className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-            ESC
-          </kbd>
-        </div>
+      {/* Input Bar with Optional Project Drill-Down Breadcrumb Chip */}
+      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
+        {drilledProject ? (
+          <button
+            type="button"
+            data-testid="palette-drill-back"
+            onClick={() => {
+              setDrilledProject(null);
+              setQuery("");
+              inputRef.current?.focus();
+            }}
+            title="返回上级搜索 (Esc / Backspace)"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--accent)] transition hover:brightness-95"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            <span className="max-w-[140px] truncate">
+              {projectTitle(drilledProject)}
+            </span>
+            <X className="h-3 w-3 opacity-70" />
+          </button>
+        ) : inputModeInfo.mode === "capture" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-300">
+            <Plus className="h-3 w-3" />
+            速记
+          </span>
+        ) : inputModeInfo.mode === "commands" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-violet-500/15 px-2 py-0.5 font-mono text-xs font-semibold text-violet-600 dark:text-violet-300">
+            &gt; 命令
+          </span>
+        ) : (
+          <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+        )}
 
-        {/* Mode Switcher + Full Index Action */}
+        <input
+          ref={inputRef}
+          data-testid="command-palette-input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={
+            drilledProject
+              ? `搜索「${projectTitle(drilledProject)}」的专属动作...`
+              : mode === "sessions"
+              ? "输入对话关键词全文检索四引擎历史会话（Enter 智能接入/续聊）"
+              : "搜项目/会话 · Tab 项目动作 · + 速记(@项目 !高) · > 命令"
+          }
+          className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+        />
+        <kbd className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+          ESC
+        </kbd>
+      </div>
+
+      {/* Mode Switcher Bar (hidden while drilled or in + / > prefix modes) */}
+      {!drilledProject && inputModeInfo.mode === "all" && (
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)]/70 bg-[var(--surface-base)]/60 px-4 py-1.5 text-[11px]">
           <div className="inline-flex rounded-md bg-[var(--surface-panel)] p-0.5">
             <button
@@ -719,7 +1205,7 @@ export function CommandPalette({
               }`}
             >
               <MessageSquare className="h-3 w-3" />
-              历史会话全文搜
+              四引擎全文搜
             </button>
           </div>
           <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
@@ -752,8 +1238,91 @@ export function CommandPalette({
             </button>
           </div>
         </div>
+      )}
 
-        <div className="max-h-80 overflow-y-auto p-2">
+      {/* Body: Inline Quick Capture Preview OR Result List */}
+      {inputModeInfo.mode === "capture" && parsedCapture ? (
+        <div
+          data-testid="palette-inline-capture"
+          className="flex-1 space-y-3 overflow-y-auto p-4"
+        >
+          <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/35 p-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">
+                {parsedCapture.title || "输入待改项内容，回车 1 秒入库..."}
+              </span>
+              <span
+                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold ${PRIORITY_META[parsedCapture.priority].badgeClass}`}
+              >
+                {PRIORITY_META[parsedCapture.priority].label}优先级
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                目标项目：
+                <strong className="text-[var(--text-primary)]">
+                  {parsedCapture.matchedProject
+                    ? projectTitle(parsedCapture.matchedProject)
+                    : "未匹配到项目"}
+                </strong>
+              </span>
+              <button
+                type="button"
+                disabled={
+                  captureSubmitting ||
+                  !parsedCapture.title ||
+                  !parsedCapture.matchedProject
+                }
+                onClick={() => void submitInlineCapture()}
+                className="pm-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
+              >
+                {captureSubmitting ? "保存中..." : "回车保存 (Enter)"}
+              </button>
+            </div>
+          </div>
+
+          {parsedCapture.candidateProjects.length > 0 && (
+            <div>
+              <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                快速切换目标项目（或按 Tab 循环 / 输入 @项目名）：
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {parsedCapture.candidateProjects.map((proj) => {
+                  const selected = parsedCapture.matchedProject?.id === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => {
+                        setCaptureProjectOverrideId(proj.id);
+                        inputRef.current?.focus();
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                          : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {proj.isPinned && (
+                        <Pin className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                      )}
+                      {projectTitle(proj)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--text-muted)]">
+            语法提示：<code className="font-mono">+ @项目名 修复登录闪烁 !高</code>{" "}
+            （支持 <code className="font-mono">!高 / !中 / !低</code>）
+          </p>
+        </div>
+      ) : (
+        <div
+          className={`overflow-y-auto p-2 ${standalone ? "min-h-0 flex-1" : "max-h-80"}`}
+        >
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--text-muted)]">
               {mode === "sessions"
@@ -829,32 +1398,32 @@ export function CommandPalette({
                     {hit &&
                       (!hit.engine || hit.engine === "claude") &&
                       hit.cardState === "deleted" && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          api
-                            .restoreDeletedAgentSessions([hit.jsonlPath], false)
-                            .then((rep) => {
-                              onToast?.(rep.message, "success");
-                              onStealthChanged?.();
-                            })
-                            .catch((err) => onToast?.(String(err), "error"));
-                        }}
-                        title="重建该会话的原生 Agent View 卡片"
-                        className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                      >
-                        <RotateCcw className="h-2.5 w-2.5" />
-                        恢复卡片
-                      </button>
-                    )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            api
+                              .restoreDeletedAgentSessions([hit.jsonlPath], false)
+                              .then((rep) => {
+                                onToast?.(rep.message, "success");
+                                onStealthChanged?.();
+                              })
+                              .catch((err) => onToast?.(String(err), "error"));
+                          }}
+                          title="重建该会话的原生 Agent View 卡片"
+                          className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          恢复卡片
+                        </button>
+                      )}
                     {hit && (
                       <span className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
                         <Terminal className="h-2.5 w-2.5" />
                         {hit.cardState === "deleted" ? "续聊" : "接入"}
                       </span>
                     )}
-                    {item.kind === "project" && item.projectPath && (
+                    {item.kind === "project" && item.project && (
                       <div
                         className={`flex items-center gap-1 transition ${
                           selected
@@ -863,70 +1432,33 @@ export function CommandPalette({
                         }`}
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {onOpenProjectTab && item.projectId && (
-                          <>
-                            <button
-                              type="button"
-                              title="直达该项目 AI 配置（Claude & 反重力 AGY）"
-                              onClick={() => {
-                                onClose();
-                                onOpenProjectTab(item.projectId!, "ai_profile");
-                              }}
-                              className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
-                            >
-                              AI配置
-                            </button>
-                            {item.hasGit && (
-                              <button
-                                type="button"
-                                title="直达该项目 Git 工作流"
-                                onClick={() => {
-                                  onClose();
-                                  onOpenProjectTab(item.projectId!, "git_workflow");
-                                }}
-                                className="rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                              >
-                                Git
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title="直达该项目文档与记忆"
-                              onClick={() => {
-                                onClose();
-                                onOpenProjectTab(item.projectId!, "docs_memory");
-                              }}
-                              className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              文档
-                            </button>
-                          </>
-                        )}
-                        {onContinueClaude && (
+                        <button
+                          type="button"
+                          data-testid={`palette-drill-btn-${item.project.id}`}
+                          title="原地展开项目专属动作 (Tab)"
+                          onClick={() => {
+                            setDrilledProject(item.project!);
+                            setQuery("");
+                            setActiveIdx(0);
+                            inputRef.current?.focus();
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                        >
+                          动作
+                          <kbd className="font-mono text-[9px] opacity-70">Tab</kbd>
+                        </button>
+                        {!item.project.isMissing && (
                           <button
                             type="button"
-                            title="续聊 Claude (Ctrl+Enter)"
+                            title={`使用默认引擎续聊 (Ctrl+Enter)`}
                             onClick={() => {
                               onClose();
-                              onContinueClaude(item.projectPath!);
+                              launchProjectEngine(item.project!);
                             }}
                             className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                           >
                             <Play className="h-2.5 w-2.5" />
                             续聊
-                          </button>
-                        )}
-                        {onOpenEditor && (
-                          <button
-                            type="button"
-                            title="在编辑器打开 (Alt+Enter)"
-                            onClick={() => {
-                              onClose();
-                              onOpenEditor(item.projectPath!);
-                            }}
-                            className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            <Code2 className="h-3 w-3" />
                           </button>
                         )}
                       </div>
@@ -942,12 +1474,33 @@ export function CommandPalette({
             })
           )}
         </div>
+      )}
 
-        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-4 py-2 text-[10.5px] text-[var(--text-muted)]">
-          <span>↑↓ 选择 · Enter 打开</span>
-          <span>Ctrl+Enter 续聊 Claude · Alt+Enter 编辑器</span>
-        </div>
+      <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-4 py-2 text-[10.5px] text-[var(--text-muted)]">
+        <span>
+          {drilledProject
+            ? "↑↓ 选择 · Enter 执行 · Backspace 返回"
+            : inputModeInfo.mode === "capture"
+            ? "Enter 立即记入 · Tab 切换项目 · Esc 取消"
+            : "↑↓ 选择 · Tab 展开项目动作 · + 速记 · > 命令"}
+        </span>
+        <span>Ctrl+Enter 默认引擎续聊 · Alt+Enter 编辑器</span>
       </div>
+    </div>
+  );
+
+  if (standalone) {
+    return panel;
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[13vh] backdrop-blur-[2px]"
+      onClick={onClose}
+    >
+      {panel}
     </div>
   );
 }

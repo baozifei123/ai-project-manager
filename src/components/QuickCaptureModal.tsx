@@ -1,21 +1,26 @@
 import { Play, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import {
   KIND_META,
   PRIORITY_META,
   PRIORITY_ORDER,
   projectTitle,
+  type AgentStealthOverview,
   type AiEngine,
   type ChangeKind,
   type Priority,
   type ProjectView,
+  type T3ProjectActivitySummary,
 } from "../types";
 
 export function QuickCaptureModal({
   open,
   onClose,
   projects,
+  stealthOverview,
+  t3ActivityMap,
   defaultProjectId,
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3", "codex"],
@@ -25,6 +30,8 @@ export function QuickCaptureModal({
   open: boolean;
   onClose: () => void;
   projects: ProjectView[];
+  stealthOverview?: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null;
   defaultProjectId?: string | null;
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
@@ -47,10 +54,10 @@ export function QuickCaptureModal({
         .filter((p) => p.stage !== "archived")
         .sort(
           (a, b) =>
-            (b.claudeActivity.lastActiveTs ?? 0) -
-            (a.claudeActivity.lastActiveTs ?? 0)
+            effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+            effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
         ),
-    [projects]
+    [projects, stealthOverview, t3ActivityMap]
   );
 
   const [projectId, setProjectId] = useState("");

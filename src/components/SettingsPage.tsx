@@ -22,6 +22,7 @@ import { api, copyTextToClipboard } from "../api";
 import { getEnabledEngines } from "../lib/aiEngine";
 import { invalidateT3OverviewCache } from "../lib/pageCache";
 import { hasSessionSyncChanges, undoSessionLinkageSync } from "../lib/sessionLinkage";
+import { playSubtleChime } from "../lib/subtleAudio";
 import type {
   AgyCliStatus,
   AiEngine,
@@ -30,6 +31,7 @@ import type {
   CodexCliStatus,
   IgnoredDirectory,
   ScanRoot,
+  SpotlightShortcutStatus,
   T3CliStatus,
   TokenCacheStats,
 } from "../types";
@@ -65,6 +67,8 @@ export function SettingsPage({
   const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [spotlightStatus, setSpotlightStatus] =
+    useState<SpotlightShortcutStatus | null>(null);
   const [cacheStats, setCacheStats] = useState<TokenCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [syncingLinkage, setSyncingLinkage] = useState(false);
@@ -89,6 +93,19 @@ export function SettingsPage({
       window.localStorage.setItem("ai-pm-settings-tab-v1", settingsTab);
     } catch {}
   }, [settingsTab]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getSpotlightShortcutStatus()
+      .then((st) => {
+        if (active) setSpotlightStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [draft.spotlightShortcutEnabled, draft.spotlightShortcut]);
 
   const enabledEngines = getEnabledEngines(draft);
   const claudeEnabled = enabledEngines.includes("claude");
@@ -1213,6 +1230,45 @@ export function SettingsPage({
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[var(--text-secondary)]">
+                      悬浮窗独立主题
+                    </span>
+                    <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">
+                      {(
+                        [
+                          ["obsidian", "曜石深色"],
+                          ["follow", "跟随主界面"],
+                          ["light", "纯净浅色"],
+                        ] as const
+                      ).map(([themeVal, themeLabel]) => {
+                        const active =
+                          (draft.floatingBallTheme ?? "obsidian") === themeVal;
+                        return (
+                          <button
+                            key={themeVal}
+                            type="button"
+                            data-testid={`settings-fb-theme-${themeVal}`}
+                            onClick={() => {
+                              const next = {
+                                ...draft,
+                                floatingBallTheme: themeVal,
+                              };
+                              setDraft(next);
+                              handleSaveSettings(next);
+                            }}
+                            className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? "bg-sky-600 text-white shadow-xs"
+                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {themeLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">
                       默认显示条数（超出可在悬浮窗原地展开）：
                     </span>
                     <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5">
@@ -1295,6 +1351,165 @@ export function SettingsPage({
                 className="h-4 w-4 rounded accent-sky-600"
               />
             </label>
+
+            {/* Global Standalone Spotlight Launcher */}
+            <div className="space-y-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                    <span>全局极速启动器（独立轻浮窗）</span>
+                    {spotlightStatus?.conflictMessage ? (
+                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                        热键冲突
+                      </span>
+                    ) : (draft.spotlightShortcutEnabled ?? true) ? (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        已就绪
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    不唤起主窗口即可在当前屏幕居中瞬弹：秒搜项目/四引擎会话、Tab 原地展开项目动作、输入 <code className="font-mono">+ @项目 内容 !高</code> 1 秒记待改
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="settings-spotlight-toggle"
+                  checked={draft.spotlightShortcutEnabled ?? true}
+                  onChange={(e) => {
+                    const next: AppSettings = {
+                      ...draft,
+                      spotlightShortcutEnabled: e.target.checked,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded accent-sky-600"
+                />
+              </div>
+
+              {(draft.spotlightShortcutEnabled ?? true) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2.5 text-[11.5px]">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--text-secondary)]">呼出热键</span>
+                    <select
+                      data-testid="settings-spotlight-shortcut"
+                      value={draft.spotlightShortcut ?? "Alt+Space"}
+                      onChange={(e) => {
+                        const next: AppSettings = {
+                          ...draft,
+                          spotlightShortcut: e.target.value,
+                        };
+                        setDraft(next);
+                        handleSaveSettings(next);
+                      }}
+                      className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    >
+                      <option value="Alt+Space">Alt + Space（推荐）</option>
+                      <option value="Alt+Shift+Space">Alt + Shift + Space</option>
+                      <option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
+                      <option value="Ctrl+Alt+Space">Ctrl + Alt + Space</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      api.openSpotlightWindow().catch(() => {});
+                    }}
+                    className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  >
+                    立即测试呼出
+                  </button>
+                </div>
+              )}
+
+              {spotlightStatus?.conflictMessage && (
+                <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                  {spotlightStatus.conflictMessage}
+                </p>
+              )}
+            </div>
+
+            {/* Display Density & Optional Subtle Audio Chime */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">
+                    界面显示密度
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    紧凑模式收紧行高与间距，适合多项目一屏浏览
+                  </div>
+                </div>
+                <div className="inline-flex shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-[11px] font-medium">
+                  {(
+                    [
+                      ["comfortable", "舒适"],
+                      ["compact", "紧凑"],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const active = (draft.uiDensity ?? "comfortable") === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        data-testid={`settings-density-${val}`}
+                        onClick={() => {
+                          const next: AppSettings = { ...draft, uiDensity: val };
+                          setDraft(next);
+                          handleSaveSettings(next);
+                        }}
+                        className={`rounded-md px-2.5 py-1 transition ${
+                          active
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+                    <span>轻柔完成提示音</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playSubtleChime("complete", { force: true });
+                      }}
+                      className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                    >
+                      试听
+                    </button>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                    默认关闭；开启后 AI 会话完成或待确认时轻响双音
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="settings-subtle-audio-toggle"
+                  checked={Boolean(draft.subtleAudioEnabled)}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    const next: AppSettings = {
+                      ...draft,
+                      subtleAudioEnabled: enabled,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                    if (enabled) {
+                      playSubtleChime("complete", { force: true });
+                    }
+                  }}
+                  className="h-4 w-4 shrink-0 rounded accent-sky-600"
+                />
+              </div>
+            </div>
 
             <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <div>

@@ -2,7 +2,19 @@ import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { ActionJobDrawer, type JobRecord } from "./components/ActionJobDrawer";
+import { type JobRecord } from "./components/ActionJobDrawer";
+import { PageViewSkeleton } from "./components/Skeletons";
+import { TitleBar } from "./components/TitleBar";
+import {
+  canGoBack,
+  canGoForward,
+  createNavHistory,
+  pushNavEntry,
+  stepNavBack,
+  stepNavForward,
+} from "./lib/navHistory";
+import { applyDocumentTheme } from "./lib/themeSync";
+import { findLatestUndoToast } from "./lib/undoManager";
 import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
 import { OverviewPage } from "./components/OverviewPage";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
@@ -94,6 +106,7 @@ const AiAssetsPage = lazy(() =>
 import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
 import { computeCrossEngineAlertSummary } from "./lib/unifiedRadar";
 import {
+  STAGE_META,
   projectTitle,
   type ActionJobEvent,
   type AgentStealthOverview,
@@ -106,6 +119,7 @@ import {
   type Priority,
   type ProjectKind,
   type ProjectView,
+  type SpotlightShortcutStatus,
   type StealthActionReport,
   type T3Overview,
   type T3ProjectActivitySummary,
@@ -149,6 +163,10 @@ export function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     null
   );
+  const [navHistory, setNavHistory] = useState(() =>
+    createNavHistory({ tab: "overview", projectId: null })
+  );
+  const navSteppingRef = useRef(false);
   const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(
     null
   );
@@ -164,6 +182,8 @@ export function App() {
   }>({ boundCount: 0, alertCount: 0 });
   const [cachedUpdateRadar, setCachedUpdateRadar] =
     useState<AiUpdateRadarReport | null>(null);
+  const [spotlightStatus, setSpotlightStatus] =
+    useState<SpotlightShortcutStatus | null>(null);
 
   // Load 24h local SQLite update radar cache once on startup (zero network calls)
   useEffect(() => {
@@ -172,6 +192,12 @@ export function App() {
       .getCachedAiUpdateRadar()
       .then((rep) => {
         if (active && rep) setCachedUpdateRadar(rep);
+      })
+      .catch(() => {});
+    api
+      .getSpotlightShortcutStatus()
+      .then((st) => {
+        if (active) setSpotlightStatus(st);
       })
       .catch(() => {});
     return () => {
@@ -216,7 +242,49 @@ export function App() {
   }, []);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
+  const toastsRef = useRef<ToastMsg[]>([]);
+  toastsRef.current = toasts;
   const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const [bladeWidth, setBladeWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem("ai-pm-blade-width-v1") ?? "0");
+      if (Number.isFinite(saved) && saved >= 320 && saved <= 640) {
+        return Math.round(saved);
+      }
+    } catch {}
+    return 410;
+  });
+  const [resizingBlade, setResizingBlade] = useState(false);
+
+  const startBladeResize = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = bladeWidth;
+      setResizingBlade(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+      let latestW = startW;
+
+      const onMove = (ev: MouseEvent) => {
+        latestW = Math.min(640, Math.max(320, Math.round(startW - (ev.clientX - startX))));
+        setBladeWidth(latestW);
+      };
+      const onUp = () => {
+        setResizingBlade(false);
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        try {
+          window.localStorage.setItem("ai-pm-blade-width-v1", String(latestW));
+        } catch {}
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [bladeWidth]
+  );
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [stealthOverview, setStealthOverview] =
     useState<AgentStealthOverview | null>(null);
@@ -575,27 +643,11 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [loadStealthOverview]);
 
-  // Apply theme & visual preset
-  useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.preset = settings.visualPreset ?? "neutral";
-    const apply = (dark: boolean) => {
-      root.classList.toggle("dark", dark);
-    };
-    if (settings.theme === "dark") {
-      apply(true);
-      return;
-    }
-    if (settings.theme === "light") {
-      apply(false);
-      return;
-    }
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    apply(mq.matches);
-    const handler = (e: MediaQueryListEvent) => apply(e.matches);
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, [settings.theme, settings.visualPreset]);
+  // Apply theme, visual preset & display density
+  useEffect(
+    () => applyDocumentTheme(settings),
+    [settings.theme, settings.visualPreset, settings.uiDensity]
+  );
 
   // Background auto-hide scheduler (initial check 5s after enabling/start, then every 10 minutes)
   const autoHideEnabled = stealthOverview?.autoHideEnabled ?? false;
@@ -683,6 +735,41 @@ export function App() {
     [loadStealthOverview]
   );
 
+  // Sync navigation history whenever activeTab or selectedProjectId changes
+  useEffect(() => {
+    if (navSteppingRef.current) {
+      navSteppingRef.current = false;
+      return;
+    }
+    setNavHistory((prev) =>
+      pushNavEntry(prev, { tab: activeTab, projectId: selectedProjectId })
+    );
+  }, [activeTab, selectedProjectId]);
+
+  const handleNavBack = useCallback(() => {
+    setNavHistory((prev) => {
+      const { state, entry } = stepNavBack(prev);
+      if (!entry) return prev;
+      navSteppingRef.current = true;
+      setActiveTab(entry.tab);
+      setSelectedProjectId(entry.projectId);
+      setDetailInitialTab(null);
+      return state;
+    });
+  }, []);
+
+  const handleNavForward = useCallback(() => {
+    setNavHistory((prev) => {
+      const { state, entry } = stepNavForward(prev);
+      if (!entry) return prev;
+      navSteppingRef.current = true;
+      setActiveTab(entry.tab);
+      setSelectedProjectId(entry.projectId);
+      setDetailInitialTab(null);
+      return state;
+    });
+  }, []);
+
   // Quietly refresh CLI toolbox sidebar badge (zero subprocesses, mtime + PATH check only)
   const refreshCliBadgeStats = useCallback(async () => {
     try {
@@ -737,10 +824,32 @@ export function App() {
         setQuickCaptureOpen(true);
         return;
       }
+      if (mod && !e.shiftKey && !e.altKey && !editing && e.key.toLowerCase() === "z") {
+        const undoToast = findLatestUndoToast(toastsRef.current);
+        if (undoToast?.action) {
+          e.preventDefault();
+          const fn = undoToast.action.onClick;
+          dismissToast(undoToast.id);
+          fn();
+          return;
+        }
+      }
       if (mod && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
         return;
+      }
+      if (e.altKey && !mod && !e.shiftKey && !editing) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          handleNavBack();
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          handleNavForward();
+          return;
+        }
       }
       if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-7]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
@@ -768,7 +877,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleSelectTab]);
+  }, [dismissToast, handleNavBack, handleNavForward, handleSelectTab]);
 
   // Listen to tray menu "refresh", floating-ball "open-quick-capture", and "settings-changed" events
   useEffect(() => {
@@ -778,6 +887,8 @@ export function App() {
     let unlistenSettings: (() => void) | null = null;
     let unlistenOpenT3: (() => void) | null = null;
     let unlistenOpenProgress: (() => void) | null = null;
+    let unlistenSpotlightStatus: (() => void) | null = null;
+    let unlistenSpotlightAction: (() => void) | null = null;
     listen("tray-refresh", () => {
       scanAll(false);
       setRefreshNonce((n) => n + 1);
@@ -825,6 +936,77 @@ export function App() {
       if (disposed) fn();
       else unlistenOpenProgress = fn;
     });
+    listen<SpotlightShortcutStatus>("spotlight-shortcut-status-changed", (ev) => {
+      if (!disposed && ev.payload) {
+        setSpotlightStatus(ev.payload);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenSpotlightStatus = fn;
+    });
+    listen<Record<string, unknown>>("spotlight-main-action", (ev) => {
+      if (disposed || !ev.payload || typeof ev.payload !== "object") return;
+      const p = ev.payload;
+      const type = String(p.type ?? "");
+      if (type === "open_project" && typeof p.projectId === "string") {
+        setDetailInitialTab(null);
+        setSelectedProjectId(p.projectId);
+      } else if (
+        type === "open_project_tab" &&
+        typeof p.projectId === "string" &&
+        typeof p.tab === "string"
+      ) {
+        setDetailInitialTab(p.tab as DetailTab);
+        setDetailInitialTabNonce((n) => n + 1);
+        setSelectedProjectId(p.projectId);
+      } else if (type === "select_tab" && typeof p.tab === "string") {
+        setSelectedProjectId(null);
+        setActiveTab(p.tab as NavTab);
+      } else if (type === "open_t3_thread" && typeof p.threadId === "string") {
+        setFocusT3ThreadId(p.threadId);
+        setSelectedProjectId(null);
+        setActiveTab("sessions");
+      } else if (type === "refresh_all") {
+        scanAll(false);
+      } else if (type === "batch_import") {
+        setBatchImportOpen(true);
+      } else if (type === "cycle_preset") {
+        const order: VisualPreset[] = ["neutral", "paper", "obsidian", "vanguard"];
+        const cur = settingsRef.current.visualPreset ?? "neutral";
+        const nextPreset = order[(order.indexOf(cur) + 1) % order.length];
+        api
+          .saveSettings({ ...settingsRef.current, visualPreset: nextPreset })
+          .then((saved) => setSettings(saved))
+          .catch(() => {});
+      } else if (type === "toggle_floating_ball") {
+        const nextEnabled = !(settingsRef.current.floatingBallEnabled ?? true);
+        api
+          .saveSettings({
+            ...settingsRef.current,
+            floatingBallEnabled: nextEnabled,
+          })
+          .then((saved) => setSettings(saved))
+          .catch(() => {});
+      } else if (type === "smart_hide") {
+        api
+          .smartHideStaleAgentSessions(72, true, true, 1)
+          .then(() => {
+            void scanAll(true);
+          })
+          .catch(() => {});
+      } else if (type === "sync_sessions") {
+        const home = settingsRef.current.t3codeHomePath?.trim() || null;
+        api
+          .syncAllProjectsToSessions(home)
+          .then(() => {
+            void scanAll(true);
+          })
+          .catch(() => {});
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenSpotlightAction = fn;
+    });
     return () => {
       disposed = true;
       if (unlistenRefresh) unlistenRefresh();
@@ -832,6 +1014,8 @@ export function App() {
       if (unlistenSettings) unlistenSettings();
       if (unlistenOpenT3) unlistenOpenT3();
       if (unlistenOpenProgress) unlistenOpenProgress();
+      if (unlistenSpotlightStatus) unlistenSpotlightStatus();
+      if (unlistenSpotlightAction) unlistenSpotlightAction();
     };
   }, [scanAll]);
 
@@ -1143,6 +1327,21 @@ export function App() {
     try {
       const updated = await api.updateProject({ id, stage });
       setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+      if (prevStage && prevStage !== stage) {
+        const title = projectTitle(targetProj ?? updated);
+        pushToast(`已将「${title}」移至${STAGE_META[stage].label}`, "success", {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              const reverted = await api.updateProject({ id, stage: prevStage });
+              setProjects((prev) => prev.map((p) => (p.id === id ? reverted : p)));
+              pushToast(`已撤回「${title}」阶段更改`, "info");
+            } catch (err) {
+              pushToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        });
+      }
       notifyStageLinkage(
         id,
         projectTitle(targetProj ?? updated),
@@ -1240,6 +1439,26 @@ export function App() {
         isPinned: nextPinned,
       });
       setProjects((prev) => prev.map((item) => (item.id === p.id ? updated : item)));
+      pushToast(
+        nextPinned ? `已置顶「${projectTitle(p)}」` : `已取消置顶「${projectTitle(p)}」`,
+        "success",
+        {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              const reverted = await api.updateProject({
+                id: p.id,
+                isPinned: !nextPinned,
+              });
+              setProjects((prev) =>
+                prev.map((item) => (item.id === p.id ? reverted : item))
+              );
+            } catch (err) {
+              pushToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        }
+      );
       if (settingsRef.current.autoSyncStageToSessions) {
         void runProjectSessionLinkage(p.id, true, false);
       }
@@ -1514,6 +1733,23 @@ export function App() {
       .catch((e) => pushToast(`启动续聊失败: ${String(e)}`, "error"));
   };
 
+  const handleToggleUiDensity = async () => {
+    const nextDensity =
+      settings.uiDensity === "compact" ? "comfortable" : "compact";
+    const nextSettings: AppSettings = { ...settings, uiDensity: nextDensity };
+    setSettings(nextSettings);
+    try {
+      const saved = await api.saveSettings(nextSettings);
+      setSettings(saved);
+      pushToast(
+        nextDensity === "compact" ? "已切换为紧凑显示密度" : "已切换为舒适显示密度",
+        "success"
+      );
+    } catch (err) {
+      pushToast(`保存显示密度失败: ${String(err)}`, "error");
+    }
+  };
+
   const handleCycleVisualPreset = async () => {
     const order: VisualPreset[] = ["neutral", "paper", "obsidian", "vanguard"];
     const names: Record<VisualPreset, string> = {
@@ -1611,98 +1847,155 @@ export function App() {
     [stealthOverview, t3Overview, enabledEngines, settings]
   );
 
+  const visibleUnmanagedT3 = useMemo(
+    () =>
+      unmanagedT3Projects.filter(
+        (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
+      ),
+    [unmanagedT3Projects, dismissedT3Keys]
+  );
+
+  const selectedProjectTitle = useMemo(() => {
+    if (!selectedProjectId) return null;
+    const found = projects.find((p) => p.id === selectedProjectId);
+    return found ? projectTitle(found) : null;
+  }, [projects, selectedProjectId]);
+
+  const handleAdoptUnmanagedT3 = useCallback(
+    async (paths: string[]) => {
+      try {
+        const rep = await api.adoptT3ProjectsAsActive(paths);
+        await Promise.all([scanAll(true), refreshT3LinkageState()]);
+        pushToast(
+          `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
+          rep.failed > 0 ? "error" : "success"
+        );
+      } catch (err) {
+        pushToast(`导入失败: ${String(err)}`, "error");
+      }
+    },
+    [pushToast, refreshT3LinkageState, scanAll]
+  );
+
+  const handleDismissUnmanagedT3 = useCallback((paths: string[]) => {
+    setDismissedT3Keys((prev) => {
+      const next = new Set(prev);
+      for (const p of paths) next.add(normalizeWinPathKey(p));
+      return next;
+    });
+  }, []);
+
+  const handleRequestCleanTmp = useCallback(() => {
+    if (!tmpWarnStats) return;
+    const gb = (tmpWarnStats.totalBytes / 1024 / 1024 / 1024).toFixed(2);
+    setConfirmState({
+      title: `安全清理任务 tmp 缓存（约 ${gb} GB）？`,
+      description: `将仅清空 ${tmpWarnStats.cleanableDirCount} 个已停止任务目录内的 tmp/ 临时缓存（跳过 ${tmpWarnStats.skippedLiveCount} 个运行中会话）。所有 Agent View 卡片与 .jsonl 对话记录 100% 保留。`,
+      confirmLabel: "安全清理 tmp",
+      danger: false,
+      onConfirm: async () => {
+        setTmpCleaning(true);
+        try {
+          const rep = await api.cleanJobsTmpCache();
+          pushToast(rep.message, "success");
+          setTmpWarnStats(null);
+        } catch (err) {
+          pushToast(`清理 tmp 失败: ${String(err)}`, "error");
+        } finally {
+          setTmpCleaning(false);
+        }
+      },
+    });
+  }, [pushToast, tmpWarnStats]);
+
+  const handleSnoozeTmpWarn = useCallback(() => {
+    try {
+      window.localStorage.setItem(
+        "ai-pm-tmp-alert-snooze-until-v1",
+        String(Date.now() + 7 * 86400_000)
+      );
+    } catch {}
+    setTmpWarnStats(null);
+  }, []);
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--surface-base)] text-[var(--text-primary)]">
-      <Sidebar
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--surface-base)] text-[var(--text-primary)]">
+      <TitleBar
         activeTab={activeTab}
-        onSelectTab={handleSelectTab}
+        selectedProjectTitle={selectedProjectTitle}
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+        canGoBack={canGoBack(navHistory)}
+        canGoForward={canGoForward(navHistory)}
+        onGoBack={handleNavBack}
+        onGoForward={handleNavForward}
         onOpenCommandPalette={() => setPaletteOpen(true)}
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
-        onOpenShortcuts={() => setShortcutHelpOpen(true)}
-        updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
-        projects={projects}
-        enabledAiEngines={enabledEngines}
-        stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
-        stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
         crossEngineAlerts={crossEngineAlerts}
-        cliBoundCount={cliBadgeStats.boundCount}
-        cliAlertCount={cliBadgeStats.alertCount}
-        scanning={scanning}
-        lastScannedAt={lastScannedAt}
-        onRefreshAll={() => {
-          scanAll(false);
-          loadStealthOverview(true);
-          void refreshCliBadgeStats();
+        onOpenSessionsRadar={() => {
+          setSessionsProjectFilter(null);
+          handleSelectTab("sessions");
         }}
-        collapsed={sidebarCollapsed}
-        onToggleCollapsed={() => setSidebarCollapsed((v) => !v)}
+        jobs={jobs}
+        onDismissJob={(jobId) =>
+          setJobs((prev) => prev.filter((j) => j.jobId !== jobId))
+        }
+        unmanagedT3Projects={visibleUnmanagedT3}
+        t3Enabled={enabledEngines.includes("t3")}
+        onAdoptUnmanagedT3={(paths) => {
+          void handleAdoptUnmanagedT3(paths);
+        }}
+        onOpenBatchImport={handleOpenBatchImport}
+        onDismissUnmanagedT3={handleDismissUnmanagedT3}
+        tmpWarnStats={tmpWarnStats}
+        tmpCleaning={tmpCleaning}
+        onRequestCleanTmp={handleRequestCleanTmp}
+        onSnoozeTmpWarn={handleSnoozeTmpWarn}
+        updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
+        onOpenAiAssets={() => handleSelectTab("assets")}
+        cliAlertCount={cliBadgeStats.alertCount}
+        onOpenCliToolbox={() => handleSelectTab("cli")}
+        spotlightConflictMessage={spotlightStatus?.conflictMessage ?? null}
+        onOpenDesktopSettings={() => {
+          try {
+            window.localStorage.setItem("ai-pm-settings-tab-v1", "desktop");
+          } catch {}
+          handleSelectTab("settings");
+        }}
       />
 
-      <main className="pm-workspace-bg flex min-w-0 flex-1 flex-col overflow-hidden">
-        {tmpWarnStats && (
-          <div
-            data-testid="tmp-disk-warn-banner"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-5 py-2 text-xs text-amber-900 dark:text-amber-200"
-          >
-            <span>
-              检测到已停止后台任务的 <code className="font-mono">tmp/</code> 临时缓存已占用{" "}
-              <strong className="font-mono">
-                {(tmpWarnStats.totalBytes / 1024 / 1024 / 1024).toFixed(2)} GB
-              </strong>
-              （{tmpWarnStats.cleanableDirCount} 个目录，安全清理绝不删除 Agent View 卡片和对话历史）
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={tmpCleaning}
-                onClick={() => {
-                  const gb = (
-                    tmpWarnStats.totalBytes /
-                    1024 /
-                    1024 /
-                    1024
-                  ).toFixed(2);
-                  setConfirmState({
-                    title: `安全清理任务 tmp 缓存（约 ${gb} GB）？`,
-                    description: `将仅清空 ${tmpWarnStats.cleanableDirCount} 个已停止任务目录内的 tmp/ 临时缓存（跳过 ${tmpWarnStats.skippedLiveCount} 个运行中会话）。所有 Agent View 卡片与 .jsonl 对话记录 100% 保留。`,
-                    confirmLabel: "安全清理 tmp",
-                    danger: false,
-                    onConfirm: async () => {
-                      setTmpCleaning(true);
-                      try {
-                        const rep = await api.cleanJobsTmpCache();
-                        pushToast(rep.message, "success");
-                        setTmpWarnStats(null);
-                      } catch (err) {
-                        pushToast(`清理 tmp 失败: ${String(err)}`, "error");
-                      } finally {
-                        setTmpCleaning(false);
-                      }
-                    },
-                  });
-                }}
-                className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700 disabled:opacity-40"
-              >
-                {tmpCleaning ? "清理中..." : "一键安全清理"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    window.localStorage.setItem(
-                      "ai-pm-tmp-alert-snooze-until-v1",
-                      String(Date.now() + 7 * 86400_000)
-                    );
-                  } catch {}
-                  setTmpWarnStats(null);
-                }}
-                className="text-[11px] opacity-80 hover:underline hover:opacity-100"
-              >
-                7 天内不再提醒
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          selectedProjectId={selectedProjectId}
+          inspectedProjectId={inspectedProjectId}
+          onSelectTab={handleSelectTab}
+          onOpenPinnedProject={(id) => {
+            setDetailInitialTab(null);
+            setSelectedProjectId(id);
+          }}
+          onOpenShortcuts={() => setShortcutHelpOpen(true)}
+          updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
+          projects={projects}
+          stealthOverview={stealthOverview}
+          t3ActivityMap={t3ActivityMap}
+          enabledAiEngines={enabledEngines}
+          stealthHiddenCount={stealthOverview?.hiddenCount ?? 0}
+          stealthUnreadCount={stealthOverview?.unreadCount ?? 0}
+          crossEngineAlerts={crossEngineAlerts}
+          cliBoundCount={cliBadgeStats.boundCount}
+          cliAlertCount={cliBadgeStats.alertCount}
+          scanning={scanning}
+          lastScannedAt={lastScannedAt}
+          onRefreshAll={() => {
+            scanAll(false);
+            loadStealthOverview(true);
+            void refreshCliBadgeStats();
+          }}
+          collapsed={sidebarCollapsed}
+        />
+
+        <main className="pm-workspace-bg flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="min-h-0 flex-1 overflow-hidden">
         <PageErrorBoundary
           resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
@@ -1712,16 +2005,16 @@ export function App() {
           }}
           onToast={pushToast}
         >
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
-                加载视图中...
-              </div>
-            }
-          >
+          <Suspense fallback={<PageViewSkeleton />}>
             {selectedProjectId ? (
               <ProjectDetailPage
                 projectId={selectedProjectId}
+                allProjects={projects}
+                onSwitchProject={(nextId, keepTab) => {
+                  setDetailInitialTab(keepTab);
+                  setDetailInitialTabNonce((n) => n + 1);
+                  setSelectedProjectId(nextId);
+                }}
                 refreshNonce={refreshNonce}
                 initialTab={detailInitialTab}
                 initialTabNonce={detailInitialTabNonce}
@@ -1793,28 +2086,6 @@ export function App() {
                       setSessionsProjectFilter(null);
                       handleSelectTab("sessions");
                     }}
-                    unmanagedT3Projects={unmanagedT3Projects.filter(
-                      (c) => !dismissedT3Keys.has(normalizeWinPathKey(c.path))
-                    )}
-                    onAdoptUnmanagedT3={async (paths) => {
-                      try {
-                        const rep = await api.adoptT3ProjectsAsActive(paths);
-                        await Promise.all([scanAll(true), refreshT3LinkageState()]);
-                        pushToast(
-                          `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
-                          rep.failed > 0 ? "error" : "success"
-                        );
-                      } catch (err) {
-                        pushToast(`导入失败: ${String(err)}`, "error");
-                      }
-                    }}
-                    onDismissUnmanagedT3={(paths) => {
-                      setDismissedT3Keys((prev) => {
-                        const next = new Set(prev);
-                        for (const p of paths) next.add(normalizeWinPathKey(p));
-                        return next;
-                      });
-                    }}
                     onStealthChanged={() => loadStealthOverview(true)}
                     inspectedProjectId={inspectedProjectId}
                     onOpenProject={(id) => setInspectedProjectId(id)}
@@ -1882,8 +2153,40 @@ export function App() {
                         className="fixed inset-0 z-20 bg-black/35 backdrop-blur-[1px] lg:hidden"
                         onClick={() => setInspectedProjectId(null)}
                       />
-                      <div className="fixed inset-y-0 right-0 z-30 w-[min(92vw,410px)] shadow-2xl lg:static lg:z-auto lg:w-[390px] lg:shrink-0 lg:shadow-none xl:w-[420px]">
-                        <ProjectMissionBlade
+                      <div
+                        className="pm-blade-in fixed inset-y-0 right-0 z-30 flex w-[min(92vw,410px)] shadow-2xl lg:static lg:z-auto lg:shrink-0 lg:shadow-none"
+                        style={{ width: undefined }}
+                      >
+                        {/* Left-edge drag resizer (desktop lg+) */}
+                        <div
+                          data-testid="mission-blade-resizer"
+                          onMouseDown={startBladeResize}
+                          onDoubleClick={() => {
+                            setBladeWidth(410);
+                            try {
+                              window.localStorage.setItem("ai-pm-blade-width-v1", "410");
+                            } catch {}
+                          }}
+                          title="拖动调整作战舱宽度（双击恢复默认）"
+                          className="group/blade hidden w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-transparent transition hover:bg-[var(--accent-soft)] lg:flex"
+                        >
+                          <div
+                            className={`h-8 w-0.5 rounded-full transition ${
+                              resizingBlade
+                                ? "h-full bg-[var(--accent)]"
+                                : "bg-transparent group-hover/blade:bg-[var(--accent)]/70"
+                            }`}
+                          />
+                        </div>
+                        <div
+                          className="min-w-0 flex-1 lg:w-[var(--blade-w)]"
+                          style={
+                            {
+                              "--blade-w": `${bladeWidth}px`,
+                            } as React.CSSProperties
+                          }
+                        >
+                          <ProjectMissionBlade
                           project={inspected}
                           refreshNonce={refreshNonce}
                           defaultAiEngine={settings.defaultAiEngine ?? "claude"}
@@ -1908,6 +2211,7 @@ export function App() {
                           }}
                           onToast={pushToast}
                         />
+                        </div>
                       </div>
                     </>
                   );
@@ -2020,6 +2324,7 @@ export function App() {
         </PageErrorBoundary>
         </div>
       </main>
+      </div>
 
       <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
 
@@ -2030,6 +2335,8 @@ export function App() {
           setQuickCaptureProjectId(null);
         }}
         projects={projects}
+        stealthOverview={stealthOverview}
+        t3ActivityMap={t3ActivityMap}
         defaultProjectId={quickCaptureProjectId ?? selectedProjectId}
         defaultAiEngine={settings.defaultAiEngine ?? "claude"}
         enabledAiEngines={getEnabledEngines(settings)}
@@ -2104,6 +2411,10 @@ export function App() {
             open={paletteOpen}
             onClose={() => setPaletteOpen(false)}
             projects={projects}
+            stealthOverview={stealthOverview}
+            t3ActivityMap={t3ActivityMap}
+            defaultAiEngine={settings.defaultAiEngine ?? "claude"}
+            enabledAiEngines={getEnabledEngines(settings)}
             onOpenProject={(id) => {
               setDetailInitialTab(null);
               setSelectedProjectId(id);
@@ -2117,6 +2428,15 @@ export function App() {
             onOpenEditor={(path) =>
               api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
             }
+            onOpenTerminal={(path) =>
+              api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
+            }
+            onOpenExplorer={(path) =>
+              api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
+            }
+            onQuickAddChange={handleQuickAddChange}
+            onQuickChangeStage={handleQuickChangeStage}
+            onTogglePin={handleTogglePin}
             onSelectTab={(tab) => {
               handleSelectTab(tab);
             }}
@@ -2131,6 +2451,7 @@ export function App() {
               setShowOverviewHiddenSection((v) => !v);
             }}
             onCycleVisualPreset={handleCycleVisualPreset}
+            onToggleUiDensity={handleToggleUiDensity}
             onToggleFloatingBall={() => {
               const nextEnabled = !(settings.floatingBallEnabled ?? false);
               const nextSettings = { ...settings, floatingBallEnabled: nextEnabled };
@@ -2192,13 +2513,6 @@ export function App() {
         )}
       </Suspense>
 
-      <ActionJobDrawer
-        jobs={jobs}
-        onDismiss={(jobId) =>
-          setJobs((prev) => prev.filter((j) => j.jobId !== jobId))
-        }
-      />
-
       {/* Refined Frosted Toast Stack — bottom-center so it never covers row right-side actions */}
       {toasts.length > 0 && (
         <div
@@ -2240,9 +2554,15 @@ export function App() {
                     dismissToast(t.id);
                     fn();
                   }}
-                  className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition-colors hover:brightness-110"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition-colors hover:brightness-110"
                 >
-                  {t.action.label}
+                  <span>{t.action.label}</span>
+                  {(t.action.label.includes("撤销") ||
+                    t.action.label.includes("撤回")) && (
+                    <kbd className="rounded border border-[var(--accent-border)] bg-[var(--surface-panel)]/70 px-1 py-0 font-mono text-[9px] leading-tight opacity-85">
+                      Ctrl+Z
+                    </kbd>
+                  )}
                 </button>
               )}
               <button

@@ -6821,12 +6821,7 @@ pub fn list_t3_project_activity_map(
             });
     }
     for t in &overview.threads {
-        if t.is_archived || t.is_settled || t.is_subagent {
-            continue;
-        }
-        // Exclude non-running threads belonging to archived T3 projects so paused/archived
-        // projects don't show misleading cyan active badges in the overview table.
-        if archived_project_ids.contains(t.project_id.as_str()) && !t.is_running {
+        if t.is_subagent {
             continue;
         }
         let key = path_key(&t.workspace_root);
@@ -6843,12 +6838,22 @@ pub fn list_t3_project_activity_map(
                 last_active_ts: None,
                 is_archived: false,
             });
+        // Retain historical last_active_ts across settled/archived threads so finishing and
+        // cleaning up a thread does not make the project's last-active timestamp jump backwards.
+        if let Some(t_ts) = ts {
+            entry.last_active_ts = Some(entry.last_active_ts.map_or(t_ts, |cur| cur.max(t_ts)));
+        }
+        if t.is_archived || t.is_settled {
+            continue;
+        }
+        // Exclude non-running threads belonging to archived T3 projects so paused/archived
+        // projects don't show misleading cyan active badges in the overview table.
+        if archived_project_ids.contains(t.project_id.as_str()) && !t.is_running {
+            continue;
+        }
         entry.active_threads += 1;
         if t.is_running {
             entry.running_threads += 1;
-        }
-        if let Some(t_ts) = ts {
-            entry.last_active_ts = Some(entry.last_active_ts.map_or(t_ts, |cur| cur.max(t_ts)));
         }
     }
     Ok(out)

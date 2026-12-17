@@ -2,15 +2,21 @@ import { describe, expect, it } from "vitest";
 import type { ProjectView } from "../types";
 import {
   BUILTIN_OVERVIEW_VIEWS,
+  FOCUS_VISIBLE_COLS,
+  GOVERNANCE_VISIBLE_COLS,
   buildKanbanLanes,
   buildProjectGroups,
+  describeProjectActivity,
+  effectiveLastActiveTs,
   hasAnyHealthAttention,
   isClearedSessionsProject,
   isDeletedSessionsProject,
+  isGovernanceColsActive,
   isProjectDormant,
   isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
+  summarizeProjectHealthAlert,
   tagChipClass,
 } from "./overviewUtils";
 
@@ -110,6 +116,48 @@ function makeProj(id: string, overrides?: Partial<ProjectView>): ProjectView {
     ...overrides,
   };
 }
+
+describe("quiet-when-healthy overview focus presets", () => {
+  it("returns null alert summary for a clean healthy dev project and general projects", () => {
+    const healthy = makeProj("clean-dev");
+    expect(summarizeProjectHealthAlert(healthy, true)).toBeNull();
+
+    const general = makeProj("notes", {
+      projectKind: "general",
+      health: {
+        ...healthy.health,
+        git: { ...healthy.health.git, initialized: false },
+      },
+    });
+    expect(summarizeProjectHealthAlert(general, true)).toBeNull();
+  });
+
+  it("summarizes actionable dirty git and ahead delivery issues into one compact alert", () => {
+    const base = makeProj("dirty-dev");
+    const dirty = makeProj("dirty-dev", {
+      health: {
+        ...base.health,
+        git: { ...base.health.git, state: "dirty", dirtyCount: 4 },
+      },
+      delivery: {
+        ...base.delivery,
+        githubState: "ahead",
+        aheadCount: 2,
+      },
+    });
+    const alert = summarizeProjectHealthAlert(dirty, true);
+    expect(alert).not.toBeNull();
+    expect(alert?.severity).toBe("warn");
+    expect(alert?.count).toBe(2);
+    expect(alert?.summary).toContain("Git 4 处未提交");
+    expect(alert?.summary).toContain("待推送 2 次提交");
+  });
+
+  it("distinguishes focus columns from governance columns", () => {
+    expect(isGovernanceColsActive(FOCUS_VISIBLE_COLS)).toBe(false);
+    expect(isGovernanceColsActive(GOVERNANCE_VISIBLE_COLS)).toBe(true);
+  });
+});
 
 describe("sortProjects", () => {
   it("respects manual sortOrder within pinned and unpinned tiers", () => {
@@ -494,5 +542,128 @@ describe("saved views, attention, dormancy & tags", () => {
     expect(isClearedSessionsProject(pDeletedPinned, stealth)).toBe(false);
     expect(isClearedSessionsProject(pNeverChatted, stealth)).toBe(false);
     expect(isClearedSessionsProject(pMixed, stealth)).toBe(false);
+  });
+
+  it("unifies 4 AI engines + git commit into effectiveLastActiveTs and describeProjectActivity", () => {
+    const baseProj = makeProj("audit-tree", {
+      path: "E:\\code\\审计技能树项目开发",
+      updatedAt: "2099-01-01T00:00:00Z", // DB metadata edit must NOT inflate activity ts
+      claudeActivity: {
+        lastActiveTs: 1_700_000_000,
+        lastPromptPreview: "old claude",
+        sessionCount: 3,
+        memoryCount: 0,
+      },
+      agyActivity: {
+        lastActiveTs: 1_700_001_000,
+        lastSessionId: "agy-1",
+        lastTitle: "agy chat",
+        sessionCount: 1,
+        liveCount: 0,
+      },
+      codexActivity: {
+        lastActiveTs: 1_700_002_000,
+        lastSessionId: "cx-1",
+        lastTitle: "codex fix",
+        sessionCount: 2,
+      },
+      health: {
+        ...makeProj("tmp").health,
+        git: {
+          ...makeProj("tmp").health.git,
+          lastCommitTs: 1_700_003_000,
+          lastCommitSubject: "fix(audit-tree): shuffle choices",
+        },
+      },
+    });
+
+    // Without T3 map -> Git commit wins over Codex/AGY/Claude
+    expect(effectiveLastActiveTs(baseProj, null, null)).toBe(1_700_003_000);
+    const descNoT3 = describeProjectActivity(baseProj, null, null);
+    expect(descNoT3.latestSource?.key).toBe("git");
+    expect(descNoT3.sources.map((s) => s.key)).toEqual([
+      "git",
+      "codex",
+      "agy",
+      "claude",
+    ]);
+
+    // With T3 map newer than Git -> T3 wins and tooltip starts with T3 Code
+    const t3Map = {
+      "e:\\code\\审计技能树项目开发": {
+        workspaceRoot: "E:\\code\\审计技能树项目开发",
+        activeThreads: 2,
+        runningThreads: 0,
+        lastActiveTs: 1_700_009_000,
+        isArchived: false,
+      },
+    };
+    expect(effectiveLastActiveTs(baseProj, null, t3Map)).toBe(1_700_009_000);
+    const descWithT3 = describeProjectActivity(baseProj, null, t3Map);
+    expect(descWithT3.latestSource?.key).toBe("t3");
+    expect(descWithT3.liveState).toBe("idle");
+    expect(descWithT3.tooltipLines[0]).toContain("最近来源：T3 Code");
+    expect(descWithT3.tooltipLines.some((l) => l.includes("Git 提交"))).toBe(true);
+    expect(descWithT3.tooltipLines.some((l) => l.includes("Codex"))).toBe(true);
+
+    // T3 running thread promotes liveState to "working" ("运行中") and pins above idle projects
+    const t3RunningMap = {
+      "e:\\code\\审计技能树项目开发": {
+        workspaceRoot: "E:\\code\\审计技能树项目开发",
+        activeThreads: 1,
+        runningThreads: 1,
+        lastActiveTs: 1_700_000_500,
+        isArchived: false,
+      },
+    };
+    const descRunning = describeProjectActivity(baseProj, null, t3RunningMap);
+    expect(descRunning.liveState).toBe("working");
+    expect(descRunning.liveTier).toBe(2);
+    expect(descRunning.label).toBe("运行中");
+
+    const newerIdle = makeProj("newer-idle", {
+      claudeActivity: {
+        lastActiveTs: 1_700_999_999,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    const sorted = sortProjects(
+      [newerIdle, baseProj],
+      "active",
+      null,
+      t3RunningMap
+    );
+    expect(sorted.map((p) => p.id)).toEqual(["audit-tree", "newer-idle"]);
+
+    // Dormant check respects recent T3 & Codex activity
+    const now = 1_700_009_500;
+    const oldClaudeOnly = makeProj("old-claude", {
+      path: "E:\\code\\审计技能树项目开发",
+      claudeActivity: {
+        lastActiveTs: now - 30 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    expect(isProjectDormant(oldClaudeOnly, null, now, 14, null)).toBe(true);
+    expect(isProjectDormant(oldClaudeOnly, null, now, 14, t3Map)).toBe(false);
+    const recentCodex = makeProj("recent-codex", {
+      claudeActivity: {
+        lastActiveTs: now - 30 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+      codexActivity: {
+        lastActiveTs: now - 3600,
+        lastSessionId: "cx-new",
+        lastTitle: "recent",
+        sessionCount: 1,
+      },
+    });
+    expect(isProjectDormant(recentCodex, null, now, 14, null)).toBe(false);
   });
 });

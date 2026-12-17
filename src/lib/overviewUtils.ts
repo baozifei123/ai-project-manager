@@ -10,9 +10,11 @@ import {
   type LifecycleStage,
   type Priority,
   type ProjectView,
+  type T3ProjectActivitySummary,
 } from "../types";
 import { getProjectStealthStats } from "./stealthUtils";
-import type { HealthFilter } from "./promptBundle";
+import { lookupT3ActivityForProject } from "./sessionLinkage";
+import { formatRelativeTime, type HealthFilter } from "./promptBundle";
 
 export type SortKey = "active" | "manual" | "priority" | "changes" | "updated" | "name";
 export type GroupByMode = "none" | "custom" | "kind" | "priority" | "stage";
@@ -73,7 +75,17 @@ export const COL_LIMITS: Record<
   actions: { defaultWidth: 120, min: 116, max: 160 },
 };
 
-export const DEFAULT_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
+export const FOCUS_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
+  priority: false,
+  stage: false,
+  health: false,
+  delivery: false,
+  focus: true,
+  active: true,
+  changes: true,
+};
+
+export const GOVERNANCE_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
   priority: true,
   stage: true,
   health: true,
@@ -82,6 +94,75 @@ export const DEFAULT_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
   active: true,
   changes: true,
 };
+
+export const DEFAULT_VISIBLE_COLS: Record<ToggleableColKey, boolean> =
+  FOCUS_VISIBLE_COLS;
+
+export function isGovernanceColsActive(
+  cols: Record<ToggleableColKey, boolean>
+): boolean {
+  return cols.health || cols.delivery || cols.priority || cols.stage;
+}
+
+export interface ProjectHealthAlertSummary {
+  severity: "error" | "warn";
+  count: number;
+  summary: string;
+}
+
+/**
+ * Quiet-when-healthy single-dot summary for Focus mode:
+ * returns null when a project has no actionable environment/delivery issues.
+ */
+export function summarizeProjectHealthAlert(
+  p: ProjectView,
+  showBgIsolation = true
+): ProjectHealthAlertSummary | null {
+  if (p.isMissing) {
+    return { severity: "error", count: 1, summary: "目录路径不可访问（点击重定位）" };
+  }
+  if (p.projectKind === "general") return null;
+
+  const reasons: string[] = [];
+  if (!p.health.git.initialized) {
+    reasons.push("未初始化 Git");
+  } else if (p.health.git.state === "dirty") {
+    const dirty = Math.max(1, p.health.git.dirtyCount);
+    reasons.push(`Git ${dirty} 处未提交`);
+  }
+  if (!p.health.aiInit.initialized) {
+    reasons.push("缺 AI Init");
+  } else if (p.health.aiInit.stale) {
+    reasons.push("AI Init 需更新");
+  }
+  if (showBgIsolation && !p.health.aiInit.bgIsolationNone) {
+    reasons.push("未配 bg:none");
+  }
+  if (p.health.codegraph.state === "stale") {
+    reasons.push("CodeGraph 索引滞后");
+  }
+  if (p.stage === "active" || p.stage === "maintained") {
+    if (!p.skipGithubCheck && p.delivery.githubState === "ahead") {
+      reasons.push(`待推送 ${Math.max(1, p.delivery.aheadCount)} 次提交`);
+    }
+    if (
+      !p.skipVersionCheck &&
+      (!p.delivery.versionConsistent || p.delivery.hasUnversionedArtifact)
+    ) {
+      reasons.push("版本号不一致");
+    }
+    if (!p.skipReviewCheck && p.delivery.needsReview) {
+      reasons.push("待 Review");
+    }
+  }
+
+  if (reasons.length === 0) return null;
+  return {
+    severity: "warn",
+    count: reasons.length,
+    summary: reasons.join(" · "),
+  };
+}
 
 export const GROUP_BY_OPTIONS: { value: GroupByMode; label: string }[] = [
   { value: "none", label: "不分组" },
@@ -100,17 +181,179 @@ export interface ProjectGroupBucket {
   items: ProjectView[];
 }
 
+export type ProjectActivitySourceKey = "t3" | "claude" | "agy" | "codex" | "git";
+
+export interface ProjectActivitySource {
+  key: ProjectActivitySourceKey;
+  label: string;
+  ts: number;
+  detail?: string;
+}
+
+export interface ProjectActivityDescriptor {
+  activeTs: number;
+  liveState: "working" | "chatting" | "idle";
+  liveTier: 0 | 1 | 2;
+  label: string;
+  latestSource: ProjectActivitySource | null;
+  sources: ProjectActivitySource[];
+  tooltipLines: string[];
+}
+
 export function effectiveLastActiveTs(
   project: ProjectView,
-  stealthOverview?: AgentStealthOverview | null
+  stealthOverview?: AgentStealthOverview | null,
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
 ): number {
-  const base = Math.max(
+  const stealthTs = stealthOverview
+    ? getProjectStealthStats(stealthOverview, project.path).latestActivityTs ?? 0
+    : 0;
+  const t3Ts =
+    lookupT3ActivityForProject(t3ActivityMap ?? undefined, project.path)
+      ?.lastActiveTs ?? 0;
+  return Math.max(
     project.claudeActivity.lastActiveTs ?? 0,
-    project.agyActivity?.lastActiveTs ?? 0
+    project.agyActivity?.lastActiveTs ?? 0,
+    project.codexActivity?.lastActiveTs ?? 0,
+    stealthTs,
+    t3Ts,
+    project.health.git.lastCommitTs ?? 0
   );
-  if (!stealthOverview) return base;
-  const stats = getProjectStealthStats(stealthOverview, project.path);
-  return Math.max(base, stats.latestActivityTs ?? 0);
+}
+
+export function describeProjectActivity(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null,
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
+): ProjectActivityDescriptor {
+  const stealthStats = stealthOverview
+    ? getProjectStealthStats(stealthOverview, project.path)
+    : null;
+  const t3Act = lookupT3ActivityForProject(
+    t3ActivityMap ?? undefined,
+    project.path
+  );
+
+  const liveWorking = stealthStats?.workingLiveCount ?? 0;
+  const liveCount = stealthStats?.liveCount ?? 0;
+  const t3Running = t3Act?.runningThreads ?? 0;
+  const t3Active = t3Act?.activeThreads ?? 0;
+
+  const liveState: ProjectActivityDescriptor["liveState"] =
+    liveWorking > 0 || t3Running > 0
+      ? "working"
+      : liveCount > 0
+      ? "chatting"
+      : "idle";
+  const liveTier: 0 | 1 | 2 =
+    liveState === "working" ? 2 : liveState === "chatting" ? 1 : 0;
+
+  const sources: ProjectActivitySource[] = [];
+
+  const t3Ts = t3Act?.lastActiveTs ?? 0;
+  if (t3Ts > 0) {
+    const detail =
+      t3Running > 0
+        ? `${t3Running} 运行中 / ${t3Active} 活跃`
+        : t3Active > 0
+        ? `${t3Active} 活跃线程`
+        : "含已结束/已归档线程";
+    sources.push({ key: "t3", label: "T3 Code", ts: t3Ts, detail });
+  }
+
+  const claudeTs = Math.max(
+    project.claudeActivity.lastActiveTs ?? 0,
+    stealthStats?.latestActivityTs ?? 0
+  );
+  if (claudeTs > 0) {
+    const detail =
+      liveCount > 0
+        ? `${liveWorking > 0 ? `${liveWorking} 运行中 / ` : ""}${liveCount} 在线`
+        : project.claudeActivity.sessionCount > 0
+        ? `${project.claudeActivity.sessionCount} 会话`
+        : undefined;
+    sources.push({ key: "claude", label: "Claude", ts: claudeTs, detail });
+  }
+
+  const agyTs = project.agyActivity?.lastActiveTs ?? 0;
+  if (agyTs > 0) {
+    const cnt = project.agyActivity?.sessionCount ?? 0;
+    sources.push({
+      key: "agy",
+      label: "AGY",
+      ts: agyTs,
+      detail: cnt > 0 ? `${cnt} 会话` : undefined,
+    });
+  }
+
+  const codexTs = project.codexActivity?.lastActiveTs ?? 0;
+  if (codexTs > 0) {
+    const cnt = project.codexActivity?.sessionCount ?? 0;
+    sources.push({
+      key: "codex",
+      label: "Codex",
+      ts: codexTs,
+      detail: cnt > 0 ? `${cnt} 会话` : undefined,
+    });
+  }
+
+  const gitTs = project.health.git.lastCommitTs ?? 0;
+  if (gitTs > 0) {
+    const subj = project.health.git.lastCommitSubject?.trim();
+    const shortSubj =
+      subj && subj.length > 48 ? `${subj.slice(0, 47)}…` : subj || undefined;
+    sources.push({
+      key: "git",
+      label: "Git 提交",
+      ts: gitTs,
+      detail: shortSubj,
+    });
+  }
+
+  sources.sort((a, b) => b.ts - a.ts);
+  const latestSource = sources[0] ?? null;
+  const activeTs = latestSource?.ts ?? 0;
+
+  const label =
+    liveState === "working"
+      ? "运行中"
+      : liveState === "chatting"
+      ? "对话中"
+      : activeTs > 0
+      ? formatRelativeTime(activeTs)
+      : "";
+
+  const tooltipLines: string[] = [];
+  if (t3Running > 0) {
+    tooltipLines.push(
+      `当前运行：T3 Code ${t3Running} 条运行中（共 ${t3Active} 条活跃线程）`
+    );
+  }
+  if (liveCount > 0) {
+    tooltipLines.push(
+      `当前在线：Claude ${liveWorking > 0 ? `${liveWorking} 运行中 / ` : ""}共 ${liveCount} 个会话`
+    );
+  }
+  if (latestSource) {
+    tooltipLines.push(
+      `最近来源：${latestSource.label}（${formatRelativeTime(latestSource.ts)}）`
+    );
+  }
+  for (const s of sources) {
+    tooltipLines.push(
+      `${s.label}：${formatRelativeTime(s.ts)}${s.detail ? ` · ${s.detail}` : ""}`
+    );
+  }
+
+  return {
+    activeTs,
+    liveState,
+    liveTier,
+    label,
+    latestSource,
+    sources,
+    tooltipLines,
+  };
 }
 
 export function isStealthHiddenProject(
@@ -156,25 +399,13 @@ export function isClearedSessionsProject(
 export function sortProjects(
   list: ProjectView[],
   sortKey: SortKey,
-  stealthOverview?: AgentStealthOverview | null
+  stealthOverview?: AgentStealthOverview | null,
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
 ): ProjectView[] {
   const liveCache = new Map<string, { tier: number; activeTs: number }>();
   for (const p of list) {
-    const stats = stealthOverview
-      ? getProjectStealthStats(stealthOverview, p.path)
-      : null;
-    const tier = stats
-      ? stats.workingLiveCount > 0
-        ? 2
-        : stats.liveCount > 0
-        ? 1
-        : 0
-      : 0;
-    const activeTs = Math.max(
-      p.claudeActivity.lastActiveTs ?? 0,
-      stats?.latestActivityTs ?? 0
-    );
-    liveCache.set(p.id, { tier, activeTs });
+    const desc = describeProjectActivity(p, stealthOverview, t3ActivityMap);
+    liveCache.set(p.id, { tier: desc.liveTier, activeTs: desc.activeTs });
   }
 
   return [...list].sort((a, b) => {
@@ -430,21 +661,16 @@ export function isProjectDormant(
   p: ProjectView,
   stealthOverview?: AgentStealthOverview | null,
   nowSec: number = Math.floor(Date.now() / 1000),
-  thresholdDays = 14
+  thresholdDays = 14,
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
 ): boolean {
   if (p.isHidden || p.isMissing) return false;
   if (p.stage !== "active" && p.stage !== "maintained") return false;
-  const stats = stealthOverview
-    ? getProjectStealthStats(stealthOverview, p.path)
-    : null;
-  if (stats && stats.liveCount > 0) return false;
-  const lastActivity = Math.max(
-    effectiveLastActiveTs(p, stealthOverview),
-    p.health.git.lastCommitTs ?? 0
-  );
+  const desc = describeProjectActivity(p, stealthOverview, t3ActivityMap);
+  if (desc.liveTier > 0) return false;
   const cutoff = nowSec - thresholdDays * 86400;
-  if (lastActivity > 0) {
-    return lastActivity <= cutoff;
+  if (desc.activeTs > 0) {
+    return desc.activeTs <= cutoff;
   }
   const createdSec = Math.floor(Date.parse(p.createdAt) / 1000);
   return Number.isFinite(createdSec) && createdSec <= cutoff;

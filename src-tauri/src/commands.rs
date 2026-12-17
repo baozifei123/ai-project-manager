@@ -1571,9 +1571,16 @@ pub fn save_settings(
     let mut saved = db.save_settings(&settings)?;
     saved.launch_at_login = actions::is_launch_at_login_enabled();
     crate::sync_stealth_shortcut(&app, saved.stealth_shortcut_enabled);
+    crate::sync_spotlight_shortcut(
+        &app,
+        saved.spotlight_shortcut_enabled,
+        &saved.spotlight_shortcut,
+    );
     crate::sync_floating_ball(&app, saved.floating_ball_enabled);
     let _ = app.emit("floating-ball-mode-changed", &saved.floating_ball_display_mode);
+    let _ = app.emit("floating-ball-theme-changed", &saved.floating_ball_theme);
     let _ = app.emit("floating-ball-max-items-changed", saved.floating_ball_max_items);
+    let _ = app.emit("settings-changed", ());
     Ok(saved)
 }
 
@@ -2433,6 +2440,26 @@ pub fn is_main_window_visible(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
+pub fn get_spotlight_shortcut_status(app: AppHandle) -> crate::models::SpotlightShortcutStatus {
+    crate::current_spotlight_shortcut_status(&app)
+}
+
+#[tauri::command]
+pub fn open_spotlight_window(app: AppHandle, initial_query: Option<String>) {
+    crate::open_spotlight_window(&app, initial_query);
+}
+
+#[tauri::command]
+pub fn hide_spotlight_window(app: AppHandle) {
+    crate::hide_spotlight_window(&app);
+}
+
+#[tauri::command]
+pub fn spotlight_dispatch_main_action(app: AppHandle, payload: serde_json::Value) {
+    crate::focus_main_for_spotlight_action(&app, payload);
+}
+
+#[tauri::command]
 pub fn snap_and_save_floating_ball_pos(app: AppHandle) -> Result<String, String> {
     crate::snap_and_save_floating_ball_position(&app)
 }
@@ -2457,8 +2484,14 @@ pub fn set_floating_ball_expanded(
     app: AppHandle,
     expanded: bool,
     extra_rows: Option<u32>,
+    extra_height_px: Option<u32>,
 ) -> Result<String, String> {
-    crate::set_floating_ball_expanded_state(&app, expanded, extra_rows.unwrap_or(0))
+    crate::set_floating_ball_expanded_state(
+        &app,
+        expanded,
+        extra_rows.unwrap_or(0),
+        extra_height_px.unwrap_or(0),
+    )
 }
 
 #[tauri::command]
@@ -2494,6 +2527,26 @@ pub fn get_floating_ball_display_mode(app: AppHandle) -> String {
 #[tauri::command]
 pub fn set_floating_ball_display_mode(app: AppHandle, mode: String) -> Result<String, String> {
     crate::set_floating_ball_display_mode_persisted(&app, &mode)
+}
+
+#[tauri::command]
+pub fn get_floating_ball_theme(app: AppHandle) -> String {
+    crate::current_floating_ball_theme(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_theme(app: AppHandle, theme: String) -> Result<String, String> {
+    crate::set_floating_ball_theme_persisted(&app, &theme)
+}
+
+#[tauri::command]
+pub fn get_floating_ball_two_line(app: AppHandle) -> bool {
+    crate::current_floating_ball_two_line(&app)
+}
+
+#[tauri::command]
+pub fn set_floating_ball_two_line(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    crate::set_floating_ball_two_line_persisted(&app, enabled)
 }
 
 #[tauri::command]

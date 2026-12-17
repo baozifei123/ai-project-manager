@@ -20,7 +20,10 @@ import {
 } from "../lib/pageCache";
 import { useContextMenu } from "./ContextMenu";
 import { ProjectContextMenu } from "./ProjectContextMenu";
-import { effectiveLastActiveTs } from "../lib/overviewUtils";
+import {
+  describeProjectActivity,
+  effectiveLastActiveTs,
+} from "../lib/overviewUtils";
 import { formatRelativeTime, matchesHealthFilter } from "../lib/promptBundle";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import {
@@ -33,6 +36,7 @@ import {
   type AgentStealthOverview,
   type GlobalChangeItem,
   type ProjectView,
+  type T3ProjectActivitySummary,
 } from "../types";
 import {
   ChangeStatusBadge,
@@ -51,6 +55,7 @@ import { NextChangeSwitcher } from "./NextChangePopover";
 export function TodayPage({
   projects,
   stealthOverview,
+  t3ActivityMap,
   onOpenProject,
   onOpenReport,
   onCompleteNextChange,
@@ -61,6 +66,7 @@ export function TodayPage({
 }: {
   projects: ProjectView[];
   stealthOverview?: AgentStealthOverview | null;
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null;
   onOpenProject: (id: string) => void;
   onOpenReport: () => void;
   onCompleteNextChange?: (p: ProjectView) => void;
@@ -116,11 +122,11 @@ export function TodayPage({
           const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
           if (pr !== 0) return pr;
           return (
-            (b.claudeActivity.lastActiveTs ?? 0) -
-            (a.claudeActivity.lastActiveTs ?? 0)
+            effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+            effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
           );
         }),
-    [projects]
+    [projects, stealthOverview, t3ActivityMap]
   );
 
   const deliveryAlerts = useMemo(
@@ -150,16 +156,16 @@ export function TodayPage({
         (p) =>
           p.stage !== "archived" &&
           !p.isHidden &&
-          effectiveLastActiveTs(p, stealthOverview) > 0 &&
+          effectiveLastActiveTs(p, stealthOverview, t3ActivityMap) > 0 &&
           !alreadyShown.has(p.id)
       )
       .sort(
         (a, b) =>
-          effectiveLastActiveTs(b, stealthOverview) -
-          effectiveLastActiveTs(a, stealthOverview)
+          effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+          effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
       )
       .slice(0, 6);
-  }, [projects, pinnedProjects, deliveryAlerts, stealthOverview]);
+  }, [projects, pinnedProjects, deliveryAlerts, stealthOverview, t3ActivityMap]);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -513,21 +519,39 @@ export function TodayPage({
                 </p>
               ) : (
                 <div className="space-y-1.5">
-                  {recentActiveProjects.map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => onOpenProject(p.id)}
-                      onContextMenu={(e) => ctxMenu.open(e, p)}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-subtle)]"
-                    >
-                      <span className="truncate font-medium text-[var(--text-primary)]">
-                        {projectTitle(p)}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
-                        {formatRelativeTime(p.claudeActivity.lastActiveTs)}
-                      </span>
-                    </button>
-                  ))}
+                  {recentActiveProjects.map((p) => {
+                    const activity = describeProjectActivity(
+                      p,
+                      stealthOverview,
+                      t3ActivityMap
+                    );
+                    return (
+                      <button
+                        key={p.id}
+                        onClick={() => onOpenProject(p.id)}
+                        onContextMenu={(e) => ctxMenu.open(e, p)}
+                        title={
+                          activity.tooltipLines.length > 0
+                            ? activity.tooltipLines.join("\n")
+                            : undefined
+                        }
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[var(--surface-subtle)]"
+                      >
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {projectTitle(p)}
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono text-[11px] ${
+                            activity.liveState !== "idle"
+                              ? "font-medium text-emerald-600 dark:text-emerald-400"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {activity.label || "—"}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </section>

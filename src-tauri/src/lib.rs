@@ -21,7 +21,7 @@ pub mod token_usage_range;
 pub mod token_usage_series;
 
 use db::Database;
-use models::{FloatingBallPosition, WindowGeometry};
+use models::{FloatingBallPosition, SpotlightShortcutStatus, WindowGeometry};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -48,6 +48,202 @@ pub struct FloatingBallTrayMenuItem {
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
 static FB_DRAG_ORIGIN: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static FB_LAST_EXTRA_ROWS: AtomicU32 = AtomicU32::new(0);
+static FB_LAST_EXTRA_HEIGHT_PX: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_SPOTLIGHT_SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
+static SPOTLIGHT_SHORTCUT_CONFLICT: Mutex<Option<String>> = Mutex::new(None);
+static SPOTLIGHT_REGISTERED_LABEL: Mutex<Option<String>> = Mutex::new(None);
+
+const SPOTLIGHT_WIN_W: f64 = 640.0;
+const SPOTLIGHT_WIN_H: f64 = 470.0;
+
+pub fn normalize_spotlight_shortcut_label(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "alt+shift+space" => "Alt+Shift+Space",
+        "ctrl+shift+space" => "Ctrl+Shift+Space",
+        "ctrl+alt+space" => "Ctrl+Alt+Space",
+        _ => "Alt+Space",
+    }
+}
+
+pub fn parse_spotlight_shortcut(raw: &str) -> Shortcut {
+    match normalize_spotlight_shortcut_label(raw) {
+        "Alt+Shift+Space" => Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space),
+        "Ctrl+Shift+Space" => {
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space)
+        }
+        "Ctrl+Alt+Space" => Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space),
+        _ => Shortcut::new(Some(Modifiers::ALT), Code::Space),
+    }
+}
+
+pub fn current_spotlight_shortcut_status(app: &tauri::AppHandle) -> SpotlightShortcutStatus {
+    let settings = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_settings().ok())
+        .unwrap_or_default();
+    let label = normalize_spotlight_shortcut_label(&settings.spotlight_shortcut).to_string();
+    let conflict = SPOTLIGHT_SHORTCUT_CONFLICT
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let registered = ACTIVE_SPOTLIGHT_SHORTCUT
+        .lock()
+        .ok()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    SpotlightShortcutStatus {
+        enabled: settings.spotlight_shortcut_enabled,
+        shortcut: label,
+        registered: settings.spotlight_shortcut_enabled && registered && conflict.is_none(),
+        conflict_message: conflict,
+    }
+}
+
+pub fn sync_spotlight_shortcut(
+    app: &tauri::AppHandle,
+    enabled: bool,
+    raw_shortcut: &str,
+) -> SpotlightShortcutStatus {
+    if let Ok(mut guard) = ACTIVE_SPOTLIGHT_SHORTCUT.lock() {
+        if let Some(prev) = guard.take() {
+            let _ = app.global_shortcut().unregister(prev);
+        }
+    }
+    if let Ok(mut conflict) = SPOTLIGHT_SHORTCUT_CONFLICT.lock() {
+        *conflict = None;
+    }
+
+    let label = normalize_spotlight_shortcut_label(raw_shortcut).to_string();
+    if let Ok(mut reg_label) = SPOTLIGHT_REGISTERED_LABEL.lock() {
+        *reg_label = Some(label.clone());
+    }
+
+    if enabled {
+        let sc = parse_spotlight_shortcut(&label);
+        match app.global_shortcut().register(sc) {
+            Ok(()) => {
+                if let Ok(mut guard) = ACTIVE_SPOTLIGHT_SHORTCUT.lock() {
+                    *guard = Some(sc);
+                }
+            }
+            Err(err) => {
+                if let Ok(mut conflict) = SPOTLIGHT_SHORTCUT_CONFLICT.lock() {
+                    *conflict = Some(format!(
+                        "全局轻浮窗热键 {} 已被其他软件占用（{}），可在设置中一键换绑。",
+                        label, err
+                    ));
+                }
+            }
+        }
+    }
+
+    let status = current_spotlight_shortcut_status(app);
+    let _ = app.emit("spotlight-shortcut-status-changed", &status);
+    status
+}
+
+pub fn ensure_spotlight_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("spotlight") {
+        return Some(existing);
+    }
+    WebviewWindowBuilder::new(
+        app,
+        "spotlight",
+        WebviewUrl::App("index.html?window=spotlight".into()),
+    )
+    .title("AI 项目管理器 · 极速启动器")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .visible(false)
+    .inner_size(SPOTLIGHT_WIN_W, SPOTLIGHT_WIN_H)
+    .build()
+    .ok()
+}
+
+fn position_spotlight_on_cursor_monitor(
+    app: &tauri::AppHandle,
+    win: &tauri::WebviewWindow,
+) {
+    let monitors = win.available_monitors().unwrap_or_default();
+    let cursor = app.cursor_position().ok();
+    let chosen = cursor
+        .and_then(|cp| {
+            monitors.iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                let x = cp.x as i32;
+                let y = cp.y as i32;
+                x >= p.x
+                    && x < p.x.saturating_add(s.width as i32)
+                    && y >= p.y
+                    && y < p.y.saturating_add(s.height as i32)
+            })
+        })
+        .cloned()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| monitors.into_iter().next());
+
+    if let Some(mon) = chosen {
+        let mpos = mon.position();
+        let msize = mon.size();
+        let scale = mon.scale_factor().max(0.5);
+        let w = (SPOTLIGHT_WIN_W * scale).round() as u32;
+        let h = (SPOTLIGHT_WIN_H * scale).round() as u32;
+        let _ = win.set_size(PhysicalSize::new(w, h));
+        let x = mpos.x + ((msize.width as i32 - w as i32) / 2).max(0);
+        let y = mpos.y + (((msize.height as f64) * 0.16).round() as i32);
+        let max_y = mpos
+            .y
+            .saturating_add(msize.height as i32)
+            .saturating_sub(h as i32)
+            .max(mpos.y);
+        let _ = win.set_position(PhysicalPosition::new(x, y.clamp(mpos.y, max_y)));
+    }
+}
+
+pub fn open_spotlight_window(app: &tauri::AppHandle, initial_query: Option<String>) {
+    let Some(win) = ensure_spotlight_window(app) else {
+        show_and_focus_main(app);
+        return;
+    };
+    position_spotlight_on_cursor_monitor(app, &win);
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = app.emit(
+        "spotlight-opened",
+        serde_json::json!({
+            "initialQuery": initial_query.unwrap_or_default(),
+        }),
+    );
+}
+
+pub fn toggle_spotlight_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        let visible = win.is_visible().unwrap_or(false);
+        let focused = win.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = win.hide();
+            return;
+        }
+    }
+    open_spotlight_window(app, None);
+}
+
+pub fn hide_spotlight_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("spotlight") {
+        let _ = win.hide();
+    }
+}
+
+pub fn focus_main_for_spotlight_action(app: &tauri::AppHandle, payload: serde_json::Value) {
+    hide_spotlight_window(app);
+    show_and_focus_main(app);
+    let _ = app.emit("spotlight-main-action", payload);
+}
 
 pub fn stealth_boss_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyH)
@@ -141,16 +337,17 @@ fn set_floating_ball_enabled_persisted(app: &tauri::AppHandle, enabled: bool) {
     let _ = app.emit("settings-changed", ());
 }
 
-const FB_COLLAPSED_V_W: f64 = 12.0;
-const FB_COLLAPSED_V_H: f64 = 52.0;
-const FB_COLLAPSED_H_W: f64 = 52.0;
-const FB_COLLAPSED_H_H: f64 = 12.0;
-const FB_COLLAPSED_FREE_W: f64 = 52.0;
-const FB_COLLAPSED_FREE_H: f64 = 52.0;
-const FB_EXPANDED_W: f64 = 180.0;
-const FB_EXPANDED_H: f64 = 52.0;
-const FB_EXPANDED_LIST_W: f64 = 278.0;
-const FB_EXPANDED_ROW_H: f64 = 34.0;
+const FB_COLLAPSED_V_W: f64 = 9.0;
+const FB_COLLAPSED_V_H: f64 = 48.0;
+const FB_COLLAPSED_H_W: f64 = 48.0;
+const FB_COLLAPSED_H_H: f64 = 9.0;
+const FB_COLLAPSED_FREE_W: f64 = 48.0;
+const FB_COLLAPSED_FREE_H: f64 = 48.0;
+const FB_EXPANDED_W: f64 = 184.0;
+const FB_EXPANDED_H: f64 = 46.0;
+const FB_EXPANDED_LIST_W: f64 = 308.0;
+const FB_EXPANDED_ROW_H_COMPACT: f64 = 30.0;
+const FB_EXPANDED_ROW_H_TWO_LINE: f64 = 46.0;
 
 fn normalize_edge(raw: &str) -> &'static str {
     match raw {
@@ -165,6 +362,47 @@ pub fn current_floating_ball_display_mode(app: &tauri::AppHandle) -> String {
     app.try_state::<Database>()
         .map(|db| db.get_floating_ball_display_mode())
         .unwrap_or_else(|| "active".to_string())
+}
+
+pub fn current_floating_ball_theme(app: &tauri::AppHandle) -> String {
+    app.try_state::<Database>()
+        .map(|db| db.get_floating_ball_theme())
+        .unwrap_or_else(|| "obsidian".to_string())
+}
+
+pub fn set_floating_ball_theme_persisted(
+    app: &tauri::AppHandle,
+    theme: &str,
+) -> Result<String, String> {
+    let normalized = if let Some(db) = app.try_state::<Database>() {
+        db.set_floating_ball_theme(theme)?
+    } else {
+        match theme.trim() {
+            "follow" => "follow".to_string(),
+            "light" => "light".to_string(),
+            _ => "obsidian".to_string(),
+        }
+    };
+    let _ = app.emit("floating-ball-theme-changed", &normalized);
+    let _ = app.emit("settings-changed", ());
+    Ok(normalized)
+}
+
+pub fn current_floating_ball_two_line(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Database>()
+        .map(|db| db.get_floating_ball_two_line())
+        .unwrap_or(false)
+}
+
+pub fn set_floating_ball_two_line_persisted(
+    app: &tauri::AppHandle,
+    enabled: bool,
+) -> Result<bool, String> {
+    if let Some(db) = app.try_state::<Database>() {
+        db.set_floating_ball_two_line(enabled)?;
+    }
+    let _ = app.emit("floating-ball-two-line-changed", enabled);
+    Ok(enabled)
 }
 
 pub fn set_floating_ball_display_mode_persisted(
@@ -213,8 +451,12 @@ pub fn current_floating_ball_edge(app: &tauri::AppHandle) -> String {
 }
 
 pub fn trigger_floating_ball_quick_capture(app: &tauri::AppHandle) {
-    show_and_focus_main(app);
-    let _ = app.emit("open-quick-capture", ());
+    if ensure_spotlight_window(app).is_some() {
+        open_spotlight_window(app, Some("+ ".to_string()));
+    } else {
+        show_and_focus_main(app);
+        let _ = app.emit("open-quick-capture", ());
+    }
 }
 
 pub fn trigger_floating_ball_stealth(app: &tauri::AppHandle) {
@@ -271,14 +513,20 @@ fn dock_floating_ball_geometry(
     let edge = normalize_edge(edge);
 
     let mon_logical_h = (msize.height as f64) / scale.max(0.5);
-    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 28.0) / FB_EXPANDED_ROW_H)
+    let row_h = if current_floating_ball_two_line(app) {
+        FB_EXPANDED_ROW_H_TWO_LINE
+    } else {
+        FB_EXPANDED_ROW_H_COMPACT
+    };
+    let extra_h = FB_LAST_EXTRA_HEIGHT_PX.load(Ordering::Relaxed).min(180) as f64;
+    let max_fit_rows = (((mon_logical_h * 0.56) - FB_EXPANDED_H - 28.0 - extra_h) / row_h)
         .floor()
         .clamp(4.0, 11.0) as u32;
     let clamped_rows = extra_rows.min(max_fit_rows);
     let expanded_size = if clamped_rows > 0 {
         (
             FB_EXPANDED_LIST_W,
-            FB_EXPANDED_H + 28.0 + (clamped_rows as f64) * FB_EXPANDED_ROW_H,
+            FB_EXPANDED_H + 28.0 + (clamped_rows as f64) * row_h + extra_h,
         )
     } else {
         (FB_EXPANDED_W, FB_EXPANDED_H)
@@ -496,6 +744,19 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
         "fb-mode-hover" => {
             let _ = set_floating_ball_display_mode_persisted(&app_for_menu, "hover");
         }
+        "fb-theme-obsidian" => {
+            let _ = set_floating_ball_theme_persisted(&app_for_menu, "obsidian");
+        }
+        "fb-theme-follow" => {
+            let _ = set_floating_ball_theme_persisted(&app_for_menu, "follow");
+        }
+        "fb-theme-light" => {
+            let _ = set_floating_ball_theme_persisted(&app_for_menu, "light");
+        }
+        "fb-toggle-two-line" => {
+            let next = !current_floating_ball_two_line(&app_for_menu);
+            let _ = set_floating_ball_two_line_persisted(&app_for_menu, next);
+        }
         "fb-limit-4" => {
             let _ = set_floating_ball_max_items_persisted(&app_for_menu, 4);
         }
@@ -588,6 +849,7 @@ pub fn set_floating_ball_expanded_state(
     app: &tauri::AppHandle,
     expanded: bool,
     extra_rows: u32,
+    extra_height_px: u32,
 ) -> Result<String, String> {
     // Never collapse/reposition while an active manual drag is in progress
     if FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g).is_some() {
@@ -610,6 +872,10 @@ pub fn set_floating_ball_expanded_state(
         .or_else(|| cur_pos.map(|p| p.y));
     let clamped_rows = extra_rows.min(11);
     FB_LAST_EXTRA_ROWS.store(if expanded { clamped_rows } else { 0 }, Ordering::Relaxed);
+    FB_LAST_EXTRA_HEIGHT_PX.store(
+        if expanded { extra_height_px.min(180) } else { 0 },
+        Ordering::Relaxed,
+    );
     let expanded_w = if clamped_rows > 0 {
         FB_EXPANDED_LIST_W
     } else {
@@ -748,6 +1014,8 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let cur_mode = current_floating_ball_display_mode(app);
     let cur_limit = current_floating_ball_max_items(app);
     let cur_show_t3 = current_floating_ball_show_t3(app);
+    let cur_theme = current_floating_ball_theme(app);
+    let cur_two_line = current_floating_ball_two_line(app);
 
     let open_item = MenuItem::with_id(app, "fb-open", open_label, true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -852,6 +1120,55 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let toggle_two_line = MenuItem::with_id(
+        app,
+        "fb-toggle-two-line",
+        if cur_two_line {
+            "✓ 双行显示项目名（详览）"
+        } else {
+            "双行显示项目名（当前：紧凑单行）"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let sep_theme = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
+    let theme_obsidian = MenuItem::with_id(
+        app,
+        "fb-theme-obsidian",
+        if cur_theme == "obsidian" {
+            "✓ 外观：曜石深色"
+        } else {
+            "外观：曜石深色"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let theme_follow = MenuItem::with_id(
+        app,
+        "fb-theme-follow",
+        if cur_theme == "follow" {
+            "✓ 外观：跟随主界面"
+        } else {
+            "外观：跟随主界面"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let theme_light = MenuItem::with_id(
+        app,
+        "fb-theme-light",
+        if cur_theme == "light" {
+            "✓ 外观：纯净浅色"
+        } else {
+            "外观：纯净浅色"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep1 = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let dock_top = MenuItem::with_id(
         app,
@@ -911,6 +1228,11 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &limit_all,
             &sep_t3,
             &toggle_t3,
+            &toggle_two_line,
+            &sep_theme,
+            &theme_obsidian,
+            &theme_follow,
+            &theme_light,
             &sep1,
             &dock_top,
             &dock_right,
@@ -921,6 +1243,45 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     win.popup_menu(&menu).map_err(|e| e.to_string())
+}
+
+fn resolve_restored_window_geometry(
+    geom: &WindowGeometry,
+    monitors: &[(i32, i32, u32, u32)],
+) -> Option<(i32, i32, u32, u32)> {
+    if geom.width < 800 || geom.height < 500 || geom.width > 7680 || geom.height > 4320 {
+        return None;
+    }
+    if monitors.is_empty() {
+        if geom.x >= -1920 && geom.x <= 7680 && geom.y >= -1080 && geom.y <= 4320 {
+            return Some((geom.x, geom.y, geom.width, geom.height));
+        }
+        return None;
+    }
+
+    // Require a visible portion of the top titlebar band to intersect an active monitor
+    // so an unplugged external monitor never leaves the window off-screen.
+    let bar_x1 = geom.x;
+    let bar_x2 = geom.x.saturating_add(geom.width as i32);
+    let bar_y1 = geom.y;
+    let bar_y2 = geom.y.saturating_add(48);
+
+    let matched = monitors.iter().copied().find(|&(mx, my, mw, mh)| {
+        let mx2 = mx.saturating_add(mw as i32);
+        let my2 = my.saturating_add(mh as i32);
+        let overlap_w = (bar_x2.min(mx2) - bar_x1.max(mx)).max(0);
+        let overlap_h = (bar_y2.min(my2) - bar_y1.max(my)).max(0);
+        overlap_w >= 120 && overlap_h >= 24
+    })?;
+
+    let (mx, my, mw, mh) = matched;
+    let width = geom.width.min(mw).max(800.min(mw));
+    let height = geom.height.min(mh).max(500.min(mh));
+    let max_x = mx.saturating_add(mw as i32).saturating_sub(width as i32).max(mx);
+    let max_y = my.saturating_add(mh as i32).saturating_sub(height as i32).max(my);
+    let x = geom.x.clamp(mx, max_x);
+    let y = geom.y.clamp(my, max_y);
+    Some((x, y, width, height))
 }
 
 fn persist_window_geometry(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
@@ -968,7 +1329,15 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        if *shortcut == stealth_boss_shortcut() {
+                        let is_spotlight = ACTIVE_SPOTLIGHT_SHORTCUT
+                            .lock()
+                            .ok()
+                            .and_then(|g| *g)
+                            .map(|sc| sc == *shortcut)
+                            .unwrap_or(false);
+                        if is_spotlight {
+                            toggle_spotlight_window(app);
+                        } else if *shortcut == stealth_boss_shortcut() {
                             trigger_stealth_toggle_async(app.clone());
                         } else {
                             toggle_main_window(app);
@@ -990,18 +1359,26 @@ pub fn run() {
             let initial_settings = database.get_settings().unwrap_or_default();
             actions::repair_autostart_if_enabled(initial_settings.silent_launch_at_login);
 
-            // Restore window geometry if valid
+            // Restore window geometry if valid and still visible on an attached monitor
             if let Some(geom) = database.get_window_geometry() {
                 if let Some(win) = app.get_webview_window("main") {
-                    if geom.width >= 800
-                        && geom.height >= 500
-                        && geom.width <= 7680
-                        && geom.height <= 4320
+                    let monitors: Vec<(i32, i32, u32, u32)> = win
+                        .available_monitors()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| {
+                            let pos = m.position();
+                            let size = m.size();
+                            (pos.x, pos.y, size.width, size.height)
+                        })
+                        .collect();
+                    if let Some((x, y, width, height)) =
+                        resolve_restored_window_geometry(&geom, &monitors)
                     {
-                        let _ = win.set_size(PhysicalSize::new(geom.width, geom.height));
-                    }
-                    if geom.x >= -1920 && geom.x <= 7680 && geom.y >= -1080 && geom.y <= 4320 {
-                        let _ = win.set_position(PhysicalPosition::new(geom.x, geom.y));
+                        let _ = win.set_size(PhysicalSize::new(width, height));
+                        let _ = win.set_position(PhysicalPosition::new(x, y));
+                    } else {
+                        let _ = win.center();
                     }
                     if geom.maximized {
                         let _ = win.maximize();
@@ -1102,6 +1479,9 @@ pub fn run() {
                         if let Some(fb) = app.get_webview_window("floating-ball") {
                             let _ = fb.close();
                         }
+                        if let Some(sp) = app.get_webview_window("spotlight") {
+                            let _ = sp.close();
+                        }
                         ALLOW_EXIT.store(true, Ordering::SeqCst);
                         app.exit(0);
                     }
@@ -1123,6 +1503,13 @@ pub fn run() {
             let shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyP);
             let _ = app.global_shortcut().register(shortcut);
             sync_stealth_shortcut(app.handle(), initial_settings.stealth_shortcut_enabled);
+            sync_spotlight_shortcut(
+                app.handle(),
+                initial_settings.spotlight_shortcut_enabled,
+                &initial_settings.spotlight_shortcut,
+            );
+            // Pre-warm hidden Spotlight window so Alt+Space opens instantaneously
+            let _ = ensure_spotlight_window(app.handle());
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
             if let Some(db_state) = app.try_state::<Database>() {
                 agent_stealth::start_native_agent_view_read_watcher(
@@ -1136,12 +1523,31 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "spotlight" {
+                match event {
+                    WindowEvent::Focused(false) => {
+                        let _ = window.hide();
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if !ALLOW_EXIT.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
             match event {
                 WindowEvent::Focused(_) | WindowEvent::Resized(_) => {
                     emit_main_window_visibility(window.app_handle());
+                    if matches!(event, WindowEvent::Resized(_)) {
+                        let is_max = window.is_maximized().unwrap_or(false);
+                        let _ = window.app_handle().emit("main-window-maximized", is_max);
+                    }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     let app = window.app_handle();
@@ -1157,8 +1563,13 @@ pub fn run() {
                         api.prevent_close();
                         let _ = window.hide();
                         emit_main_window_visibility(app);
-                    } else if let Some(fb) = app.get_webview_window("floating-ball") {
-                        let _ = fb.close();
+                    } else {
+                        if let Some(fb) = app.get_webview_window("floating-ball") {
+                            let _ = fb.close();
+                        }
+                        if let Some(sp) = app.get_webview_window("spotlight") {
+                            let _ = sp.close();
+                        }
                     }
                 }
                 _ => {}
@@ -1340,6 +1751,10 @@ pub fn run() {
             commands::launch_claude_background_task,
             commands::toggle_main_window_cmd,
             commands::is_main_window_visible,
+            commands::get_spotlight_shortcut_status,
+            commands::open_spotlight_window,
+            commands::hide_spotlight_window,
+            commands::spotlight_dispatch_main_action,
             commands::snap_and_save_floating_ball_pos,
             commands::begin_floating_ball_drag,
             commands::move_floating_ball_by,
@@ -1352,6 +1767,10 @@ pub fn run() {
             commands::show_floating_ball_menu,
             commands::get_floating_ball_display_mode,
             commands::set_floating_ball_display_mode,
+            commands::get_floating_ball_theme,
+            commands::set_floating_ball_theme,
+            commands::get_floating_ball_two_line,
+            commands::set_floating_ball_two_line,
             commands::get_floating_ball_max_items,
             commands::set_floating_ball_max_items,
             commands::extract_session_summary,
@@ -1481,3 +1900,70 @@ pub fn run() {
 #[used]
 #[link_section = ".drectve"]
 static TEST_COMCTL6_LINKER_DIRECTIVE: [u8; 169] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" \0";
+
+#[cfg(test)]
+mod window_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn restores_valid_geometry_on_matching_monitor() {
+        let geom = WindowGeometry {
+            width: 1400,
+            height: 900,
+            x: 120,
+            y: 80,
+            maximized: false,
+        };
+        let monitors = vec![(0, 0, 1920, 1080)];
+        assert_eq!(
+            resolve_restored_window_geometry(&geom, &monitors),
+            Some((120, 80, 1400, 900))
+        );
+    }
+
+    #[test]
+    fn rejects_offscreen_geometry_after_external_monitor_unplug() {
+        let geom = WindowGeometry {
+            width: 1400,
+            height: 900,
+            x: 2400,
+            y: 120,
+            maximized: false,
+        };
+        let monitors = vec![(0, 0, 1920, 1080)];
+        assert_eq!(resolve_restored_window_geometry(&geom, &monitors), None);
+    }
+
+    #[test]
+    fn clamps_oversized_window_to_current_monitor() {
+        let geom = WindowGeometry {
+            width: 2400,
+            height: 1500,
+            x: 200,
+            y: 100,
+            maximized: false,
+        };
+        let monitors = vec![(0, 0, 1920, 1080)];
+        assert_eq!(
+            resolve_restored_window_geometry(&geom, &monitors),
+            Some((0, 0, 1920, 1080))
+        );
+    }
+
+    #[test]
+    fn normalizes_and_parses_spotlight_shortcuts() {
+        assert_eq!(normalize_spotlight_shortcut_label("alt+space"), "Alt+Space");
+        assert_eq!(
+            normalize_spotlight_shortcut_label("Ctrl+Shift+Space"),
+            "Ctrl+Shift+Space"
+        );
+        assert_eq!(
+            normalize_spotlight_shortcut_label("unknown"),
+            "Alt+Space"
+        );
+        assert_eq!(
+            parse_spotlight_shortcut("Alt+Shift+Space"),
+            Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space)
+        );
+    }
+}

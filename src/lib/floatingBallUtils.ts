@@ -1,3 +1,5 @@
+import type { AppSettings, FloatingBallThemeMode } from "../types";
+
 export interface FloatingBallSessionLike {
   state: string;
   isLive: boolean;
@@ -135,59 +137,59 @@ export function floatingBallRowPresentation(
     case "blocked":
       return {
         kind,
-        dotClass: "bg-amber-400 shadow-[0_0_6px_#f59e0b]",
-        actionClass: "text-amber-300",
+        dotClass: "bg-amber-400",
+        actionClass: "text-amber-600 dark:text-amber-300",
         actionLabel: "去确认",
       };
     case "rate_limit_ready":
       return {
         kind,
-        dotClass: "bg-emerald-400 shadow-[0_0_6px_#10b981]",
-        actionClass: "text-emerald-300 font-semibold",
+        dotClass: "bg-emerald-400",
+        actionClass: "text-emerald-600 dark:text-emerald-300",
         actionLabel: "已恢复·重试",
       };
     case "rate_limited": {
       const resetInfo = formatResetClock(s.resetAt, nowMs);
       return {
         kind,
-        dotClass: "bg-fuchsia-400 shadow-[0_0_6px_#e879f9]",
-        actionClass: "text-fuchsia-300",
+        dotClass: "bg-fuchsia-400",
+        actionClass: "text-fuchsia-600 dark:text-fuchsia-300",
         actionLabel: resetInfo ? resetInfo.shortLabel : "额度受限",
       };
     }
     case "failed":
       return {
         kind,
-        dotClass: "bg-red-500 shadow-[0_0_6px_#ef4444]",
-        actionClass: "text-red-300",
+        dotClass: "bg-rose-500",
+        actionClass: "text-rose-600 dark:text-rose-300",
         actionLabel: s.isUnread ? "出错 · 查看" : "待重试",
       };
     case "interrupted":
       return {
         kind,
-        dotClass: "bg-amber-400 shadow-[0_0_6px_#f59e0b]",
-        actionClass: "text-amber-300",
+        dotClass: "bg-amber-400",
+        actionClass: "text-amber-600 dark:text-amber-300",
         actionLabel: "中断 · 查看",
       };
     case "needs_reply":
       return {
         kind,
-        dotClass: "bg-orange-400 shadow-[0_0_6px_#fb923c]",
-        actionClass: "text-orange-300",
+        dotClass: "bg-orange-400",
+        actionClass: "text-orange-600 dark:text-orange-300",
         actionLabel: "待回复",
       };
     case "unread":
       return {
         kind,
-        dotClass: "bg-rose-400 shadow-[0_0_6px_#f43f5e]",
-        actionClass: "text-rose-300",
+        dotClass: "bg-rose-400",
+        actionClass: "text-rose-600 dark:text-rose-300",
         actionLabel: "去查看",
       };
     case "pending_decision":
       return {
         kind,
-        dotClass: "bg-amber-300/70",
-        actionClass: "text-amber-200/80",
+        dotClass: "bg-amber-400/70",
+        actionClass: "text-amber-700/80 dark:text-amber-200/75",
         actionLabel: "待拍板",
       };
     case "working":
@@ -195,11 +197,16 @@ export function floatingBallRowPresentation(
         kind,
         dotClass:
           s.engine === "t3"
-            ? "bg-emerald-400 shadow-[0_0_6px_#34d399]"
+            ? "bg-emerald-400"
             : s.engine === "agy"
-            ? "bg-indigo-400 shadow-[0_0_6px_#818cf8]"
-            : "bg-sky-400 shadow-[0_0_6px_#38bdf8]",
-        actionClass: s.engine === "t3" ? "text-emerald-300" : "text-sky-300",
+            ? "bg-indigo-400"
+            : "bg-sky-400",
+        actionClass:
+          s.engine === "t3"
+            ? "text-emerald-600 dark:text-emerald-300"
+            : s.engine === "agy"
+            ? "text-indigo-600 dark:text-indigo-300"
+            : "text-sky-600 dark:text-sky-300",
         actionLabel: s.engine === "t3" ? "切窗口" : "接入",
       };
   }
@@ -259,4 +266,85 @@ export function resolveFloatingBallCollapsedTone(counts: {
     return { tone: "stealth", badgeCount: 0 };
   }
   return { tone: "idle", badgeCount: 0 };
+}
+
+/**
+ * Extract clean project folder label from a session's working directory.
+ */
+export function extractSessionProjectLabel(cwd?: string | null): string | null {
+  if (!cwd) return null;
+  const cleaned = cwd.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return null;
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  const leaf = parts[parts.length - 1];
+  if (!leaf || /^[a-zA-Z]:$/.test(leaf)) return null;
+  return leaf;
+}
+
+/**
+ * Compact 2nd-line status sublabel for the 2-line Floating Ball row.
+ */
+export function floatingBallStatusSublabel(
+  s: FloatingBallSessionLike,
+  nowMs: number = Date.now()
+): { label: string; toneClass: string } {
+  const row = floatingBallRowPresentation(s, nowMs);
+  switch (row.kind) {
+    case "blocked":
+      return { label: "待确认", toneClass: row.actionClass };
+    case "rate_limit_ready":
+      return { label: "额度已恢复", toneClass: row.actionClass };
+    case "rate_limited": {
+      const resetInfo = formatResetClock(s.resetAt, nowMs);
+      return {
+        label: resetInfo ? `${resetInfo.clockText} 恢复` : "额度受限",
+        toneClass: row.actionClass,
+      };
+    }
+    case "failed":
+      return {
+        label: s.isUnread ? "执行出错" : "待重试",
+        toneClass: row.actionClass,
+      };
+    case "interrupted":
+      return { label: "已中断", toneClass: row.actionClass };
+    case "needs_reply":
+      return { label: "待回复", toneClass: row.actionClass };
+    case "unread":
+      return { label: "刚完成", toneClass: row.actionClass };
+    case "pending_decision":
+      return { label: "待拍板", toneClass: row.actionClass };
+    case "working": {
+      const elapsed = formatElapsedCompact(s.startedAt, nowMs);
+      return {
+        label: elapsed ? `运行 ${elapsed}` : "运行中",
+        toneClass: row.actionClass,
+      };
+    }
+  }
+}
+
+export function resolveFloatingBallThemeTarget(
+  ballTheme: FloatingBallThemeMode,
+  mainSettings: Pick<AppSettings, "theme" | "visualPreset" | "uiDensity">
+): Pick<AppSettings, "theme" | "visualPreset" | "uiDensity"> {
+  if (ballTheme === "obsidian") {
+    return {
+      theme: "dark",
+      visualPreset: "neutral",
+      uiDensity: "comfortable",
+    };
+  }
+  if (ballTheme === "light") {
+    return {
+      theme: "light",
+      visualPreset: "neutral",
+      uiDensity: "comfortable",
+    };
+  }
+  return {
+    theme: mainSettings.theme,
+    visualPreset: mainSettings.visualPreset ?? "neutral",
+    uiDensity: "comfortable",
+  };
 }

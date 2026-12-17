@@ -1,6 +1,6 @@
 use crate::models::{
     normalize_display_path, path_key, AgyMcpSyncSelection, AgySyncReport, AgySyncableClaudeMcp,
-    AppSettings, SessionSummaryExtract, SkillItemInfo,
+    AppSettings, CodexActivitySummary, SessionSummaryExtract, SkillItemInfo,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
@@ -1358,6 +1358,52 @@ pub fn list_codex_sessions(include_archived: bool) -> Result<Vec<CodexSessionEnt
     Ok(scan_sessions_from_jsonl(&codex_home, include_archived, &index_names))
 }
 
+/// Aggregate per-project Codex session activity across both active and archived sessions,
+/// keyed by `path_key(cwd)`. Retains archived session timestamps so archiving a finished
+/// Codex session does not erase recent project activity.
+pub fn build_all_codex_activity_map() -> HashMap<String, CodexActivitySummary> {
+    let sessions = match list_codex_sessions(true) {
+        Ok(list) => list,
+        Err(_) => return HashMap::new(),
+    };
+    aggregate_codex_activity(&sessions)
+}
+
+fn aggregate_codex_activity(
+    sessions: &[CodexSessionEntry],
+) -> HashMap<String, CodexActivitySummary> {
+    let mut map: HashMap<String, CodexActivitySummary> = HashMap::new();
+    for s in sessions {
+        let Some(cwd) = s.cwd.as_deref() else {
+            continue;
+        };
+        let key = path_key(cwd);
+        if key.is_empty() {
+            continue;
+        }
+        let entry = map.entry(key).or_default();
+        entry.session_count = entry.session_count.saturating_add(1);
+        if let Some(ts) = s.updated_ts.filter(|&v| v > 0) {
+            if entry.last_active_ts.is_none_or(|cur| ts > cur) {
+                entry.last_active_ts = Some(ts);
+                entry.last_session_id = Some(s.id.clone());
+                let title = s.name.trim();
+                entry.last_title = if !title.is_empty() {
+                    Some(title.to_string())
+                } else {
+                    let preview = s.preview.trim();
+                    if preview.is_empty() {
+                        None
+                    } else {
+                        Some(preview.to_string())
+                    }
+                };
+            }
+        }
+    }
+    map
+}
+
 fn find_latest_codex_state_db(codex_home: &Path) -> Option<PathBuf> {
     let mut best: Option<(u32, PathBuf)> = None;
     let Ok(entries) = fs::read_dir(codex_home) else {
@@ -2013,5 +2059,46 @@ mod tests {
         assert!(trusted_sub);
         let (trusted_other, _) = is_path_trusted_in_doc(&doc, r"E:\code\other");
         assert!(!trusted_other);
+    }
+
+    #[test]
+    fn test_aggregate_codex_activity_includes_archived_timestamps() {
+        let sessions = vec![
+            CodexSessionEntry {
+                id: "s-old".to_string(),
+                name: "旧活跃会话".to_string(),
+                preview: String::new(),
+                cwd: Some(r"E:\code\审计技能树项目开发".to_string()),
+                model: None,
+                git_branch: None,
+                archived: false,
+                is_pinned: false,
+                tokens_used: 0,
+                updated_at: None,
+                updated_ts: Some(1_700_000_100),
+                rollout_path: None,
+            },
+            CodexSessionEntry {
+                id: "s-archived-new".to_string(),
+                name: "刚归档的会话".to_string(),
+                preview: String::new(),
+                cwd: Some(r"e:\code\审计技能树项目开发\".to_string()),
+                model: None,
+                git_branch: None,
+                archived: true,
+                is_pinned: false,
+                tokens_used: 0,
+                updated_at: None,
+                updated_ts: Some(1_700_009_999),
+                rollout_path: None,
+            },
+        ];
+        let map = aggregate_codex_activity(&sessions);
+        let key = path_key(r"E:\code\审计技能树项目开发");
+        let summary = map.get(&key).expect("project summary");
+        assert_eq!(summary.session_count, 2);
+        assert_eq!(summary.last_active_ts, Some(1_700_009_999));
+        assert_eq!(summary.last_session_id.as_deref(), Some("s-archived-new"));
+        assert_eq!(summary.last_title.as_deref(), Some("刚归档的会话"));
     }
 }

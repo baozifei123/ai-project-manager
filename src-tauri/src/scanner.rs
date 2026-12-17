@@ -2,9 +2,9 @@ use crate::claude_config;
 use crate::db::Database;
 use crate::models::{
     path_key, AgyActivitySummary, AiInitStatus, ClaudeActivitySummary, CodeGraphState,
-    CodeGraphStatus, DeliveryStatus, EngineeringHealth, GitHubSyncState, GitState, GitStatus,
-    LifecycleStage, PlanningArtifactInfo, ProjectKind, ProjectRecord, ProjectView,
-    ReleaseArtifactInfo, RunbookCommand,
+    CodeGraphStatus, CodexActivitySummary, DeliveryStatus, EngineeringHealth, GitHubSyncState,
+    GitState, GitStatus, LifecycleStage, PlanningArtifactInfo, ProjectKind, ProjectRecord,
+    ProjectView, ReleaseArtifactInfo, RunbookCommand,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -281,7 +281,10 @@ struct CachedProjectProbe {
     health: EngineeringHealth,
     delivery: DeliveryStatus,
     claude_activity: ClaudeActivitySummary,
+    #[serde(default)]
     agy_activity: AgyActivitySummary,
+    #[serde(default)]
+    codex_activity: CodexActivitySummary,
 }
 
 static GIT_GRAPH_HYDRATED: AtomicBool = AtomicBool::new(false);
@@ -1884,10 +1887,15 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
     let threshold = settings.stale_threshold_minutes;
     let keep_versions = settings.release_keep_versions;
     let include_agy_desktop = settings.include_agy_desktop_sessions;
-    // Build Claude & Antigravity activity maps concurrently across threads
-    let (activity_map, agy_activity_map) = rayon::join(
+    // Build Claude, Antigravity & Codex activity maps concurrently across threads
+    let (activity_map, (agy_activity_map, codex_activity_map)) = rayon::join(
         claude_config::build_all_claude_activity_map,
-        || crate::antigravity::build_all_agy_activity_map(include_agy_desktop),
+        || {
+            rayon::join(
+                || crate::antigravity::build_all_agy_activity_map(include_agy_desktop),
+                crate::codex::build_all_codex_activity_map,
+            )
+        },
     );
 
     // 3. Probe engineering health in parallel across projects
@@ -1899,8 +1907,13 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
             let claude_activity =
                 claude_config::lookup_claude_activity_for_project(&activity_map, &proj.path);
+            let pkey = path_key(&proj.path);
             let agy_activity = agy_activity_map
-                .get(&path_key(&proj.path))
+                .get(&pkey)
+                .cloned()
+                .unwrap_or_default();
+            let codex_activity = codex_activity_map
+                .get(&pkey)
                 .cloned()
                 .unwrap_or_default();
             let next_change = next_changes.get(&proj.id).cloned();
@@ -1912,6 +1925,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
                         delivery: delivery.clone(),
                         claude_activity: claude_activity.clone(),
                         agy_activity: agy_activity.clone(),
+                        codex_activity: codex_activity.clone(),
                     },
                 );
             }
@@ -1926,6 +1940,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
                 next_change,
                 claude_activity,
                 agy_activity,
+                codex_activity,
             }
         })
         .collect();
@@ -1950,6 +1965,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
                 delivery: v.delivery.clone(),
                 claude_activity: v.claude_activity.clone(),
                 agy_activity: v.agy_activity.clone(),
+                codex_activity: v.codex_activity.clone(),
             };
             serde_json::to_string(&snap)
                 .ok()
@@ -1976,16 +1992,24 @@ pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String>
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
             let next_change = next_changes.get(&proj.id).cloned();
             let cached = cache.as_ref().and_then(|m| m.get(&proj.id).cloned());
-            let (health, delivery, claude_activity, agy_activity) = if let Some(hit) = cached {
-                (hit.health, hit.delivery, hit.claude_activity, hit.agy_activity)
-            } else {
-                (
-                    empty_engineering_health(),
-                    DeliveryStatus::default(),
-                    ClaudeActivitySummary::default(),
-                    AgyActivitySummary::default(),
-                )
-            };
+            let (health, delivery, claude_activity, agy_activity, codex_activity) =
+                if let Some(hit) = cached {
+                    (
+                        hit.health,
+                        hit.delivery,
+                        hit.claude_activity,
+                        hit.agy_activity,
+                        hit.codex_activity,
+                    )
+                } else {
+                    (
+                        empty_engineering_health(),
+                        DeliveryStatus::default(),
+                        ClaudeActivitySummary::default(),
+                        AgyActivitySummary::default(),
+                        CodexActivitySummary::default(),
+                    )
+                };
             ProjectView {
                 project: proj,
                 health,
@@ -1997,6 +2021,7 @@ pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String>
                 next_change,
                 claude_activity,
                 agy_activity,
+                codex_activity,
             }
         })
         .collect();
@@ -2034,6 +2059,7 @@ pub fn build_project_view_fast(db: &Database, project_id: &str) -> Result<Projec
         next_change,
         claude_activity: hit.claude_activity,
         agy_activity: hit.agy_activity,
+        codex_activity: hit.codex_activity,
     })
 }
 
@@ -2073,6 +2099,14 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
             .cloned()
             .unwrap_or_default()
     };
+    let codex_activity: CodexActivitySummary = if proj.is_missing {
+        CodexActivitySummary::default()
+    } else {
+        crate::codex::build_all_codex_activity_map()
+            .get(&path_key(&proj.path))
+            .cloned()
+            .unwrap_or_default()
+    };
     let next_change = db.next_change_for_project(&proj.id)?;
     if let Ok(mut cache) = project_probe_cache().lock() {
         cache.insert(
@@ -2082,6 +2116,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
                 delivery: delivery.clone(),
                 claude_activity: claude_activity.clone(),
                 agy_activity: agy_activity.clone(),
+                codex_activity: codex_activity.clone(),
             },
         );
     }
@@ -2096,6 +2131,7 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
         next_change,
         claude_activity,
         agy_activity,
+        codex_activity,
     })
 }
 
@@ -2436,6 +2472,7 @@ mod tests {
                 delivery: DeliveryStatus::default(),
                 claude_activity: ClaudeActivitySummary::default(),
                 agy_activity: AgyActivitySummary::default(),
+                codex_activity: CodexActivitySummary::default(),
             };
             let p_json = serde_json::to_string(&probe).unwrap();
             db.upsert_project_probe_snapshots(&[("proj-1".to_string(), p_json)])

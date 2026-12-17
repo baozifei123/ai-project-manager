@@ -77,24 +77,27 @@ import {
   type ProjectKind,
   type ProjectView,
   type T3ProjectActivitySummary,
-  type UnmanagedT3ProjectCandidate,
 } from "../types";
 import {
   BUILTIN_OVERVIEW_VIEWS,
   COL_LIMITS,
   DEFAULT_VISIBLE_COLS,
+  FOCUS_VISIBLE_COLS,
+  GOVERNANCE_VISIBLE_COLS,
   GROUP_BY_OPTIONS,
   KANBAN_LANE_OPTIONS,
   TOGGLEABLE_COLS,
   buildProjectGroups,
-  effectiveLastActiveTs,
+  describeProjectActivity,
   hasAnyHealthAttention,
   isClearedSessionsProject,
   isDeletedSessionsProject,
+  isGovernanceColsActive,
   isProjectDormant,
   isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
+  summarizeProjectHealthAlert,
   tagChipClass,
   type ColKey,
   type GroupByMode,
@@ -110,7 +113,6 @@ const OverviewKanbanView = lazy(() =>
 );
 import { NextChangeSwitcher } from "./NextChangePopover";
 import {
-  formatRelativeTime,
   matchesHealthFilter,
   type HealthFilter,
 } from "../lib/promptBundle";
@@ -169,7 +171,7 @@ const HEALTH_LABEL_MAP: Record<HealthFilter, string> = {
 };
 
 const COL_WIDTHS_STORAGE_KEY = "ai-pm-overview-col-overrides-v3";
-const COL_VISIBLE_STORAGE_KEY = "ai-pm-overview-col-visible-v1";
+const COL_VISIBLE_STORAGE_KEY = "ai-pm-overview-col-visible-v2";
 const GROUP_BY_STORAGE_KEY = "ai-pm-overview-group-by-v1";
 const KANBAN_LANE_STORAGE_KEY = "ai-pm-overview-kanban-lane-v1";
 
@@ -325,9 +327,6 @@ export function OverviewPage({
   t3ActivityMap,
   crossEngineAlerts = null,
   onOpenSessionsRadar,
-  unmanagedT3Projects = [],
-  onAdoptUnmanagedT3,
-  onDismissUnmanagedT3,
   onStealthChanged,
   inspectedProjectId = null,
   onOpenProject,
@@ -369,9 +368,6 @@ export function OverviewPage({
   t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
   crossEngineAlerts?: CrossEngineAlertSummary | null;
   onOpenSessionsRadar?: () => void;
-  unmanagedT3Projects?: UnmanagedT3ProjectCandidate[];
-  onAdoptUnmanagedT3?: (paths: string[]) => Promise<void>;
-  onDismissUnmanagedT3?: (paths: string[]) => void;
   onStealthChanged: () => void;
   inspectedProjectId?: string | null;
   onOpenProject: (id: string) => void;
@@ -447,8 +443,13 @@ export function OverviewPage({
   }
   const initialUi = initialUiRef.current;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const tableHeaderScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableBodyScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollTopRef = useRef<number>(initialUi.scrollTop ?? 0);
   const scrollRestored = useRef(false);
+  const [tableHeaderStuck, setTableHeaderStuck] = useState(
+    (initialUi.scrollTop ?? 0) >= 16
+  );
 
   const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -750,6 +751,7 @@ export function OverviewPage({
   useLayoutEffect(() => {
     if (scrollRestored.current || projects.length === 0 || !scrollRef.current) return;
     scrollRef.current.scrollTop = scrollTopRef.current;
+    setTableHeaderStuck(scrollRef.current.scrollTop >= 16);
     scrollRestored.current = true;
   }, [projects]);
 
@@ -765,6 +767,8 @@ export function OverviewPage({
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
     if (e.currentTarget.clientHeight === 0) return;
     const nextTop = e.currentTarget.scrollTop;
+    const nextStuck = nextTop >= 16;
+    setTableHeaderStuck((prev) => (prev === nextStuck ? prev : nextStuck));
     if (rowMenu && Math.abs(nextTop - scrollTopRef.current) > 4) {
       setRowMenu(null);
     }
@@ -783,6 +787,18 @@ export function OverviewPage({
         // ignore storage quota errors
       }
     }, 250);
+  };
+
+  const handleTableBodyScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (tableHeaderScrollRef.current) {
+      tableHeaderScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+    }
+  };
+
+  const handleTableHeaderWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (Math.abs(e.deltaX) > 0 && tableBodyScrollRef.current) {
+      tableBodyScrollRef.current.scrollLeft += e.deltaX;
+    }
   };
 
   const startResize = (key: ColKey, e: React.MouseEvent) => {
@@ -819,11 +835,6 @@ export function OverviewPage({
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  };
-
-  const resetTableLayout = () => {
-    setColOverrides({});
-    setVisibleCols({ ...DEFAULT_VISIBLE_COLS });
   };
 
   const isColVisible = (key: ColKey): boolean => {
@@ -873,8 +884,23 @@ export function OverviewPage({
     );
   }, [activeTableCols, colOverrides, batchMode]);
 
-  const hiddenColCount = useMemo(
-    () => TOGGLEABLE_COLS.filter((c) => !visibleCols[c.key]).length,
+  useLayoutEffect(() => {
+    if (tableHeaderScrollRef.current && tableBodyScrollRef.current) {
+      tableHeaderScrollRef.current.scrollLeft =
+        tableBodyScrollRef.current.scrollLeft;
+    }
+  }, [activeTableCols, colOverrides, batchMode, viewMode]);
+
+  const colsCustomized = useMemo(
+    () =>
+      TOGGLEABLE_COLS.some(
+        (c) => visibleCols[c.key] !== DEFAULT_VISIBLE_COLS[c.key]
+      ),
+    [visibleCols]
+  );
+
+  const governanceColsActive = useMemo(
+    () => isGovernanceColsActive(visibleCols),
     [visibleCols]
   );
 
@@ -933,7 +959,7 @@ export function OverviewPage({
         .toLowerCase();
       return hay.includes(q);
     });
-    return sortProjects(list, sortKey, stealthOverview);
+    return sortProjects(list, sortKey, stealthOverview, t3ActivityMap);
   }, [
     projects,
     search,
@@ -941,6 +967,7 @@ export function OverviewPage({
     hideStealthProjects,
     sortKey,
     stealthOverview,
+    t3ActivityMap,
   ]);
 
   const hiddenZoneStealthCount = useMemo(
@@ -1061,16 +1088,16 @@ export function OverviewPage({
       "builtin:all": main.length,
       "builtin:active_core": main.filter((p) => p.stage === "active").length,
       "builtin:live_agents": main.filter(
-        (p) => getProjectStealthStats(stealthOverview, p.path).liveCount > 0
+        (p) => describeProjectActivity(p, stealthOverview, t3ActivityMap).liveTier > 0
       ).length,
       "builtin:needs_attention": main.filter((p) =>
         hasAnyHealthAttention(p)
       ).length,
       "builtin:dormant": main.filter((p) =>
-        isProjectDormant(p, stealthOverview, nowSec, 14)
+        isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)
       ).length,
     } as Record<string, number>;
-  }, [projects, stealthOverview, hideStealthProjects]);
+  }, [projects, stealthOverview, t3ActivityMap, hideStealthProjects]);
 
   const currentViewSnapshot = useMemo(
     () => ({
@@ -1171,7 +1198,7 @@ export function OverviewPage({
       if (attentionOnly && !hasAnyHealthAttention(p)) {
         return false;
       }
-      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14)) {
+      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)) {
         return false;
       }
       if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts)) {
@@ -1189,7 +1216,10 @@ export function OverviewPage({
         return false;
       }
       if (agentFilter) {
-        if (agentFilter === "live" && stats.liveCount === 0) {
+        if (
+          agentFilter === "live" &&
+          describeProjectActivity(p, stealthOverview, t3ActivityMap).liveTier === 0
+        ) {
           return false;
         }
         if (agentFilter === "in_agent_view" && stats.visible.length === 0) {
@@ -1216,7 +1246,7 @@ export function OverviewPage({
       return true;
     });
 
-    return sortProjects(list, sortKey, stealthOverview);
+    return sortProjects(list, sortKey, stealthOverview, t3ActivityMap);
   }, [
     projects,
     search,
@@ -1230,6 +1260,7 @@ export function OverviewPage({
     tagFilter,
     hideStealthProjects,
     stealthOverview,
+    t3ActivityMap,
     sortKey,
   ]);
 
@@ -1280,6 +1311,24 @@ export function OverviewPage({
         (onDeepOpenProject ?? onOpenProject)(inspectedProjectId);
         return;
       }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && inspectedProjectId) {
+        const lower = e.key.toLowerCase();
+        if (lower === "p") {
+          const targetProj = navigableProjects.find(
+            (p) => p.id === inspectedProjectId
+          );
+          if (targetProj) {
+            e.preventDefault();
+            onTogglePin(targetProj);
+            return;
+          }
+        }
+        if (lower === "n" && onQuickCaptureForProject) {
+          e.preventDefault();
+          onQuickCaptureForProject(inspectedProjectId);
+          return;
+        }
+      }
       const isDown = e.key === "ArrowDown" || e.key === "j" || e.key === "J";
       const isUp = e.key === "ArrowUp" || e.key === "k" || e.key === "K";
       if (!isDown && !isUp) return;
@@ -1313,6 +1362,8 @@ export function OverviewPage({
     inspectedProjectId,
     onOpenProject,
     onDeepOpenProject,
+    onTogglePin,
+    onQuickCaptureForProject,
     filterOpen,
     displayOpen,
     rowMenu,
@@ -1370,7 +1421,7 @@ export function OverviewPage({
     tierIdSet: Set<string>,
     successMsg?: string
   ) => {
-    const fullSorted = sortProjects(projects, sortKey, stealthOverview);
+    const fullSorted = sortProjects(projects, sortKey, stealthOverview, t3ActivityMap);
     let cursor = 0;
     const nextFullIds = fullSorted.map((item) =>
       tierIdSet.has(item.id) ? nextTierIds[cursor++] : item.id
@@ -1462,7 +1513,7 @@ export function OverviewPage({
       if (p.isHidden) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
       if (attentionOnly && !hasAnyHealthAttention(p)) return false;
-      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14))
+      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap))
         return false;
       if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts))
         return false;
@@ -1476,7 +1527,11 @@ export function OverviewPage({
         return false;
       }
       if (agentFilter) {
-        if (agentFilter === "live" && stats.liveCount === 0) return false;
+        if (
+          agentFilter === "live" &&
+          describeProjectActivity(p, stealthOverview, t3ActivityMap).liveTier === 0
+        )
+          return false;
         if (agentFilter === "in_agent_view" && stats.visible.length === 0)
           return false;
         if (agentFilter === "hidden" && stats.hidden.length === 0) return false;
@@ -1497,7 +1552,7 @@ export function OverviewPage({
       }
       return true;
     });
-    return sortProjects(list, sortKey, stealthOverview);
+    return sortProjects(list, sortKey, stealthOverview, t3ActivityMap);
   }, [
     viewMode,
     kanbanLaneMode,
@@ -1515,6 +1570,7 @@ export function OverviewPage({
     tagFilter,
     hideStealthProjects,
     stealthOverview,
+    t3ActivityMap,
     sortKey,
   ]);
 
@@ -1949,8 +2005,49 @@ export function OverviewPage({
             )}
           </div>
 
-          {/* Right: 4 Compact Controls — [View Switch] [Filter] [Display] [Batch] */}
+          {/* Right: Compact Controls — [Focus/Governance Preset] [View Switch] [Filter] [Display] [Batch] */}
           <div className="flex items-center gap-1.5">
+            {/* 0. 1-Click Focus vs Governance Table Preset */}
+            {viewMode === "table" && (
+              <div
+                data-testid="overview-cols-preset-switch"
+                className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium"
+              >
+                <button
+                  type="button"
+                  data-testid="overview-cols-preset-focus"
+                  onClick={() => {
+                    setVisibleCols({ ...FOCUS_VISIBLE_COLS });
+                    setColOverrides({});
+                  }}
+                  title="专注列表：5 列极简低噪视图（正常态零徽章，异常单点提醒）"
+                  className={`rounded-md px-2 py-1 transition ${
+                    !governanceColsActive
+                      ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  专注
+                </button>
+                <button
+                  type="button"
+                  data-testid="overview-cols-preset-governance"
+                  onClick={() => {
+                    setVisibleCols({ ...GOVERNANCE_VISIBLE_COLS });
+                    setColOverrides({});
+                  }}
+                  title="治理全览：展开优先级、阶段、环境健康与交付全列"
+                  className={`rounded-md px-2 py-1 transition ${
+                    governanceColsActive
+                      ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  治理
+                </button>
+              </div>
+            )}
+
             {/* 1. View Switch */}
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
               <button
@@ -2232,7 +2329,7 @@ export function OverviewPage({
               const displayCustomized =
                 sortKey !== "active" ||
                 groupBy !== "none" ||
-                hiddenColCount > 0 ||
+                colsCustomized ||
                 hasCustomColWidths ||
                 !hideStealthProjects ||
                 showHiddenSection;
@@ -2365,26 +2462,25 @@ export function OverviewPage({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setVisibleCols({
-                                    ...DEFAULT_VISIBLE_COLS,
-                                    delivery: false,
-                                    active: false,
-                                  });
+                                  setVisibleCols({ ...FOCUS_VISIBLE_COLS });
                                   setColOverrides({});
                                 }}
-                                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
                               >
-                                窄屏精简
+                                专注 5 列
                               </button>
                               <span className="text-[var(--border-strong)]">
                                 ·
                               </span>
                               <button
                                 type="button"
-                                onClick={resetTableLayout}
-                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                                onClick={() => {
+                                  setVisibleCols({ ...GOVERNANCE_VISIBLE_COLS });
+                                  setColOverrides({});
+                                }}
+                                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                               >
-                                恢复默认
+                                治理全列
                               </button>
                             </div>
                           </div>
@@ -2594,103 +2690,23 @@ export function OverviewPage({
         onToast={onToast}
       />
 
-      {/* Lightweight T3 Code New-Session Unmanaged Project Discovery Banner */}
-      {t3Enabled && unmanagedT3Projects.length > 0 && onAdoptUnmanagedT3 && (
-        <div
-          data-testid="t3-discovery-banner"
-          className="mx-6 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/[0.06] px-3.5 py-2 text-xs"
-        >
-          <div className="flex min-w-0 items-center gap-2 text-[var(--text-primary)]">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-cyan-500" />
-            <span className="font-medium">
-              发现 {unmanagedT3Projects.length} 个 T3 Code 新会话项目：
-            </span>
-            <span className="truncate text-[11px] text-[var(--text-secondary)]">
-              {unmanagedT3Projects
-                .slice(0, 3)
-                .map((c) => `${c.title || c.folderName} (${c.totalThreads})`)
-                .join("、")}
-              {unmanagedT3Projects.length > 3
-                ? ` 等 ${unmanagedT3Projects.length} 个`
-                : ""}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="t3-discovery-adopt-all"
-              onClick={() =>
-                void onAdoptUnmanagedT3(unmanagedT3Projects.map((c) => c.path))
-              }
-              className="rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-700"
-            >
-              一键全部导入
-            </button>
-            <button
-              type="button"
-              onClick={onAddManualProject}
-              className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              查看选择
-            </button>
-            {onDismissUnmanagedT3 && (
-              <button
-                type="button"
-                onClick={() =>
-                  onDismissUnmanagedT3(unmanagedT3Projects.map((c) => c.path))
-                }
-                className="rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                暂不提示
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {((crossEngineAlerts &&
-        (crossEngineAlerts.blockedCount > 0 ||
-          crossEngineAlerts.runningCount > 0 ||
-          crossEngineAlerts.redlineCount > 0)) ||
-        activeAiOnly) && (
+      {/* Active AI filter indicator (Live AI pulse is now unified in the top TitleBar; unmanaged T3 alerts live in the Notification Bell) */}
+      {activeAiOnly && (
         <div
           data-testid="overview-live-ai-strip"
-          className="mx-6 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 px-3 py-1.5 text-[11.5px]"
+          className="mx-6 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-1.5 text-[11.5px]"
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-              LIVE AI
-            </span>
-            {(crossEngineAlerts?.blockedCount ?? 0) > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-medium text-rose-600 dark:text-rose-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-500" />
-                待介入 {crossEngineAlerts!.blockedCount}
-              </span>
-            )}
-            {(crossEngineAlerts?.runningCount ?? 0) > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                运行中 {crossEngineAlerts!.runningCount}
-              </span>
-            )}
-            {(crossEngineAlerts?.redlineCount ?? 0) > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-                上下文红线 {crossEngineAlerts!.redlineCount}
-              </span>
-            )}
-          </div>
+          <span className="font-medium text-[var(--text-primary)]">
+            当前仅显示有活跃 AI 会话或告警的项目
+          </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               data-testid="overview-active-ai-toggle"
-              onClick={() => setActiveAiOnly((v) => !v)}
-              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                activeAiOnly
-                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
+              onClick={() => setActiveAiOnly(false)}
+              className="rounded-md border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:brightness-95"
             >
-              {activeAiOnly ? "已筛选：仅看活跃 AI ×" : "仅看活跃 AI"}
+              清除筛选 ×
             </button>
             {onOpenSessionsRadar && (
               <button
@@ -2773,68 +2789,101 @@ export function OverviewPage({
             )}
           </div>
         ) : viewMode === "table" ? (
-          <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
-            <table
-              data-testid="overview-table"
-              style={{ minWidth: `${tableMinWidthPx}px` }}
-              className="w-full table-fixed border-collapse text-left text-sm"
+          <div
+            data-testid="overview-table-card"
+            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]"
+          >
+            {/* Frozen Header Row: sticks cleanly against outer scrollRef and syncs horizontal scroll with body */}
+            <div
+              ref={tableHeaderScrollRef}
+              onWheel={handleTableHeaderWheel}
+              data-testid="overview-table-sticky-header"
+              className={`sticky top-0 z-10 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]/98 backdrop-blur-md transition-shadow ${
+                tableHeaderStuck
+                  ? "rounded-t-none shadow-[0_6px_16px_-10px_rgba(15,23,42,0.28)] dark:shadow-[0_6px_18px_-8px_rgba(0,0,0,0.65)]"
+                  : "rounded-t-xl"
+              }`}
             >
-              <colgroup>
-                {batchMode && <col style={{ width: "32px" }} />}
-                {activeTableCols.map(([key]) => (
-                  <col key={key} style={colStyleFor(key)} />
-                ))}
-              </colgroup>
-              <thead>
-                <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/35 text-[11px] font-medium text-[var(--text-muted)]">
-                  {batchMode && (
-                    <th className="py-2.5 pr-1 pl-2.5 text-center">
-                      <input
-                        type="checkbox"
-                        checked={allFilteredSelected}
-                        onChange={toggleAllFiltered}
-                        title="全选当前列表"
-                        className="rounded border-[var(--border-hairline)] accent-sky-600"
-                      />
-                    </th>
-                  )}
-                  {activeTableCols.map(([key, label, align]) => (
-                    <th
-                      key={key}
-                      className={`group/col relative select-none truncate py-2.5 ${
-                        key === "project" ? "pr-2 pl-4" : "px-2"
-                      } ${align} ${
-                        key === "actions"
-                          ? "sticky right-0 z-10 bg-[var(--surface-panel)]/95 backdrop-blur-xs"
-                          : ""
-                      }`}
-                    >
-                      <span className="block truncate">{label}</span>
-                      <div
-                        onMouseDown={(e) => startResize(key, e)}
-                        onDoubleClick={() =>
-                          setColOverrides((prev) => {
-                            const next = { ...prev };
-                            delete next[key];
-                            return next;
-                          })
-                        }
-                        title="拖动调整列宽（双击恢复弹性）"
-                        className="absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
-                      >
-                        <div
-                          className={`h-3.5 w-0.5 rounded-full transition ${
-                            resizingCol === key
-                              ? "h-full bg-sky-500"
-                              : "bg-transparent group-hover/col:bg-sky-400/70"
-                          }`}
-                        />
-                      </div>
-                    </th>
+              <table
+                style={{ minWidth: `${tableMinWidthPx}px` }}
+                className="w-full table-fixed border-collapse text-left text-sm"
+              >
+                <colgroup>
+                  {batchMode && <col style={{ width: "32px" }} />}
+                  {activeTableCols.map(([key]) => (
+                    <col key={key} style={colStyleFor(key)} />
                   ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border-hairline)]/70">
+                </colgroup>
+                <thead>
+                  <tr className="bg-[var(--surface-subtle)]/45 text-[11px] font-medium text-[var(--text-muted)]">
+                    {batchMode && (
+                      <th className="py-2.5 pr-1 pl-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleAllFiltered}
+                          title="全选当前列表"
+                          className="rounded border-[var(--border-hairline)] accent-sky-600"
+                        />
+                      </th>
+                    )}
+                    {activeTableCols.map(([key, label, align]) => (
+                      <th
+                        key={key}
+                        className={`group/col relative select-none truncate py-2.5 ${
+                          key === "project" ? "pr-2 pl-4" : "px-2"
+                        } ${align} ${
+                          key === "actions"
+                            ? "sticky right-0 z-10 bg-[var(--surface-panel)]/98 backdrop-blur-md"
+                            : ""
+                        }`}
+                      >
+                        <span className="block truncate">{label}</span>
+                        <div
+                          onMouseDown={(e) => startResize(key, e)}
+                          onDoubleClick={() =>
+                            setColOverrides((prev) => {
+                              const next = { ...prev };
+                              delete next[key];
+                              return next;
+                            })
+                          }
+                          title="拖动调整列宽（双击恢复弹性）"
+                          className="absolute top-0 right-0 bottom-0 z-10 flex w-2.5 cursor-col-resize items-center justify-center"
+                        >
+                          <div
+                            className={`h-3.5 w-0.5 rounded-full transition ${
+                              resizingCol === key
+                                ? "h-full bg-sky-500"
+                                : "bg-transparent group-hover/col:bg-sky-400/70"
+                            }`}
+                          />
+                        </div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+              </table>
+            </div>
+
+            {/* Horizontally Scrollable Table Body */}
+            <div
+              ref={tableBodyScrollRef}
+              onScroll={handleTableBodyScroll}
+              className="overflow-x-auto rounded-b-xl"
+            >
+              <table
+                data-testid="overview-table"
+                style={{ minWidth: `${tableMinWidthPx}px` }}
+                className="w-full table-fixed border-collapse text-left text-sm"
+              >
+                <colgroup>
+                  {batchMode && <col style={{ width: "32px" }} />}
+                  {activeTableCols.map(([key]) => (
+                    <col key={key} style={colStyleFor(key)} />
+                  ))}
+                </colgroup>
+                <tbody className="divide-y divide-[var(--border-hairline)]/70">
                 {groups.map((bucket) => {
                   const collapsed =
                     groupBy !== "none" && collapsedGroups.has(bucket.key);
@@ -3085,7 +3134,13 @@ export function OverviewPage({
                                     <GripVertical className="h-3.5 w-3.5" />
                                   </span>
                                 )}
-                                <div className="flex min-w-0 items-center gap-1">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  {!visibleCols.stage && (
+                                    <span
+                                      title={`阶段：${STAGE_META[p.stage].label}`}
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
+                                    />
+                                  )}
                                   {p.isPinned && (
                                     <span
                                       title="已置顶（右键可取消置顶）"
@@ -3108,6 +3163,28 @@ export function OverviewPage({
                                       <AlertTriangle className="h-3.5 w-3.5" />
                                     </span>
                                   )}
+                                  {!p.isMissing &&
+                                    !visibleCols.health &&
+                                    !visibleCols.delivery &&
+                                    (() => {
+                                      const focusAlert =
+                                        summarizeProjectHealthAlert(
+                                          p,
+                                          claudeEnabled
+                                        );
+                                      if (!focusAlert) return null;
+                                      return (
+                                        <span
+                                          data-testid={`project-focus-alert-dot-${p.id}`}
+                                          title={focusAlert.summary}
+                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                            focusAlert.severity === "error"
+                                              ? "bg-rose-500"
+                                              : "bg-amber-400/90"
+                                          }`}
+                                        />
+                                      );
+                                    })()}
                                   {claudeEnabled && stealthStats.unreadCount > 0 && (
                                     <button
                                       type="button"
@@ -3443,38 +3520,30 @@ export function OverviewPage({
 
                               {/* Last Active */}
                               {visibleCols.active && (() => {
-                                const activeTs = effectiveLastActiveTs(
+                                const activity = describeProjectActivity(
                                   p,
-                                  stealthOverview
+                                  stealthOverview,
+                                  t3ActivityMap
                                 );
+                                const hasActivity =
+                                  activity.liveState !== "idle" ||
+                                  activity.activeTs > 0;
                                 return (
                                   <td className="overflow-hidden px-1.5 py-2.5">
-                                    {activeTs > 0 ? (
+                                    {hasActivity ? (
                                       <span
                                         title={
-                                          [
-                                            stealthStats.liveCount > 0
-                                              ? `当前在线 Agent ${stealthStats.liveCount} 个`
-                                              : null,
-                                            p.claudeActivity.sessionCount > 0
-                                              ? `本地会话 ${p.claudeActivity.sessionCount} 个`
-                                              : null,
-                                            p.claudeActivity.lastPromptPreview
-                                              ? `最近提示：${p.claudeActivity.lastPromptPreview}`
-                                              : null,
-                                          ]
-                                            .filter(Boolean)
-                                            .join("\n") || undefined
+                                          activity.tooltipLines.length > 0
+                                            ? activity.tooltipLines.join("\n")
+                                            : undefined
                                         }
                                         className={`block truncate font-mono text-[11px] ${
-                                          stealthStats.liveCount > 0
+                                          activity.liveState !== "idle"
                                             ? "font-medium text-emerald-600 dark:text-emerald-400"
                                             : "text-[var(--text-muted)]"
                                         }`}
                                       >
-                                        {stealthStats.liveCount > 0
-                                          ? "对话中"
-                                          : formatRelativeTime(activeTs)}
+                                        {activity.label}
                                       </span>
                                     ) : (
                                       <span className="text-xs text-[var(--text-muted)]/40">
@@ -3514,7 +3583,13 @@ export function OverviewPage({
                               >
                                 <div
                                   data-row-action-menu
-                                  className="inline-flex items-center justify-end gap-0.5"
+                                  className={`inline-flex items-center justify-end gap-0.5 transition-opacity duration-150 ${
+                                    inspectedProjectId === p.id ||
+                                    menuOpen ||
+                                    claudeMenu?.project.id === p.id
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                                  }`}
                                 >
                                   {!p.isMissing && (
                                     <>
@@ -3637,6 +3712,7 @@ export function OverviewPage({
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         ) : (
           <div className="space-y-5">
@@ -4018,14 +4094,36 @@ export function OverviewPage({
                                     </strong>
                                   </span>
                                 )}
-                                {p.claudeActivity.lastActiveTs && (
-                                  <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                                    <Clock className="h-3 w-3 opacity-55" />
-                                    {formatRelativeTime(
-                                      p.claudeActivity.lastActiveTs
-                                    )}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const activity = describeProjectActivity(
+                                    p,
+                                    stealthOverview,
+                                    t3ActivityMap
+                                  );
+                                  if (
+                                    activity.liveState === "idle" &&
+                                    activity.activeTs <= 0
+                                  ) {
+                                    return null;
+                                  }
+                                  return (
+                                    <span
+                                      title={
+                                        activity.tooltipLines.length > 0
+                                          ? activity.tooltipLines.join("\n")
+                                          : undefined
+                                      }
+                                      className={`inline-flex items-center gap-1 font-mono text-[11px] ${
+                                        activity.liveState !== "idle"
+                                          ? "font-medium text-emerald-600 dark:text-emerald-400"
+                                          : ""
+                                      }`}
+                                    >
+                                      <Clock className="h-3 w-3 opacity-55" />
+                                      {activity.label}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                               <div
                                 className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100"

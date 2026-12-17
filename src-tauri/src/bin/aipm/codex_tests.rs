@@ -529,7 +529,7 @@ enabled = true
                 VALUES ('th-old', 'p-paused', '老归档线程', 'claudeAgent', '2026-12-05T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', '{}');
 
                 INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, created_at, updated_at, payload_json)
-                VALUES ('th-act-settled', 'p-active', '已结束线程', 'claudeAgent', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z', '{"settledAt":"2026-12-10T00:00:00Z"}');
+                VALUES ('th-act-settled', 'p-active', '已结束线程', 'claudeAgent', '2026-12-01T00:00:00Z', '2026-12-12T00:00:00Z', '{"settledAt":"2026-12-12T00:00:00Z"}');
                 INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, default_provider, created_at, updated_at, payload_json)
                 VALUES ('th-act-open', 'p-active', '进行中线程', 'claudeAgent', '2026-12-01T00:00:00Z', '2026-12-11T00:00:00Z', '{}');
                 "#,
@@ -598,6 +598,14 @@ enabled = true
             act_map.get(&active_key).unwrap().active_threads,
             1,
             "settled thread must not count as active badge"
+        );
+        let settled_ts = chrono::DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            act_map.get(&active_key).unwrap().last_active_ts,
+            Some(settled_ts),
+            "settled thread timestamp must still be retained in last_active_ts"
         );
         assert_eq!(
             act_map.get(&paused_key).unwrap().active_threads,

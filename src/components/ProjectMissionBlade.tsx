@@ -463,6 +463,87 @@ export function ProjectMissionBlade({
             );
           })}
         </div>
+
+        {/* Quiet-when-healthy clickable Health & Delivery Alerts -> deep-jump to exact Detail Tab */}
+        {(() => {
+          if (project.isMissing) {
+            return (
+              <div className="mt-2 flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  data-testid="mission-blade-alert-missing"
+                  onClick={() => onOpenFullDetail(project.id, "overview")}
+                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-medium text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                >
+                  目录路径失效 · 点击重定位
+                </button>
+              </div>
+            );
+          }
+          if (project.projectKind === "general") return null;
+          const chips: { id: string; label: string; tab: DetailTab }[] = [];
+          if (!project.health.git.initialized) {
+            chips.push({ id: "git-init", label: "缺 Git", tab: "git_workflow" });
+          } else if (project.health.git.state === "dirty") {
+            chips.push({
+              id: "git-dirty",
+              label: `Git ${Math.max(1, project.health.git.dirtyCount)} 处未提交`,
+              tab: "git_workflow",
+            });
+          }
+          if (
+            (project.stage === "active" || project.stage === "maintained") &&
+            !project.skipGithubCheck &&
+            project.delivery.githubState === "ahead"
+          ) {
+            chips.push({
+              id: "git-ahead",
+              label: `待推送 ${Math.max(1, project.delivery.aheadCount)} 次`,
+              tab: "git_workflow",
+            });
+          }
+          if (!project.health.aiInit.initialized) {
+            chips.push({ id: "ai-init", label: "缺 AI Init", tab: "docs_memory" });
+          } else if (project.health.aiInit.stale) {
+            chips.push({ id: "ai-stale", label: "AI Init 滞后", tab: "docs_memory" });
+          }
+          if (
+            enabledAiEngines.includes("claude") &&
+            !project.health.aiInit.bgIsolationNone
+          ) {
+            chips.push({ id: "bg-none", label: "未配 bg:none", tab: "ai_profile" });
+          }
+          if (project.health.codegraph.state === "stale") {
+            chips.push({ id: "cg-stale", label: "CodeGraph 滞后", tab: "overview" });
+          }
+          if (
+            (project.stage === "active" || project.stage === "maintained") &&
+            !project.skipReviewCheck &&
+            project.delivery.needsReview
+          ) {
+            chips.push({ id: "review", label: "待 Review", tab: "overview" });
+          }
+          if (chips.length === 0) return null;
+          return (
+            <div
+              data-testid="mission-blade-alerts-strip"
+              className="mt-2 flex flex-wrap gap-1"
+            >
+              {chips.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onOpenFullDetail(project.id, c.tab)}
+                  title={`点击直达项目详情「${c.label}」对应工作区`}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                >
+                  <span className="h-1 w-1 rounded-full bg-amber-500" />
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* 3-Line Resume Context Card (3 秒恢复现场 + 一键跨引擎接力) */}

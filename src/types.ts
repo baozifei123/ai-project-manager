@@ -102,6 +102,13 @@ export interface AgyActivitySummary {
   liveCount: number;
 }
 
+export interface CodexActivitySummary {
+  lastActiveTs: number | null;
+  lastSessionId: string | null;
+  lastTitle: string | null;
+  sessionCount: number;
+}
+
 export interface NextChange {
   id: string;
   title: string;
@@ -341,6 +348,7 @@ export interface ProjectView {
   nextChange: NextChange | null;
   claudeActivity: ClaudeActivitySummary;
   agyActivity?: AgyActivitySummary;
+  codexActivity?: CodexActivitySummary;
 }
 
 export type SkillOverrideMode = "on" | "name-only" | "user-invocable-only" | "off";
@@ -914,8 +922,17 @@ export interface ProjectDetail {
 }
 
 export type VisualPreset = "neutral" | "paper" | "obsidian" | "vanguard";
+export type UiDensity = "comfortable" | "compact";
+
+export interface SpotlightShortcutStatus {
+  enabled: boolean;
+  shortcut: string;
+  registered: boolean;
+  conflictMessage: string | null;
+}
 
 export type FloatingBallDisplayMode = "hover" | "active" | "always";
+export type FloatingBallThemeMode = "obsidian" | "follow" | "light";
 
 export interface AutostartStatus {
   enabled: boolean;
@@ -935,11 +952,16 @@ export interface AppSettings {
   silentLaunchAtLogin?: boolean;
   releaseKeepVersions: number;
   stealthShortcutEnabled: boolean;
+  spotlightShortcutEnabled?: boolean;
+  spotlightShortcut?: string;
   floatingBallEnabled?: boolean;
   floatingBallDisplayMode?: FloatingBallDisplayMode;
+  floatingBallTheme?: FloatingBallThemeMode;
   floatingBallMaxItems?: number;
   autoTrustManagedProjects?: boolean;
   visualPreset?: VisualPreset;
+  uiDensity?: UiDensity;
+  subtleAudioEnabled?: boolean;
   extraSkillDirs?: string[];
   defaultAiEngine?: AiEngine;
   agyDefaultMode?: "" | "auto" | "accept-edits" | "plan";
