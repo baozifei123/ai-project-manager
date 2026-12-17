@@ -321,7 +321,7 @@ export function AiAssetsPage({
       className="flex h-full flex-col overflow-hidden"
     >
       {/* Unified Sticky Header */}
-      <header className="pm-glass flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] px-6 py-3">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">

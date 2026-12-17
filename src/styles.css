@@ -20,22 +20,19 @@
     --text-primary: #111827;
     --text-secondary: #475569;
     --text-muted: #64748b;
-    --accent: #3b82f6;
+    --accent: #2563eb;
     --accent-solid: #2563eb;
     --accent-solid-hover: #1d4ed8;
-    --accent-soft: rgba(59, 130, 246, 0.11);
-    --accent-border: rgba(59, 130, 246, 0.28);
+    --accent-soft: rgba(37, 99, 235, 0.1);
+    --accent-soft-hover: rgba(37, 99, 235, 0.18);
+    --accent-border: rgba(37, 99, 235, 0.28);
     /* Token heatmap: fixed sequential blue ramp (validated against all light
        preset surfaces: #ffffff, #fffefb). Same value always gets same color. */
     --heat-1: #86b6ef;
     --heat-2: #5598e7;
     --heat-3: #256abf;
     --heat-4: #104281;
-    --ambient-glow: radial-gradient(
-      900px 320px at 55% -120px,
-      rgba(59, 130, 246, 0.065),
-      transparent 70%
-    );
+    --ambient-glow: none;
     --shadow-card:
       0 1px 2px rgba(15, 23, 42, 0.04),
       0 0 0 0.5px rgba(15, 23, 42, 0.03);
@@ -65,17 +62,14 @@
     --accent-solid: #3b82f6;
     --accent-solid-hover: #2563eb;
     --accent-soft: rgba(96, 165, 250, 0.14);
+    --accent-soft-hover: rgba(96, 165, 250, 0.22);
     --accent-border: rgba(96, 165, 250, 0.34);
     /* Token heatmap dark ramp (validated against #131823, #1e1a16, #0f1629). */
     --heat-1: #184f95;
     --heat-2: #2a78d6;
     --heat-3: #86b6ef;
     --heat-4: #cde2fb;
-    --ambient-glow: radial-gradient(
-      900px 340px at 55% -120px,
-      rgba(56, 189, 248, 0.09),
-      transparent 72%
-    );
+    --ambient-glow: none;
     --shadow-card:
       0 1px 2px rgba(0, 0, 0, 0.35),
       inset 0 1px 0 rgba(255, 255, 255, 0.035);
@@ -107,12 +101,9 @@
     --accent-solid: #b45309;
     --accent-solid-hover: #92400e;
     --accent-soft: rgba(180, 83, 9, 0.1);
+    --accent-soft-hover: rgba(180, 83, 9, 0.18);
     --accent-border: rgba(180, 83, 9, 0.28);
-    --ambient-glow: radial-gradient(
-      900px 320px at 55% -120px,
-      rgba(217, 119, 6, 0.065),
-      transparent 70%
-    );
+    --ambient-glow: none;
     --shadow-card:
       0 1px 2px rgba(68, 56, 40, 0.05),
       0 0 0 0.5px rgba(68, 56, 40, 0.03);
@@ -137,12 +128,9 @@
     --accent-solid: #d97706;
     --accent-solid-hover: #b45309;
     --accent-soft: rgba(245, 158, 11, 0.14);
+    --accent-soft-hover: rgba(245, 158, 11, 0.22);
     --accent-border: rgba(245, 158, 11, 0.34);
-    --ambient-glow: radial-gradient(
-      900px 340px at 55% -120px,
-      rgba(245, 158, 11, 0.08),
-      transparent 72%
-    );
+    --ambient-glow: none;
   }
 
   /* =====================================================================
@@ -164,12 +152,9 @@
     --accent-solid: #4f46e5;
     --accent-solid-hover: #4338ca;
     --accent-soft: rgba(79, 70, 229, 0.1);
+    --accent-soft-hover: rgba(79, 70, 229, 0.18);
     --accent-border: rgba(79, 70, 229, 0.28);
-    --ambient-glow: radial-gradient(
-      920px 340px at 50% -110px,
-      rgba(99, 102, 241, 0.09),
-      transparent 70%
-    );
+    --ambient-glow: none;
   }
 
   .dark[data-preset="obsidian"] {
@@ -188,12 +173,9 @@
     --accent-solid: #6366f1;
     --accent-solid-hover: #4f46e5;
     --accent-soft: rgba(129, 140, 248, 0.15);
+    --accent-soft-hover: rgba(129, 140, 248, 0.24);
     --accent-border: rgba(129, 140, 248, 0.38);
-    --ambient-glow: radial-gradient(
-      960px 360px at 50% -110px,
-      rgba(99, 102, 241, 0.16),
-      transparent 72%
-    );
+    --ambient-glow: none;
   }
 
   /* =====================================================================
@@ -215,12 +197,9 @@
     --accent-solid: #e64200;
     --accent-solid-hover: #c93800;
     --accent-soft: rgba(230, 66, 0, 0.1);
+    --accent-soft-hover: rgba(230, 66, 0, 0.18);
     --accent-border: rgba(230, 66, 0, 0.34);
-    --ambient-glow: radial-gradient(
-      880px 300px at 52% -110px,
-      rgba(230, 66, 0, 0.065),
-      transparent 70%
-    );
+    --ambient-glow: none;
     --shadow-card:
       0 1px 2px rgba(20, 20, 19, 0.05),
       0 0 0 0.5px rgba(20, 20, 19, 0.04);
@@ -245,12 +224,9 @@
     --accent-solid: #ff4d00;
     --accent-solid-hover: #e04300;
     --accent-soft: rgba(255, 77, 0, 0.15);
+    --accent-soft-hover: rgba(255, 77, 0, 0.24);
     --accent-border: rgba(255, 77, 0, 0.42);
-    --ambient-glow: radial-gradient(
-      900px 320px at 52% -110px,
-      rgba(255, 77, 0, 0.11),
-      transparent 72%
-    );
+    --ambient-glow: none;
   }
 
   html,
@@ -299,11 +275,9 @@
 }
 
 @layer components {
-  /* Main workspace ambient depth */
+  /* Main workspace clean flat surface */
   .pm-workspace-bg {
     background-color: var(--surface-base);
-    background-image: var(--ambient-glow);
-    background-repeat: no-repeat;
   }
 
   /* Elevated card surface with soft two-layer shadow */

@@ -102,7 +102,7 @@ export function T3SmartCleanupCard({
           <span className="rounded-full bg-amber-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
             超期已 Settle {buckets.staleSettledThreadIds.length}
           </span>
-          <span className="rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+          <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
             零会话空项目 {buckets.emptyProjectIds.length}
           </span>
           {expanded ? (
@@ -363,7 +363,7 @@ export function T3SmartCleanupCard({
               <span className="font-semibold text-[var(--text-primary)]">
                 3. 零会话空项目
               </span>
-              <span className="font-mono text-sm font-bold text-sky-600 dark:text-sky-400">
+              <span className="font-mono text-sm font-bold text-[var(--accent)]">
                 {buckets.emptyProjectIds.length} 个
               </span>
             </div>
@@ -392,7 +392,7 @@ export function T3SmartCleanupCard({
                     emptyProjAction === "remove"
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--accent-solid)] disabled:opacity-40"
               >
                 一键{emptyProjAction === "remove" ? "移除记录" : "归档"}
               </button>

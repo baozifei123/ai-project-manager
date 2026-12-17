@@ -193,7 +193,7 @@ export function CodeGraphBadge({ codegraph }: { codegraph: CodeGraphStatus }) {
     return (
       <span
         title="已建立 CodeGraph 索引（无 Git 提交时间基准）"
-        className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300"
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent)]"
       >
         <Network className="h-3 w-3 shrink-0" />
         <span>Graph</span>
@@ -297,7 +297,7 @@ export function DeliveryBadges({ project }: { project: ProjectView }) {
       ) : delivery.githubState === "non_github_remote" ? (
         <span
           title={`已绑定非 GitHub 远程：${delivery.remoteUrl ?? ""}`}
-          className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300"
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent)]"
         >
           <span>Remote</span>
         </span>
@@ -328,7 +328,7 @@ export function DeliveryBadges({ project }: { project: ProjectView }) {
                 ? `最新产物: v${delivery.latestArtifactVersion}`
                 : null,
               !delivery.versionConsistent && delivery.versionMismatchDetail
-                ? `⚠ 版本不一致: ${delivery.versionMismatchDetail}`
+                ? `警告：版本不一致: ${delivery.versionMismatchDetail}`
                 : null,
             ]
               .filter(Boolean)
@@ -477,7 +477,7 @@ export function HealthIconStrip({
           codegraph.state === "indexed"
             ? "text-emerald-600/65 dark:text-emerald-400/60"
             : codegraph.state === "indexed_no_git"
-            ? "text-sky-600/70 dark:text-sky-400/65"
+            ? "text-[var(--accent)]/80"
             : codegraph.state === "stale"
             ? "bg-amber-500/14 text-amber-600 dark:text-amber-400"
             : "text-[var(--text-muted)]/35"
@@ -547,9 +547,9 @@ export function DeliveryCompactIndicator({ project }: { project: ProjectView }) 
       : "GitHub：未关联远程",
     verText ? `版本：${verText}` : null,
     verMismatch
-      ? `⚠ ${delivery.versionMismatchDetail ?? "存在版本不一致或未命名产物"}`
+      ? `警告：${delivery.versionMismatchDetail ?? "存在版本不一致或未命名产物"}`
       : null,
-    needsReview ? `⚠ ${delivery.reviewReason ?? "建议执行 Code Review"}` : null,
+    needsReview ? `警告：${delivery.reviewReason ?? "建议执行 Code Review"}` : null,
   ]
     .filter(Boolean)
     .join("\n");
@@ -572,7 +572,7 @@ export function DeliveryCompactIndicator({ project }: { project: ProjectView }) 
       ) : missingGh ? (
         <Cloud className="h-3.5 w-3.5 shrink-0 text-rose-500/80" />
       ) : delivery.githubState === "non_github_remote" ? (
-        <Cloud className="h-3.5 w-3.5 shrink-0 text-sky-500/80" />
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]/80" />
       ) : (
         <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]/30" />
       )}

@@ -281,7 +281,7 @@ export function PluginsMarketplacePane({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={subView === "installed" ? "筛选插件..." : "搜索 300+ 市场插件..."}
-              className="w-52 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pl-8 pr-2.5 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              className="w-52 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pl-8 pr-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
           {subView === "market" && (
@@ -303,7 +303,7 @@ export function PluginsMarketplacePane({
                   type="checkbox"
                   checked={onlyUninstalled}
                   onChange={(e) => setOnlyUninstalled(e.target.checked)}
-                  className="rounded accent-sky-600"
+                  className="rounded accent-[var(--accent-solid)]"
                 />
                 仅未装
               </label>
@@ -335,19 +335,19 @@ export function PluginsMarketplacePane({
       {showAddMarket && subView === "market" && (
         <form
           onSubmit={handleAddMarketplace}
-          className="flex items-center gap-2 rounded-xl border border-sky-500/30 bg-[var(--surface-panel)] p-2.5 text-xs"
+          className="flex items-center gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-2.5 text-xs"
         >
           <input
             required
             value={newMarketSource}
             onChange={(e) => setNewMarketSource(e.target.value)}
             placeholder="GitHub owner/repo、Git URL 或本地目录"
-            className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 font-mono text-xs focus:border-sky-500 focus:outline-none"
+            className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 font-mono text-xs focus:border-[var(--accent)] focus:outline-none"
           />
           <button
             type="submit"
             disabled={opBusy === "add-market" || !newMarketSource.trim()}
-            className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+            className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
           >
             {opBusy === "add-market" ? "添加中..." : "添加"}
           </button>
@@ -500,7 +500,7 @@ export function PluginsMarketplacePane({
                         e.stopPropagation();
                         requestInstall(item);
                       }}
-                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-sky-500/50 hover:text-sky-600 disabled:opacity-40 dark:hover:text-sky-400"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-40"
                     >
                       <Download className="h-3 w-3" />
                       {opBusy === `install:${item.id}` ? "安装中..." : "启用"}

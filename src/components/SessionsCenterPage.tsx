@@ -216,7 +216,7 @@ export function SessionsCenterPage({
                   : tab.id === "agy" && agyCount > 0
                   ? {
                       val: agyCount,
-                      tone: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+                      tone: "bg-[var(--accent-soft)] text-[var(--accent)]",
                     }
                   : null;
               return (
@@ -290,7 +290,7 @@ export function SessionsCenterPage({
             <div className="flex h-full flex-col overflow-hidden">
               <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
                 <h1 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-                  <Sparkles className="h-4 w-4 text-indigo-500" />
+                  <Sparkles className="h-4 w-4 text-[var(--accent)]" />
                   反重力 CLI 会话
                 </h1>
                 <button

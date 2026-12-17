@@ -67,7 +67,7 @@ const VERDICT_META: Record<
   },
   balanced: {
     label: "正常推进",
-    cls: "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25",
+    cls: "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]",
   },
   high_burn_low_output: {
     label: "高烧低收敛",
@@ -670,7 +670,7 @@ export function TokenInsightsPanel({
           <div className="mb-3 flex items-center justify-between">
             <div>
               <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <TrendingUp className="h-4 w-4 text-sky-500" />
+                <TrendingUp className="h-4 w-4 text-[var(--accent)]" />
                 项目投入产出比（ROI）
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">

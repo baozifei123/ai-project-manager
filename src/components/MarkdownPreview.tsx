@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import type { ReactNode } from "react";
 
 function renderInline(text: string): ReactNode[] {
@@ -16,7 +17,7 @@ function renderInline(text: string): ReactNode[] {
       parts.push(
         <code
           key={key++}
-          className="rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[11px] text-sky-700 dark:text-sky-300"
+          className="rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[11px] text-[var(--accent)]"
         >
           {token.slice(1, -1)}
         </code>
@@ -127,7 +128,7 @@ export function MarkdownPreview({ content }: { content: string }) {
       blocks.push(
         <blockquote
           key={key++}
-          className="my-2 border-l-2 border-sky-500/50 bg-[var(--surface-subtle)]/40 py-1.5 pr-3 pl-3 text-xs leading-relaxed text-[var(--text-secondary)]"
+          className="my-2 border-l-2 border-[var(--accent-border)] bg-[var(--surface-subtle)]/40 py-1.5 pr-3 pl-3 text-xs leading-relaxed text-[var(--text-secondary)]"
         >
           {quoteLines.map((ql, idx) => (
             <p key={idx}>{renderInline(ql)}</p>
@@ -154,7 +155,7 @@ export function MarkdownPreview({ content }: { content: string }) {
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)]"
                 }`}
               >
-                {done ? "✓" : ""}
+                {done ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : null}
               </span>
               <span className={done ? "line-through opacity-65" : ""}>
                 {renderInline(task[2])}

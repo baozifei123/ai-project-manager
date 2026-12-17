@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Check,
   Code2,
   Edit3,
   EyeOff,
@@ -216,7 +217,7 @@ export function OverviewKanbanView({
                 type="checkbox"
                 checked={showArchivedLane}
                 onChange={(e) => onToggleShowArchived(e.target.checked)}
-                className="rounded border-[var(--border-hairline)] accent-sky-600"
+                className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
               />
               <span>显示「已归档」列</span>
             </label>
@@ -262,7 +263,7 @@ export function OverviewKanbanView({
               onDrop={(e) => handleDropToLane(lane, e)}
               className={`flex h-full w-[264px] shrink-0 flex-col rounded-xl border transition ${
                 isOver
-                  ? "border-sky-500/70 bg-sky-500/[0.05] ring-1 ring-sky-500/35"
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent-border)]"
                   : "border-[var(--border-hairline)] bg-[var(--surface-subtle)]/40"
               }`}
             >
@@ -284,7 +285,7 @@ export function OverviewKanbanView({
                         if (e.key === "Enter") commitRenameLane(lane.label);
                         if (e.key === "Escape") setRenamingGroup(null);
                       }}
-                      className="w-32 rounded border border-sky-500 bg-[var(--surface-panel)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none"
+                      className="w-32 rounded border border-[var(--accent)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] focus:outline-none"
                     />
                   ) : (
                     <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
@@ -329,7 +330,7 @@ export function OverviewKanbanView({
               {/* Lane Cards */}
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
                 {isOver && (
-                  <div className="rounded-lg border border-dashed border-sky-500/60 bg-sky-500/10 px-2.5 py-1.5 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                  <div className="rounded-lg border border-dashed border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-center text-[11px] font-medium text-[var(--accent)]">
                     松手移入「{lane.label}」
                   </div>
                 )}
@@ -435,7 +436,7 @@ export function OverviewKanbanView({
                             ))}
                           </select>
                           <span
-                            className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                            className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]"
                             title={p.path}
                           >
                             {title}
@@ -459,8 +460,8 @@ export function OverviewKanbanView({
                               title={`${stealthStats.liveCount} 个活跃进程`}
                               className={`h-2 w-2 shrink-0 rounded-full ${
                                 stealthStats.workingLiveCount > 0
-                                  ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
-                                  : "bg-sky-500"
+                                  ? "bg-emerald-500"
+                                  : "bg-[var(--accent-solid)]"
                               }`}
                             />
                           ) : null}
@@ -490,7 +491,7 @@ export function OverviewKanbanView({
                                   title="一键完成此下一步（5 秒内可撤销）"
                                   className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
                                 >
-                                  <span className="text-[9px] leading-none">✓</span>
+                                  <Check className="h-2.5 w-2.5" strokeWidth={2.75} />
                                 </button>
                               ) : (
                                 <span
@@ -554,7 +555,7 @@ export function OverviewKanbanView({
                                 className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                                   p.highPriorityCount > 0
                                     ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                    : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                    : "bg-[var(--accent-soft)] text-[var(--accent)]"
                                 }`}
                                 title={`待改 ${pending} 项`}
                               >
@@ -566,12 +567,12 @@ export function OverviewKanbanView({
                           {!p.isMissing && (
                             <div
                               onClick={(e) => e.stopPropagation()}
-                              className="pointer-events-none absolute right-0 bottom-0 flex items-center gap-0.5 rounded-md bg-[var(--surface-panel)]/95 pl-1 opacity-0 shadow-xs backdrop-blur-xs transition group-hover:pointer-events-auto group-hover:opacity-100"
+                              className="pointer-events-none absolute right-0 bottom-0 flex items-center gap-0.5 rounded-md bg-[var(--surface-panel)] pl-1 opacity-0 shadow-xs transition group-hover:pointer-events-auto group-hover:opacity-100"
                             >
                               <button
                                 onClick={() => onOpenEditor(p.path)}
                                 title="打开编辑器"
-                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                               >
                                 <Code2 className="h-3.5 w-3.5" />
                               </button>
@@ -612,7 +613,7 @@ export function OverviewKanbanView({
                     }
                   }}
                   placeholder="输入分组名，回车新建..."
-                  className="w-full rounded-lg border border-sky-500 bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--accent)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:outline-none"
                 />
                 <div className="flex items-center justify-end gap-1.5">
                   <button
@@ -626,7 +627,7 @@ export function OverviewKanbanView({
                   </button>
                   <button
                     onClick={commitNewGroupLane}
-                    className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+                    className="rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                   >
                     创建列
                   </button>
@@ -636,7 +637,7 @@ export function OverviewKanbanView({
               <button
                 data-testid="kanban-add-group-btn"
                 onClick={() => setCreatingGroup(true)}
-                className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-[var(--text-muted)] transition hover:text-sky-600 dark:hover:text-sky-400"
+                className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-[var(--text-muted)] transition hover:text-[var(--accent)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新建分组列

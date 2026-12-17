@@ -98,7 +98,7 @@ export function AgySessionsPane({
 
   return (
     <div data-testid="agy-sessions-pane" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] px-3.5 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
@@ -113,7 +113,7 @@ export function AgySessionsPane({
               onClick={() => setFilter(id)}
               className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                 filter === id
-                  ? "bg-indigo-600 text-white shadow-xs"
+                  ? "bg-[var(--accent-solid)] text-white shadow-xs"
                   : "bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -164,15 +164,15 @@ export function AgySessionsPane({
                     <span
                       className={`h-2 w-2 shrink-0 rounded-full ${
                         isBlocked
-                          ? "bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.8)]"
+                          ? "bg-amber-500"
                           : isWorking
-                          ? "bg-indigo-500 shadow-[0_0_6px_rgba(99,102,241,0.8)]"
+                          ? "bg-[var(--accent-solid)]"
                           : s.isUnread
                           ? "bg-rose-500"
                           : "bg-zinc-400"
                       }`}
                     />
-                    <span className="inline-flex items-center gap-0.5 rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    <span className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
                       <Sparkles className="h-2.5 w-2.5" />
                       {s.sourceApp === "desktop" ? "AGY App" : "AGY CLI"}
                     </span>
@@ -188,7 +188,7 @@ export function AgySessionsPane({
                       </span>
                     )}
                     {isWorking && (
-                      <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                      <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                         运行中
                       </span>
                     )}
@@ -222,7 +222,7 @@ export function AgySessionsPane({
                         }}
                         placeholder="输入备注，回车保存..."
                         autoFocus
-                        className="w-64 rounded border border-indigo-500/40 bg-[var(--surface-base)] px-2 py-0.5 text-[11px]"
+                        className="w-64 rounded border border-[var(--accent-border)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px]"
                       />
                       <button
                         type="button"
@@ -231,14 +231,14 @@ export function AgySessionsPane({
                           setEditingNoteId(null);
                           onReload(true);
                         }}
-                        className="rounded bg-indigo-600 px-2 py-0.5 text-[10.5px] text-white"
+                        className="rounded bg-[var(--accent-solid)] px-2 py-0.5 text-[10.5px] text-white"
                       >
                         保存
                       </button>
                     </div>
                   ) : (
                     s.note && (
-                      <div className="text-[11px] text-indigo-600 dark:text-indigo-300">
+                      <div className="text-[11px] text-[var(--accent)]">
                         备注：{s.note}
                       </div>
                     )
@@ -264,7 +264,7 @@ export function AgySessionsPane({
                         })
                         .catch((e) => onToast(`接管失败: ${String(e)}`, "error"));
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                     title={`执行 agy -r ${s.id}`}
                   >
                     <Terminal className="h-3 w-3" />
@@ -335,7 +335,7 @@ export function AgySessionsPane({
                           }
                         }}
                         title="压缩空闲会话 (agy conversations compact)"
-                        className="rounded-lg border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:text-indigo-600 disabled:opacity-40"
+                        className="rounded-lg border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:text-[var(--accent)] disabled:opacity-40"
                       >
                         <Archive className="h-3.5 w-3.5" />
                       </button>

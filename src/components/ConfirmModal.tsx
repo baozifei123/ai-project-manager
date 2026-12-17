@@ -51,7 +51,7 @@ export function ConfirmModal({
               className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
                 state.danger
                   ? "bg-rose-500/15 text-rose-500"
-                  : "bg-sky-500/15 text-sky-500"
+                  : "bg-[var(--accent-soft)] text-[var(--accent)]"
               }`}
             >
               <AlertTriangle className="h-5 w-5" />
@@ -79,7 +79,7 @@ export function ConfirmModal({
                 key={c.value}
                 className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-xs transition ${
                   choice === c.value
-                    ? "border-sky-500/60 bg-sky-500/8"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:bg-[var(--surface-subtle)]"
                 }`}
               >
@@ -89,7 +89,7 @@ export function ConfirmModal({
                   value={c.value}
                   checked={choice === c.value}
                   onChange={() => setChoice(c.value)}
-                  className="mt-0.5 accent-sky-600"
+                  className="mt-0.5 accent-[var(--accent-solid)]"
                 />
                 <div>
                   <div className="font-medium text-[var(--text-primary)]">
@@ -123,7 +123,7 @@ export function ConfirmModal({
             className={`rounded-lg px-3.5 py-1.5 text-sm font-medium text-white shadow-sm transition ${
               state.danger
                 ? "bg-rose-600 hover:bg-rose-700"
-                : "bg-sky-600 hover:bg-sky-700"
+                : "bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)]"
             }`}
           >
             {state.confirmLabel ?? "确认执行"}

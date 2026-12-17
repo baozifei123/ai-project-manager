@@ -310,7 +310,7 @@ export function ReportPage({
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <Activity className="h-3.5 w-3.5 text-sky-500" />
+                <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
                 Token 与配额
               </button>
             </div>

@@ -421,7 +421,7 @@ export function SkillsAbilitiesPane({
                 setShowDiscovery(true);
                 setDiscoveryTab("local");
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <Compass className="h-3.5 w-3.5" />
               发现未全局部署
@@ -445,7 +445,7 @@ export function SkillsAbilitiesPane({
       {activePluginSkillsCount > 0 && subView === "global" && (
         <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-panel)] px-3.5 py-2 text-[11.5px] text-[var(--text-muted)]">
           <span className="flex items-center gap-1.5">
-            <Plug className="h-3.5 w-3.5 text-sky-500" />
+            <Plug className="h-3.5 w-3.5 text-[var(--accent)]" />
             当前已启用的插件还会额外注入{" "}
             <strong className="font-mono text-[var(--text-primary)]">
               {activePluginSkillsCount}
@@ -456,7 +456,7 @@ export function SkillsAbilitiesPane({
             <button
               type="button"
               onClick={onJumpToPlugins}
-              className="shrink-0 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="shrink-0 text-[11px] font-medium text-[var(--accent)] hover:underline"
             >
               前往插件页 →
             </button>
@@ -468,7 +468,7 @@ export function SkillsAbilitiesPane({
       {subView === "global" && (
         <div className="space-y-2.5" data-testid="ai-global-skills-governance">
           {/* Sticky compact filter & batch bar */}
-          <div className="sticky top-0 z-10 space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/95 p-3 backdrop-blur-xs">
+          <div className="sticky top-0 z-10 space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-[220px] flex-1 items-center gap-2">
                 <div className="relative flex-1">
@@ -477,7 +477,7 @@ export function SkillsAbilitiesPane({
                     value={globalSearch}
                     onChange={(e) => setGlobalSearch(e.target.value)}
                     placeholder="搜索全局 Skill（点击任意行预览 SKILL.md）..."
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pl-8 pr-3 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pl-8 pr-3 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
                 <select
@@ -537,7 +537,7 @@ export function SkillsAbilitiesPane({
                 }}
                 className={`rounded-md px-2 py-0.5 font-medium transition ${
                   categoryFilter === "all" && !customTagFilter
-                    ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--surface-base)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -554,7 +554,7 @@ export function SkillsAbilitiesPane({
                     }}
                     className={`rounded-md px-2 py-0.5 font-medium transition ${
                       categoryFilter === cat
-                        ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--surface-base)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -572,7 +572,7 @@ export function SkillsAbilitiesPane({
                   onClick={() => setCustomTagFilter(customTagFilter === t ? null : t)}
                   className={`inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 font-medium transition ${
                     customTagFilter === t
-                      ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--surface-base)]"
                   }`}
                 >
@@ -621,7 +621,7 @@ export function SkillsAbilitiesPane({
                             </span>
                           )}
                           {effMode === "name-only" && (
-                            <span className="shrink-0 rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                               仅名
                             </span>
                           )}
@@ -687,7 +687,7 @@ export function SkillsAbilitiesPane({
                   setShowDiscovery(true);
                   setDiscoveryTab("local");
                 }}
-                className="mt-2 inline-flex items-center gap-1 text-sky-600 hover:underline dark:text-sky-400"
+                className="mt-2 inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
               >
                 <Compass className="h-3.5 w-3.5" />
                 从本地冷库或 skills.sh 发现并开启
@@ -789,7 +789,7 @@ export function SkillsAbilitiesPane({
                   onClick={() => setOtherKind(k)}
                   className={`rounded-md px-2.5 py-1 font-medium transition ${
                     otherKind === k
-                      ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--surface-panel)]"
                   }`}
                 >
@@ -814,7 +814,7 @@ export function SkillsAbilitiesPane({
                     otherKind === "agent" ? "ai-create-agent" : "ai-create-workflow"
                   }
                   onClick={() => onOpenCreator(otherKind)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   新建 {otherKind === "agent" ? "Agent" : "Flow"}
@@ -1009,7 +1009,7 @@ export function SkillsAbilitiesPane({
                         value={externalSearch}
                         onChange={(e) => setExternalSearch(e.target.value)}
                         placeholder="搜索冷库技能（点击行预览文档）..."
-                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pl-8 pr-3 text-xs focus:border-sky-500 focus:outline-none"
+                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pl-8 pr-3 text-xs focus:border-[var(--accent)] focus:outline-none"
                       />
                     </div>
                     <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -1017,7 +1017,7 @@ export function SkillsAbilitiesPane({
                         type="checkbox"
                         checked={hideInGlobal}
                         onChange={(e) => setHideInGlobal(e.target.checked)}
-                        className="rounded accent-sky-600"
+                        className="rounded accent-[var(--accent-solid)]"
                       />
                       仅看未全局部署
                     </label>
@@ -1072,7 +1072,7 @@ export function SkillsAbilitiesPane({
                                   e.stopPropagation();
                                   handleEnableExternal(item);
                                 }}
-                                className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                                className="rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                               >
                                 开启
                               </button>
@@ -1090,12 +1090,12 @@ export function SkillsAbilitiesPane({
                       value={onlineQuery}
                       onChange={(e) => setOnlineQuery(e.target.value)}
                       placeholder="搜索 skills.sh（如 react performance、playwright）"
-                      className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs focus:border-sky-500 focus:outline-none"
+                      className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs focus:border-[var(--accent)] focus:outline-none"
                     />
                     <button
                       type="submit"
                       disabled={searchingOnline || !onlineQuery.trim()}
-                      className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                      className="rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                     >
                       {searchingOnline ? "搜索中..." : "搜索"}
                     </button>
@@ -1106,13 +1106,13 @@ export function SkillsAbilitiesPane({
                       value={directSpec}
                       onChange={(e) => setDirectSpec(e.target.value)}
                       placeholder="或直接粘贴 owner/repo@skill"
-                      className="flex-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-mono text-[11px] focus:border-sky-500 focus:outline-none"
+                      className="flex-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 font-mono text-[11px] focus:border-[var(--accent)] focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={busyKey !== null || !directSpec.trim()}
                       onClick={() => handleInstallOnline(directSpec, null)}
-                      className="rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                      className="rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                     >
                       拉取到本项目
                     </button>
@@ -1146,7 +1146,7 @@ export function SkillsAbilitiesPane({
                                       .openUrlInBrowser(item.url!)
                                       .catch((e) => onToast(String(e), "error"))
                                   }
-                                  className="text-sky-600 hover:underline dark:text-sky-400"
+                                  className="text-[var(--accent)] hover:underline"
                                 >
                                   <ExternalLink className="h-3 w-3" />
                                 </button>
@@ -1162,7 +1162,7 @@ export function SkillsAbilitiesPane({
                             type="button"
                             disabled={busyKey !== null}
                             onClick={() => handleInstallOnline(item.packageSpec, item.name)}
-                            className="shrink-0 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                            className="shrink-0 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                           >
                             开启
                           </button>

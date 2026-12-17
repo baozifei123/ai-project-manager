@@ -1290,16 +1290,12 @@ export function FloatingBallPage() {
               data-testid="floating-ball-live-dot"
               className="absolute top-0.5 right-0.5 flex h-2.5 w-2.5 items-center justify-center"
             >
-              <span
-                className={`relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-sky-400 ${
-                  workingCount > 0 ? "shadow-[0_0_8px_#38bdf8]" : "shadow-[0_0_5px_#38bdf8]"
-                }`}
-              />
+              <span className="relative inline-flex h-2 w-2 rounded-full border border-[#0d111a] bg-[var(--accent)]" />
             </span>
           ) : hiddenCount > 0 ? (
             <span
               data-testid="floating-ball-stealth-dot"
-              className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-[#0d111a] bg-violet-400 shadow-[0_0_6px_#a78bfa]"
+              className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full border border-[#0d111a] bg-violet-400"
             />
           ) : null}
         </button>
@@ -1514,7 +1510,7 @@ export function FloatingBallPage() {
                         : rowUi.kind === "needs_reply"
                         ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
                         : rowUi.kind === "pending_decision"
-                        ? "你已查看过此提问，暂未回复 · 发出新消息 / Settle 或点右侧 ✓ 即可清除"
+                        ? "你已查看过此提问，暂未回复 · 发出新消息 / Settle 或点右侧完成按钮即可清除"
                         : elapsed
                         ? `运行中（已耗时 ${elapsed}）· 点击直达 T3 Code 该具体会话`
                         : "点击直达 T3 Code 该具体会话（自动消红点）"
@@ -1571,10 +1567,6 @@ export function FloatingBallPage() {
 
                   const rowKey = `${s.engine}:${s.id}`;
                   const isPreviewOpen = inlinePreviewKey === rowKey;
-                  const pulseDot =
-                    rowUi.kind === "working" ||
-                    rowUi.kind === "blocked" ||
-                    rowUi.kind === "rate_limit_ready";
                   const openSessionDirect = () => {
                     if (s.engine === "t3") {
                       api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
@@ -1619,9 +1611,7 @@ export function FloatingBallPage() {
                           {/* Line 1: Crisp 6px status dot + delicate 400-weight unobstructed title */}
                           <div className="flex min-w-0 items-center gap-2">
                             <span
-                              className={`h-[6px] w-[6px] shrink-0 rounded-full ${rowUi.dotClass} ${
-                                pulseDot ? "animate-pulse" : ""
-                              }`}
+                              className={`h-[6px] w-[6px] shrink-0 rounded-full ${rowUi.dotClass}`}
                             />
                             <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.35] font-normal tracking-[0.01em] text-[var(--fb-text)] transition-colors group-hover:text-[var(--fb-text-strong)]">
                               {s.name || s.id}

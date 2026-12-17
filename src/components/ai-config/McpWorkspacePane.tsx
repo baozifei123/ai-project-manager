@@ -289,7 +289,7 @@ export function McpWorkspacePane({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={subView === "dormant" ? "搜索 QCC 等休眠 MCP..." : "筛选 MCP..."}
-              className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pl-8 pr-2.5 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+              className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pl-8 pr-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
           {subView === "active" && (
@@ -309,7 +309,7 @@ export function McpWorkspacePane({
       {showAddMcp && subView === "active" && (
         <form
           onSubmit={handleAddProjectMcp}
-          className="space-y-2 rounded-xl border border-sky-500/35 bg-[var(--surface-panel)] p-3.5 text-xs"
+          className="space-y-2 rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-3.5 text-xs"
         >
           <div className="flex gap-2">
             <input
@@ -317,7 +317,7 @@ export function McpWorkspacePane({
               value={mcpName}
               onChange={(e) => setMcpName(e.target.value)}
               placeholder="服务名（如 postgres）"
-              className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 focus:border-sky-500 focus:outline-none"
+              className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 focus:border-[var(--accent)] focus:outline-none"
             />
             <select
               value={mcpTransport}
@@ -364,7 +364,7 @@ export function McpWorkspacePane({
             </button>
             <button
               type="submit"
-              className="rounded-md bg-sky-600 px-3 py-1 font-medium text-white hover:bg-sky-700"
+              className="rounded-md bg-[var(--accent-solid)] px-3 py-1 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               写入 .mcp.json
             </button>
@@ -571,7 +571,7 @@ export function McpWorkspacePane({
                           .openInEditor(sf.fullPath)
                           .catch((e) => onToast(String(e), "error"))
                       }
-                      className="inline-flex items-center gap-0.5 text-sky-600 hover:underline dark:text-sky-400"
+                      className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline"
                     >
                       <Code2 className="h-3 w-3" />
                       打开
@@ -591,7 +591,7 @@ export function McpWorkspacePane({
         <div className="space-y-3" data-testid="mcp-dormant-list">
           <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-panel)] px-3.5 py-2 text-[11.5px] text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5">
-              <HelpCircle className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+              <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
               以下 MCP 已安装在 <code className="font-mono">cc-switch</code> 中但全局未启动；开启后将安全写入当前项目的本机作用域，不影响全局与其他项目。
             </span>
           </div>
@@ -632,7 +632,7 @@ export function McpWorkspacePane({
                               `group:${groupKey}`
                             )
                           }
-                          className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-0.5 font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2 py-0.5 font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                         >
                           <Download className="h-3 w-3" />
                           整组仅本项目开启（{notEnabledHere.length}）
@@ -679,7 +679,7 @@ export function McpWorkspacePane({
                             type="button"
                             disabled={busyKey !== null}
                             onClick={() => handleEnableDormant([srv.name], srv.name)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-sky-500/50 hover:text-sky-600 disabled:opacity-40 dark:hover:text-sky-400"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-40"
                           >
                             <Download className="h-3 w-3" />
                             仅本项目开启

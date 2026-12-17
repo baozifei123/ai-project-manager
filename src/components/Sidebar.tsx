@@ -311,7 +311,7 @@ export function Sidebar({
             className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
               item.badgeTone ??
               (active
-                ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "bg-[var(--surface-subtle)] text-[var(--text-muted)]")
             }`}
           >
@@ -408,11 +408,11 @@ export function Sidebar({
                         inspectedProjectId === p.id);
                     const dotCls =
                       alertStatus === "blocked"
-                        ? "animate-pulse bg-rose-500 shadow-[0_0_5px_rgba(244,63,94,0.8)]"
+                        ? "bg-rose-500"
                         : alertStatus === "redline"
                         ? "bg-amber-500"
                         : alertStatus === "running"
-                        ? "animate-pulse bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
+                        ? "bg-emerald-500"
                         : STAGE_META[p.stage].dotClass;
 
                     return (
@@ -477,7 +477,7 @@ export function Sidebar({
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${
-                scanning ? "animate-spin text-sky-500" : ""
+                scanning ? "animate-spin text-[var(--accent)]" : ""
               }`}
             />
           </button>
@@ -510,7 +510,7 @@ export function Sidebar({
             <span className="flex items-center gap-2">
               <RefreshCw
                 className={`h-3.5 w-3.5 ${
-                  scanning ? "animate-spin text-sky-500" : ""
+                  scanning ? "animate-spin text-[var(--accent)]" : ""
                 }`}
               />
               {scanning ? "扫描中..." : "刷新"}

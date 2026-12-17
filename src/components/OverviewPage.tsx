@@ -1779,11 +1779,11 @@ export function OverviewPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Clean 2-Row Linear/Notion-Style Header */}
-      <div className="pm-glass relative z-20 shrink-0 border-b border-[var(--border-hairline)] px-6 py-3">
+      <div className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-1.5">
         {/* Row 1: Title + Calm Counter on Left; Search + Import + New on Right */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               工作台
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -1806,13 +1806,13 @@ export function OverviewPage({
                   <button
                     type="button"
                     onClick={onOpenChangePool}
-                    className="transition hover:text-sky-600 dark:hover:text-sky-400"
+                    className="transition hover:text-[var(--accent)]"
                   >
                     <strong
                       className={`font-mono ${
                         summaryStats.highChanges > 0
                           ? "text-rose-500"
-                          : "text-sky-600 dark:text-sky-400"
+                          : "text-[var(--accent)]"
                       }`}
                     >
                       {summaryStats.pendingChanges}
@@ -1824,7 +1824,7 @@ export function OverviewPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {/* Search */}
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -1834,7 +1834,7 @@ export function OverviewPage({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索项目或对话正文..."
-                className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-sky-500 focus:outline-none xl:w-56"
+                className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
               />
               {search && (
                 <button
@@ -1851,9 +1851,9 @@ export function OverviewPage({
             <button
               type="button"
               onClick={onAddManualProject}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
             >
-              <FolderPlus className="h-3.5 w-3.5 text-sky-500" />
+              <FolderPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
               导入
             </button>
 
@@ -1861,7 +1861,7 @@ export function OverviewPage({
             <button
               type="button"
               onClick={onNewProject}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-emerald-700"
+              className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-3 text-xs font-medium shadow-xs"
             >
               <Plus className="h-3.5 w-3.5" />
               新建
@@ -1870,7 +1870,7 @@ export function OverviewPage({
         </div>
 
         {/* Row 2: Unified View Tabs (Left) + 4 Compact Tools (Right) */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
           {/* Left: Single Unified View Strip (Built-in + Custom Saved Views) */}
           <div
             data-testid="overview-saved-views-bar"
@@ -1893,9 +1893,9 @@ export function OverviewPage({
                       ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
                       : undefined
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition ${
                     active
-                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1903,7 +1903,7 @@ export function OverviewPage({
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
                         (count ?? 0) > 0
-                          ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
+                          ? "bg-emerald-500"
                           : "bg-[var(--text-muted)]/40"
                       }`}
                     />
@@ -1923,9 +1923,9 @@ export function OverviewPage({
               return (
                 <div
                   key={v.id}
-                  className={`inline-flex items-center rounded-lg border text-xs font-medium transition ${
+                  className={`inline-flex items-center rounded-md border text-[11.5px] font-medium transition ${
                     active
-                      ? "border-indigo-500/40 bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+                      ? "pm-pill-active"
                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1933,7 +1933,7 @@ export function OverviewPage({
                     type="button"
                     data-testid={`saved-view-${v.id}`}
                     onClick={() => applySavedView(v)}
-                    className="py-1 pr-1.5 pl-2.5"
+                    className="py-0.5 pr-1.5 pl-2"
                   >
                     {v.name}
                   </button>
@@ -1942,7 +1942,7 @@ export function OverviewPage({
                     data-testid={`delete-saved-view-${v.id}`}
                     onClick={() => handleDeleteCustomView(v.id, v.name)}
                     title={`删除视图「${v.name}」`}
-                    className="rounded-r-lg py-1 pr-1.5 pl-0.5 text-[var(--text-muted)] opacity-55 transition hover:text-rose-500 hover:opacity-100"
+                    className="rounded-r-md py-0.5 pr-1.5 pl-0.5 text-[var(--text-muted)] opacity-55 transition hover:text-rose-500 hover:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -1956,7 +1956,7 @@ export function OverviewPage({
                   e.preventDefault();
                   handleSaveCurrentView();
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/45 bg-[var(--surface-base)] py-0.5 pr-1 pl-2"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--surface-base)] py-0.5 pr-1 pl-2"
               >
                 <input
                   type="text"
@@ -1977,7 +1977,7 @@ export function OverviewPage({
                   type="submit"
                   data-testid="save-view-submit"
                   disabled={!saveViewName.trim()}
-                  className="rounded-md bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="pm-btn-primary rounded px-2 py-0.5 text-[11px] font-medium disabled:opacity-40"
                 >
                   保存
                 </button>
@@ -1998,7 +1998,7 @@ export function OverviewPage({
                 data-testid="save-view-trigger"
                 onClick={() => setSaveViewOpen(true)}
                 title="将当前筛选、分组与排序保存为自定义视图"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-sky-600 dark:hover:text-sky-400"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
@@ -2021,7 +2021,7 @@ export function OverviewPage({
                     setColOverrides({});
                   }}
                   title="专注列表：5 列极简低噪视图（正常态零徽章，异常单点提醒）"
-                  className={`rounded-md px-2 py-1 transition ${
+                  className={`rounded-md px-2 py-0.5 transition ${
                     !governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -2037,7 +2037,7 @@ export function OverviewPage({
                     setColOverrides({});
                   }}
                   title="治理全览：展开优先级、阶段、环境健康与交付全列"
-                  className={`rounded-md px-2 py-1 transition ${
+                  className={`rounded-md px-2 py-0.5 transition ${
                     governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -2055,9 +2055,9 @@ export function OverviewPage({
                 data-testid="view-mode-table"
                 onClick={() => setViewMode("table")}
                 title="表格视图"
-                className={`rounded-md p-1.5 transition ${
+                className={`rounded-md p-1 transition ${
                   viewMode === "table"
-                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2068,9 +2068,9 @@ export function OverviewPage({
                 data-testid="view-mode-card"
                 onClick={() => setViewMode("card")}
                 title="卡片视图"
-                className={`rounded-md p-1.5 transition ${
+                className={`rounded-md p-1 transition ${
                   viewMode === "card"
-                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2081,9 +2081,9 @@ export function OverviewPage({
                 data-testid="view-mode-kanban"
                 onClick={() => setViewMode("kanban")}
                 title="看板视图（支持跨列拖拽）"
-                className={`rounded-md p-1.5 transition ${
+                className={`rounded-md p-1 transition ${
                   viewMode === "kanban"
-                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2107,16 +2107,16 @@ export function OverviewPage({
                       setDisplayOpen(false);
                       setFilterOpen((v) => !v);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
                       filterCount > 0
-                        ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     <Filter className="h-3.5 w-3.5" />
                     <span>筛选</span>
                     {filterCount > 0 && (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 font-mono text-[10px] font-semibold">
+                      <span className="rounded-full bg-[var(--accent-soft-hover)] px-1.5 font-mono text-[10px] font-semibold">
                         {filterCount}
                       </span>
                     )}
@@ -2138,7 +2138,7 @@ export function OverviewPage({
                             onClick={() => setStageFilter("all")}
                             className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                               stageFilter === "all"
-                                ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                 : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                             }`}
                           >
@@ -2158,7 +2158,7 @@ export function OverviewPage({
                                 }
                                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                                   active
-                                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                                 }`}
                               >
@@ -2184,7 +2184,7 @@ export function OverviewPage({
                               <button
                                 type="button"
                                 onClick={() => setTagFilter(null)}
-                                className="font-normal text-sky-600 normal-case hover:underline dark:text-sky-400"
+                                className="font-normal text-[var(--accent)] normal-case hover:underline"
                               >
                                 清除标签
                               </button>
@@ -2204,7 +2204,7 @@ export function OverviewPage({
                                   }}
                                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
                                     active
-                                      ? `${tagChipClass(tag)} ring-1 ring-sky-500`
+                                      ? `${tagChipClass(tag)} ring-1 ring-[var(--accent)]`
                                       : `${tagChipClass(tag)} opacity-85 hover:opacity-100`
                                   }`}
                                 >
@@ -2243,7 +2243,7 @@ export function OverviewPage({
                                 }
                                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                                   active
-                                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                                 }`}
                               >
@@ -2312,7 +2312,7 @@ export function OverviewPage({
                               setTagFilter(null);
                               setFilterOpen(false);
                             }}
-                            className="w-full rounded-lg py-1 text-center text-[11.5px] font-medium text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                            className="w-full rounded-lg py-1 text-center text-[11.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                           >
                             清除筛选
                           </button>
@@ -2343,16 +2343,16 @@ export function OverviewPage({
                       setDisplayOpen((v) => !v);
                     }}
                     title="排序、分组、列显示与隐藏区设置"
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
                       displayCustomized
-                        ? "border-sky-500/45 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                        ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" />
                     <span>显示</span>
                     {displayCustomized && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-solid)]" />
                     )}
                   </button>
 
@@ -2373,7 +2373,7 @@ export function OverviewPage({
                           onChange={(e) =>
                             setSortKey(e.target.value as SortKey)
                           }
-                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         >
                           <option value="active">最近活跃</option>
                           <option value="manual">手动排序</option>
@@ -2388,7 +2388,7 @@ export function OverviewPage({
                       {viewMode === "kanban" ? (
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                            <Kanban className="h-3.5 w-3.5 text-sky-500" />
+                            <Kanban className="h-3.5 w-3.5 text-[var(--accent)]" />
                             看板分列
                           </span>
                           <select
@@ -2399,7 +2399,7 @@ export function OverviewPage({
                                 e.target.value as KanbanLaneMode
                               )
                             }
-                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                           >
                             {KANBAN_LANE_OPTIONS.map((opt) => (
                               <option key={opt.value} value={opt.value}>
@@ -2420,7 +2420,7 @@ export function OverviewPage({
                             onChange={(e) =>
                               setGroupBy(e.target.value as GroupByMode)
                             }
-                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                           >
                             {GROUP_BY_OPTIONS.map((opt) => (
                               <option key={opt.value} value={opt.value}>
@@ -2440,7 +2440,7 @@ export function OverviewPage({
                           title="默认直接展示环境图标与交付列（正常态静默、异常高亮）；开启极简模式后折叠为单点悬停浮层"
                           className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
                             compactHealthMode
-                              ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                              ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                               : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                           }`}
                         >
@@ -2465,7 +2465,7 @@ export function OverviewPage({
                                   setVisibleCols({ ...FOCUS_VISIBLE_COLS });
                                   setColOverrides({});
                                 }}
-                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                                className="text-[11px] text-[var(--accent)] hover:underline"
                               >
                                 专注 5 列
                               </button>
@@ -2499,7 +2499,7 @@ export function OverviewPage({
                                   }
                                   className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
                                     on
-                                      ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                   }`}
                                 >
@@ -2554,7 +2554,7 @@ export function OverviewPage({
                             }}
                             className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
                               showHiddenSection
-                                ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                                ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                                 : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                             }`}
                           >
@@ -2589,9 +2589,9 @@ export function OverviewPage({
                 data-testid="overview-batch-toggle"
                 onClick={toggleBatchMode}
                 title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
                   batchMode
-                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "pm-pill-active"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2616,7 +2616,7 @@ export function OverviewPage({
               <button
                 type="button"
                 onClick={() => setStageFilter("all")}
-                className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 font-medium text-sky-700 hover:bg-sky-500/18 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
               >
                 <span>阶段：{STAGE_META[stageFilter].label}</span>
                 <X className="h-2.5 w-2.5" />
@@ -2668,7 +2668,7 @@ export function OverviewPage({
                 setAgentFilter(null);
                 setTagFilter(null);
               }}
-              className="ml-1 text-[var(--text-muted)] hover:text-sky-600 dark:hover:text-sky-400"
+              className="ml-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
             >
               清除全部
             </button>
@@ -2726,7 +2726,7 @@ export function OverviewPage({
       <div
         ref={scrollRef}
         onScroll={handleContentScroll}
-        className={`flex-1 px-6 py-4 ${
+        className={`flex-1 px-5 py-2.5 ${
           viewMode === "kanban" ? "overflow-hidden" : "overflow-y-auto"
         }`}
       >
@@ -2782,7 +2782,7 @@ export function OverviewPage({
                   setAgentFilter(null);
                   setTagFilter(null);
                 }}
-                className="mt-2 text-xs font-medium text-sky-600 hover:underline dark:text-sky-400"
+                className="mt-2 text-xs font-medium text-[var(--accent)] hover:underline"
               >
                 重置筛选
               </button>
@@ -2798,7 +2798,7 @@ export function OverviewPage({
               ref={tableHeaderScrollRef}
               onWheel={handleTableHeaderWheel}
               data-testid="overview-table-sticky-header"
-              className={`sticky top-0 z-10 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]/98 backdrop-blur-md transition-shadow ${
+              className={`sticky top-0 z-10 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] transition-shadow ${
                 tableHeaderStuck
                   ? "rounded-t-none shadow-[0_6px_16px_-10px_rgba(15,23,42,0.28)] dark:shadow-[0_6px_18px_-8px_rgba(0,0,0,0.65)]"
                   : "rounded-t-xl"
@@ -2817,24 +2817,24 @@ export function OverviewPage({
                 <thead>
                   <tr className="bg-[var(--surface-subtle)]/45 text-[11px] font-medium text-[var(--text-muted)]">
                     {batchMode && (
-                      <th className="py-2.5 pr-1 pl-2.5 text-center">
+                      <th className="py-2 pr-1 pl-2.5 text-center">
                         <input
                           type="checkbox"
                           checked={allFilteredSelected}
                           onChange={toggleAllFiltered}
                           title="全选当前列表"
-                          className="rounded border-[var(--border-hairline)] accent-sky-600"
+                          className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                         />
                       </th>
                     )}
                     {activeTableCols.map(([key, label, align]) => (
                       <th
                         key={key}
-                        className={`group/col relative select-none truncate py-2.5 ${
+                        className={`group/col relative select-none truncate py-2 ${
                           key === "project" ? "pr-2 pl-4" : "px-2"
                         } ${align} ${
                           key === "actions"
-                            ? "sticky right-0 z-10 bg-[var(--surface-panel)]/98 backdrop-blur-md"
+                            ? "sticky right-0 z-10 bg-[var(--surface-panel)]"
                             : ""
                         }`}
                       >
@@ -2854,8 +2854,8 @@ export function OverviewPage({
                           <div
                             className={`h-3.5 w-0.5 rounded-full transition ${
                               resizingCol === key
-                                ? "h-full bg-sky-500"
-                                : "bg-transparent group-hover/col:bg-sky-400/70"
+                                ? "h-full bg-[var(--accent-solid)]"
+                                : "bg-transparent group-hover/col:bg-[var(--accent-border)]"
                             }`}
                           />
                         </div>
@@ -2913,7 +2913,7 @@ export function OverviewPage({
                                   toggleGroupSelection(bucket.items)
                                 }
                                 title={`全选「${bucket.label}」分组`}
-                                className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                               />
                             </td>
                           )}
@@ -2927,7 +2927,7 @@ export function OverviewPage({
                                   onClick={() =>
                                     toggleGroupCollapsed(bucket.key)
                                   }
-                                  className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
+                                  className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                                 >
                                   {collapsed ? (
                                     <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -2964,7 +2964,7 @@ export function OverviewPage({
                                         setRenamingGroup(null);
                                       }
                                     }}
-                                    className="rounded border border-sky-500 bg-[var(--surface-panel)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
+                                    className="rounded border border-[var(--accent)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
                                   />
                                 )}
                                 <span className="rounded-full bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -3095,7 +3095,7 @@ export function OverviewPage({
                                   : ""
                               } ${isDragging ? "opacity-45" : ""} ${
                                 isDragOver
-                                  ? "bg-sky-500/8 ring-1 ring-inset ring-sky-500/70"
+                                  ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent-border)]"
                                   : ""
                               }`}
                             >
@@ -3109,13 +3109,13 @@ export function OverviewPage({
                                     data-testid={`overview-batch-checkbox-${p.id}`}
                                     checked={checked}
                                     onChange={() => toggleOne(p.id)}
-                                    className="rounded border-[var(--border-hairline)] accent-sky-600"
+                                    className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                                   />
                                 </td>
                               )}
 
                               {/* Project cell */}
-                              <td className="relative overflow-hidden py-2.5 pr-2 pl-4">
+                              <td className="relative overflow-hidden py-2 pr-2 pl-4">
                                 {canManualReorder && (
                                   <span
                                     data-testid={`overview-drag-${p.id}`}
@@ -3150,7 +3150,7 @@ export function OverviewPage({
                                     </span>
                                   )}
                                   <span
-                                    className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400"
+                                    className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]"
                                     title={p.path}
                                   >
                                     {title}
@@ -3215,7 +3215,7 @@ export function OverviewPage({
                                       aria-label={`查看 ${stealthStats.unreadCount} 条刚完成的会话`}
                                       className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-rose-500/15"
                                     >
-                                      <span className="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.7)]" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
                                     </button>
                                   )}
                                   {claudeEnabled && stealthStats.liveCount > 0 && (
@@ -3231,9 +3231,9 @@ export function OverviewPage({
                                           ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
                                           : `Agent 对话中：${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
                                       }
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/25 dark:text-emerald-300"
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
                                     >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                                       {stealthStats.liveCount}
                                     </button>
                                   )}
@@ -3253,13 +3253,13 @@ export function OverviewPage({
                                             ? `T3 Code：${t3Act.runningThreads} 条运行中 / 共 ${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
                                             : `T3 Code：${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
                                         }
-                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-cyan-700 transition hover:bg-cyan-500/25 dark:text-cyan-300"
+                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
                                       >
                                         <span
                                           className={`h-1.5 w-1.5 rounded-full ${
                                             t3Act.runningThreads > 0
-                                              ? "bg-cyan-500 shadow-[0_0_5px_rgba(6,182,212,0.8)]"
-                                              : "bg-cyan-500/60"
+                                              ? "bg-[var(--accent)]"
+                                              : "bg-[var(--accent)]/60"
                                           }`}
                                         />
                                         T3·{t3Act.activeThreads}
@@ -3269,17 +3269,17 @@ export function OverviewPage({
                                 </div>
                                 {((groupBy !== "custom" && p.groupName) ||
                                   p.tags.length > 0) && (
-                                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                                  <div className="mt-0.5 flex flex-nowrap items-center gap-1 overflow-hidden">
                                     {groupBy !== "custom" && p.groupName && (
                                       <span
                                         data-testid={`project-group-badge-${p.id}`}
                                         title={`自定义分组：${p.groupName}（右键可调整分组）`}
-                                        className="max-w-[84px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)]"
+                                        className="max-w-[84px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-[15px] text-[var(--text-muted)]"
                                       >
                                         {p.groupName}
                                       </span>
                                     )}
-                                    {p.tags.slice(0, 3).map((t) => (
+                                    {p.tags.slice(0, 2).map((t) => (
                                       <button
                                         key={t}
                                         type="button"
@@ -3291,24 +3291,24 @@ export function OverviewPage({
                                           );
                                         }}
                                         title={`点击按标签 #${t} 筛选`}
-                                        className={`max-w-[80px] shrink-0 truncate rounded-full border px-1.5 py-0 text-[9.5px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
+                                        className={`max-w-[76px] shrink-0 truncate rounded-full border px-1.5 py-0 text-[9.5px] leading-[15px] font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
                                           tagFilter === t
-                                            ? "ring-1 ring-sky-500"
+                                            ? "ring-1 ring-[var(--accent)]"
                                             : ""
                                         }`}
                                       >
                                         #{t}
                                       </button>
                                     ))}
-                                    {p.tags.length > 3 && (
+                                    {p.tags.length > 2 && (
                                       <span
                                         title={p.tags
-                                          .slice(3)
+                                          .slice(2)
                                           .map((t) => `#${t}`)
                                           .join(" ")}
                                         className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]"
                                       >
-                                        +{p.tags.length - 3}
+                                        +{p.tags.length - 2}
                                       </span>
                                     )}
                                   </div>
@@ -3485,7 +3485,7 @@ export function OverviewPage({
                                             setQuickAddPriority("medium");
                                           }}
                                           title="快速新增一条待改项"
-                                          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                                          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                                         >
                                           <Plus className="h-3 w-3" />
                                         </button>
@@ -3507,7 +3507,7 @@ export function OverviewPage({
                                             setQuickAddPriority("medium");
                                           }}
                                           title="快速记一条待改项"
-                                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                                         >
                                           <Plus className="h-2.5 w-2.5" />
                                           记待改
@@ -3562,7 +3562,7 @@ export function OverviewPage({
                                       className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
                                         p.highPriorityCount > 0
                                           ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                          : "bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                                          : "bg-[var(--accent-soft)] text-[var(--accent)]"
                                       }`}
                                       title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
                                     >
@@ -3634,7 +3634,7 @@ export function OverviewPage({
                                         type="button"
                                         onClick={() => onOpenEditor(p.path)}
                                         title="打开编辑器"
-                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-sky-600 ${
+                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--accent)] ${
                                           menuOpen
                                             ? "opacity-100"
                                             : "opacity-50 group-hover:opacity-100"
@@ -3732,12 +3732,12 @@ export function OverviewPage({
                             type="checkbox"
                             checked={allGroupChecked}
                             onChange={() => toggleGroupSelection(bucket.items)}
-                            className="rounded border-[var(--border-hairline)] accent-sky-600"
+                            className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                           />
                         )}
                         <button
                           onClick={() => toggleGroupCollapsed(bucket.key)}
-                          className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
+                          className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                         >
                           {collapsed ? (
                             <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -3848,7 +3848,7 @@ export function OverviewPage({
                                 : inspectedProjectId === p.id
                                 ? "border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]"
                                 : isDragOver
-                                ? "border-sky-500 ring-1 ring-sky-500/40"
+                                ? "border-[var(--accent)] ring-1 ring-[var(--accent-border)]"
                                 : "border-[var(--border-hairline)]"
                             } ${isDragging ? "opacity-45" : ""}`}
                           >
@@ -3973,7 +3973,7 @@ export function OverviewPage({
                                       title={`点击按标签 #${t} 筛选`}
                                       className={`rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
                                         tagFilter === t
-                                          ? "ring-1 ring-sky-500"
+                                          ? "ring-1 ring-[var(--accent)]"
                                           : ""
                                       }`}
                                     >
@@ -4134,7 +4134,7 @@ export function OverviewPage({
                                     <button
                                       onClick={() => onOpenEditor(p.path)}
                                       title="打开编辑器"
-                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-500"
+                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                                     >
                                       <Code2 className="h-3.5 w-3.5" />
                                     </button>
@@ -4354,7 +4354,7 @@ export function OverviewPage({
                               data-testid={`new-chat-deleted-project-${p.id}`}
                               onClick={() => onOpenTerminal(p.path)}
                               title="在该项目目录打开 Claude 终端开始新对话"
-                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-sky-600 dark:hover:text-sky-400"
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
                             >
                               <Terminal className="h-3 w-3" />
                               新对话
@@ -4425,11 +4425,11 @@ export function OverviewPage({
       {selectedList.length > 0 && (
         <div
           data-testid="overview-batch-bar"
-          className="shrink-0 border-t border-sky-500/35 bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg"
+          className="shrink-0 border-t border-[var(--accent-border)] bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-mono font-semibold text-sky-700 dark:text-sky-300">
+              <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono font-semibold text-[var(--accent)]">
                 已选 {selectedList.length}
               </span>
               <button
@@ -4590,7 +4590,7 @@ export function OverviewPage({
 
               <button
                 onClick={handleBatchBgIsolation}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 写 bg:none
@@ -4707,7 +4707,7 @@ export function OverviewPage({
               value={quickAddTitle}
               onChange={(e) => setQuickAddTitle(e.target.value)}
               placeholder="输入下一步要改的内容，回车立即保存..."
-              className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+              className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
             <div className="mt-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1 text-[11px]">
@@ -4739,7 +4739,7 @@ export function OverviewPage({
                   type="submit"
                   data-testid="quick-add-change-submit"
                   disabled={!quickAddTitle.trim() || quickAddBusy}
-                  className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                  className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
                 >
                   {quickAddBusy ? "保存中..." : "添加"}
                 </button>
@@ -4781,7 +4781,7 @@ export function OverviewPage({
             >
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
                 <span className="truncate">{projectTitle(p)}</span>
-                <span className="shrink-0 rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[9.5px] text-indigo-600 dark:text-indigo-300">
+                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]">
                   默认 {engineShortTag(resolveEffectiveEngine(p, { defaultAiEngine, enabledAiEngines }))}
                 </span>
               </div>
@@ -4822,7 +4822,7 @@ export function OverviewPage({
                             )
                             .catch((err) => onToast(String(err), "error"));
                         }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <Sparkles className="h-3.5 w-3.5" />
@@ -4841,7 +4841,7 @@ export function OverviewPage({
                             )
                             .catch((err) => onToast(String(err), "error"));
                         }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-indigo-600 hover:bg-indigo-500/10 dark:text-indigo-300"
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <Play className="h-3.5 w-3.5" />
@@ -4920,7 +4920,7 @@ export function OverviewPage({
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                             kind === "blocked"
-                              ? "bg-amber-500 shadow-[0_0_5px_rgba(245,158,11,0.8)]"
+                              ? "bg-amber-500"
                               : "bg-rose-500"
                           }`}
                         />
@@ -4993,7 +4993,7 @@ export function OverviewPage({
                         onContinueClaude(p.path);
                       }
                     }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       <Play className="h-3.5 w-3.5" />
@@ -5082,7 +5082,7 @@ export function OverviewPage({
                       setRowMenu(null);
                       onContinueClaude(p.path);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <Play className="h-3.5 w-3.5" />
                     续聊最新会话
@@ -5150,7 +5150,7 @@ export function OverviewPage({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               >
-                <Tag className="h-3.5 w-3.5 text-sky-500" />
+                <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />
                 管理标签
                 {p.tags.length > 0 && (
                   <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
@@ -5257,12 +5257,12 @@ export function OverviewPage({
                       }}
                       className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--surface-subtle)] ${
                         p.groupName === g
-                          ? "font-semibold text-sky-600 dark:text-sky-400"
+                          ? "font-semibold text-[var(--accent)]"
                           : "text-[var(--text-secondary)]"
                       }`}
                     >
                       <span className="truncate">{g}</span>
-                      {p.groupName === g && <span>✓</span>}
+                      {p.groupName === g && <Check className="h-3 w-3 shrink-0" />}
                     </button>
                   ))}
                 </div>
@@ -5342,7 +5342,7 @@ export function OverviewPage({
                   setContextMenu(null);
                   onContinueClaude(p.path);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
               >
                 <Play className="h-3.5 w-3.5" />
                 默认引擎直达 ({engineShortTag(resolveEffectiveEngine(contextMenu.project, { defaultAiEngine, enabledAiEngines }))})
@@ -5379,7 +5379,7 @@ export function OverviewPage({
                       )
                       .catch((err) => onToast(String(err), "error"));
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   打开反重力 CLI (agy)
@@ -5496,7 +5496,7 @@ export function OverviewPage({
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
-              <Plus className="h-3.5 w-3.5 text-sky-500" />
+              <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
               快速记待改
             </button>
           )}
@@ -5513,7 +5513,7 @@ export function OverviewPage({
             }}
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
           >
-            <Layers className="h-3.5 w-3.5 text-indigo-500" />
+            <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
             设置分组
             {contextMenu.project.groupName && (
               <span className="ml-auto max-w-[68px] truncate text-[10px] text-[var(--text-muted)]">
@@ -5534,7 +5534,7 @@ export function OverviewPage({
             }}
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
           >
-            <Tag className="h-3.5 w-3.5 text-sky-500" />
+            <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />
             管理标签
           </button>
           <button
@@ -5572,7 +5572,7 @@ export function OverviewPage({
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <ArrowUpToLine className="h-3.5 w-3.5 text-sky-500" />
+                    <ArrowUpToLine className="h-3.5 w-3.5 text-[var(--accent)]" />
                     移至顶部
                   </button>
                   <button
@@ -5585,7 +5585,7 @@ export function OverviewPage({
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <ArrowUp className="h-3.5 w-3.5 text-sky-500" />
+                    <ArrowUp className="h-3.5 w-3.5 text-[var(--accent)]" />
                     上移一位
                   </button>
                   <button
@@ -5598,7 +5598,7 @@ export function OverviewPage({
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <ArrowDown className="h-3.5 w-3.5 text-sky-500" />
+                    <ArrowDown className="h-3.5 w-3.5 text-[var(--accent)]" />
                     下移一位
                   </button>
                 </>
@@ -5761,7 +5761,7 @@ export function OverviewPage({
                   }`}
                 >
                   <span className="truncate">{g}</span>
-                  {active && <span className="text-[var(--accent)]">✓</span>}
+                  {active && <Check className="h-3 w-3 shrink-0 text-[var(--accent)]" />}
                 </button>
               );
             })}
@@ -5847,7 +5847,7 @@ export function OverviewPage({
                   type="submit"
                   data-testid="inline-tag-submit"
                   disabled={!tagPickerDraft.trim()}
-                  className="rounded-md bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="rounded-md bg-[var(--accent-solid)] px-2 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                 >
                   添加
                 </button>
@@ -5888,7 +5888,7 @@ export function OverviewPage({
                           type="button"
                           data-testid={`tag-picker-suggest-${tag}`}
                           onClick={() => toggleTag(tag)}
-                          className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition hover:border-sky-500/45 hover:text-sky-600 dark:hover:text-sky-400"
+                          className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                         >
                           + #{tag}
                         </button>

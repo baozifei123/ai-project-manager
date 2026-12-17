@@ -157,7 +157,7 @@ export function AgyPluginsPane({
             onClick={() => setSubView("installed")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               subView === "installed"
-                ? "bg-indigo-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -169,7 +169,7 @@ export function AgyPluginsPane({
             onClick={() => setSubView("market")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               subView === "market"
-                ? "bg-indigo-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -216,7 +216,7 @@ export function AgyPluginsPane({
                 onBusyChange(false);
               }
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
           >
             <CopyPlus className="h-3.5 w-3.5" />
             从 Claude 一键导入插件
@@ -253,7 +253,7 @@ export function AgyPluginsPane({
                 type="checkbox"
                 checked={onlyUninstalled}
                 onChange={(e) => setOnlyUninstalled(e.target.checked)}
-                className="rounded accent-indigo-600"
+                className="rounded accent-[var(--accent-solid)]"
               />
               仅看未装
             </label>
@@ -291,7 +291,7 @@ export function AgyPluginsPane({
                           </span>
                         )}
                         {item.localInstallSupported && (
-                          <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                             本地直装
                           </span>
                         )}
@@ -328,7 +328,7 @@ export function AgyPluginsPane({
                           type="button"
                           disabled={installingId !== null}
                           onClick={() => handleInstallMarketPlugin(item)}
-                          className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                         >
                           <Download className="h-3 w-3" />
                           {isInstalling ? "安装中..." : "安装到 AGY"}
@@ -367,7 +367,7 @@ export function AgyPluginsPane({
                   onBusyChange(false);
                 }
               }}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+              className="rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
             >
               手动安装
             </button>
@@ -389,7 +389,7 @@ export function AgyPluginsPane({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Package className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                      <Package className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                       <span className="font-mono font-semibold text-[var(--text-primary)]">
                         {pl.name}
                       </span>
@@ -401,14 +401,14 @@ export function AgyPluginsPane({
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                           pl.scope === "project"
-                            ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                             : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
                         }`}
                       >
                         {pl.scope === "project" ? "项目 .agents/plugins" : "全局插件"}
                       </span>
                       {pl.isManagedMcpBundle && (
-                        <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                           项目 MCP 承载包
                         </span>
                       )}
@@ -728,7 +728,7 @@ export function AgyBehaviorHooksPane({
       <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Webhook className="h-3.5 w-3.5 text-indigo-500" />
+            <Webhook className="h-3.5 w-3.5 text-[var(--accent)]" />
             <h3 className="text-xs font-semibold text-[var(--text-primary)]">
               生命周期 Hooks（.agents/hooks.json & ~/.gemini/config/hooks.json · {profile.hooks.length}）
             </h3>
@@ -739,7 +739,7 @@ export function AgyBehaviorHooksPane({
               onClick={() => setHookScope("project")}
               className={`rounded-md px-2 py-0.5 font-medium ${
                 hookScope === "project"
-                  ? "bg-indigo-600 text-white"
+                  ? "bg-[var(--accent-solid)] text-white"
                   : "text-[var(--text-secondary)]"
               }`}
             >
@@ -750,7 +750,7 @@ export function AgyBehaviorHooksPane({
               onClick={() => setHookScope("global")}
               className={`rounded-md px-2 py-0.5 font-medium ${
                 hookScope === "global"
-                  ? "bg-indigo-600 text-white"
+                  ? "bg-[var(--accent-solid)] text-white"
                   : "text-[var(--text-secondary)]"
               }`}
             >
@@ -782,7 +782,7 @@ export function AgyBehaviorHooksPane({
             type="button"
             disabled={busy || !hookName.trim()}
             onClick={handleCreateHook}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
           >
             <Plus className="h-3.5 w-3.5" />
             按模板新建 Hook
@@ -815,8 +815,8 @@ export function AgyBehaviorHooksPane({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                         h.scope === "project"
-                          ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                          : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "bg-[var(--accent-soft)] text-[var(--accent)]"
                       }`}
                     >
                       {h.scope === "project" ? "项目" : "全局"}
@@ -987,7 +987,7 @@ export function AgyInstructionsPane({
                 ? "bg-rose-500"
                 : rulesPct > 75
                 ? "bg-amber-500"
-                : "bg-indigo-500"
+                : "bg-[var(--accent-solid)]"
             }`}
             style={{ width: `${rulesPct}%` }}
           />
@@ -1008,7 +1008,7 @@ export function AgyInstructionsPane({
               disabled={busy}
               onClick={() => handleCreateRule("gemini_md_link_claude")}
               title="生成包含 @[CLAUDE.md](./CLAUDE.md) 引用的 GEMINI.md，与 Claude 共享同一份规范，零重复维护"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <Link2 className="h-3.5 w-3.5" />
               新建引用 CLAUDE.md 的 GEMINI.md（推荐）
@@ -1019,7 +1019,7 @@ export function AgyInstructionsPane({
               type="button"
               disabled={busy}
               onClick={() => handleCreateRule("gemini_md")}
-              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               新建独立 GEMINI.md
@@ -1050,7 +1050,7 @@ export function AgyInstructionsPane({
               onClick={() => handleCreateRule("rule")}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
-              <FolderPlus className="h-3.5 w-3.5 text-indigo-500" />
+              <FolderPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
               创建 .agents/rules/
             </button>
           </div>
@@ -1077,8 +1077,8 @@ export function AgyInstructionsPane({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                         r.scope === "global_rule"
-                          ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
-                          : "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "bg-[var(--accent-soft)] text-[var(--accent)]"
                       }`}
                     >
                       {r.scope === "global_rule" ? "全局" : "项目"}

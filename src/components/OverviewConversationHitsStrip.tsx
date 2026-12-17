@@ -48,12 +48,12 @@ function engineBadgeStyle(engine: UnifiedHit["engine"]): {
     case "agy":
       return {
         label: "AGY",
-        cls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+        cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
       };
     default:
       return {
         label: "CC",
-        cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+        cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
       };
   }
 }
@@ -244,12 +244,12 @@ export function OverviewConversationHitsStrip({
   return (
     <div
       data-testid="overview-conversation-hits"
-      className="pm-card mt-4 overflow-hidden rounded-xl border border-sky-500/25"
+      className="pm-card mt-4 overflow-hidden rounded-xl border border-[var(--accent-border)]"
     >
       <button
         type="button"
         onClick={() => setCollapsed((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 bg-sky-500/[0.05] px-4 py-2 text-left text-xs transition hover:bg-sky-500/[0.09]"
+        className="flex w-full items-center justify-between gap-2 bg-[var(--accent-soft)] px-4 py-2 text-left text-xs transition hover:bg-[var(--accent-soft)]"
       >
         <div className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
           {collapsed ? (
@@ -257,11 +257,11 @@ export function OverviewConversationHitsStrip({
           ) : (
             <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           )}
-          <MessageSquare className="h-3.5 w-3.5 text-sky-500" />
+          <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span>
             对话正文命中
             {!searching && (
-              <span className="ml-1 font-mono text-[11px] text-sky-600 dark:text-sky-400">
+              <span className="ml-1 font-mono text-[11px] text-[var(--accent)]">
                 ({unifiedHits.length})
               </span>
             )}
@@ -321,7 +321,7 @@ export function OverviewConversationHitsStrip({
                       onOpenProject(hit.matchedProjectId!);
                     }}
                     title={`打开项目「${hit.projectLabel}」详情页`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-85 transition hover:border-sky-500/40 hover:text-sky-600 group-hover:opacity-100 dark:hover:text-sky-300"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-85 transition hover:border-[var(--accent-border)] hover:text-[var(--accent)] group-hover:opacity-100"
                   >
                     <FolderOpen className="h-3 w-3" />
                     打开项目

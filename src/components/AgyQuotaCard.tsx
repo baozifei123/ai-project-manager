@@ -69,16 +69,16 @@ export function AgyQuotaCard({
   return (
     <section
       data-testid="agy-quota-card"
-      className="rounded-xl border border-indigo-500/25 bg-[var(--surface-panel)] p-4"
+      className="rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-indigo-500" />
+          <Sparkles className="h-4 w-4 text-[var(--accent)]" />
           <h3 className="text-sm font-semibold text-[var(--text-primary)]">
             反重力 CLI 账号配额（agy usage）
           </h3>
           {report?.binaryVersion && (
-            <span className="rounded-full bg-indigo-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-indigo-600 dark:text-indigo-300">
+            <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
               v{report.binaryVersion}
             </span>
           )}
@@ -95,7 +95,7 @@ export function AgyQuotaCard({
                   )
                   .catch((e) => onToast(`打开失败: ${String(e)}`, "error"))
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <Terminal className="h-3 w-3" />
               打开 agy 登录

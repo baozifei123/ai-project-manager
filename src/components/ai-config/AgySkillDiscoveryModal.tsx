@@ -191,7 +191,7 @@ export function AgySkillDiscoveryModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <Compass className="h-4 w-4 text-indigo-500" />
+            <Compass className="h-4 w-4 text-[var(--accent)]" />
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                 反重力 Skill 发现与安装中心
@@ -220,7 +220,7 @@ export function AgySkillDiscoveryModal({
                 onClick={() => setTargetScope("project")}
                 className={`rounded-md px-2.5 py-1 font-medium ${
                   targetScope === "project"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)]"
                 }`}
               >
@@ -231,7 +231,7 @@ export function AgySkillDiscoveryModal({
                 onClick={() => setTargetScope("global")}
                 className={`rounded-md px-2.5 py-1 font-medium ${
                   targetScope === "global"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)]"
                 }`}
               >
@@ -245,7 +245,7 @@ export function AgySkillDiscoveryModal({
                 type="checkbox"
                 checked={gitExclude}
                 onChange={(e) => setGitExclude(e.target.checked)}
-                className="rounded accent-indigo-600"
+                className="rounded accent-[var(--accent-solid)]"
               />
               写入 .git/info/exclude（仅本机不污染 Git）
             </label>
@@ -263,7 +263,7 @@ export function AgySkillDiscoveryModal({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <FolderSearch className="h-3.5 w-3.5 text-indigo-500" />
+            <FolderSearch className="h-3.5 w-3.5 text-[var(--accent)]" />
             本机多端冷库 ({filteredLocal.length})
           </button>
           <button
@@ -287,7 +287,7 @@ export function AgySkillDiscoveryModal({
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Globe className="h-3.5 w-3.5 text-sky-500" />
+            <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
             skills.sh 在线搜索
           </button>
         </div>
@@ -312,7 +312,7 @@ export function AgySkillDiscoveryModal({
                     type="checkbox"
                     checked={hideActiveGlobal}
                     onChange={(e) => setHideActiveGlobal(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="rounded accent-[var(--accent-solid)]"
                   />
                   仅看 AGY 尚未全局生效
                 </label>
@@ -351,7 +351,7 @@ export function AgySkillDiscoveryModal({
                               </span>
                             )}
                             {item.installedInProject && (
-                              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                              <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                                 项目已装
                               </span>
                             )}
@@ -373,7 +373,7 @@ export function AgySkillDiscoveryModal({
                               e.stopPropagation();
                               handleInstallLocal(item);
                             }}
-                            className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                            className="rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                           >
                             {isBusy
                               ? "安装中..."
@@ -466,7 +466,7 @@ export function AgySkillDiscoveryModal({
                                     .catch((e) => onToast(String(e), "error"))
                                 }
                                 title="在浏览器查看 SKILL.md"
-                                className="text-indigo-500 hover:underline"
+                                className="text-[var(--accent)] hover:underline"
                               >
                                 <ExternalLink className="h-3 w-3" />
                               </button>
@@ -482,7 +482,7 @@ export function AgySkillDiscoveryModal({
                           type="button"
                           disabled={busyKey !== null}
                           onClick={() => handleInstallOnline(sk.packageSpec, sk.name)}
-                          className="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                          className="shrink-0 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                         >
                           {isBusy ? "拉取中..." : "安装"}
                         </button>
@@ -507,7 +507,7 @@ export function AgySkillDiscoveryModal({
                 <button
                   type="submit"
                   disabled={searchingOnline || !onlineQuery.trim()}
-                  className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                  className="rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                 >
                   {searchingOnline ? "搜索中..." : "直连搜索"}
                 </button>
@@ -524,7 +524,7 @@ export function AgySkillDiscoveryModal({
                   type="button"
                   disabled={busyKey !== null || !directSpec.trim()}
                   onClick={() => handleInstallOnline(directSpec, null)}
-                  className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                  className="rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                 >
                   拉取安装
                 </button>
@@ -560,7 +560,7 @@ export function AgySkillDiscoveryModal({
                                     .openUrlInBrowser(item.url!)
                                     .catch((e) => onToast(String(e), "error"))
                                 }
-                                className="text-indigo-500 hover:underline"
+                                className="text-[var(--accent)] hover:underline"
                               >
                                 <ExternalLink className="h-3 w-3" />
                               </button>
@@ -576,7 +576,7 @@ export function AgySkillDiscoveryModal({
                           type="button"
                           disabled={busyKey !== null}
                           onClick={() => handleInstallOnline(item.packageSpec, item.name)}
-                          className="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                          className="shrink-0 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                         >
                           {isBusy ? "安装中..." : "安装"}
                         </button>

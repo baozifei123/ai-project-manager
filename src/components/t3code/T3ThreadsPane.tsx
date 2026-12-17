@@ -936,7 +936,7 @@ export function T3ThreadsPane({
               </span>
             )}
             {t.isSettled && (
-              <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                 Settled
               </span>
             )}
@@ -1377,7 +1377,7 @@ export function T3ThreadsPane({
             type="button"
             disabled={busy || selectedCount === 0}
             onClick={() => setBroadcastTargetIds(effectiveSelectedIds)}
-            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-700 transition hover:bg-sky-500/20 disabled:opacity-40 dark:text-sky-300"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)] disabled:opacity-40"
           >
             <Send className="h-3.5 w-3.5" /> 群发
           </button>

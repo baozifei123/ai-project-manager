@@ -443,7 +443,7 @@ export function SessionToProgressModal({
             <select
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-sky-500"
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -455,7 +455,7 @@ export function SessionToProgressModal({
 
           {loading ? (
             <div className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] py-10 text-xs text-[var(--text-muted)]">
-              <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
               正在从本地会话记录抽取有效结论…
             </div>
           ) : error ? (
@@ -483,7 +483,7 @@ export function SessionToProgressModal({
                   value={summaryText}
                   onChange={(e) => setSummaryText(e.target.value)}
                   placeholder="输入或编辑本轮会话的进展结论…"
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-sky-500"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
@@ -504,7 +504,7 @@ export function SessionToProgressModal({
                     value={focusText}
                     onChange={(e) => setFocusText(e.target.value)}
                     placeholder="一句简短的当前进展/焦点…"
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-sky-500"
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                   />
                 )}
               </div>
@@ -517,7 +517,7 @@ export function SessionToProgressModal({
                 >
                   <div className="flex items-center justify-between text-xs">
                     <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                      <ListChecks className="h-3.5 w-3.5 text-sky-500" />
+                      <ListChecks className="h-3.5 w-3.5 text-[var(--accent)]" />
                       顺手勾完已搞定的待改项（可选 · {checkedChangeIds.size}/{pendingChanges.length}）
                     </span>
                   </div>
@@ -545,7 +545,7 @@ export function SessionToProgressModal({
                             {PRIORITY_META[item.priority].label}
                           </span>
                           {item.status === "in_progress" && (
-                            <span className="shrink-0 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] text-sky-600 dark:text-sky-300">
+                            <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[9.5px] text-[var(--accent)]">
                               进行中 · 已预选
                             </span>
                           )}
@@ -662,7 +662,7 @@ export function SessionToProgressModal({
               {(Boolean(target.t3ThreadId) || Boolean(claudeTargetId) || Boolean(codexTargetId)) && (
                 <div
                   data-testid="session-progress-close-box"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/20 bg-indigo-500/[0.04] px-3 py-2.5 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2.5 text-xs"
                 >
                   <label
                     className={`flex items-center gap-2 font-medium ${
@@ -676,7 +676,7 @@ export function SessionToProgressModal({
                       disabled={Boolean(target.isRunning)}
                       checked={!target.isRunning && closeAfterSave}
                       onChange={(e) => setCloseAfterSave(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
                     />
                     {target.t3ThreadId ? (
                       <span className="inline-flex items-center gap-1">

@@ -517,7 +517,7 @@ export function AiDetailDrawer({
                       type="button"
                       disabled={busy !== null}
                       onClick={() => onRestoreSkillInheritance(target.skill)}
-                      className="inline-flex items-center gap-1 text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
                     >
                       <ArrowRightLeft className="h-3 w-3" />
                       恢复全局默认
@@ -577,7 +577,7 @@ export function AiDetailDrawer({
                       }
                     }}
                     placeholder="自定义标签（逗号或空格分隔）"
-                    className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   />
                   <button
                     type="button"
@@ -670,7 +670,7 @@ export function AiDetailDrawer({
                   type="button"
                   disabled={busy !== null}
                   onClick={() => onEnableExternalSkill(target.skill)}
-                  className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                 >
                   <Download className="h-3 w-3" />
                   仅本项目开启
@@ -776,7 +776,7 @@ export function AiDetailDrawer({
                   type="button"
                   disabled={busy !== null}
                   onClick={() => onInstallMarketPlugin(target.plugin)}
-                  className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                 >
                   <Download className="h-3 w-3" />
                   仅本项目启用

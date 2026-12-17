@@ -80,7 +80,7 @@ const STATUS_BADGE: Record<
   },
   live: {
     label: "活跃",
-    cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30",
+    cls: "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]",
   },
   idle: {
     label: "空闲",
@@ -530,7 +530,7 @@ export function UnifiedRadarTab({
                 className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
               >
                 {badge.pulse && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-current" />
                 )}
                 {s.status === "blocked" && <Flame className="h-2.5 w-2.5" />}
                 {badge.label}
@@ -800,7 +800,7 @@ export function UnifiedRadarTab({
             >
               {heartbeatOn ? (
                 <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   LIVE 12s{lastPulseAt ? ` · ${lastPulseAt}` : ""}
                 </>
               ) : (
@@ -909,11 +909,11 @@ export function UnifiedRadarTab({
                     <span
                       className={`h-2 w-2 rounded-full ${
                         hasAlert
-                          ? "animate-pulse bg-rose-500"
+                          ? "bg-rose-500"
                           : hasRunning
-                          ? "animate-pulse bg-emerald-500"
+                          ? "bg-emerald-500"
                           : st.active > 0
-                          ? "bg-sky-500"
+                          ? "bg-[var(--accent-solid)]"
                           : "bg-zinc-400"
                       }`}
                     />

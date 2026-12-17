@@ -311,7 +311,7 @@ export function AgyMcpPane({
             }`}
           />
           <span className="font-mono font-semibold text-[var(--text-primary)]">{m.name}</span>
-          <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
             {m.transport}
           </span>
           {m.estimatedTokens > 0 && m.enabled && (
@@ -442,7 +442,7 @@ export function AgyMcpPane({
             onClick={() => setSubView("active")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               subView === "active"
-                ? "bg-indigo-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -454,7 +454,7 @@ export function AgyMcpPane({
             onClick={() => setSubView("dormant")}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               subView === "dormant"
-                ? "bg-indigo-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -478,7 +478,7 @@ export function AgyMcpPane({
             type="button"
             disabled={busy}
             onClick={onOpenSyncModal}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
           >
             <CopyPlus className="h-3.5 w-3.5" />
             从 Claude 同步
@@ -499,7 +499,7 @@ export function AgyMcpPane({
                 setFormOpen(true);
               }
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
           >
             <Plus className="h-3.5 w-3.5" />
             新增 MCP
@@ -513,7 +513,7 @@ export function AgyMcpPane({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
             <div>
               <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <Database className="h-3.5 w-3.5 text-indigo-500" />
+                <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
                 本机 cc-switch 休眠 MCP 库（~/.cc-switch/cc-switch.db · 尚未接入 AGY 共 {dormantList.length} 个）
               </h3>
               <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
@@ -527,7 +527,7 @@ export function AgyMcpPane({
                 onClick={() => setDormantTarget("project")}
                 className={`rounded-md px-2.5 py-1 font-medium ${
                   dormantTarget === "project"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)]"
                 }`}
               >
@@ -538,7 +538,7 @@ export function AgyMcpPane({
                 onClick={() => setDormantTarget("global")}
                 className={`rounded-md px-2.5 py-1 font-medium ${
                   dormantTarget === "global"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)]"
                 }`}
               >
@@ -570,7 +570,7 @@ export function AgyMcpPane({
                           type="button"
                           disabled={busy}
                           onClick={() => handleEnableCcSwitchMcps(supportedNames)}
-                          className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                         >
                           <Sparkles className="h-3 w-3" />
                           一键启用整组 ({supportedNames.length}) 到
@@ -591,7 +591,7 @@ export function AgyMcpPane({
                               <span className="font-mono font-semibold text-[var(--text-primary)]">
                                 {m.name}
                               </span>
-                              <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                              <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
                                 {m.transport}
                               </span>
                               {m.hasSecrets && (
@@ -618,7 +618,7 @@ export function AgyMcpPane({
                             type="button"
                             disabled={busy || !m.supportedByAgy}
                             onClick={() => handleEnableCcSwitchMcps([m.name])}
-                            className="shrink-0 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
+                            className="shrink-0 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                           >
                             {dormantTarget === "project" ? "启用到项目" : "启用到全局"}
                           </button>
@@ -635,7 +635,7 @@ export function AgyMcpPane({
         <>
           {/* Collapsible Add / Edit Form */}
           {formOpen && (
-            <div className="space-y-3 rounded-xl border border-indigo-500/30 bg-[var(--surface-panel)] p-4">
+            <div className="space-y-3 rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                   {editingOriginalName ? `编辑 MCP「${editingOriginalName}」` : "新增反重力 MCP 服务"}
@@ -648,7 +648,7 @@ export function AgyMcpPane({
                       onClick={() => setMcpScope("project")}
                       className={`rounded-md px-2.5 py-1 font-medium ${
                         mcpScope === "project"
-                          ? "bg-indigo-600 text-white"
+                          ? "bg-[var(--accent-solid)] text-white"
                           : "text-[var(--text-secondary)]"
                       }`}
                     >
@@ -660,7 +660,7 @@ export function AgyMcpPane({
                       onClick={() => setMcpScope("global")}
                       className={`rounded-md px-2.5 py-1 font-medium ${
                         mcpScope === "global"
-                          ? "bg-indigo-600 text-white"
+                          ? "bg-[var(--accent-solid)] text-white"
                           : "text-[var(--text-secondary)]"
                       }`}
                     >
@@ -753,7 +753,7 @@ export function AgyMcpPane({
                     type="button"
                     disabled={busy}
                     onClick={handleSaveMcp}
-                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {editingOriginalName ? "保存修改" : "保存 MCP"}
@@ -767,7 +767,7 @@ export function AgyMcpPane({
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <Plug className="h-3.5 w-3.5 text-indigo-500" />
+                <Plug className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                   项目专属 MCP（.agents/plugins/project-mcps/ · {filteredProject.length}）
                 </h3>
@@ -837,7 +837,7 @@ export function AgyMcpPane({
           <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Globe className="h-3.5 w-3.5 text-sky-500" />
+                <Globe className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                   全局 MCP（~/.gemini/config/mcp_config.json · {profile.globalMcpDetails.length}）
                 </h3>

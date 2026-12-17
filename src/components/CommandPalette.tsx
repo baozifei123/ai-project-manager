@@ -89,7 +89,7 @@ function sessionStateMeta(
   if (engine === "agy") {
     return {
       label: "反重力",
-      cls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+      cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
   switch (state) {
@@ -107,7 +107,7 @@ function sessionStateMeta(
     case "visible":
       return {
         label: "在 Agent View",
-        cls: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+        cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
       };
     case "hidden":
       return {
@@ -1095,20 +1095,20 @@ export function CommandPalette({
     if (id.startsWith("drill:continue") || id.startsWith("drill:engine")) {
       return <Play className="h-3.5 w-3.5 text-emerald-500" />;
     }
-    if (id === "drill:quick-todo") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
-    if (id === "drill:editor") return <Code2 className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "drill:quick-todo") return <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />;
+    if (id === "drill:editor") return <Code2 className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "drill:terminal") return <Terminal className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "drill:explorer") return <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />;
     if (id === "drill:toggle-pin") return <Pin className="h-3.5 w-3.5 text-amber-500" />;
     if (id.startsWith("drill:")) return <ChevronRight className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
     if (id === "act:sync-sessions") return <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />;
-    if (id === "act:cli-toolbox") return <Terminal className="h-3.5 w-3.5 text-sky-500" />;
+    if (id === "act:cli-toolbox") return <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:assets") return <Blocks className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:check-ai-updates") return <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
-    if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-indigo-500" />;
+    if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;
     if (id === "act:pool") return <ListChecks className="h-3.5 w-3.5" />;
     if (id === "act:refresh") return <RefreshCw className="h-3.5 w-3.5" />;
@@ -1148,7 +1148,7 @@ export function CommandPalette({
             <X className="h-3 w-3 opacity-70" />
           </button>
         ) : inputModeInfo.mode === "capture" ? (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-semibold text-sky-600 dark:text-sky-300">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent)]">
             <Plus className="h-3 w-3" />
             速记
           </span>
@@ -1232,7 +1232,7 @@ export function CommandPalette({
                 }
               }}
               title="默认增量索引近 90 天；点击可覆盖全部历史 .jsonl 会话"
-              className="text-sky-600 hover:underline disabled:opacity-40 dark:text-sky-400"
+              className="text-[var(--accent)] hover:underline disabled:opacity-40"
             >
               {indexingFull ? "建全量索引中..." : "建全量索引"}
             </button>
@@ -1366,7 +1366,7 @@ export function CommandPalette({
                         />
                       )
                     ) : item.kind === "session" ? (
-                      <MessageSquare className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                      <MessageSquare className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                     ) : (
                       <span className="text-[var(--text-muted)]">
                         {renderActionIcon(item.id)}
@@ -1418,7 +1418,7 @@ export function CommandPalette({
                         </button>
                       )}
                     {hit && (
-                      <span className="inline-flex items-center gap-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                      <span className="inline-flex items-center gap-0.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                         <Terminal className="h-2.5 w-2.5" />
                         {hit.cardState === "deleted" ? "续聊" : "接入"}
                       </span>

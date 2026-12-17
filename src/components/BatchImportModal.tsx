@@ -360,7 +360,7 @@ export function BatchImportModal({
     }
     if (liveCount > 0) {
       return (
-        <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+        <span className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
           Agent {liveCount} 活
         </span>
       );
@@ -395,7 +395,7 @@ export function BatchImportModal({
       <label
         key={d.path}
         className={`flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/60 ${
-          checked ? "bg-sky-500/6" : ""
+          checked ? "bg-[var(--accent-soft)]" : ""
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -403,7 +403,7 @@ export function BatchImportModal({
             type="checkbox"
             checked={checked}
             onChange={() => toggleAgentPath(d.path)}
-            className="h-4 w-4 rounded accent-sky-600"
+            className="h-4 w-4 rounded accent-[var(--accent-solid)]"
           />
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-2">
@@ -460,7 +460,7 @@ export function BatchImportModal({
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
-              <FolderPlus className="h-4 w-4 text-sky-500" />
+              <FolderPlus className="h-4 w-4 text-[var(--accent)]" />
               批量导入项目目录
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -482,7 +482,7 @@ export function BatchImportModal({
               onClick={() => setTab("agent_view")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
                 tab === "agent_view"
-                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -498,7 +498,7 @@ export function BatchImportModal({
               onClick={() => setTab("local")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
                 tab === "local"
-                  ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -518,7 +518,7 @@ export function BatchImportModal({
                 if (e.target.value.trim()) setShowManagedChildren(true);
               }}
               placeholder="筛选目录名或路径..."
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
         </div>
@@ -537,7 +537,7 @@ export function BatchImportModal({
                   selectableAgentDirs.every((d) =>
                     selectedAgentPaths.has(d.path)
                   ) ? (
-                    <CheckSquare className="h-3.5 w-3.5 text-sky-600" />
+                    <CheckSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
                   ) : (
                     <Square className="h-3.5 w-3.5" />
                   )}
@@ -550,7 +550,7 @@ export function BatchImportModal({
                       type="checkbox"
                       checked={showUserHome}
                       onChange={(e) => setShowUserHome(e.target.checked)}
-                      className="rounded accent-sky-600"
+                      className="rounded accent-[var(--accent-solid)]"
                     />
                     显示用户主目录
                   </label>
@@ -629,7 +629,7 @@ export function BatchImportModal({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={handlePickMultipleLocal}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                 >
                   <FolderPlus className="h-3.5 w-3.5" />
                   多选本地文件夹（Ctrl/Shift）
@@ -677,7 +677,7 @@ export function BatchImportModal({
                           c.alreadyManaged
                             ? "cursor-default opacity-55"
                             : "cursor-pointer hover:bg-[var(--surface-subtle)]/60"
-                        } ${checked ? "bg-sky-500/6" : ""}`}
+                        } ${checked ? "bg-[var(--accent-soft)]" : ""}`}
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <input
@@ -685,7 +685,7 @@ export function BatchImportModal({
                             disabled={c.alreadyManaged}
                             checked={checked}
                             onChange={() => toggleLocalPath(c.path)}
-                            className="h-4 w-4 rounded accent-sky-600"
+                            className="h-4 w-4 rounded accent-[var(--accent-solid)]"
                           />
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
@@ -735,7 +735,7 @@ export function BatchImportModal({
             <button
               onClick={handleConfirmImport}
               disabled={activeSelection.length === 0 || importing}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-4 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
             >
               <FolderPlus className="h-3.5 w-3.5" />
               {importing

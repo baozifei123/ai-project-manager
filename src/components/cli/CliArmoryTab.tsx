@@ -187,10 +187,10 @@ export function CliArmoryTab({
   return (
     <div data-testid="cli-armory-tab" className="space-y-4">
       {/* Multi-Tool AI Dispatch Bar */}
-      <section className="rounded-xl border border-sky-500/30 bg-gradient-to-r from-sky-500/[0.06] via-[var(--surface-panel)] to-indigo-500/[0.06] p-4 shadow-2xs">
+      <section className="rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-4 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Bot className="h-4 w-4 text-sky-500" />
+            <Bot className="h-4 w-4 text-[var(--accent)]" />
             <span className="text-xs font-semibold text-[var(--text-primary)]">
               一键装配工具 · 派 AI 干活
             </span>
@@ -215,7 +215,7 @@ export function CliArmoryTab({
             {selectedCards.map((c) => (
               <span
                 key={c.id}
-                className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 px-2.5 py-0.5 font-mono text-[11px] font-medium text-sky-700 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--accent)]"
               >
                 {c.command}
                 <button
@@ -248,7 +248,7 @@ export function CliArmoryTab({
                 ? `输入要让 AI 用 ${selectedCards.map((c) => c.command).join(" + ")} 完成的任务…`
                 : "先点选下方卡片，或输入任务描述（例如：体检当前试算表并汇总待改项）"
             }
-            className="min-w-[240px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-sky-500"
+            className="min-w-[240px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
           />
           <select
             value={dispatchProjectId}
@@ -278,7 +278,7 @@ export function CliArmoryTab({
             type="button"
             disabled={dispatching || selectedCards.length === 0}
             onClick={() => void handleDispatchAi()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-sky-700 disabled:opacity-45"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
           >
             {dispatching ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -331,7 +331,7 @@ export function CliArmoryTab({
                 <button
                   type="button"
                   onClick={onSwitchToMaturity}
-                  className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
+                  className="rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                 >
                   前往「研发与门禁」认领或孵化
                 </button>
@@ -357,7 +357,7 @@ export function CliArmoryTab({
                 data-testid={`cli-armory-card-${card.command}`}
                 className={`group flex flex-col justify-between rounded-xl border bg-[var(--surface-panel)] p-4 transition ${
                   selected
-                    ? "border-sky-500 ring-1 ring-sky-500/35"
+                    ? "border-[var(--accent)] ring-1 ring-[var(--accent-border)]"
                     : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
                 }`}
               >
@@ -371,20 +371,20 @@ export function CliArmoryTab({
                         title={selected ? "取消勾选" : "勾选加入多工具 AI 协同"}
                         className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded border transition ${
                           selected
-                            ? "border-sky-600 bg-sky-600 text-white"
-                            : "border-[var(--border-strong)] bg-[var(--surface-base)] hover:border-sky-500"
+                            ? "border-[var(--accent)] bg-[var(--accent-solid)] text-white"
+                            : "border-[var(--border-strong)] bg-[var(--surface-base)] hover:border-[var(--accent)]"
                         }`}
                       >
                         {selected && <Check className="h-3 w-3" />}
                       </button>
-                      <code className="truncate rounded-md bg-sky-500/12 px-2 py-0.5 font-mono text-xs font-semibold text-sky-700 dark:text-sky-300">
+                      <code className="truncate rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-xs font-semibold text-[var(--accent)]">
                         {card.command}
                       </code>
                       {card.kind === "project" && card.projectId ? (
                         <button
                           type="button"
                           onClick={() => onOpenProject?.(card.projectId!)}
-                          className="truncate text-xs font-medium text-[var(--text-primary)] hover:text-sky-600 hover:underline dark:hover:text-sky-400"
+                          className="truncate text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
                           title="打开所属项目详情"
                         >
                           {card.projectName}
@@ -490,7 +490,7 @@ export function CliArmoryTab({
                       </span>
                     )}
                     {card.skillStale && (
-                      <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-sky-700 dark:text-sky-300">
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
                         Skill 可能落后
                       </span>
                     )}
@@ -498,7 +498,7 @@ export function CliArmoryTab({
                       <button
                         type="button"
                         onClick={() => onBindCardToProject(card)}
-                        className="inline-flex items-center gap-0.5 text-sky-600 hover:underline dark:text-sky-400"
+                        className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline"
                         title="归属到项目以启用源码陈旧检测与一键重装"
                       >
                         <Link2 className="h-2.5 w-2.5" />
@@ -517,7 +517,7 @@ export function CliArmoryTab({
                       onClick={() =>
                         onRunInWorkbench(card.command, card.projectPath)
                       }
-                      className="inline-flex items-center gap-1 rounded-md bg-sky-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                     >
                       <Play className="h-3 w-3" />
                       跑命令
@@ -525,7 +525,7 @@ export function CliArmoryTab({
                     <button
                       type="button"
                       onClick={() => quickFocusDispatchWithCard(card)}
-                      className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                     >
                       <Bot className="h-3 w-3" />
                       派 AI

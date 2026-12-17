@@ -247,7 +247,7 @@ export function DeletedSessionsPane({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索标题、提问、ID 或项目路径..."
-              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pl-8 pr-2.5 text-xs focus:border-sky-500 focus:outline-none"
+              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pl-8 pr-2.5 text-xs focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
 
@@ -274,7 +274,7 @@ export function DeletedSessionsPane({
                 onClick={() =>
                   handleRestore(Array.from(selected), false, "__batch__")
                 }
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
               >
                 <RotateCcw className="h-3 w-3" />
                 恢复已选 ({selected.size})
@@ -330,7 +330,7 @@ export function DeletedSessionsPane({
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleSelect(s.jsonlPath)}
-                      className="mt-1 shrink-0 rounded accent-sky-600"
+                      className="mt-1 shrink-0 rounded accent-[var(--accent-solid)]"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -380,7 +380,7 @@ export function DeletedSessionsPane({
                             .catch((e) => onToast(String(e), "error"))
                         }
                         title={`直接在终端执行 claude --resume ${s.sessionId}`}
-                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-secondary)] hover:text-sky-600 dark:hover:text-sky-400"
+                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--accent)]"
                       >
                         <Play className="h-3 w-3" />
                       </button>
@@ -391,7 +391,7 @@ export function DeletedSessionsPane({
                       onClick={() =>
                         handleRestore([s.jsonlPath], s.wasPinned, s.jsonlPath)
                       }
-                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                     >
                       <RotateCcw className="h-3 w-3" />
                       {isRowBusy ? "恢复中..." : "恢复到 Agent View"}
@@ -431,7 +431,7 @@ export function DeletedSessionsPane({
               setCtxMenu(null);
               handleRestore([s.jsonlPath], false, s.jsonlPath);
             }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--accent-soft)]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             恢复卡片到 Agent View

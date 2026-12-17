@@ -668,7 +668,7 @@ export function TokenHeatmapCard({
           {activeProjectFilterLabel && (
             <span
               data-testid="token-project-filter-badge"
-              className="inline-flex items-center gap-1 rounded-full border border-sky-500/40 bg-sky-500/12 py-0.5 pr-1 pl-2 text-[11px] font-medium text-sky-700 dark:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] py-0.5 pr-1 pl-2 text-[11px] font-medium text-[var(--accent)]"
             >
               <Filter className="h-2.5 w-2.5 shrink-0" />
               <span className="max-w-[160px] truncate">
@@ -683,7 +683,7 @@ export function TokenHeatmapCard({
                   setProjectFilter(ALL_PROJECTS);
                   setPinnedBucket(null);
                 }}
-                className="inline-flex h-4 w-4 items-center justify-center rounded-full text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-200"
+                className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -1103,7 +1103,7 @@ export function TokenHeatmapCard({
                               setPinnedBucket(null);
                               setPrefs((p) => ({ ...p, appFilter: "all" }));
                             }}
-                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-[var(--accent)] hover:underline"
                           >
                             显示全部工具
                           </button>

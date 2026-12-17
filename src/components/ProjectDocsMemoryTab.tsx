@@ -154,7 +154,7 @@ export function ProjectDocsMemoryTab({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-              <MessageSquare className="h-4 w-4 text-sky-500" />
+              <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
               Claude 会话历史与指定续聊
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -195,7 +195,7 @@ export function ProjectDocsMemoryTab({
             </button>
             <button
               onClick={handleContinueClaude}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs hover:bg-sky-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-2 text-xs font-medium text-white shadow-xs hover:bg-[var(--accent-solid-hover)]"
             >
               <Play className="h-3.5 w-3.5" />
               续聊最新对话 (--continue)
@@ -253,7 +253,7 @@ export function ProjectDocsMemoryTab({
                               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                               : visibleMatch.isUnread
                               ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                              : "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                              : "bg-[var(--accent-soft)] text-[var(--accent)]"
                           }`}
                         >
                           {visibleMatch.isLive
@@ -384,7 +384,7 @@ export function ProjectDocsMemoryTab({
                           ? `自动还原隐身并执行 claude attach ${hiddenMatch.id}`
                           : `执行 claude --resume ${s.sessionId}`
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                     >
                       <Play className="h-3 w-3" />
                       {visibleMatch?.isLive
@@ -462,7 +462,7 @@ export function ProjectDocsMemoryTab({
                           .catch((e) => onToast(String(e), "error"))
                       }
                       title="在编辑器中打开"
-                      className="rounded p-1 hover:bg-[var(--surface-subtle)] hover:text-sky-500"
+                      className="rounded p-1 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                     >
                       <Code2 className="h-3.5 w-3.5" />
                     </button>
@@ -477,7 +477,7 @@ export function ProjectDocsMemoryTab({
         <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-              <FileText className="h-4 w-4 text-sky-500" />
+              <FileText className="h-4 w-4 text-[var(--accent)]" />
               项目内规划文件（只读）
             </h2>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
@@ -495,13 +495,13 @@ export function ProjectDocsMemoryTab({
               {planningArtifacts.map((art) => (
                 <div
                   key={art.relativePath}
-                  className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs hover:border-sky-500/40"
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs hover:border-[var(--accent-border)]"
                 >
                   <button
                     onClick={() => openArtifactPreview(art)}
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
-                    <FileText className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                     <span className="truncate font-mono text-[var(--text-primary)]">
                       {art.relativePath}
                     </span>
@@ -515,7 +515,7 @@ export function ProjectDocsMemoryTab({
                           .catch((e) => onToast(String(e), "error"))
                       }
                       title="在编辑器中打开原文件"
-                      className="rounded p-1 hover:bg-[var(--surface-subtle)] hover:text-sky-500"
+                      className="rounded p-1 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                     >
                       <Code2 className="h-3.5 w-3.5" />
                     </button>
@@ -539,7 +539,7 @@ export function ProjectDocsMemoryTab({
           >
             <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
-                <FileText className="h-4 w-4 text-sky-500" />
+                <FileText className="h-4 w-4 text-[var(--accent)]" />
                 <span className="truncate font-mono text-sm font-medium text-[var(--text-primary)]">
                   {previewTitle}
                 </span>
@@ -581,7 +581,7 @@ export function ProjectDocsMemoryTab({
                         .openInEditor(previewFullPath)
                         .catch((e) => onToast(String(e), "error"))
                     }
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                   >
                     <Code2 className="h-3.5 w-3.5" />
                     在编辑器中打开

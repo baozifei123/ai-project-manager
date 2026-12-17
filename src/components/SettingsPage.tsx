@@ -8,6 +8,7 @@ import {
   Monitor,
   Moon,
   Package,
+  Pin,
   RefreshCw,
   RotateCcw,
   Save,
@@ -837,7 +838,7 @@ export function SettingsPage({
                 setDraft(next);
                 handleSaveSettings(next);
               }}
-              className="h-4 w-4 rounded accent-indigo-600"
+              className="h-4 w-4 rounded accent-[var(--accent-solid)]"
             />
           </label>
           )}
@@ -854,7 +855,7 @@ export function SettingsPage({
                 }
                 className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
               >
-                <Terminal className="h-3 w-3 text-indigo-500" />
+                <Terminal className="h-3 w-3 text-[var(--accent)]" />
                 打开 agy 登录 / 检查
               </button>
             </div>
@@ -899,7 +900,7 @@ export function SettingsPage({
             </div>
             <button
               onClick={handleAddRoot}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <FolderPlus className="h-3.5 w-3.5" />
               添加根目录
@@ -926,7 +927,7 @@ export function SettingsPage({
                         await loadMeta();
                         onRescanRequired();
                       }}
-                      className="rounded accent-sky-600"
+                      className="rounded accent-[var(--accent-solid)]"
                     />
                     <span className="truncate font-mono text-[var(--text-primary)]">
                       {root.path}
@@ -1091,7 +1092,7 @@ export function SettingsPage({
                   setDraft(next);
                   handleSaveSettings(next);
                 }}
-                className="h-4 w-4 rounded accent-sky-600"
+                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
               />
             </label>
 
@@ -1112,7 +1113,7 @@ export function SettingsPage({
                   setDraft(next);
                   handleSaveSettings(next);
                 }}
-                className="h-4 w-4 rounded accent-sky-600"
+                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
               />
             </label>
 
@@ -1133,7 +1134,7 @@ export function SettingsPage({
                   setDraft(next);
                   handleSaveSettings(next);
                 }}
-                className="h-4 w-4 rounded accent-sky-600"
+                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
               />
             </label>
 
@@ -1171,7 +1172,9 @@ export function SettingsPage({
                     显示桌面悬浮窗（Edge Dock / 常显监控卡）
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                    支持贴边收纳或自由浮窗；卡片右上角 📌 可一键钉死「始终常显」，右键菜单随时切档位
+                    支持贴边收纳或自由浮窗；卡片右上角{" "}
+                    <Pin className="mx-0.5 inline h-3 w-3 align-[-2px]" />{" "}
+                    可一键钉死「始终常显」，右键菜单随时切档位
                   </div>
                 </div>
                 <input
@@ -1186,7 +1189,7 @@ export function SettingsPage({
                     setDraft(next);
                     handleSaveSettings(next);
                   }}
-                  className="h-4 w-4 rounded accent-sky-600"
+                  className="h-4 w-4 rounded accent-[var(--accent-solid)]"
                 />
               </label>
 
@@ -1218,7 +1221,7 @@ export function SettingsPage({
                             }}
                             className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                               active
-                                ? "bg-sky-600 text-white shadow-xs"
+                                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
@@ -1257,7 +1260,7 @@ export function SettingsPage({
                             }}
                             className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                               active
-                                ? "bg-sky-600 text-white shadow-xs"
+                                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
@@ -1297,7 +1300,7 @@ export function SettingsPage({
                             }}
                             className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
                               active
-                                ? "bg-sky-600 text-white shadow-xs"
+                                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
@@ -1348,7 +1351,7 @@ export function SettingsPage({
                     "info"
                   );
                 }}
-                className="h-4 w-4 rounded accent-sky-600"
+                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
               />
             </label>
 
@@ -1384,7 +1387,7 @@ export function SettingsPage({
                     setDraft(next);
                     handleSaveSettings(next);
                   }}
-                  className="mt-0.5 h-4 w-4 rounded accent-sky-600"
+                  className="mt-0.5 h-4 w-4 rounded accent-[var(--accent-solid)]"
                 />
               </div>
 
@@ -1403,7 +1406,7 @@ export function SettingsPage({
                         setDraft(next);
                         handleSaveSettings(next);
                       }}
-                      className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                      className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     >
                       <option value="Alt+Space">Alt + Space（推荐）</option>
                       <option value="Alt+Shift+Space">Alt + Shift + Space</option>
@@ -1506,7 +1509,7 @@ export function SettingsPage({
                       playSubtleChime("complete", { force: true });
                     }
                   }}
-                  className="h-4 w-4 shrink-0 rounded accent-sky-600"
+                  className="h-4 w-4 shrink-0 rounded accent-[var(--accent-solid)]"
                 />
               </div>
             </div>
@@ -1606,7 +1609,7 @@ export function SettingsPage({
                     }}
                     className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                       active
-                        ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                        ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -1716,7 +1719,7 @@ export function SettingsPage({
                 onChange={(e) =>
                   setDraft({ ...draft, editorCommand: e.target.value })
                 }
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
 
@@ -1730,7 +1733,7 @@ export function SettingsPage({
                 onChange={(e) =>
                   setDraft({ ...draft, terminalCommand: e.target.value })
                 }
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
           </div>
@@ -1754,13 +1757,13 @@ export function SettingsPage({
                     ),
                   })
                 }
-                className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
 
             <button
               onClick={() => handleSaveSettings(draft)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <Save className="h-3.5 w-3.5" />
               保存命令与阈值
@@ -1973,7 +1976,7 @@ export function SettingsPage({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Terminal className="h-4 w-4 text-sky-500" />
+                <Terminal className="h-4 w-4 text-[var(--accent)]" />
                 无头 CLI 控制面（<code className="font-mono">aipm</code>，已全面替代旧版 MCP）
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -2004,7 +2007,7 @@ export function SettingsPage({
         {settingsTab === "data" && (
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Database className="h-4 w-4 text-sky-500" />
+            <Database className="h-4 w-4 text-[var(--accent)]" />
             数据存放、Token 缓存与 JSON 备份
           </h2>
           <p className="mt-1 mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -2041,7 +2044,7 @@ export function SettingsPage({
               onClick={handleExportBackup}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
-              <Download className="h-3.5 w-3.5 text-sky-500" />
+              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
               导出 JSON 备份
             </button>
             <button

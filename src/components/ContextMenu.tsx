@@ -65,12 +65,12 @@ function toneClass(tone: ContextMenuTone | undefined, active: boolean): string {
   switch (tone) {
     case "accent":
       return active
-        ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-        : "text-sky-700 hover:bg-sky-500/12 dark:text-sky-300";
+        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+        : "text-[var(--accent)] hover:bg-[var(--accent-soft)]";
     case "indigo":
       return active
-        ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
-        : "text-indigo-700 hover:bg-indigo-500/12 dark:text-indigo-300";
+        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+        : "text-[var(--accent)] hover:bg-[var(--accent-soft)]";
     case "warning":
       return active
         ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"

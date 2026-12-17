@@ -210,10 +210,10 @@ export function AgyConfigWorkspace({
   return (
     <div data-testid="agy-config-workspace" className="space-y-4">
       {/* Top Health & Context Budget Header (aligned with Claude AI Config Workspace) */}
-      <div className="space-y-3 rounded-xl border border-indigo-500/25 bg-indigo-500/[0.04] p-4">
+      <div className="space-y-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles className="h-4 w-4 text-indigo-500" />
+            <Sparkles className="h-4 w-4 text-[var(--accent)]" />
             <span className="text-sm font-semibold text-[var(--text-primary)]">
               反重力 Antigravity (agy) 配置工作台
             </span>
@@ -240,13 +240,13 @@ export function AgyConfigWorkspace({
               </span>
             )}
             {profile.hasGeminiMd && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-600 dark:text-indigo-300">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
                 <CheckCircle2 className="h-3 w-3" />
                 GEMINI.md
               </span>
             )}
             {profile.hasAgentsMd && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-600 dark:text-sky-300">
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
                 <CheckCircle2 className="h-3 w-3" />
                 AGENTS.md
               </span>
@@ -279,7 +279,7 @@ export function AgyConfigWorkspace({
               type="button"
               disabled={busy}
               onClick={() => setSyncModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/35 bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
             >
               <Plug className="h-3 w-3" />
               从 Claude 同步 MCP
@@ -325,11 +325,11 @@ export function AgyConfigWorkspace({
         </div>
 
         {/* Context Budget Strip */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-indigo-500/15 pt-2.5 text-[11px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--accent-border)] pt-2.5 text-[11px] text-[var(--text-secondary)]">
           <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)]">
-            <Gauge className="h-3.5 w-3.5 text-indigo-500" />
+            <Gauge className="h-3.5 w-3.5 text-[var(--accent)]" />
             常驻上下文估算：
-            <strong className="font-mono text-indigo-700 dark:text-indigo-300">
+            <strong className="font-mono text-[var(--accent)]">
               ~{formatEstTokens(budget.totalTokens)}
             </strong>
           </span>
@@ -393,7 +393,7 @@ export function AgyConfigWorkspace({
               onClick={() => setSubTab(id)}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 active
-                  ? "bg-indigo-600 text-white shadow-xs"
+                  ? "bg-[var(--accent-solid)] text-white shadow-xs"
                   : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               }`}
             >

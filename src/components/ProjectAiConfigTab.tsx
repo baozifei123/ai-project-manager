@@ -163,7 +163,7 @@ const ABILITY_KIND_META: Record<
   },
   command: {
     label: "Commands",
-    badge: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+    badge: "bg-[var(--accent-soft)] text-[var(--accent)]",
     empty: "项目暂无专属斜杠命令",
   },
   workflow: {
@@ -230,13 +230,13 @@ function sourceLabel(source: string): string {
 function sourceBadgeClass(source: string): string {
   if (source === "local")
     return "bg-amber-500/15 text-amber-700 dark:text-amber-300";
-  if (source === "shared") return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
+  if (source === "shared") return "bg-[var(--accent-soft)] text-[var(--accent)]";
   if (source === "global") return "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300";
   return "bg-[var(--surface-subtle)] text-[var(--text-muted)]";
 }
 
 function scopeBadgeClass(scope: string): string {
-  if (scope === "project") return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
+  if (scope === "project") return "bg-[var(--accent-soft)] text-[var(--accent)]";
   if (scope === "local") return "bg-amber-500/15 text-amber-700 dark:text-amber-300";
   if (scope === "shared") return "bg-violet-500/15 text-violet-700 dark:text-violet-300";
   return "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300";
@@ -524,7 +524,7 @@ export function ProjectAiConfigTab({
             onClick={() => setEngineView("claude")}
             className={`rounded-md px-3 py-1 font-medium transition ${
               engineView === "claude"
-                ? "bg-sky-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -537,13 +537,13 @@ export function ProjectAiConfigTab({
             onClick={() => setEngineView("agy")}
             className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-medium transition ${
               engineView === "agy"
-                ? "bg-indigo-600 text-white shadow-xs"
+                ? "bg-[var(--accent-solid)] text-white shadow-xs"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Sparkles
               className={`h-3 w-3 ${
-                engineView === "agy" ? "text-white" : "text-indigo-500"
+                engineView === "agy" ? "text-white" : "text-[var(--accent)]"
               }`}
             />
             反重力 AGY (.agents / GEMINI.md)
@@ -1117,7 +1117,7 @@ export function ProjectAiConfigTab({
                 ? "新增允许规则，如 Bash(cargo test *)"
                 : "新增拒绝规则，如 Bash(rm -rf *)"
             }
-            className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+            className="flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           />
           <button
             type="button"
@@ -1147,7 +1147,7 @@ export function ProjectAiConfigTab({
                     ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                     : inherited
                     ? "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
-                    : "bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-sky-500/15 hover:text-sky-700 dark:hover:text-sky-300"
+                    : "bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--accent-soft-hover)] hover:text-[var(--accent)]"
                 }`}
               >
                 + {preset}
@@ -1241,15 +1241,15 @@ export function ProjectAiConfigTab({
             crossEngineParity.missingGeminiLink) && (
             <div
               data-testid="cross-engine-parity-strip"
-              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-indigo-500/25 bg-indigo-500/[0.05] px-2.5 py-1 text-[11px]"
+              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px]"
             >
-              <span className="font-medium text-indigo-700 dark:text-indigo-300">
+              <span className="font-medium text-[var(--accent)]">
                 双引擎差异：
               </span>
               {crossEngineParity.claudeOnlyProjectMcps.length > 0 && (
                 <span
                   title={`仅在 Claude 启用的项目 MCP：${crossEngineParity.claudeOnlyProjectMcps.join(", ")}`}
-                  className="rounded-full bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                  className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]"
                 >
                   AGY 缺 {crossEngineParity.claudeOnlyProjectMcps.length} 个 MCP
                 </span>
@@ -1277,7 +1277,7 @@ export function ProjectAiConfigTab({
                 </span>
               )}
               {crossEngineParity.missingGeminiLink && (
-                <span className="rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                   缺 GEMINI.md 链接
                 </span>
               )}
@@ -1299,7 +1299,7 @@ export function ProjectAiConfigTab({
               <button
                 type="button"
                 onClick={() => setEngineView("agy")}
-                className="inline-flex items-center gap-0.5 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-indigo-600"
+                className="inline-flex items-center gap-0.5 rounded-md bg-[var(--accent-solid)] px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[var(--accent-solid)]"
               >
                 去反重力处理
                 <ArrowRight className="h-2.5 w-2.5" />
@@ -1350,11 +1350,11 @@ export function ProjectAiConfigTab({
               title={`点击展开常驻上下文 Top 消耗排行：\n• MCP: ~${contextBudget.mcpTokens} tokens\n• Skills: ~${contextBudget.skillsTokens} tokens\n• 插件: ~${contextBudget.pluginsTokens} tokens\n• 已通过项目精简节省: ~${contextBudget.savedTokens} tokens`}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] ring-1 transition ${
                 showBudgetBreakdown
-                  ? "bg-sky-500/12 text-sky-700 ring-sky-500/40 dark:text-sky-300"
-                  : "bg-[var(--surface-panel)] ring-[var(--border-hairline)] hover:ring-sky-500/40"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)] ring-[var(--accent-border)]"
+                  : "bg-[var(--surface-panel)] ring-[var(--border-hairline)] hover:ring-[var(--accent-border)]"
               }`}
             >
-              <Gauge className="h-3.5 w-3.5 text-sky-500" />
+              <Gauge className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span className="font-mono font-medium text-[var(--text-primary)]">
                 ~{formatEstTokens(contextBudget.totalTokens)} tok
               </span>
@@ -1376,7 +1376,7 @@ export function ProjectAiConfigTab({
             >
               <ArrowUpCircle
                 className={`h-3.5 w-3.5 ${
-                  cachedOutdatedCount > 0 ? "text-amber-500" : "text-sky-500"
+                  cachedOutdatedCount > 0 ? "text-amber-500" : "text-[var(--accent)]"
                 }`}
               />
               全局资产
@@ -1394,7 +1394,7 @@ export function ProjectAiConfigTab({
             onClick={() => setShowPresets(true)}
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
           >
-            <Sliders className="h-3.5 w-3.5 text-sky-500" />
+            <Sliders className="h-3.5 w-3.5 text-[var(--accent)]" />
             预设
           </button>
 
@@ -1497,7 +1497,7 @@ export function ProjectAiConfigTab({
         return (
           <div
             data-testid="ai-context-breakdown-panel"
-            className="rounded-xl border border-sky-500/30 bg-sky-500/[0.04] p-3.5 text-xs"
+            className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3.5 text-xs"
           >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -1540,7 +1540,7 @@ export function ProjectAiConfigTab({
                       </div>
                       <div className="text-[10.5px] text-[var(--text-muted)]">
                         {it.scope} ·{" "}
-                        <span className="font-mono text-sky-600 dark:text-sky-400">
+                        <span className="font-mono text-[var(--accent)]">
                           ~{it.tokens} tok
                         </span>
                       </div>
@@ -1640,7 +1640,7 @@ export function ProjectAiConfigTab({
           <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
             <div className="mb-3">
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Settings2 className="h-4 w-4 text-sky-500" />
+                <Settings2 className="h-4 w-4 text-[var(--accent)]" />
                 项目行为覆盖（写入 {writeScopeLabel}）
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -1695,7 +1695,7 @@ export function ProjectAiConfigTab({
                 </p>
               </div>
               {busy === "behavior" && (
-                <span className="text-xs text-sky-600 dark:text-sky-400">正在保存...</span>
+                <span className="text-xs text-[var(--accent)]">正在保存...</span>
               )}
             </div>
 
@@ -1865,7 +1865,7 @@ export function ProjectAiConfigTab({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                  <FileText className="h-4 w-4 text-sky-500" />
+                  <FileText className="h-4 w-4 text-[var(--accent)]" />
                   指令文件（CLAUDE.md / CLAUDE.local.md / AGENTS.md）
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--text-muted)]">
@@ -2114,7 +2114,7 @@ export function ProjectAiConfigTab({
                   value={creator.name}
                   onChange={(e) => setCreator({ ...creator, name: e.target.value })}
                   placeholder={CREATOR_META[creator.kind].namePlaceholder}
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
 
@@ -2127,7 +2127,7 @@ export function ProjectAiConfigTab({
                     key={tpl.value}
                     className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-xs transition ${
                       creator.template === tpl.value
-                        ? "border-sky-500/60 bg-sky-500/8"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] hover:bg-[var(--surface-subtle)]"
                     }`}
                   >
@@ -2137,7 +2137,7 @@ export function ProjectAiConfigTab({
                       value={tpl.value}
                       checked={creator.template === tpl.value}
                       onChange={() => setCreator({ ...creator, template: tpl.value })}
-                      className="mt-0.5 accent-sky-600"
+                      className="mt-0.5 accent-[var(--accent-solid)]"
                     />
                     <div>
                       <div className="font-medium text-[var(--text-primary)]">
@@ -2161,7 +2161,7 @@ export function ProjectAiConfigTab({
                     value={creator.paths}
                     onChange={(e) => setCreator({ ...creator, paths: e.target.value })}
                     placeholder="留空则跟随模板"
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                   />
                 </div>
               )}
@@ -2219,7 +2219,7 @@ export function ProjectAiConfigTab({
                     setBusy(null);
                   }
                 }}
-                className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-sky-700 disabled:opacity-40"
+                className="rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
               >
                 创建
               </button>
@@ -2266,7 +2266,7 @@ export function ProjectAiConfigTab({
                   value={importSearch}
                   onChange={(e) => setImportSearch(e.target.value)}
                   placeholder="搜索名称或描述..."
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
             </div>

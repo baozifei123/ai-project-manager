@@ -215,8 +215,8 @@ function stateDot(entry: AgentSessionEntry): {
   if (entry.isLive) {
     return {
       label: "空闲",
-      dotClass: "bg-sky-500",
-      textClass: "text-sky-600 dark:text-sky-400",
+      dotClass: "bg-[var(--accent-solid)]",
+      textClass: "text-[var(--accent)]",
     };
   }
   if (entry.state === "blocked") {
@@ -1545,7 +1545,7 @@ export function AgentStealthPage({
             checked={selectedSessionIds.has(entry.id)}
             onChange={() => toggleSelectedSession(entry.id)}
             title="选择此会话以批量操作"
-            className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+            className="shrink-0 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
           />
         )}
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1576,7 +1576,7 @@ export function AgentStealthPage({
                 }}
                 onBlur={() => handleSaveSessionNote(entry.id)}
                 placeholder="写一句备注（回车保存）..."
-                className="w-36 rounded border border-sky-500 bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] focus:outline-none"
+                className="w-36 rounded border border-[var(--accent)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] focus:outline-none"
               />
               <button
                 type="button"
@@ -1584,7 +1584,7 @@ export function AgentStealthPage({
                   e.preventDefault();
                   handleSaveSessionNote(entry.id);
                 }}
-                className="rounded bg-sky-600 p-0.5 text-white"
+                className="rounded bg-[var(--accent-solid)] p-0.5 text-white"
               >
                 <Check className="h-3 w-3" />
               </button>
@@ -1673,7 +1673,7 @@ export function AgentStealthPage({
                 disabled={busyId !== null}
                 onClick={() => handleHibernateSingle(entry)}
                 title="冬眠此空闲会话（claude stop）：立即释放进程与 MCP 内存，完整保留历史随时可续聊"
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-500/12 disabled:opacity-40 dark:text-indigo-300"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)] disabled:opacity-40"
               >
                 <Moon className="h-3.5 w-3.5" />
                 冬眠
@@ -1716,8 +1716,8 @@ export function AgentStealthPage({
             }
             className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
               entry.isLive
-                ? "bg-sky-500/12 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                ? "bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
             }`}
           >
             <Terminal className="h-3.5 w-3.5" />
@@ -1738,8 +1738,8 @@ export function AgentStealthPage({
         </div>
         </div>
         {ftsHit?.snippet && (
-          <div className="mt-1.5 ml-4.5 line-clamp-2 rounded-md border border-sky-500/20 bg-sky-500/[0.05] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            <span className="mr-1.5 rounded bg-sky-500/15 px-1 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+          <div className="mt-1.5 ml-4.5 line-clamp-2 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <span className="mr-1.5 rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--accent)]">
               正文命中
             </span>
             <HighlightSnippet text={ftsHit.snippet} query={query} />
@@ -1766,7 +1766,7 @@ export function AgentStealthPage({
           checked={selectedSessionIds.has(h.id)}
           onChange={() => toggleSelectedSession(h.id)}
           title="选择此会话以批量操作"
-          className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+          className="shrink-0 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
         />
       )}
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1806,7 +1806,7 @@ export function AgentStealthPage({
             onClick={() => handleRestore([h.id], h)}
             disabled={busyId !== null}
             title="恢复并在终端直接续聊"
-            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-sky-600 disabled:opacity-50"
+            className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)] disabled:opacity-50"
           >
             <Terminal className="h-3.5 w-3.5" />
           </button>
@@ -1838,7 +1838,7 @@ export function AgentStealthPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Compact Header */}
-      <div className="pm-glass shrink-0 space-y-2 border-b border-[var(--border-hairline)] px-6 py-2.5">
+      <div className="shrink-0 space-y-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
         {/* Layer 1: Title + Inline Stats + Global Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -1847,7 +1847,7 @@ export function AgentStealthPage({
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <span>
-                <strong className="font-mono text-sky-600 dark:text-sky-400">
+                <strong className="font-mono text-[var(--accent)]">
                   {overview?.liveCount ?? 0}
                 </strong>{" "}
                 活进程
@@ -1990,7 +1990,7 @@ export function AgentStealthPage({
                 disabled={busyId !== null}
                 onClick={handleHibernateAllIdle}
                 title={`对 ${idleLiveCount} 个已完成/失败且未受保护的挂机活进程执行 claude stop，释放 Claude 与 MCP 内存；绝不碰运行中/待确认会话，历史记录完好保留`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)] disabled:opacity-50"
               >
                 <Moon className="h-3.5 w-3.5" />
                 {busyId === "hibernate-all"
@@ -2032,7 +2032,7 @@ export function AgentStealthPage({
                 title="只清理已停止会话的 tmp/ 临时缓存，绝不删除任务卡片和真实对话记录"
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <Trash2 className="h-3.5 w-3.5 text-sky-500" />
+                <Trash2 className="h-3.5 w-3.5 text-[var(--accent)]" />
                 清 tmp (
                 {tmpStats.totalBytes >= 1024 * 1024 * 1024
                   ? `${(tmpStats.totalBytes / 1024 / 1024 / 1024).toFixed(1)} GB`
@@ -2091,7 +2091,7 @@ export function AgentStealthPage({
                 onClick={() => switchStatusTab("visible")}
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
                   statusTab === "visible"
-                    ? "bg-[var(--surface-panel)] text-sky-700 shadow-xs dark:text-sky-300"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2108,7 +2108,7 @@ export function AgentStealthPage({
                   onClick={() => switchStatusTab("agy")}
                   className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
                     statusTab === "agy"
-                      ? "bg-[var(--surface-panel)] text-indigo-700 shadow-xs dark:text-indigo-300"
+                      ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -2195,7 +2195,7 @@ export function AgentStealthPage({
                       onClick={() => setVisibleProjectFilter(key)}
                       className={`rounded-md px-2 py-1 text-xs font-medium transition ${
                         visibleProjectFilter === key
-                          ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                       }`}
                     >
@@ -2222,7 +2222,7 @@ export function AgentStealthPage({
                       onClick={() => setVisibleFilter(key)}
                       className={`rounded-md px-2 py-1 text-xs font-medium transition ${
                         visibleFilter === key
-                          ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
                       }`}
                     >
@@ -2281,10 +2281,10 @@ export function AgentStealthPage({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="搜索项目、标题或对话正文..."
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
                 {ftsSearching && (
-                  <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-sky-600 dark:text-sky-400">
+                  <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-[var(--accent)]">
                     搜正文…
                   </span>
                 )}
@@ -2301,7 +2301,7 @@ export function AgentStealthPage({
                 title="开启或退出批量选择模式"
                 className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                   batchMode
-                    ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2400,7 +2400,7 @@ export function AgentStealthPage({
               onClick={handleSmartHideNow}
               disabled={busyId !== null || smartHideCandidateCount === 0}
               title="将超过阈值的非受保护、非运行中会话一键移入隐身保险箱（100% 可逆）"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1 text-xs font-medium text-white shadow-2xs transition hover:bg-sky-700 disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-xs font-medium text-white shadow-2xs transition hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
             >
               <Sparkles className="h-3 w-3" />
               <span>一键智能隐身</span>
@@ -2412,7 +2412,7 @@ export function AgentStealthPage({
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
                 autoHibernateEnabled
-                  ? "bg-indigo-500/12 font-medium text-indigo-700 dark:text-indigo-300"
+                  ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                   : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
               }`}
               title="空闲自动冬眠：仅停止已完成/失败的挂机进程释放内存，保留历史，不受保护名单阻塞"
@@ -2439,7 +2439,7 @@ export function AgentStealthPage({
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
                 autoHideProtectedStages.length > 0
-                  ? "bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                  ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                   : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
               }`}
               title={
@@ -2460,7 +2460,7 @@ export function AgentStealthPage({
                 onClick={() => setSmartHidePreviewOpen((v) => !v)}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
                   smartHidePreviewOpen
-                    ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2479,7 +2479,7 @@ export function AgentStealthPage({
               onClick={() => setStrategyOpen((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
                 strategyOpen
-                  ? "border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -2509,7 +2509,7 @@ export function AgentStealthPage({
                     onClick={() => setAgeFilter(key)}
                     className={`rounded px-2 py-0.5 transition ${
                       ageFilter === key
-                        ? "bg-[var(--surface-panel)] font-medium text-sky-600 shadow-2xs dark:text-sky-400"
+                        ? "bg-[var(--surface-panel)] font-medium text-[var(--accent)] shadow-2xs"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -2576,7 +2576,7 @@ export function AgentStealthPage({
                       autoHideSkipPinned: e.target.checked,
                     })
                   }
-                  className="rounded accent-sky-600"
+                  className="rounded accent-[var(--accent-solid)]"
                 />
                 跳过置顶
               </label>
@@ -2591,7 +2591,7 @@ export function AgentStealthPage({
                       autoHideSkipLive: e.target.checked,
                     })
                   }
-                  className="rounded accent-sky-600"
+                  className="rounded accent-[var(--accent-solid)]"
                 />
                 跳过在线进程
               </label>
@@ -2626,7 +2626,7 @@ export function AgentStealthPage({
                       autoHibernateEnabled: e.target.checked,
                     })
                   }
-                  className="rounded accent-indigo-600"
+                  className="rounded accent-[var(--accent-solid)]"
                 />
                 空闲自动冬眠
               </label>
@@ -2640,7 +2640,7 @@ export function AgentStealthPage({
                       autoHibernateMinutes: Number(e.target.value),
                     })
                   }
-                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-indigo-500"
+                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                 >
                   <option value={15}>闲置 15 分钟</option>
                   <option value={30}>闲置 30 分钟</option>
@@ -2699,7 +2699,7 @@ export function AgentStealthPage({
                         }}
                         className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
                           selected
-                            ? "border-sky-500/45 bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                             : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -2722,7 +2722,7 @@ export function AgentStealthPage({
                       title="推荐：选中阶段每项目至少保留最近 N 条会话不消失，仍清理其内部更早堆积；未选中阶段超时允许彻底清零"
                       className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition ${
                         autoHideStagePolicy === "keep_recent"
-                          ? "bg-sky-600 text-white"
+                          ? "bg-[var(--accent-solid)] text-white"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -2739,7 +2739,7 @@ export function AgentStealthPage({
                       title="选中阶段的项目完全跳过智能隐身；仅清理未选中阶段（如暂停/已归档/待归类）"
                       className={`rounded px-2 py-0.5 text-[10.5px] font-medium transition ${
                         autoHideStagePolicy === "skip_all"
-                          ? "bg-sky-600 text-white"
+                          ? "bg-[var(--accent-solid)] text-white"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -2763,10 +2763,10 @@ export function AgentStealthPage({
           smartHideCandidates.length > 0 && (
           <div
             data-testid="smart-hide-preview-panel"
-            className="rounded-xl border border-sky-500/30 bg-sky-500/5 px-3 py-2.5 text-xs"
+            className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2.5 text-xs"
           >
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-medium text-sky-700 dark:text-sky-300">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--accent)]">
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>
                   即将隐身预览（{smartHideCandidates.length} 条）
@@ -2852,9 +2852,9 @@ export function AgentStealthPage({
         {selectedSessionIds.size > 0 && (
           <div
             data-testid="stealth-batch-bar"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs"
           >
-            <span className="font-medium text-sky-700 dark:text-sky-300">
+            <span className="font-medium text-[var(--accent)]">
               已选 {selectedSessionIds.size} 条（可见{" "}
               {selectedVisibleSessions.length} / 隐身{" "}
               {selectedHiddenSessions.length}）
@@ -3027,7 +3027,7 @@ export function AgentStealthPage({
                                 toggleProjectGroupSelection(group, "visible")
                               }
                               title={`一键全选/取消勾选「${group.title}」的可见会话`}
-                              className="shrink-0 rounded border-[var(--border-hairline)] accent-sky-600"
+                              className="shrink-0 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                             />
                           )}
                           <button
@@ -3061,12 +3061,12 @@ export function AgentStealthPage({
                               );
                             })()}
                             {group.liveCount > 0 && (
-                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--accent)]">
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
                                     group.workingLiveCount > 0
-                                      ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]"
-                                      : "bg-sky-500"
+                                      ? "bg-emerald-500"
+                                      : "bg-[var(--accent-solid)]"
                                   }`}
                                 />
                                 {group.liveCount} 活
@@ -3164,7 +3164,7 @@ export function AgentStealthPage({
                                     return next;
                                   })
                                 }
-                                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                                className="text-[11px] text-[var(--accent)] hover:underline"
                               >
                                 {showAllDone
                                   ? "收起历史会话"
@@ -3332,9 +3332,9 @@ export function AgentStealthPage({
         {extraFtsHits.length > 0 && statusTab !== "agy" && statusTab !== "deleted" && (
           <div
             data-testid="stealth-extra-fts-hits"
-            className="overflow-hidden rounded-xl border border-sky-500/25 bg-[var(--surface-panel)]"
+            className="overflow-hidden rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)]"
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-sky-500/[0.05] px-4 py-2 text-[11px] font-medium text-sky-800 dark:text-sky-200">
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--accent-soft)] px-4 py-2 text-[11px] font-medium text-[var(--accent)]">
               <span>
                 其他状态 / 历史记录中另有 {extraFtsHits.length} 条对话正文命中
               </span>
@@ -3398,7 +3398,7 @@ export function AgentStealthPage({
                           })
                           .catch((e) => onToast(String(e), "error"));
                       }}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                     >
                       <Terminal className="h-3 w-3" />
                       续聊
@@ -3459,7 +3459,7 @@ export function AgentStealthPage({
                       )
                       .catch((e) => onToast(`接入会话失败: ${String(e)}`, "error"));
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
                   <Terminal className="h-3.5 w-3.5" />
                   接入终端 (claude attach)
@@ -3489,7 +3489,7 @@ export function AgentStealthPage({
                       setContextMenu(null);
                       handleHibernateSingle(entry);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <Moon className="h-3.5 w-3.5" />
                     冬眠释放内存 (claude stop)
@@ -3636,7 +3636,7 @@ export function AgentStealthPage({
                       setContextMenu(null);
                       handleRestore([h.id], h);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <Terminal className="h-3.5 w-3.5" />
                     恢复并直接续聊
@@ -3726,7 +3726,7 @@ export function AgentStealthPage({
                       setContextMenu(null);
                       handleHibernateProject(g);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                   >
                     <Moon className="h-3.5 w-3.5" />
                     冬眠该项目空闲会话 ({projIdleLive})

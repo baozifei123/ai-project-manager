@@ -197,7 +197,7 @@ export function T3ThreadPreviewDrawer({
               <button
                 type="button"
                 onClick={() => onRecordProgress(thread)}
-                className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
               >
                 <FileText className="h-3 w-3" /> 写入进展日志
               </button>

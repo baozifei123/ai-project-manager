@@ -223,7 +223,7 @@ export function TodayFocusStrip({
               <button
                 type="button"
                 onClick={onOpenChangePool}
-                className="text-[11px] text-sky-600 hover:underline dark:text-sky-400"
+                className="text-[11px] text-[var(--accent)] hover:underline"
               >
                 前往待改池 →
               </button>
@@ -256,7 +256,7 @@ export function TodayFocusStrip({
                       <button
                         type="button"
                         onClick={() => onOpenProject(item.projectId)}
-                        className="min-w-0 flex-1 truncate text-left text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400"
+                        className="min-w-0 flex-1 truncate text-left text-[var(--text-primary)] hover:text-[var(--accent)]"
                       >
                         {item.title}
                       </button>
@@ -305,7 +305,7 @@ export function TodayFocusStrip({
                         onClick={() => onOpenProject(p.id)}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <div className="truncate font-medium text-[var(--text-primary)] hover:text-sky-600 dark:hover:text-sky-400">
+                        <div className="truncate font-medium text-[var(--text-primary)] hover:text-[var(--accent)]">
                           {projectTitle(p)}
                         </div>
                         {p.nextChange && (
@@ -328,7 +328,7 @@ export function TodayFocusStrip({
                         <button
                           type="button"
                           onClick={() => onContinueEngine(p.path)}
-                          className="inline-flex items-center gap-1 rounded-md bg-sky-500/12 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                         >
                           <Play className="h-3 w-3" />
                           {engineShortTag(eff)}

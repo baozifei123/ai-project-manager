@@ -614,7 +614,7 @@ export function CliToolboxPane({
       className="flex h-full flex-col overflow-hidden"
     >
       {/* Sticky Top Header */}
-      <div className="pm-glass shrink-0 border-b border-[var(--border-hairline)] px-6 py-3">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -707,7 +707,7 @@ export function CliToolboxPane({
                 >
                   <Icon
                     className={`h-3.5 w-3.5 ${
-                      active ? "text-sky-500" : "opacity-75"
+                      active ? "text-[var(--accent)]" : "opacity-75"
                     }`}
                   />
                   <span>{t.label}</span>
@@ -735,7 +735,7 @@ export function CliToolboxPane({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索命令、能力、项目..."
-              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-sky-500"
+              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
             {search && (
               <button
@@ -754,7 +754,7 @@ export function CliToolboxPane({
       <div className="flex-1 overflow-y-auto p-6">
         {loading && !overview ? (
           <div className="flex items-center justify-center gap-2 py-16 text-xs text-[var(--text-muted)]">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
             正在扫描本机 CLI 武器库与引擎可见性…
           </div>
         ) : activeTab === "armory" ? (
@@ -918,7 +918,7 @@ export function CliToolboxPane({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-5 py-3">
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Terminal className="h-4 w-4 text-sky-500" />
+                  <Terminal className="h-4 w-4 text-[var(--accent)]" />
                   <code className="font-mono">{previewModal.command}</code>
                 </div>
                 <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
@@ -932,7 +932,7 @@ export function CliToolboxPane({
                       }
                       className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
                         previewModal.activeTab === "help"
-                          ? "bg-[var(--surface-panel)] text-sky-600 shadow-2xs dark:text-sky-400"
+                          ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -950,7 +950,7 @@ export function CliToolboxPane({
                       }
                       className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
                         previewModal.activeTab === "skill"
-                          ? "bg-[var(--surface-panel)] text-indigo-600 shadow-2xs dark:text-indigo-400"
+                          ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                           : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -973,7 +973,7 @@ export function CliToolboxPane({
                           previewModal.skillPath!
                         )
                       }
-                      className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                     >
                       <Sparkles className="h-3 w-3" />
                       让 AI 同步更新
@@ -1018,7 +1018,7 @@ export function CliToolboxPane({
               {previewModal.activeTab === "help" ? (
                 previewModal.helpLoading ? (
                   <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
-                    <Loader2 className="h-4 w-4 animate-spin text-sky-500" />
+                    <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
                     正在执行 {previewModal.command} --help…
                   </div>
                 ) : previewModal.helpError ? (
@@ -1032,7 +1032,7 @@ export function CliToolboxPane({
                 )
               ) : previewModal.skillLoading ? (
                 <div className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
                   正在读取 SKILL.md…
                 </div>
               ) : previewModal.skillError ? (

@@ -253,7 +253,7 @@ export function QuickCaptureModal({
               type="submit"
               data-testid="global-capture-submit"
               disabled={!title.trim() || !projectId || saving}
-              className="rounded-lg border border-sky-500/40 bg-sky-500/12 px-3 py-1 text-xs font-medium text-sky-700 transition hover:bg-sky-500/20 disabled:opacity-50 dark:text-sky-300"
+              className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1 text-xs font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)] disabled:opacity-50"
             >
               {saving ? "保存中..." : "仅添加"}
             </button>

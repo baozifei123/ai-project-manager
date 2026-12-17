@@ -251,14 +251,14 @@ export function ProjectGitTab({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 text-xs">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-            <GitBranch className="h-4 w-4 text-sky-500" />
+            <GitBranch className="h-4 w-4 text-[var(--accent)]" />
             当前分支：
           </div>
           <select
             disabled={busy !== null || snap.branches.length === 0}
             value={snap.currentBranch ?? ""}
             onChange={(e) => handleSwitchBranch(e.target.value)}
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs font-semibold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
           >
             {snap.branches.length === 0 && (
               <option value="">{snap.currentBranch ?? "未提交"}</option>
@@ -280,12 +280,12 @@ export function ProjectGitTab({
                 value={newBranchName}
                 onChange={(e) => setNewBranchName(e.target.value)}
                 placeholder="feat/new-feature"
-                className="w-44 rounded-lg border border-sky-500 bg-[var(--surface-base)] px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] focus:outline-none"
+                className="w-44 rounded-lg border border-[var(--accent)] bg-[var(--surface-base)] px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={busy !== null}
-                className="rounded-lg bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                className="rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
               >
                 创建
               </button>
@@ -347,7 +347,7 @@ export function ProjectGitTab({
                   setBusy(null);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
             >
               <UploadCloud className="h-3.5 w-3.5" />
               推送{snap.aheadCount > 0 ? ` ↑${snap.aheadCount}` : ""}
@@ -390,7 +390,7 @@ export function ProjectGitTab({
             <div className="flex items-center gap-2">
               <button
                 onClick={handleResolveConflictsWithClaude}
-                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-700"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
               >
                 <Play className="h-3.5 w-3.5" />
                 用 Claude 解决冲突
@@ -427,13 +427,13 @@ export function ProjectGitTab({
         <section className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 lg:col-span-7">
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-              <GitCommitHorizontal className="h-4 w-4 text-sky-500" />
+              <GitCommitHorizontal className="h-4 w-4 text-[var(--accent)]" />
               工作区变动（{snap.changedFiles.length} 个文件）
             </h2>
             {snap.changedFiles.length > 0 && (
               <button
                 onClick={toggleAllFiles}
-                className="text-xs text-sky-600 hover:underline dark:text-sky-400"
+                className="text-xs text-[var(--accent)] hover:underline"
               >
                 {allSelected ? "取消全选" : "全选变动文件"}
               </button>
@@ -457,7 +457,7 @@ export function ProjectGitTab({
                       type="checkbox"
                       checked={selectedFiles.has(f.path)}
                       onChange={() => toggleFile(f.path)}
-                      className="rounded accent-sky-600"
+                      className="rounded accent-[var(--accent-solid)]"
                     />
                     <span className="truncate font-mono text-[var(--text-primary)]">
                       {f.path}
@@ -494,7 +494,7 @@ export function ProjectGitTab({
                       cur.startsWith(prefix) ? cur : `${prefix}${cur}`
                     )
                   }
-                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-sky-500 hover:text-sky-600"
+                  className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   {prefix.trim()}
                 </button>
@@ -505,7 +505,7 @@ export function ProjectGitTab({
               value={commitMsg}
               onChange={(e) => setCommitMsg(e.target.value)}
               placeholder="输入提交说明（例如：feat: 支持总览表格列宽拖拽与托盘常驻）..."
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--text-muted)]">
@@ -519,7 +519,7 @@ export function ProjectGitTab({
                     !commitMsg.trim()
                   }
                   onClick={() => handleCommit(false)}
-                  className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                 >
                   {busy === "commit" ? "提交中..." : "提交 (Commit)"}
                 </button>
@@ -722,7 +722,7 @@ export function ProjectGitTab({
                     className="flex items-start justify-between gap-2 py-2 text-xs first:pt-0 last:pb-0"
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="mr-1.5 rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-400">
+                      <span className="mr-1.5 rounded bg-[var(--surface-subtle)] px-1 py-0.5 font-mono text-[10px] text-[var(--accent)]">
                         {c.shortHash}
                       </span>
                       <span className="text-[var(--text-primary)]">

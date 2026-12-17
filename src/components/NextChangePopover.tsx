@@ -146,7 +146,7 @@ export function NextChangeSwitcher({
         data-testid={`next-switcher-${project.id}`}
         onClick={handleToggle}
         title={`共 ${pendingCount} 条未完成需求，点击快速切换「下一步」`}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-muted)] transition hover:border-sky-500/40 hover:bg-sky-500/10 hover:text-sky-600 dark:hover:text-sky-300"
+        className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-muted)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
       >
         <span>+{pendingCount - 1}</span>
         <ChevronDown className="h-2.5 w-2.5" />
@@ -187,7 +187,7 @@ export function NextChangeSwitcher({
                     <div
                       key={item.id}
                       className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
-                        isFirst ? "bg-sky-500/8" : "hover:bg-[var(--surface-subtle)]/50"
+                        isFirst ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--surface-subtle)]/50"
                       }`}
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-1.5">
@@ -213,7 +213,7 @@ export function NextChangeSwitcher({
                           <div className="mt-0.5 flex items-center gap-1.5">
                             <ChangeStatusBadge status={item.status} />
                             {isFirst && (
-                              <span className="rounded bg-sky-500/15 px-1 py-0.2 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+                              <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[9.5px] font-medium text-[var(--accent)]">
                                 当前下一步
                               </span>
                             )}
@@ -228,7 +228,7 @@ export function NextChangeSwitcher({
                           disabled={busyId !== null}
                           onClick={() => handlePromote(item)}
                           title="置顶为项目总览与今日聚焦显示的「下一步」"
-                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 transition hover:bg-sky-500/20 disabled:opacity-45 dark:text-sky-300"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)] disabled:opacity-45"
                         >
                           <ArrowUpToLine className="h-3 w-3" />
                           设为下一步
@@ -247,7 +247,7 @@ export function NextChangeSwitcher({
                   setOpen(false);
                   onOpenProject(project.id);
                 }}
-                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
               >
                 打开完整需求清单
                 <ArrowUpRight className="h-3 w-3" />

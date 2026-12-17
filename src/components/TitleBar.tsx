@@ -242,7 +242,7 @@ export function TitleBar({
     <header
       data-testid="app-titlebar"
       onMouseDown={handleDragMouseDown}
-      className="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-sidebar)]/95 pr-0 pl-2.5 select-none backdrop-blur-md"
+      className="relative z-30 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-sidebar)] pr-0 pl-2.5 select-none"
     >
       {/* Left Zone: Brand + Sidebar Toggle + History Back/Forward */}
       <div className="flex min-w-0 shrink-0 items-center gap-1.5">
@@ -360,10 +360,10 @@ export function TitleBar({
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 blockedCount > 0
-                  ? "animate-pulse bg-rose-500"
+                  ? "bg-rose-500"
                   : redlineCount > 0
                   ? "bg-amber-500"
-                  : "animate-pulse bg-emerald-500"
+                  : "bg-emerald-500"
               }`}
             />
             {blockedCount > 0 && <span>待介入 {blockedCount}</span>}
@@ -391,7 +391,7 @@ export function TitleBar({
                 failedJobsCount > 0
                   ? "border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300"
                   : runningJobsCount > 0
-                  ? "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -431,7 +431,7 @@ export function TitleBar({
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2 text-xs">
                           {job.status === "running" && (
-                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500" />
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
                           )}
                           {job.status === "succeeded" && (
                             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
@@ -542,7 +542,7 @@ export function TitleBar({
                       className="space-y-2 p-3.5 text-xs"
                     >
                       <div className="flex items-start gap-2">
-                        <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
+                        <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                         <div className="min-w-0 flex-1">
                           <div className="font-medium text-[var(--text-primary)]">
                             发现 {unmanagedT3Projects.length} 个未托管的 T3 Code 项目
@@ -566,7 +566,7 @@ export function TitleBar({
                             onAdoptUnmanagedT3(unmanagedT3Projects.map((c) => c.path));
                             setNotifOpen(false);
                           }}
-                          className="rounded-md bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-700"
+                          className="pm-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium"
                         >
                           一键全部导入
                         </button>

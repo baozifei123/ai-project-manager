@@ -1,5 +1,6 @@
 import {
   ArrowDownToLine,
+  Check,
   CheckCircle2,
   ExternalLink,
   FileText,
@@ -287,31 +288,31 @@ export function CodexConfigWorkspace({
             项目指令链：
           </span>
           <span
-            className={`rounded-md px-2 py-0.5 font-mono ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono ${
               profile.hasAgentsMd
                 ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                 : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
             }`}
           >
-            AGENTS.md {profile.hasAgentsMd ? "✓" : "缺失"}
+            AGENTS.md {profile.hasAgentsMd ? <Check className="h-3 w-3" /> : "缺失"}
           </span>
           <span
-            className={`rounded-md px-2 py-0.5 font-mono ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono ${
               profile.hasClaudeMd
-                ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                 : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
             }`}
           >
-            CLAUDE.md {profile.hasClaudeMd ? "✓" : "无"}
+            CLAUDE.md {profile.hasClaudeMd ? <Check className="h-3 w-3" /> : "无"}
           </span>
           <span
-            className={`rounded-md px-2 py-0.5 font-mono ${
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono ${
               profile.hasGlobalAgentsMd
                 ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
                 : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
             }`}
           >
-            ~/.codex/AGENTS.md {profile.hasGlobalAgentsMd ? "✓" : "无"}
+            ~/.codex/AGENTS.md {profile.hasGlobalAgentsMd ? <Check className="h-3 w-3" /> : "无"}
           </span>
         </div>
       </section>

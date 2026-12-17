@@ -15,7 +15,7 @@ const SOURCE_LABELS: Record<string, { label: string; desc: string; badge: string
   project_mcp_json: {
     label: "项目共享 (.mcp.json)",
     desc: "位于项目根目录 .mcp.json",
-    badge: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+    badge: "bg-[var(--accent-soft)] text-[var(--accent)]",
   },
   project_local: {
     label: "项目本机 (~/.claude.json)",
@@ -163,7 +163,7 @@ export function AgyMcpSyncModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <Plug className="h-4 w-4 text-indigo-500" />
+            <Plug className="h-4 w-4 text-[var(--accent)]" />
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                 从 Claude Code 选择性同步 MCP 到反重力
@@ -192,7 +192,7 @@ export function AgyMcpSyncModal({
                 onClick={() => setTargetScope("project")}
                 className={`rounded-md px-2.5 py-1 font-medium transition ${
                   targetScope === "project"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -203,7 +203,7 @@ export function AgyMcpSyncModal({
                 onClick={() => setTargetScope("global")}
                 className={`rounded-md px-2.5 py-1 font-medium transition ${
                   targetScope === "global"
-                    ? "bg-indigo-600 text-white"
+                    ? "bg-[var(--accent-solid)] text-white"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -238,7 +238,7 @@ export function AgyMcpSyncModal({
                   onClick={() => setSourceFilter(id)}
                   className={`rounded-md px-2 py-1 font-medium transition ${
                     sourceFilter === id
-                      ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
                   }`}
                 >
@@ -253,7 +253,7 @@ export function AgyMcpSyncModal({
               <button
                 type="button"
                 onClick={handleSelectAllVisible}
-                className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                className="font-medium text-[var(--accent)] hover:underline"
               >
                 全选 / 取消当前可见可同步项 ({selectableFiltered.length})
               </button>
@@ -313,7 +313,7 @@ export function AgyMcpSyncModal({
                         <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.badge}`}>
                           {meta.label}
                         </span>
-                        <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
                           {it.transport}
                         </span>
                         {it.hasSecrets && (
@@ -380,7 +380,7 @@ export function AgyMcpSyncModal({
               type="button"
               disabled={syncing || selectedItems.length === 0}
               onClick={handleSync}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
             >
               <Sparkles className="h-3.5 w-3.5" />
               {syncing ? "同步中..." : `同步已选 (${selectedItems.length})`}

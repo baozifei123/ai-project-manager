@@ -338,7 +338,7 @@ export function ChangePoolPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="pm-glass shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] px-6 py-3">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -644,7 +644,7 @@ export function ChangePoolPage({
           <button
             type="submit"
             disabled={!newTitle.trim() || !newProjectId}
-            className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+            className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
           >
             添加
           </button>
@@ -657,10 +657,10 @@ export function ChangePoolPage({
         {(batchMode || selectedItems.length > 0) && (
           <div
             data-testid="pool-batch-bar"
-            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-xs"
           >
             <div className="flex items-center gap-2">
-              <span className="font-medium text-sky-700 dark:text-sky-300">
+              <span className="font-medium text-[var(--accent)]">
                 已勾选 {selectedItems.length} 条（覆盖 {selectedProjectIds.length} 个项目）
               </span>
               <button
@@ -671,7 +671,7 @@ export function ChangePoolPage({
                     ids.length > 0 && ids.every((id) => selectedIds.has(id));
                   setSelectedIds(allChecked ? new Set() : new Set(ids));
                 }}
-                className="text-[11px] text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
+                className="text-[11px] text-[var(--accent)] underline-offset-2 hover:underline"
               >
                 {filtered.length > 0 &&
                 filtered.every((x) => selectedIds.has(x.id))
@@ -684,14 +684,14 @@ export function ChangePoolPage({
                 <>
                   <button
                     onClick={() => handleCopyBundle(false)}
-                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 dark:text-sky-300"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--accent)]"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     复制 Prompt
                   </button>
                   <button
                     onClick={() => handleCopyBundle(true)}
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                   >
                     <Send className="h-3.5 w-3.5" />
                     复制并标为进行中
@@ -769,7 +769,7 @@ export function ChangePoolPage({
                       onChange={(e) =>
                         setEditDraft({ ...editDraft, title: e.target.value })
                       }
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                     <textarea
                       rows={2}
@@ -781,7 +781,7 @@ export function ChangePoolPage({
                         })
                       }
                       placeholder="详细描述..."
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
@@ -883,7 +883,7 @@ export function ChangePoolPage({
                               onToast(`保存失败: ${String(err)}`, "error");
                             }
                           }}
-                          className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                          className="rounded bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                         >
                           保存
                         </button>
@@ -912,7 +912,7 @@ export function ChangePoolPage({
                           return next;
                         })
                       }
-                      className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                      className="mt-1 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                     />
                   ) : (
                     <button
@@ -965,7 +965,7 @@ export function ChangePoolPage({
                         item.status === "done"
                           ? "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600"
                           : item.status === "dropped"
-                          ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-sky-500"
+                          ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)]"
                           : "border-[var(--border-strong)]/80 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
                       }`}
                     >
@@ -978,7 +978,7 @@ export function ChangePoolPage({
                       {isProjectNext && (
                         <span
                           data-testid={`pool-next-badge-${item.id}`}
-                          className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300"
+                          className="inline-flex items-center rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]"
                         >
                           下一步
                         </span>
@@ -1049,7 +1049,7 @@ export function ChangePoolPage({
                     <div className="mt-1.5 flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
                       <button
                         onClick={() => onOpenProject(item.projectId)}
-                        className="inline-flex items-center gap-1 font-medium text-sky-600 hover:underline dark:text-sky-400"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
                       >
                         {item.projectName}
                         <ArrowUpRight className="h-3 w-3" />
@@ -1078,7 +1078,7 @@ export function ChangePoolPage({
                           }
                         }}
                         title="置顶为所属项目的「下一步」"
-                        className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-sky-500/12 hover:text-sky-600 dark:hover:text-sky-300"
+                        className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                       >
                         <ArrowUpToLine className="h-3.5 w-3.5" />
                       </button>

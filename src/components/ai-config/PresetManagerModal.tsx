@@ -183,7 +183,7 @@ export function PresetManagerModal({
               onClick={() => setShowSaveForm((v) => !v)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
             >
-              <BookmarkPlus className="h-3.5 w-3.5 text-sky-500" />
+              <BookmarkPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
               将当前项目另存为预设
             </button>
             <button
@@ -207,13 +207,13 @@ export function PresetManagerModal({
                 value={saveName}
                 onChange={(e) => setSaveName(e.target.value)}
                 placeholder="预设名称（如：Rust/Tauri 纯开发）"
-                className="min-w-[180px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 focus:border-sky-500 focus:outline-none"
+                className="min-w-[180px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 focus:border-[var(--accent)] focus:outline-none"
               />
               <input
                 value={saveDesc}
                 onChange={(e) => setSaveDesc(e.target.value)}
                 placeholder="一句话说明（可选）"
-                className="min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 focus:border-sky-500 focus:outline-none"
+                className="min-w-[200px] flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -262,7 +262,7 @@ export function PresetManagerModal({
                 <button
                   type="submit"
                   disabled={saving || !saveName.trim()}
-                  className="rounded-md bg-sky-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                  className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                 >
                   {saving ? "保存中..." : "保存预设"}
                 </button>
@@ -303,7 +303,7 @@ export function PresetManagerModal({
                             {pr.name}
                           </span>
                           {pr.isBuiltin && (
-                            <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+                            <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--accent)]">
                               内置建议
                             </span>
                           )}

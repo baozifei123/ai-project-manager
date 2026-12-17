@@ -121,12 +121,12 @@ export function CliMaturityTab({
       {discoveryCandidates.length > 0 && (
         <section
           data-testid="cli-discovery-banner"
-          className="rounded-xl border border-indigo-500/35 bg-indigo-500/[0.06] p-4"
+          className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Wand2 className="h-4 w-4 text-indigo-500" />
+                <Wand2 className="h-4 w-4 text-[var(--accent)]" />
                 智能发现 {discoveryCandidates.length} 个可认领的项目伴生 CLI
               </h2>
               <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
@@ -138,7 +138,7 @@ export function CliMaturityTab({
               data-testid="cli-claim-all-btn"
               disabled={claimingAll || Boolean(claimingId)}
               onClick={onClaimAllCandidates}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
             >
               {claimingAll ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -148,7 +148,7 @@ export function CliMaturityTab({
               {claimingAll ? "认领中…" : `一键全部认领 (${discoveryCandidates.length})`}
             </button>
           </div>
-          <div className="mt-3 divide-y divide-indigo-500/15 overflow-hidden rounded-lg border border-indigo-500/20 bg-[var(--surface-panel)]">
+          <div className="mt-3 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)]">
             {discoveryCandidates.map((cand) => (
               <div
                 key={`${cand.projectId}:${cand.command}`}
@@ -156,7 +156,7 @@ export function CliMaturityTab({
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <code className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                    <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono font-semibold text-[var(--accent)]">
                       {cand.command}
                     </code>
                     <span className="font-medium text-[var(--text-primary)]">
@@ -175,7 +175,7 @@ export function CliMaturityTab({
                       </span>
                     )}
                     {cand.skillName && (
-                      <span className="rounded-full bg-sky-500/12 px-2 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                      <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] text-[var(--accent)]">
                         Skill: {cand.skillName}
                       </span>
                     )}
@@ -198,7 +198,7 @@ export function CliMaturityTab({
                     type="button"
                     disabled={claimingAll || claimingId === cand.projectId}
                     onClick={() => onClaimCandidate(cand)}
-                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600/90 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
                   >
                     {claimingId === cand.projectId ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -269,19 +269,19 @@ export function CliMaturityTab({
                             score >= 5
                               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                               : score >= 3
-                              ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                               : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                           }`}
                         >
                           {score}/5
                         </span>
-                        <code className="rounded bg-sky-500/12 px-1.5 py-0.5 font-mono font-semibold text-sky-700 dark:text-sky-300">
+                        <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono font-semibold text-[var(--accent)]">
                           {item.config.command}
                         </code>
                         <button
                           type="button"
                           onClick={() => onOpenProject?.(item.projectId)}
-                          className="font-semibold text-[var(--text-primary)] hover:text-sky-600 hover:underline dark:hover:text-sky-400"
+                          className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
                         >
                           {item.projectName}
                         </button>
@@ -352,7 +352,7 @@ export function CliMaturityTab({
                         <button
                           type="button"
                           onClick={() => onDispatchCreateSkill(item)}
-                          className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                         >
                           <Sparkles className="h-3 w-3" />
                           补 Skill
@@ -369,7 +369,7 @@ export function CliMaturityTab({
                                 item.skillPath!
                               )
                             }
-                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                           >
                             <Sparkles className="h-3 w-3" />
                             同步 Skill
@@ -446,7 +446,7 @@ export function CliMaturityTab({
                   <button
                     type="button"
                     onClick={() => onOpenProject?.(p.id)}
-                    className="block truncate font-medium text-[var(--text-primary)] hover:text-sky-600 hover:underline dark:hover:text-sky-400"
+                    className="block truncate font-medium text-[var(--text-primary)] hover:text-[var(--accent)] hover:underline"
                   >
                     {projectTitle(p)}
                   </button>
@@ -458,7 +458,7 @@ export function CliMaturityTab({
                 <button
                   type="button"
                   onClick={() => onDispatchIncubateCli(p.id)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                 >
                   <Sparkles className="h-3 w-3" />
                   造 CLI

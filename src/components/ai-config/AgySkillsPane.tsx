@@ -180,8 +180,8 @@ export function AgySkillsPane({
   return (
     <div className="space-y-4">
       {/* Honest AGY scope explanation banner */}
-      <div className="flex items-start gap-2 rounded-xl border border-indigo-500/20 bg-indigo-500/[0.05] px-3.5 py-2.5 text-[11px] text-[var(--text-secondary)]">
-        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-500" />
+      <div className="flex items-start gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[11px] text-[var(--text-secondary)]">
+        <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
         <span>
           <strong>Antigravity 作用域机制：</strong>全局 Skills 通过{" "}
           <code className="font-mono">~/.gemini/config/skills.json</code> 统一挂载与{" "}
@@ -208,7 +208,7 @@ export function AgySkillsPane({
               onClick={() => setSubView(id)}
               className={`rounded-md px-3 py-1 font-medium transition ${
                 subView === id
-                  ? "bg-indigo-600 text-white shadow-xs"
+                  ? "bg-[var(--accent-solid)] text-white shadow-xs"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -222,7 +222,7 @@ export function AgySkillsPane({
             type="button"
             disabled={busy}
             onClick={onOpenDiscovery}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-[var(--accent-solid-hover)]"
           >
             <Compass className="h-3.5 w-3.5" />
             发现与安装 Skill（冷库 / 精选 / skills.sh）
@@ -242,7 +242,7 @@ export function AgySkillsPane({
                 onBusyChange(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
           >
             <CopyPlus className="h-3.5 w-3.5" />
             同步 .claude/skills
@@ -281,7 +281,7 @@ export function AgySkillsPane({
                   onClick={() => setStatusFilter(id)}
                   className={`rounded-md px-2 py-1 font-medium ${
                     statusFilter === id
-                      ? "bg-indigo-600 text-white"
+                      ? "bg-[var(--accent-solid)] text-white"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -298,7 +298,7 @@ export function AgySkillsPane({
               onClick={() => setCategoryFilter("all")}
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                 categoryFilter === "all"
-                  ? "bg-indigo-600 text-white"
+                  ? "bg-[var(--accent-solid)] text-white"
                   : "bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -316,7 +316,7 @@ export function AgySkillsPane({
                   onClick={() => setCategoryFilter(active ? "all" : cat)}
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                     active
-                      ? "bg-indigo-600 text-white"
+                      ? "bg-[var(--accent-solid)] text-white"
                       : "bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -465,7 +465,7 @@ export function AgySkillsPane({
                             }
                           }}
                           title="复制独立副本到项目 .agents/skills/（便于项目定制或提交 Git 团队共享）"
-                          className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-700"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                         >
                           <Plus className="h-3 w-3" />
                           复制到项目
@@ -499,7 +499,7 @@ export function AgySkillsPane({
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
           <div className="mb-2.5 flex items-center justify-between">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+              <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
               项目专属 Skills（.agents/skills/ & .agents/skills.json · {profile.projectSkills.length}）
             </h3>
           </div>
@@ -529,7 +529,7 @@ export function AgySkillsPane({
                         <span className="font-mono text-[10px] text-[var(--text-muted)]">
                           {s.dirName}
                         </span>
-                        <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
                           {isDirectCopy ? ".agents/skills/" : ".agents/skills.json"}
                         </span>
                       </div>
@@ -592,7 +592,7 @@ export function AgySkillsPane({
                   onClick={() => setManifestScope("project")}
                   className={`rounded-md px-2.5 py-1 font-medium ${
                     manifestScope === "project"
-                      ? "bg-indigo-600 text-white"
+                      ? "bg-[var(--accent-solid)] text-white"
                       : "text-[var(--text-secondary)]"
                   }`}
                 >
@@ -603,7 +603,7 @@ export function AgySkillsPane({
                   onClick={() => setManifestScope("global")}
                   className={`rounded-md px-2.5 py-1 font-medium ${
                     manifestScope === "global"
-                      ? "bg-indigo-600 text-white"
+                      ? "bg-[var(--accent-solid)] text-white"
                       : "text-[var(--text-secondary)]"
                   }`}
                 >
@@ -638,7 +638,7 @@ export function AgySkillsPane({
                 type="button"
                 disabled={busy || !manifestPathInput.trim()}
                 onClick={handleAddManifestEntry}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-45"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-45"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
                 挂载目录
@@ -666,8 +666,8 @@ export function AgySkillsPane({
                         <span
                           className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                             m.scope === "project"
-                              ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                              : "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "bg-[var(--accent-soft)] text-[var(--accent)]"
                           }`}
                         >
                           {m.scope === "project" ? "项目" : "全局"} · {m.entryType}

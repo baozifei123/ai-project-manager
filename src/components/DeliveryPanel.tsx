@@ -179,7 +179,7 @@ export function DeliveryPanel({
           : `将 GitHub 仓库设为公开 (${info.nameWithOwner})`,
         description: nextPrivate
           ? `当前可见性为 ${info.visibility}。确认将远程仓库改为私有（Private）吗？`
-          : `当前可见性为 ${info.visibility}。\n\n⚠ 安全提醒：转为公开（Public）后互联网上任何人都可以查看代码与全部 Git 提交历史，请务必先确认仓库中不含 API 密钥、账号密码或客户敏感底稿数据！`,
+          : `当前可见性为 ${info.visibility}。\n\n安全提醒：转为公开（Public）后互联网上任何人都可以查看代码与全部 Git 提交历史，请务必先确认仓库中不含 API 密钥、账号密码或客户敏感底稿数据！`,
         confirmLabel: nextPrivate ? "改为私有" : "确认公开",
         danger: !nextPrivate,
         onConfirm: async () => {
@@ -490,7 +490,7 @@ export function DeliveryPanel({
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                <Cloud className="h-3.5 w-3.5 text-sky-500" />
+                <Cloud className="h-3.5 w-3.5 text-[var(--accent)]" />
                 GitHub 远程推送
               </span>
               <span
@@ -500,7 +500,7 @@ export function DeliveryPanel({
                     : delivery.githubState === "ahead"
                     ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
                     : delivery.githubState === "non_github_remote"
-                    ? "bg-sky-500/15 text-sky-600 dark:text-sky-300"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "bg-rose-500/15 text-rose-600 dark:text-rose-300"
                 }`}
               >
@@ -576,7 +576,7 @@ export function DeliveryPanel({
                 <button
                   disabled={busyAction !== null}
                   onClick={handleGitPush}
-                  className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
                 >
                   <UploadCloud className="h-3 w-3" />
                   {busyAction === "push" ? "推送中..." : "一键 git push"}
@@ -590,7 +590,7 @@ export function DeliveryPanel({
                     setGhPrivate(true);
                     setGhModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                 >
                   <Cloud className="h-3 w-3" />
                   创建 GitHub 仓库并推送
@@ -604,7 +604,7 @@ export function DeliveryPanel({
                 onChange={(e) =>
                   toggleExemption("skipGithubCheck", e.target.checked)
                 }
-                className="rounded accent-sky-600"
+                className="rounded accent-[var(--accent-solid)]"
               />
               仅本地项目（豁免推送提醒）
             </label>
@@ -791,7 +791,7 @@ export function DeliveryPanel({
                 onChange={(e) =>
                   toggleExemption("skipVersionCheck", e.target.checked)
                 }
-                className="rounded accent-sky-600"
+                className="rounded accent-[var(--accent-solid)]"
               />
               豁免版本与产物提醒
             </label>
@@ -854,7 +854,7 @@ export function DeliveryPanel({
                 <>
                   <button
                     onClick={handleLaunchCodeReview}
-                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                   >
                     <Play className="h-3 w-3" />
                     发起 /code-review
@@ -878,7 +878,7 @@ export function DeliveryPanel({
                 onChange={(e) =>
                   toggleExemption("skipReviewCheck", e.target.checked)
                 }
-                className="rounded accent-sky-600"
+                className="rounded accent-[var(--accent-solid)]"
               />
               豁免 Code Review 提醒
             </label>
@@ -1293,7 +1293,7 @@ export function DeliveryPanel({
                   required
                   value={ghRepoName}
                   onChange={(e) => setGhRepoName(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
               <div className="space-y-2">
@@ -1304,7 +1304,7 @@ export function DeliveryPanel({
                   <label
                     className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 transition ${
                       ghPrivate
-                        ? "border-sky-500 bg-sky-500/10"
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)]"
                     }`}
                   >
@@ -1313,7 +1313,7 @@ export function DeliveryPanel({
                       name="gh-vis"
                       checked={ghPrivate}
                       onChange={() => setGhPrivate(true)}
-                      className="mt-0.5 accent-sky-600"
+                      className="mt-0.5 accent-[var(--accent-solid)]"
                     />
                     <div>
                       <div className="flex items-center gap-1 font-medium text-[var(--text-primary)]">
@@ -1371,7 +1371,7 @@ export function DeliveryPanel({
               <button
                 type="submit"
                 disabled={busyAction !== null}
-                className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                className="rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
               >
                 {busyAction === "gh" ? "创建并推送中..." : "创建并推送"}
               </button>
@@ -1412,7 +1412,7 @@ export function DeliveryPanel({
                   required
                   value={tagName}
                   onChange={(e) => setTagName(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
               <div>
@@ -1423,7 +1423,7 @@ export function DeliveryPanel({
                   value={tagMsg}
                   onChange={(e) => setTagMsg(e.target.value)}
                   placeholder="例如：完成交付就绪度闭环"
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                 />
               </div>
               {delivery.remoteUrl && (
@@ -1432,7 +1432,7 @@ export function DeliveryPanel({
                     type="checkbox"
                     checked={pushTag}
                     onChange={(e) => setPushTag(e.target.checked)}
-                    className="rounded accent-sky-600"
+                    className="rounded accent-[var(--accent-solid)]"
                   />
                   创建后同时推送 Tag 到 origin
                 </label>

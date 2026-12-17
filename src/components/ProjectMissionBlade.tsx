@@ -861,8 +861,8 @@ export function ProjectMissionBlade({
                   <span
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       t3Summary.runningThreads > 0
-                        ? "animate-pulse bg-emerald-500"
-                        : "bg-sky-500"
+                        ? "bg-emerald-500"
+                        : "bg-[var(--accent-solid)]"
                     }`}
                   />
                   <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
@@ -885,11 +885,11 @@ export function ProjectMissionBlade({
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     s.state === "working"
-                      ? "animate-pulse bg-emerald-500"
+                      ? "bg-emerald-500"
                       : s.state === "blocked"
-                      ? "animate-pulse bg-rose-500"
+                      ? "bg-rose-500"
                       : s.isLive
-                      ? "bg-sky-500"
+                      ? "bg-[var(--accent-solid)]"
                       : "bg-zinc-400"
                   }`}
                 />
@@ -927,13 +927,13 @@ export function ProjectMissionBlade({
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     a.state === "working"
-                      ? "animate-pulse bg-emerald-500"
+                      ? "bg-emerald-500"
                       : a.isLive
-                      ? "bg-indigo-500"
+                      ? "bg-[var(--accent-solid)]"
                       : "bg-zinc-400"
                   }`}
                 />
-                <span className="shrink-0 font-mono text-[10px] font-semibold text-indigo-500">
+                <span className="shrink-0 font-mono text-[10px] font-semibold text-[var(--accent)]">
                   AGY
                 </span>
                 <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">

@@ -170,7 +170,7 @@ export function TodayPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="pm-glass shrink-0 border-b border-[var(--border-hairline)] px-6 py-4">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-4">
             <h1 className="flex items-center gap-2 text-base font-semibold tracking-tight text-[var(--text-primary)]">
@@ -288,7 +288,7 @@ export function TodayPage({
                           >
                             {PRIORITY_META[p.priority].label}
                           </span>
-                          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]">
                             {projectTitle(p)}
                           </h3>
                           {liveStats.liveCount > 0 && (
@@ -297,7 +297,7 @@ export function TodayPage({
                               title={`Agent 对话中：${liveStats.liveCount} 个在线会话`}
                               className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700 dark:text-emerald-300"
                             >
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                               {liveStats.liveCount}
                             </span>
                           )}
@@ -463,7 +463,7 @@ export function TodayPage({
                       <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
                         <button
                           onClick={() => onOpenProject(item.projectId)}
-                          className="inline-flex items-center gap-0.5 font-medium text-sky-600 hover:underline dark:text-sky-400"
+                          className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline"
                         >
                           {item.projectName}
                           <ArrowUpRight className="h-3 w-3" />
@@ -496,7 +496,7 @@ export function TodayPage({
                       key={p.id}
                       onClick={() => onOpenProject(p.id)}
                       onContextMenu={(e) => ctxMenu.open(e, p)}
-                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs hover:border-sky-500/40"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs hover:border-[var(--accent-border)]"
                     >
                       <span className="truncate font-medium text-[var(--text-primary)]">
                         {projectTitle(p)}
@@ -510,7 +510,7 @@ export function TodayPage({
 
             <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
               <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Clock className="h-4 w-4 text-sky-500" />
+                <Clock className="h-4 w-4 text-[var(--accent)]" />
                 其他近期活跃项目
               </h2>
               {recentActiveProjects.length === 0 ? (

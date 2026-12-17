@@ -75,7 +75,7 @@ export function BatchApplyPresetModal({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Sliders className="h-4 w-4 text-sky-500" />
+            <Sliders className="h-4 w-4 text-[var(--accent)]" />
             <h3 className="text-sm font-semibold text-[var(--text-primary)]">
               批量套用 AI 配置预设（{projects.length} 个项目）
             </h3>
@@ -100,7 +100,7 @@ export function BatchApplyPresetModal({
               <select
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               >
                 {presets.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -207,7 +207,7 @@ export function BatchApplyPresetModal({
             type="button"
             disabled={applying || !selectedId}
             onClick={handleApply}
-            className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
           >
             <Play className="h-3.5 w-3.5" />
             {applying ? "套用中..." : "确认批量套用"}

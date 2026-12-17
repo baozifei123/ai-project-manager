@@ -734,7 +734,7 @@ export function T3ProjectsPane({
               type="button"
               disabled={busy || effectiveSelectedIds.length === 0}
               onClick={() => setDefaultsTargetIds(effectiveSelectedIds)}
-              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-700 disabled:opacity-40 dark:text-sky-300"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] disabled:opacity-40"
             >
               <Settings2 className="h-3.5 w-3.5" /> 批量改默认配置
             </button>

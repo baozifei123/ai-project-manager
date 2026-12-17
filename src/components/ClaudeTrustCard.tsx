@@ -233,7 +233,7 @@ export function ClaudeTrustCard({
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ${
                     agyUntrustedManaged > 0
-                      ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                   }`}
                 >
@@ -280,7 +280,7 @@ export function ClaudeTrustCard({
               type="button"
               data-testid="claude-trust-details-toggle"
               onClick={() => setShowDetails((v) => !v)}
-              className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+              className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
             >
               {showDetails ? (
                 <ChevronDown className="h-3 w-3" />

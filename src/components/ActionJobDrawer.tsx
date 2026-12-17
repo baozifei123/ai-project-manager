@@ -40,7 +40,7 @@ export function ActionJobDrawer({
       >
         <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
           {runningCount > 0 ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-500" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
           ) : latest.status === "succeeded" ? (
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
           ) : (
@@ -67,7 +67,7 @@ export function ActionJobDrawer({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2 text-xs">
                   {job.status === "running" && (
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-500" />
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
                   )}
                   {job.status === "succeeded" && (
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />

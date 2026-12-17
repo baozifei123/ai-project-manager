@@ -169,12 +169,12 @@ export function CompanionCliCard({
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Terminal className="h-3.5 w-3.5 text-sky-500" />
+          <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span className="text-xs font-semibold text-[var(--text-primary)]">
             伴生 CLI
           </span>
           {cli && (
-            <code className="rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+            <code className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
               {cli.command}
             </code>
           )}
@@ -212,7 +212,7 @@ export function CompanionCliCard({
               onClick={openEditor}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
             >
-              <Link2 className="h-3 w-3 text-sky-500" />
+              <Link2 className="h-3 w-3 text-[var(--accent)]" />
               绑定 CLI
             </button>
           )}
@@ -220,7 +220,7 @@ export function CompanionCliCard({
       </div>
 
       {editing ? (
-        <div className="space-y-2 rounded-lg border border-sky-500/35 bg-sky-500/[0.04] p-2.5 text-xs">
+        <div className="space-y-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] p-2.5 text-xs">
           <input
             type="text"
             value={cmdDraft}
@@ -276,7 +276,7 @@ export function CompanionCliCard({
                 type="button"
                 disabled={saving || !cmdDraft.trim()}
                 onClick={() => void handleSave()}
-                className="rounded bg-sky-600 px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                className="rounded bg-[var(--accent-solid)] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
               >
                 {saving ? "保存…" : "保存"}
               </button>
@@ -309,7 +309,7 @@ export function CompanionCliCard({
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] ${
                   statusEntry.skillFound
-                    ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
                 }`}
               >
@@ -352,7 +352,7 @@ export function CompanionCliCard({
               <button
                 type="button"
                 onClick={() => void handleDispatch("skill")}
-                className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
               >
                 <Sparkles className="h-3 w-3" />
                 派发补 Skill
@@ -366,7 +366,7 @@ export function CompanionCliCard({
           <button
             type="button"
             onClick={() => void handleDispatch("cli")}
-            className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
           >
             <Sparkles className="h-3 w-3" />
             派发 AI 造 CLI

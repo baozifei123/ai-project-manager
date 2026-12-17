@@ -1289,7 +1289,7 @@ export function ProjectDetailPage({
                       value={p.id}
                       className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
                     >
-                      {p.isPinned ? "★ " : ""}
+                      {p.isPinned ? "[置顶] " : ""}
                       {projectTitle(p)}
                     </option>
                   ))}
@@ -1318,11 +1318,11 @@ export function ProjectDetailPage({
                       if (e.key === "Escape") setEditingName(false);
                     }}
                     placeholder={view.folderName}
-                    className="rounded-md border border-sky-500 bg-[var(--surface-base)] px-2 py-0.5 text-sm font-semibold text-[var(--text-primary)] focus:outline-none"
+                    className="rounded-md border border-[var(--accent)] bg-[var(--surface-base)] px-2 py-0.5 text-sm font-semibold text-[var(--text-primary)] focus:outline-none"
                   />
                   <button
                     onClick={saveDisplayName}
-                    className="rounded bg-sky-600 p-1 text-white"
+                    className="rounded bg-[var(--accent-solid)] p-1 text-white"
                   >
                     <Check className="h-3.5 w-3.5" />
                   </button>
@@ -1408,7 +1408,7 @@ export function ProjectDetailPage({
                           await copyTextToClipboard(view.path);
                           onToast("已复制项目路径", "success");
                         }}
-                        className="flex w-full items-center justify-between gap-2 rounded-md bg-[var(--surface-base)] px-2.5 py-1.5 text-left font-mono text-[11px] text-[var(--text-secondary)] hover:text-sky-600 dark:hover:text-sky-400"
+                        className="flex w-full items-center justify-between gap-2 rounded-md bg-[var(--surface-base)] px-2.5 py-1.5 text-left font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
                       >
                         <span className="truncate">{view.path}</span>
                         <Copy className="h-3 w-3 shrink-0 opacity-60" />
@@ -1430,7 +1430,7 @@ export function ProjectDetailPage({
                                 onClick={() => changeProjectKind(kind)}
                                 className={`rounded py-1 font-medium transition ${
                                   active
-                                    ? "bg-[var(--surface-panel)] text-sky-600 shadow-2xs dark:text-sky-400"
+                                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                                     : "text-[var(--text-muted)]"
                                 }`}
                               >
@@ -1671,7 +1671,7 @@ export function ProjectDetailPage({
                         .catch((e) => onToast(String(e), "error"))
                     }
                     title="在编辑器中打开"
-                    className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-sky-600"
+                    className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
                   >
                     <Code2 className="h-3.5 w-3.5" />
                   </button>
@@ -1733,10 +1733,10 @@ export function ProjectDetailPage({
                             isT3
                               ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                               : isAgy
-                              ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                               : isCodex
                               ? "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                              : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                              : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                           }`}
                         >
                           {isAgy ? (
@@ -1761,10 +1761,10 @@ export function ProjectDetailPage({
                             isT3
                               ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
                               : isAgy
-                              ? "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                               : isCodex
                               ? "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                              : "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                              : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                           }`}
                         >
                           <ChevronDown className="h-3.5 w-3.5" />
@@ -1875,7 +1875,7 @@ export function ProjectDetailPage({
                       )}
                       {enabledAiEngines.includes("agy") && (
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
-                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                           反重力 CLI (agy)
                         </div>
                         <button
@@ -1889,7 +1889,7 @@ export function ProjectDetailPage({
                               )
                               .catch((e) => onToast(String(e), "error"));
                           }}
-                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                         >
                           <span>打开新对话 (反重力)</span>
                           <span className="font-mono text-[10px] opacity-75">agy</span>
@@ -1976,7 +1976,7 @@ export function ProjectDetailPage({
                       {enabledAiEngines.includes("claude") && (
                       <>
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
-                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                        <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
                           Claude Code
                         </div>
                         <button
@@ -2166,7 +2166,7 @@ export function ProjectDetailPage({
                 onClick={() => setActiveTab(id)}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
                   active
-                    ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -2202,7 +2202,7 @@ export function ProjectDetailPage({
             <div className="flex items-center gap-2">
               <button
                 onClick={handleRelocate}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
               >
                 <FolderSync className="h-3.5 w-3.5" />
                 重新定位目录
@@ -2372,7 +2372,7 @@ export function ProjectDetailPage({
               <div>
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                    <GitBranch className="h-4 w-4 text-sky-500" />
+                    <GitBranch className="h-4 w-4 text-[var(--accent)]" />
                     Git 仓库状态
                   </span>
                   <span
@@ -2422,7 +2422,7 @@ export function ProjectDetailPage({
               {!view.health.git.initialized ? (
                 <button
                   onClick={handleGitInit}
-                  className="mt-3 w-full rounded-lg border border-sky-500/35 bg-sky-500/10 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  className="mt-3 w-full rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                 >
                   执行 git init
                 </button>
@@ -2539,7 +2539,7 @@ export function ProjectDetailPage({
                       <span
                         className={
                           view.health.aiInit.hasGeminiMd
-                            ? "text-indigo-600 dark:text-indigo-400"
+                            ? "text-[var(--accent)]"
                             : "text-[var(--text-muted)]"
                         }
                       >
@@ -2556,7 +2556,7 @@ export function ProjectDetailPage({
                     <span
                       className={
                         view.health.aiInit.hasClaudeDir
-                          ? "text-sky-600 dark:text-sky-400"
+                          ? "text-[var(--accent)]"
                           : "text-[var(--text-muted)]"
                       }
                     >
@@ -2686,7 +2686,7 @@ export function ProjectDetailPage({
                   {!view.health.aiInit.bgIsolationNone && (
                     <button
                       onClick={handleSetBgIsolationNone}
-                      className="flex-1 rounded-lg border border-sky-500/35 bg-sky-500/10 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                      className="flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                     >
                       写入 bgIsolation: &quot;none&quot;
                     </button>
@@ -2735,7 +2735,7 @@ export function ProjectDetailPage({
                         : view.health.codegraph.state === "stale"
                         ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
                         : view.health.codegraph.state === "indexed_no_git"
-                        ? "bg-sky-500/15 text-sky-600 dark:text-sky-300"
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                         : "bg-zinc-500/15 text-zinc-500"
                     }`}
                   >
@@ -2834,7 +2834,7 @@ export function ProjectDetailPage({
                   }
                 }}
                 placeholder="写一句这个项目长期要达成的目标..."
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                 <span className="shrink-0">下一步</span>
@@ -2883,7 +2883,7 @@ export function ProjectDetailPage({
                       value={changeQuery}
                       onChange={(e) => setChangeQuery(e.target.value)}
                       placeholder="筛选需求..."
-                      className="w-32 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-6 pl-6 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                      className="w-32 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-6 pl-6 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                     />
                     {changeQuery && (
                       <button
@@ -2908,7 +2908,7 @@ export function ProjectDetailPage({
                         onClick={() => setChangeFilter(id)}
                         className={`rounded-md px-2.5 py-1 font-medium transition ${
                           changeFilter === id
-                            ? "bg-[var(--surface-panel)] text-sky-600 shadow-xs dark:text-sky-400"
+                            ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -2920,7 +2920,7 @@ export function ProjectDetailPage({
                     title="派发任务或复制 Prompt 时，自动附带最近 2 条项目进展摘要及当前未提交 Git 文件清单"
                     className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
                       includePromptContext
-                        ? "border-sky-500/45 bg-sky-500/10 font-medium text-sky-700 dark:text-sky-300"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -2933,7 +2933,7 @@ export function ProjectDetailPage({
                         setIncludePromptContext(next);
                         writeIncludePromptContextPref(next);
                       }}
-                      className="rounded accent-sky-600"
+                      className="rounded accent-[var(--accent-solid)]"
                     />
                     带现场
                   </label>
@@ -2949,7 +2949,7 @@ export function ProjectDetailPage({
                     title="开启或退出批量选择（用于打包 Prompt、批量直启 Claude 或批量标为完成）"
                     className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                       batchMode
-                        ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -2977,7 +2977,7 @@ export function ProjectDetailPage({
                     title="勾选后，新增的需求将直接排到第 1 位，作为总览页显示的「下一步」"
                     className={`inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-1 text-[11px] transition select-none ${
                       newPinToTop
-                        ? "border-sky-500/40 bg-sky-500/12 font-medium text-sky-700 dark:text-sky-300"
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
                         : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -2986,7 +2986,7 @@ export function ProjectDetailPage({
                       data-testid="detail-add-pin-next"
                       checked={newPinToTop}
                       onChange={(e) => setNewPinToTop(e.target.checked)}
-                      className="rounded accent-sky-600"
+                      className="rounded accent-[var(--accent-solid)]"
                     />
                     置顶
                   </label>
@@ -3023,7 +3023,7 @@ export function ProjectDetailPage({
                     type="submit"
                     data-testid="detail-add-change-submit"
                     disabled={!newTitle.trim()}
-                    className="rounded-md bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                    className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                   >
                     添加
                   </button>
@@ -3035,7 +3035,7 @@ export function ProjectDetailPage({
                     value={newDesc}
                     onChange={(e) => setNewDesc(e.target.value)}
                     placeholder="补充背景、复现步骤、报错日志或期望效果（支持 Markdown）..."
-                    className="mt-2 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                    className="mt-2 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                   />
                 )}
               </form>
@@ -3044,10 +3044,10 @@ export function ProjectDetailPage({
               {(batchMode || selectedItems.length > 0) && (
                 <div
                   data-testid="detail-batch-bar"
-                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-xs"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 text-xs"
                 >
                   <div className="flex items-center gap-2">
-                    <span className="font-medium text-sky-700 dark:text-sky-300">
+                    <span className="font-medium text-[var(--accent)]">
                       已勾选 {selectedItems.length} 条待改项
                     </span>
                     <button
@@ -3061,7 +3061,7 @@ export function ProjectDetailPage({
                           allSelected ? new Set() : new Set(allVisibleIds)
                         );
                       }}
-                      className="text-[11px] text-sky-700 underline-offset-2 hover:underline dark:text-sky-300"
+                      className="text-[11px] text-[var(--accent)] underline-offset-2 hover:underline"
                     >
                       {visibleChanges.length > 0 &&
                       visibleChanges.every((c) => selectedIds.has(c.id))
@@ -3084,14 +3084,14 @@ export function ProjectDetailPage({
                       <>
                         <button
                           onClick={() => handleCopyPrompt(false)}
-                          className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/10 dark:text-sky-300"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2.5 py-1 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                         >
                           <Copy className="h-3.5 w-3.5" />
                           复制 Prompt
                         </button>
                         <button
                           onClick={() => handleCopyPrompt(true)}
-                          className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 font-medium text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                         >
                           <Send className="h-3.5 w-3.5" />
                           复制并标为进行中
@@ -3100,7 +3100,7 @@ export function ProjectDetailPage({
                           data-testid="launch-claude-with-bundle"
                           onClick={handleLaunchClaudeWithPrompt}
                           title="在项目目录打开终端，直接将勾选的待改项作为初始任务发给 Claude"
-                          className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-700"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-solid)] px-2.5 py-1 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                         >
                           <Play className="h-3.5 w-3.5" />
                           直启 Claude 执行
@@ -3219,12 +3219,12 @@ export function ProjectDetailPage({
                           draggingChangeId === item.id ? "opacity-45" : ""
                         } ${
                           isDropTarget
-                            ? "border-t-2 border-t-sky-500 bg-sky-500/5"
+                            ? "border-t-2 border-t-[var(--accent)] bg-[var(--accent-soft)]"
                             : ""
                         }`}
                       >
                         {isEditing ? (
-                          <div className="space-y-2 rounded-lg border border-sky-500/40 bg-[var(--surface-base)] p-3">
+                          <div className="space-y-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-base)] p-3">
                             <input
                               value={editItemDraft.title}
                               onChange={(e) =>
@@ -3233,7 +3233,7 @@ export function ProjectDetailPage({
                                   title: e.target.value,
                                 })
                               }
-                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             />
                             <textarea
                               rows={3}
@@ -3245,7 +3245,7 @@ export function ProjectDetailPage({
                                 })
                               }
                               placeholder="详细描述..."
-                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-sky-500 focus:outline-none"
+                              className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                             />
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-2">
@@ -3327,7 +3327,7 @@ export function ProjectDetailPage({
                                 </button>
                                 <button
                                   onClick={saveEditItem}
-                                  className="rounded bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700"
+                                  className="rounded bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                                 >
                                   保存
                                 </button>
@@ -3360,7 +3360,7 @@ export function ProjectDetailPage({
                                 checked={checked}
                                 onChange={() => toggleSelect(item.id)}
                                 title="勾选以批量操作"
-                                className="mt-1 rounded border-[var(--border-hairline)] accent-sky-600"
+                                className="mt-1 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
                               />
                             ) : (
                               <button
@@ -3376,7 +3376,7 @@ export function ProjectDetailPage({
                                   item.status === "done"
                                     ? "border-emerald-500 bg-emerald-500 text-white hover:bg-emerald-600"
                                     : item.status === "dropped"
-                                    ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-sky-500"
+                                    ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)]"
                                     : "border-[var(--border-strong)]/80 text-transparent hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
                                 }`}
                               >
@@ -3389,7 +3389,7 @@ export function ProjectDetailPage({
                                   <span
                                     data-testid={`detail-next-badge-${item.id}`}
                                     title="此项正显示在「项目总览」与「今日聚焦」的下一步列中"
-                                    className="inline-flex items-center rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300"
+                                    className="inline-flex items-center rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent)]"
                                   >
                                     下一步
                                   </span>
@@ -3448,7 +3448,7 @@ export function ProjectDetailPage({
                                   data-testid={`promote-next-${item.id}`}
                                   onClick={() => handlePromoteToNext(item)}
                                   title="置顶为总览页显示的「下一步」"
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-sky-500/12 hover:text-sky-600 dark:hover:text-sky-300"
+                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                                 >
                                   <ArrowUpToLine className="h-3.5 w-3.5" />
                                 </button>
@@ -3553,13 +3553,13 @@ export function ProjectDetailPage({
                     }
                   }}
                   placeholder="记录今日进展、里程碑或踩坑上下文（Ctrl + Enter 提交）..."
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
                 <div className="flex justify-end">
                   <button
                     onClick={handleAddProgress}
                     disabled={!progressInput.trim()}
-                    className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-40"
+                    className="rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
                   >
                     记一条进度
                   </button>
@@ -3577,7 +3577,7 @@ export function ProjectDetailPage({
                     return (
                       <div
                         key={entry.id}
-                        className="group relative border-l-2 border-sky-500/35 pl-3"
+                        className="group relative border-l-2 border-[var(--accent-border)] pl-3"
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                           <span className="font-mono">
@@ -3623,7 +3623,7 @@ export function ProjectDetailPage({
                               onChange={(e) =>
                                 setEditingProgressDraft(e.target.value)
                               }
-                              className="w-full rounded border border-sky-500 bg-[var(--surface-base)] p-2 text-xs text-[var(--text-primary)] focus:outline-none"
+                              className="w-full rounded border border-[var(--accent)] bg-[var(--surface-base)] p-2 text-xs text-[var(--text-primary)] focus:outline-none"
                             />
                             <div className="flex justify-end gap-1.5">
                               <button
@@ -3641,7 +3641,7 @@ export function ProjectDetailPage({
                                   setEditingProgressId(null);
                                   await loadDetail(true);
                                 }}
-                                className="rounded bg-sky-600 px-2.5 py-0.5 text-xs text-white"
+                                className="rounded bg-[var(--accent-solid)] px-2.5 py-0.5 text-xs text-white"
                               >
                                 保存
                               </button>
@@ -3664,7 +3664,7 @@ export function ProjectDetailPage({
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                    <Terminal className="h-4 w-4 text-sky-500" />
+                    <Terminal className="h-4 w-4 text-[var(--accent)]" />
                     常用命令速查 (Runbook)
                   </h2>
                   <button
@@ -3679,20 +3679,20 @@ export function ProjectDetailPage({
                 {showAddCmd && (
                   <form
                     onSubmit={handleAddCustomCommand}
-                    className="mb-3 space-y-2 rounded-lg border border-sky-500/35 bg-[var(--surface-base)] p-2.5 text-xs"
+                    className="mb-3 space-y-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-base)] p-2.5 text-xs"
                   >
                     <input
                       value={cmdLabel}
                       onChange={(e) => setCmdLabel(e.target.value)}
                       placeholder="说明（如：本地启动服务）"
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 focus:border-[var(--accent)] focus:outline-none"
                     />
                     <input
                       required
                       value={cmdText}
                       onChange={(e) => setCmdText(e.target.value)}
                       placeholder="命令（如：pnpm dev 或 uv run python main.py）"
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono focus:border-[var(--accent)] focus:outline-none"
                     />
                     <div className="flex justify-end gap-1.5">
                       <button
@@ -3704,7 +3704,7 @@ export function ProjectDetailPage({
                       </button>
                       <button
                         type="submit"
-                        className="rounded bg-sky-600 px-2.5 py-0.5 font-medium text-white hover:bg-sky-700"
+                        className="rounded bg-[var(--accent-solid)] px-2.5 py-0.5 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
                       >
                         保存
                       </button>
@@ -3767,7 +3767,7 @@ export function ProjectDetailPage({
                                   .catch((e) => onToast(String(e), "error"))
                               }
                               title="在终端中执行该命令"
-                              className="rounded p-1 text-sky-600 hover:bg-sky-500/10 dark:text-sky-400"
+                              className="rounded p-1 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                             >
                               <Play className="h-3.5 w-3.5" />
                             </button>

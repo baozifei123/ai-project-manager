@@ -144,7 +144,7 @@ export function CliMaintenanceDrawer({
                   versionArgs: "",
                 })
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-solid)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-solid-hover)]"
             >
               <Link2 className="h-3.5 w-3.5" />
               手工绑定
@@ -165,7 +165,7 @@ export function CliMaintenanceDrawer({
           {bindingForm && (
             <section
               data-testid="cli-bind-form"
-              className="space-y-3 rounded-xl border border-sky-500/40 bg-sky-500/[0.05] p-4"
+              className="space-y-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4"
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[var(--text-primary)]">
@@ -281,7 +281,7 @@ export function CliMaintenanceDrawer({
                   type="button"
                   disabled={savingBind || !bindingForm.projectId || !bindingForm.command.trim()}
                   onClick={onSaveBinding}
-                  className="rounded-lg bg-sky-600 px-3 py-1 text-xs font-medium text-white hover:bg-sky-700 disabled:opacity-50"
+                  className="rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
                 >
                   {savingBind ? "保存中…" : "保存绑定"}
                 </button>
@@ -314,7 +314,7 @@ export function CliMaintenanceDrawer({
                           {bin.name} · {formatBytes(bin.sizeBytes)}
                         </span>
                         {bin.matchedSkillName && (
-                          <span className="rounded-full bg-indigo-500/12 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:text-indigo-300">
+                          <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--accent)]">
                             {bin.matchedSkillName}
                           </span>
                         )}
@@ -351,7 +351,7 @@ export function CliMaintenanceDrawer({
                       <button
                         type="button"
                         onClick={() => onBindUnbound(bin)}
-                        className="rounded-md border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                        className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                       >
                         绑到项目
                       </button>
@@ -395,7 +395,7 @@ export function CliMaintenanceDrawer({
                         <button
                           type="button"
                           onClick={() => onToggleIgnore(b.command, false)}
-                          className="inline-flex items-center gap-0.5 text-sky-600 hover:underline dark:text-sky-400"
+                          className="inline-flex items-center gap-0.5 text-[var(--accent)] hover:underline"
                         >
                           <Eye className="h-2.5 w-2.5" />
                           恢复
@@ -439,7 +439,7 @@ export function CliMaintenanceDrawer({
                       <button
                         type="button"
                         onClick={() => onBindThirdParty(tp)}
-                        className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[10.5px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                        className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                       >
                         绑到项目
                       </button>

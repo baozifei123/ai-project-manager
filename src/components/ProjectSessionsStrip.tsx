@@ -51,7 +51,7 @@ const ENGINE_BADGE: Record<AiEngine, { label: string; cls: string }> = {
   },
   agy: {
     label: "AGY",
-    cls: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+    cls: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
   },
   codex: {
     label: "CDX",
@@ -440,7 +440,7 @@ export function ProjectSessionsStrip({
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
                       t3Activity.runningThreads > 0
-                        ? "bg-cyan-500 shadow-[0_0_5px_rgba(6,182,212,0.8)]"
+                        ? "bg-cyan-500"
                         : "bg-cyan-500/60"
                     }`}
                   />
@@ -461,7 +461,7 @@ export function ProjectSessionsStrip({
               {claudeEnabled && stealthStats.visible.length > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
                   {stealthStats.liveCount > 0 && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.7)]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   )}
                   CC {stealthStats.visible.length} 可见
                   {stealthStats.liveCount > 0
@@ -475,7 +475,7 @@ export function ProjectSessionsStrip({
                 </span>
               )}
               {agyEnabled && agyMatches.length > 0 && (
-                <span className="inline-flex items-center rounded-full bg-indigo-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--accent)]">
                   AGY {agyMatches.length}
                 </span>
               )}
@@ -548,9 +548,9 @@ export function ProjectSessionsStrip({
                       <span
                         className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                           row.isRunning
-                            ? "bg-emerald-500 shadow-[0_0_5px_rgba(16,185,129,0.8)]"
+                            ? "bg-emerald-500"
                             : row.isLive
-                            ? "bg-sky-500"
+                            ? "bg-[var(--accent-solid)]"
                             : "bg-[var(--text-muted)]/40"
                         }`}
                         title={row.statusLabel}
@@ -571,7 +571,7 @@ export function ProjectSessionsStrip({
                       <button
                         type="button"
                         onClick={row.onResume}
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-sky-500/40 hover:text-sky-600 dark:hover:text-sky-300"
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                         title="打开并续聊该会话"
                       >
                         <Play className="h-2.5 w-2.5" />
