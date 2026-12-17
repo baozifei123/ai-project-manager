@@ -6955,12 +6955,27 @@ pub fn list_unmanaged_t3_projects(
     Ok(results)
 }
 
-fn compute_ai_pm_t3_state(proj: &ProjectRecord) -> (bool, bool, bool) {
+struct AiPmT3SyncState {
+    archived: bool,
+    pinned: bool,
+    neutral: bool,
+    /// `maintained` (when visible): preserves stage across T3 archive/unarchive and lets T3 own
+    /// archive visibility without push-side unarchive/archive ping-pong.
+    archive_independent: bool,
+}
+
+fn compute_ai_pm_t3_state(proj: &ProjectRecord) -> AiPmT3SyncState {
     let stage = proj.stage.as_str();
     let archived = proj.is_hidden || stage == "paused" || stage == "archived";
     let neutral = !archived && (stage == "inbox" || stage == "idea");
+    let archive_independent = !archived && stage == "maintained";
     let pinned = !archived && proj.is_pinned;
-    (archived, pinned, neutral)
+    AiPmT3SyncState {
+        archived,
+        pinned,
+        neutral,
+        archive_independent,
+    }
 }
 
 fn apply_t3_state_to_ai_pm_project(
@@ -6972,23 +6987,28 @@ fn apply_t3_state_to_ai_pm_project(
     apply_pinned: bool,
     dry_run: bool,
 ) -> Result<bool, String> {
-    let (ai_archived, _, _) = compute_ai_pm_t3_state(proj);
+    let state = compute_ai_pm_t3_state(proj);
+    let stage = proj.stage.as_str();
     let mut new_stage: Option<crate::models::LifecycleStage> = None;
     let mut new_hidden: Option<bool> = None;
     let mut new_pinned: Option<bool> = None;
 
     if apply_archived {
         if t3_archived {
-            // Preserve existing `paused` / `is_hidden` / `archived` as-is; only transition
-            // active/maintained/inbox/idea projects into `archived`.
-            if !ai_archived {
+            // Preserve existing `paused` / `maintained` / `is_hidden` / `archived` as-is;
+            // only transition `active` / `inbox` / `idea` projects into `archived`.
+            if !state.archived && !state.archive_independent {
                 new_stage = Some(crate::models::LifecycleStage::Archived);
             }
             if proj.is_pinned {
                 new_pinned = Some(false);
             }
-        } else if ai_archived {
-            new_stage = Some(crate::models::LifecycleStage::Active);
+        } else if state.archived {
+            // Unarchiving in T3 restores hidden `maintained` projects back to visible `maintained`
+            // without promoting them to `active`; `paused`/`archived`/other hidden projects become `active`.
+            if stage != "maintained" {
+                new_stage = Some(crate::models::LifecycleStage::Active);
+            }
             if proj.is_hidden {
                 new_hidden = Some(false);
             }
@@ -6996,10 +7016,10 @@ fn apply_t3_state_to_ai_pm_project(
     }
 
     if apply_pinned {
-        let eff_archived = if apply_archived {
+        let eff_archived = if apply_archived || state.archive_independent {
             t3_archived
         } else {
-            ai_archived
+            state.archived
         };
         let target_pin = if eff_archived { false } else { t3_pinned };
         if target_pin != proj.is_pinned {
@@ -7065,11 +7085,41 @@ pub fn pull_t3_state_to_ai_pm(
         let Some(tp) = t3_by_path.get(&pk) else {
             continue;
         };
-        let (ai_arch, ai_pin, ai_neutral) = compute_ai_pm_t3_state(proj);
+        let state = compute_ai_pm_t3_state(proj);
+        let ai_arch = state.archived;
+        let ai_pin = state.pinned;
+        let ai_neutral = state.neutral;
         let t3_arch = tp.is_archived;
         let t3_pin = !tp.is_archived && tp.is_pinned;
 
-        let (pull_arch, pull_pin) = if let Some(base) = baselines.get(&pk) {
+        let (pull_arch, pull_pin) = if state.archive_independent {
+            // Visible `maintained` projects accept T3's archive state without changing stage;
+            // only unpin when archived in T3 or sync pin changes when unarchived in T3.
+            if let Some(base) = baselines.get(&pk) {
+                let p_arch = t3_arch != base.archived;
+                let p_pin =
+                    !t3_arch && t3_pin != base.pinned && ai_pin == base.pinned && t3_pin != ai_pin;
+                (p_arch, p_pin)
+            } else {
+                let t3_ts = parse_iso_to_epoch_secs(&tp.updated_at).unwrap_or(0);
+                let ai_ts = parse_iso_to_epoch_secs(&proj.updated_at).unwrap_or(0);
+                if t3_arch && ai_pin && t3_ts > ai_ts {
+                    (true, false)
+                } else if !t3_arch && t3_pin != ai_pin && t3_ts > ai_ts {
+                    (false, true)
+                } else {
+                    let desired = crate::models::T3SyncBaseline {
+                        pinned: if t3_arch { false } else { ai_pin },
+                        archived: t3_arch,
+                    };
+                    if baselines.get(&pk) != Some(&desired) {
+                        baselines.insert(pk.clone(), desired);
+                        baselines_dirty = true;
+                    }
+                    (false, false)
+                }
+            }
+        } else if let Some(base) = baselines.get(&pk) {
             let p_arch = t3_arch != base.archived && ai_arch == base.archived && t3_arch != ai_arch;
             let eff_arch = if p_arch { t3_arch } else { ai_arch };
             let p_pin =
@@ -7110,7 +7160,11 @@ pub fn pull_t3_state_to_ai_pm(
                             .clone()
                             .unwrap_or_else(|| proj.folder_name.clone()),
                     );
-                    let final_arch = if pull_arch { t3_arch } else { ai_arch };
+                    let final_arch = if pull_arch || state.archive_independent {
+                        t3_arch
+                    } else {
+                        ai_arch
+                    };
                     let final_pin = if final_arch {
                         false
                     } else if pull_pin {
@@ -7127,13 +7181,34 @@ pub fn pull_t3_state_to_ai_pm(
                     );
                     baselines_dirty = true;
                 }
-                Ok(false) => {}
+                Ok(false) => {
+                    if state.archive_independent {
+                        let desired = crate::models::T3SyncBaseline {
+                            pinned: if t3_arch { false } else { ai_pin },
+                            archived: t3_arch,
+                        };
+                        if baselines.get(&pk) != Some(&desired) {
+                            baselines.insert(pk, desired);
+                            baselines_dirty = true;
+                        }
+                    }
+                }
                 Err(e) => rep.errors.push(format!("反向更新项目失败: {e}")),
             }
-        } else if ai_arch == t3_arch && ai_pin == t3_pin {
+        } else if (state.archive_independent && (t3_arch || ai_pin == t3_pin))
+            || (!state.archive_independent && ai_arch == t3_arch && ai_pin == t3_pin)
+        {
             let desired = crate::models::T3SyncBaseline {
-                pinned: ai_pin,
-                archived: ai_arch,
+                pinned: if state.archive_independent && t3_arch {
+                    false
+                } else {
+                    ai_pin
+                },
+                archived: if state.archive_independent {
+                    t3_arch
+                } else {
+                    ai_arch
+                },
             };
             if baselines.get(&pk) != Some(&desired) {
                 baselines.insert(pk, desired);
@@ -7283,8 +7358,20 @@ pub fn sync_projects_to_sessions(
                     }
                 }
             }
+        } else if stage == "maintained" {
+            // Visible `maintained` projects respect T3's current archive state (never force-unarchive
+            // or resurrect archived threads) and only sync pin/unpin when currently unarchived in T3.
+            if let Some(tp) = t3_by_path.get(&pk) {
+                if !tp.is_archived {
+                    if proj.is_pinned && !tp.is_pinned {
+                        to_pin_t3.push(tp.project_id.clone());
+                    } else if !proj.is_pinned && tp.is_pinned {
+                        to_unpin_t3.push(tp.project_id.clone());
+                    }
+                }
+            }
         } else {
-            // active / maintained & visible
+            // active & visible
             if let Some(tp) = t3_by_path.get(&pk) {
                 let was_archived = tp.is_archived;
                 if was_archived {
@@ -7595,13 +7682,21 @@ pub fn sync_projects_to_sessions(
             if !t3_by_path.contains_key(&pk) {
                 continue;
             }
-            let (ai_arch, ai_pin, ai_neutral) = compute_ai_pm_t3_state(proj);
-            if ai_neutral {
+            let state = compute_ai_pm_t3_state(proj);
+            if state.neutral {
                 continue;
             }
-            let desired = crate::models::T3SyncBaseline {
-                pinned: ai_pin,
-                archived: ai_arch,
+            let desired = if state.archive_independent {
+                let tp_arch = t3_by_path.get(&pk).map(|tp| tp.is_archived).unwrap_or(false);
+                crate::models::T3SyncBaseline {
+                    pinned: if tp_arch { false } else { state.pinned },
+                    archived: tp_arch,
+                }
+            } else {
+                crate::models::T3SyncBaseline {
+                    pinned: state.pinned,
+                    archived: state.archived,
+                }
             };
             if baselines.get(&pk) != Some(&desired) {
                 baselines.insert(pk, desired);
@@ -8233,5 +8328,254 @@ mod tests {
         assert!(assistant_reply_looks_like_question(
             "这两套方案各有取舍，你更倾向方案 A 还是方案 B？"
         ));
+    }
+
+    #[test]
+    fn test_pull_t3_archive_preserves_maintained_and_paused_stages() {
+        let tmp = TempDir::new().unwrap();
+        let userdata = tmp.path().join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let t3_db_path = userdata.join("statev2.sqlite");
+
+        let conn = Connection::open(&t3_db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                scripts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                default_model_selection_json TEXT,
+                default_thread_env_mode TEXT,
+                auto_pull INTEGER NOT NULL DEFAULT 0,
+                pinned_at TEXT,
+                archived_at TEXT,
+                tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                default_provider TEXT NOT NULL,
+                runtime_mode TEXT NOT NULL,
+                interaction_mode TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                thread_id TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL
+            );
+            INSERT INTO projection_projects VALUES
+                ('tp_m1', 'MaintArchived', 'E:\code\maint_arch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, '2026-12-17T12:00:00Z', '[]'),
+                ('tp_m2', 'MaintPinnedArch', 'E:\code\maint_pin_arch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, '2026-12-17T12:00:00Z', '[]'),
+                ('tp_m3', 'MaintUnarch', 'E:\code\maint_unarch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, NULL, '[]'),
+                ('tp_m4', 'MaintHiddenUnarch', 'E:\code\maint_hidden_unarch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, NULL, '[]'),
+                ('tp_p1', 'PausedArch', 'E:\code\paused_arch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, '2026-12-17T12:00:00Z', '[]'),
+                ('tp_a1', 'ActiveArch', 'E:\code\active_arch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, '2026-12-17T12:00:00Z', '[]');
+            "#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let make_proj = |path: &str, stage: crate::models::LifecycleStage, pinned: bool, hidden: bool| {
+            let p = db.upsert_discovered_project(path, false).unwrap();
+            db.update_project(crate::models::UpdateProjectInput {
+                id: p.id.clone(),
+                display_name: None,
+                stage: Some(stage),
+                project_kind: None,
+                priority: None,
+                tags: None,
+                group_name: None,
+                is_pinned: Some(pinned),
+                is_hidden: Some(hidden),
+                current_focus: None,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })
+            .unwrap()
+        };
+
+        let p_m1 = make_proj(r"E:\code\maint_arch", crate::models::LifecycleStage::Maintained, false, false);
+        let p_m2 = make_proj(r"E:\code\maint_pin_arch", crate::models::LifecycleStage::Maintained, true, false);
+        let p_m3 = make_proj(r"E:\code\maint_unarch", crate::models::LifecycleStage::Maintained, false, false);
+        let p_m4 = make_proj(r"E:\code\maint_hidden_unarch", crate::models::LifecycleStage::Maintained, false, true);
+        let p_p1 = make_proj(r"E:\code\paused_arch", crate::models::LifecycleStage::Paused, false, false);
+        let p_a1 = make_proj(r"E:\code\active_arch", crate::models::LifecycleStage::Active, false, false);
+
+        let mut baselines = HashMap::new();
+        baselines.insert(path_key(&p_m1.path), crate::models::T3SyncBaseline { pinned: false, archived: false });
+        baselines.insert(path_key(&p_m2.path), crate::models::T3SyncBaseline { pinned: true, archived: false });
+        baselines.insert(path_key(&p_m3.path), crate::models::T3SyncBaseline { pinned: false, archived: true });
+        baselines.insert(path_key(&p_m4.path), crate::models::T3SyncBaseline { pinned: false, archived: true });
+        baselines.insert(path_key(&p_p1.path), crate::models::T3SyncBaseline { pinned: false, archived: false });
+        baselines.insert(path_key(&p_a1.path), crate::models::T3SyncBaseline { pinned: false, archived: false });
+        db.save_t3_sync_baselines(&baselines).unwrap();
+
+        let home_str = tmp.path().to_string_lossy().to_string();
+        let all_before = db.list_projects().unwrap();
+        let rep = pull_t3_state_to_ai_pm(&db, &all_before, Some(&home_str), false).unwrap();
+        assert!(rep.errors.is_empty());
+
+        let after: HashMap<String, ProjectRecord> = db
+            .list_projects()
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+
+        // 1. Maintained archived in T3: stage stays `maintained`, no unnecessary DB update
+        assert_eq!(after[&p_m1.id].stage.as_str(), "maintained");
+        assert!(!rep.ai_pm_updated_ids.contains(&p_m1.id));
+
+        // 2. Maintained + pinned archived in T3: stage stays `maintained`, only unpinned
+        assert_eq!(after[&p_m2.id].stage.as_str(), "maintained");
+        assert!(!after[&p_m2.id].is_pinned);
+        assert!(rep.ai_pm_updated_ids.contains(&p_m2.id));
+
+        // 3. Maintained unarchived in T3: stage stays `maintained` (not promoted to `active`)
+        assert_eq!(after[&p_m3.id].stage.as_str(), "maintained");
+        assert!(!rep.ai_pm_updated_ids.contains(&p_m3.id));
+
+        // 4. Hidden maintained unarchived in T3: unhidden, stage stays `maintained`
+        assert_eq!(after[&p_m4.id].stage.as_str(), "maintained");
+        assert!(!after[&p_m4.id].is_hidden);
+        assert!(rep.ai_pm_updated_ids.contains(&p_m4.id));
+
+        // 5. Paused archived in T3: stage stays `paused`
+        assert_eq!(after[&p_p1.id].stage.as_str(), "paused");
+
+        // 6. Active archived in T3: still transitions to `archived`
+        assert_eq!(after[&p_a1.id].stage.as_str(), "archived");
+        assert!(rep.ai_pm_updated_ids.contains(&p_a1.id));
+
+        // Baselines converged: second pull is a clean no-op
+        let saved_baselines = db.get_t3_sync_baselines().unwrap();
+        assert_eq!(
+            saved_baselines.get(&path_key(&p_m1.path)),
+            Some(&crate::models::T3SyncBaseline { pinned: false, archived: true })
+        );
+        assert_eq!(
+            saved_baselines.get(&path_key(&p_m3.path)),
+            Some(&crate::models::T3SyncBaseline { pinned: false, archived: false })
+        );
+        let all_after = db.list_projects().unwrap();
+        let rep2 = pull_t3_state_to_ai_pm(&db, &all_after, Some(&home_str), false).unwrap();
+        assert_eq!(rep2.ai_pm_updated, 0);
+    }
+
+    #[test]
+    fn test_sync_projects_to_sessions_dry_run_treats_maintained_archive_independently() {
+        let tmp = TempDir::new().unwrap();
+        let userdata = tmp.path().join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let t3_db_path = userdata.join("statev2.sqlite");
+
+        let conn = Connection::open(&t3_db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                scripts_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT,
+                default_model_selection_json TEXT,
+                default_thread_env_mode TEXT,
+                auto_pull INTEGER NOT NULL DEFAULT 0,
+                pinned_at TEXT,
+                archived_at TEXT,
+                tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                default_provider TEXT NOT NULL,
+                runtime_mode TEXT NOT NULL,
+                interaction_mode TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                deleted_at TEXT,
+                payload_json TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                thread_id TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL
+            );
+            INSERT INTO projection_projects VALUES
+                ('tp_m_arch', 'MaintArchivedInT3', 'E:\code\m_arch', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, '2026-12-17T12:00:00Z', '[]'),
+                ('tp_m_vis', 'MaintVisibleInT3', 'E:\code\m_vis', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, NULL, '[]'),
+                ('tp_m_hid', 'MaintHiddenInAiPm', 'E:\code\m_hid', '[]', '2026-12-01T00:00:00Z', '2026-12-17T12:00:00Z', NULL, NULL, NULL, 0, NULL, NULL, '[]');
+            INSERT INTO orchestration_v2_projection_threads VALUES
+                ('th_old', 'tp_m_arch', 'Old Archived Thread', 'claudeAgent', 'full-access', 'default', '2026-12-01T00:00:00Z', '2026-12-10T00:00:00Z', '2026-12-17T12:00:00Z', NULL, '{}');
+            "#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = crate::db::Database::open_in_memory().unwrap();
+        let make_maint = |path: &str, hidden: bool| {
+            let p = db.upsert_discovered_project(path, false).unwrap();
+            db.update_project(crate::models::UpdateProjectInput {
+                id: p.id.clone(),
+                display_name: None,
+                stage: Some(crate::models::LifecycleStage::Maintained),
+                project_kind: None,
+                priority: None,
+                tags: None,
+                group_name: None,
+                is_pinned: Some(false),
+                is_hidden: Some(hidden),
+                current_focus: None,
+                skip_github_check: None,
+                skip_version_check: None,
+                skip_review_check: None,
+                custom_commands: None,
+                preferred_ai_engine: None,
+            })
+            .unwrap()
+        };
+
+        let _p1 = make_maint(r"E:\code\m_arch", false);
+        let _p2 = make_maint(r"E:\code\m_vis", false);
+        let _p3 = make_maint(r"E:\code\m_hid", true);
+
+        let home_str = tmp.path().to_string_lossy().to_string();
+        let all = db.list_projects().unwrap();
+        let rep = sync_projects_to_sessions(&db, None, &all, None, false, Some(&home_str), true).unwrap();
+
+        // Visible maintained projects neither unarchive archived T3 projects/threads nor archive active ones
+        assert_eq!(rep.t3_unarchived, 0);
+        assert_eq!(rep.t3_threads_unarchived, 0);
+        // Only hidden maintained project is scheduled for T3 archive
+        assert_eq!(rep.t3_archived, 1);
+        assert_eq!(rep.t3_archived_ids, vec!["tp_m_hid".to_string()]);
     }
 }
