@@ -16,12 +16,10 @@ use crate::models::{
     GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
     MarketplacePluginItem, OnlineSkillItem, PeriodReport, PluginInstallResult, PresetApplyPreview,
     Priority, ProgressEntry, ProjectAgyProfile, ProjectAiProfile, ProjectDetail,
-    ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, RemoteBotConfig, RemoteBotStatus,
-    SaveAiPresetInput, ScanRoot, SessionSummaryExtract, SkillItemInfo,
+    ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, SaveAiPresetInput, ScanRoot, SessionSummaryExtract, SkillItemInfo,
     SkillOverrideUpdate, T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
     UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
-use crate::remote_bot;
 use crate::scanner;
 use crate::session_search::{SessionIndexStats, SessionSearchResponse};
 use crate::skill_security::SkillSecurityReport;
@@ -2520,53 +2518,6 @@ pub async fn extract_session_summary(
         )
     })
     .await
-}
-
-#[tauri::command]
-pub fn get_remote_bot_config(db: State<'_, Database>) -> Result<RemoteBotConfig, String> {
-    db.get_remote_bot_config()
-}
-
-#[tauri::command]
-pub fn save_remote_bot_config(
-    app: AppHandle,
-    db: State<'_, Database>,
-    config: RemoteBotConfig,
-) -> Result<RemoteBotConfig, String> {
-    let saved = db.save_remote_bot_config(&config)?;
-    remote_bot::notify_config_updated(db.inner());
-    let status = remote_bot::get_status(db.inner());
-    let _ = app.emit("remote-bot-status-changed", &status);
-    Ok(saved)
-}
-
-#[tauri::command]
-pub fn get_remote_bot_status(db: State<'_, Database>) -> Result<RemoteBotStatus, String> {
-    Ok(remote_bot::get_status(db.inner()))
-}
-
-#[tauri::command]
-pub async fn test_remote_bot_notification(
-    db: State<'_, Database>,
-    channel: String,
-) -> Result<String, String> {
-    let db = db.inner().clone();
-    run_blocking(move || remote_bot::send_test_notification(&db, &channel)).await
-}
-
-#[tauri::command]
-pub fn clear_feishu_binding(
-    app: AppHandle,
-    db: State<'_, Database>,
-) -> Result<RemoteBotConfig, String> {
-    let mut cfg = db.get_remote_bot_config()?;
-    cfg.feishu_bound_open_id.clear();
-    cfg.feishu_bound_chat_id.clear();
-    let saved = db.save_remote_bot_config(&cfg)?;
-    remote_bot::notify_config_updated(db.inner());
-    let status = remote_bot::get_status(db.inner());
-    let _ = app.emit("remote-bot-status-changed", &status);
-    Ok(saved)
 }
 
 // --- Claude Folder Trust Governance ---

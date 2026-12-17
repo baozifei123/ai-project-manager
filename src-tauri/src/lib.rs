@@ -11,7 +11,6 @@ mod commands;
 pub mod db;
 pub mod git_ops;
 pub mod models;
-pub mod remote_bot;
 pub mod scanner;
 pub mod session_search;
 pub mod skill_security;
@@ -1126,10 +1125,6 @@ pub fn run() {
             sync_stealth_shortcut(app.handle(), initial_settings.stealth_shortcut_enabled);
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
             if let Some(db_state) = app.try_state::<Database>() {
-                remote_bot::start_background_services(
-                    app.handle().clone(),
-                    db_state.inner().clone(),
-                );
                 agent_stealth::start_native_agent_view_read_watcher(
                     app.handle().clone(),
                     db_state.inner().clone(),
@@ -1360,11 +1355,6 @@ pub fn run() {
             commands::get_floating_ball_max_items,
             commands::set_floating_ball_max_items,
             commands::extract_session_summary,
-            commands::get_remote_bot_config,
-            commands::save_remote_bot_config,
-            commands::get_remote_bot_status,
-            commands::test_remote_bot_notification,
-            commands::clear_feishu_binding,
             commands::get_claude_trust_overview,
             commands::trust_claude_directories,
             commands::trust_all_managed_claude_directories,

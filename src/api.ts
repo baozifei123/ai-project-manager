@@ -57,8 +57,6 @@ import type {
   ProjectKind,
   ProjectView,
   RecoverableAgentSession,
-  RemoteBotConfig,
-  RemoteBotStatus,
   RestoreDeletedReport,
   SessionIndexStats,
   SessionSearchResponse,
@@ -914,13 +912,6 @@ export const api = {
       sessionId: sessionId ?? null,
       jobId: jobId ?? null,
     }),
-  getRemoteBotConfig: () => invoke<RemoteBotConfig>("get_remote_bot_config"),
-  saveRemoteBotConfig: (config: RemoteBotConfig) =>
-    invoke<RemoteBotConfig>("save_remote_bot_config", { config }),
-  getRemoteBotStatus: () => invoke<RemoteBotStatus>("get_remote_bot_status"),
-  testRemoteBotNotification: (channel: "feishu" | "webhook") =>
-    invoke<string>("test_remote_bot_notification", { channel }),
-  clearFeishuBinding: () => invoke<RemoteBotConfig>("clear_feishu_binding"),
   getClaudeTrustOverview: () =>
     invoke<ClaudeTrustOverview>("get_claude_trust_overview"),
   trustClaudeDirectories: (paths: string[]) =>

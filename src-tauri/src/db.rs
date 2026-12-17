@@ -3,7 +3,7 @@ use crate::models::{
     ChangeItem, ChangeKind, ChangeStatus, CompanionCliConfig, CreateChangeItemInput,
     FloatingBallPosition,
     GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
-    ProjectKind, ProjectRecord, ProjectSkillProvenance, RemoteBotConfig, RunbookCommand,
+    ProjectKind, ProjectRecord, ProjectSkillProvenance, RunbookCommand,
     SaveAiPresetInput, ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
 };
 use chrono::Utc;
@@ -3136,51 +3136,6 @@ impl Database {
         }
         let json = serde_json::to_string(&trimmed).map_err(|e| e.to_string())?;
         self.set_setting("t3_context_alert_watermarks_json", &json)
-    }
-
-    /// Stored separately from `AppSettings` and intentionally excluded from `export_backup`
-    /// so Feishu app secrets & webhook tokens are never leaked into exported JSON backups.
-    pub fn get_remote_bot_config(&self) -> Result<RemoteBotConfig, String> {
-        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'remote_bot_config_json'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        let mut cfg = raw
-            .and_then(|s| serde_json::from_str::<RemoteBotConfig>(&s).ok())
-            .unwrap_or_default();
-        if cfg.feishu_domain != "lark" {
-            cfg.feishu_domain = "feishu".to_string();
-        }
-        Ok(cfg)
-    }
-
-    pub fn save_remote_bot_config(&self, cfg: &RemoteBotConfig) -> Result<RemoteBotConfig, String> {
-        let mut clean = cfg.clone();
-        clean.feishu_app_id = clean.feishu_app_id.trim().to_string();
-        clean.feishu_app_secret = clean.feishu_app_secret.trim().to_string();
-        clean.feishu_domain = if clean.feishu_domain.trim() == "lark" {
-            "lark".to_string()
-        } else {
-            "feishu".to_string()
-        };
-        clean.feishu_bound_open_id = clean.feishu_bound_open_id.trim().to_string();
-        clean.feishu_bound_chat_id = clean.feishu_bound_chat_id.trim().to_string();
-        clean.webhook_url = clean.webhook_url.trim().to_string();
-
-        let json = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
-        let conn = self.conn.lock().map_err(|_| "获取数据库锁失败".to_string())?;
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('remote_bot_config_json', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![json],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(clean)
     }
 
     /// Return `(baseline_at_iso, job_id_lower -> seen_at_iso)` for unread completed session red-dots.

@@ -1181,31 +1181,6 @@ export interface SkillSecurityReport {
   findings: SkillSecurityFinding[];
 }
 
-export interface RemoteBotConfig {
-  feishuEnabled: boolean;
-  feishuAppId: string;
-  feishuAppSecret: string;
-  feishuDomain: "feishu" | "lark";
-  feishuBoundOpenId: string;
-  feishuBoundChatId: string;
-  webhookEnabled: boolean;
-  webhookUrl: string;
-  notifyOnBlocked: boolean;
-  notifyOnCompleted: boolean;
-}
-
-export interface RemoteBotStatus {
-  feishuConnected: boolean;
-  feishuState: "disabled" | "connecting" | "connected" | "reconnecting" | "error" | string;
-  feishuLastError: string | null;
-  feishuBoundOpenId: string;
-  feishuBoundChatId: string;
-  lastEventAt: string | null;
-  lastPushAt: string | null;
-  sentCount: number;
-  receivedCount: number;
-}
-
 export interface SessionSummaryExtract {
   sessionId: string | null;
   jobId: string | null;

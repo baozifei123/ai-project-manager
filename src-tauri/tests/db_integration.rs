@@ -1,7 +1,7 @@
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::models::{
     path_key, AiPresetPayload, BackupPayload, ChangeKind, ChangeStatus, CompanionCliConfig,
-    CreateChangeItemInput, LifecycleStage, Priority, RemoteBotConfig, SaveAiPresetInput,
+    CreateChangeItemInput, LifecycleStage, Priority, SaveAiPresetInput,
     T3SyncBaseline, UpdateProjectInput,
 };
 use rusqlite::Connection;
@@ -181,17 +181,14 @@ fn backup_roundtrip_preserves_entities_and_excludes_remote_bot_secrets() {
         })
         .unwrap();
 
-    // Save sensitive Feishu credentials into remote_bot_config_json.
+    // Legacy sensitive remote_bot_config_json rows (if present from older versions)
+    // must still never be leaked into exported JSON backups.
     let secret_sentinel = "SUPER_SECRET_FEISHU_TOKEN_999";
     let webhook_sentinel = "https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-xyz";
-    db.save_remote_bot_config(&RemoteBotConfig {
-        feishu_enabled: true,
-        feishu_app_id: "cli_test_app".into(),
-        feishu_app_secret: secret_sentinel.into(),
-        feishu_domain: "feishu".into(),
-        webhook_url: webhook_sentinel.into(),
-        ..Default::default()
-    })
+    db.set_setting(
+        "remote_bot_config_json",
+        &format!(r#"{{"feishuAppSecret":"{secret_sentinel}","webhookUrl":"{webhook_sentinel}"}}"#),
+    )
     .unwrap();
 
     let exported = db.export_backup().unwrap();
@@ -248,10 +245,9 @@ fn backup_roundtrip_preserves_entities_and_excludes_remote_bot_secrets() {
     assert!(prov.contains_key("aipm"));
     assert!(restored_db.get_ai_preset(&preset.id).unwrap().is_some());
     assert!(restored_db
-        .get_remote_bot_config()
+        .get_setting("remote_bot_config_json")
         .unwrap()
-        .feishu_app_secret
-        .is_empty());
+        .is_none());
 }
 
 #[test]

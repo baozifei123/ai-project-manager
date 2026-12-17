@@ -1548,68 +1548,6 @@ pub struct SessionLinkageSyncReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteBotConfig {
-    #[serde(default)]
-    pub feishu_enabled: bool,
-    #[serde(default)]
-    pub feishu_app_id: String,
-    #[serde(default)]
-    pub feishu_app_secret: String,
-    /// `"feishu"` (open.feishu.cn) or `"lark"` (open.larksuite.com)
-    #[serde(default = "default_feishu_domain")]
-    pub feishu_domain: String,
-    #[serde(default)]
-    pub feishu_bound_open_id: String,
-    #[serde(default)]
-    pub feishu_bound_chat_id: String,
-    #[serde(default)]
-    pub webhook_enabled: bool,
-    #[serde(default)]
-    pub webhook_url: String,
-    #[serde(default = "default_true")]
-    pub notify_on_blocked: bool,
-    #[serde(default = "default_true")]
-    pub notify_on_completed: bool,
-}
-
-fn default_feishu_domain() -> String {
-    "feishu".to_string()
-}
-
-impl Default for RemoteBotConfig {
-    fn default() -> Self {
-        Self {
-            feishu_enabled: false,
-            feishu_app_id: String::new(),
-            feishu_app_secret: String::new(),
-            feishu_domain: default_feishu_domain(),
-            feishu_bound_open_id: String::new(),
-            feishu_bound_chat_id: String::new(),
-            webhook_enabled: false,
-            webhook_url: String::new(),
-            notify_on_blocked: true,
-            notify_on_completed: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteBotStatus {
-    pub feishu_connected: bool,
-    /// `"disabled"` | `"connecting"` | `"connected"` | `"reconnecting"` | `"error"`
-    pub feishu_state: String,
-    pub feishu_last_error: Option<String>,
-    pub feishu_bound_open_id: String,
-    pub feishu_bound_chat_id: String,
-    pub last_event_at: Option<String>,
-    pub last_push_at: Option<String>,
-    pub sent_count: u64,
-    pub received_count: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SessionSummaryExtract {
     pub session_id: Option<String>,
     pub job_id: Option<String>,

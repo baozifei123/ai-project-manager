@@ -11,6 +11,7 @@ import type {
 import { AgySessionsPane } from "./AgySessionsPane";
 import { CodexSessionsPane } from "./CodexSessionsPane";
 import type { ConfirmState } from "./ConfirmModal";
+import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { UnifiedRadarTab } from "./UnifiedRadarTab";
 
@@ -93,6 +94,7 @@ export function SessionsCenterPage({
   onSettingsSaved,
   onReloadStealth,
   onRecordSessionProgress,
+  onStartRelay,
   onInspectProject,
   onAiPmProjectsChanged,
   onConfirm,
@@ -110,6 +112,7 @@ export function SessionsCenterPage({
   onSettingsSaved: (s: AppSettings) => void;
   onReloadStealth: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
+  onStartRelay?: (target: CrossEngineRelayTarget) => void;
   onInspectProject?: (projectId: string) => void;
   onAiPmProjectsChanged?: () => Promise<void>;
   onConfirm: (cfg: ConfirmState) => void;
@@ -268,6 +271,7 @@ export function SessionsCenterPage({
               onSwitchEngineTab={(eng) => setActiveEngine(eng)}
               onInspectProject={onInspectProject}
               onRecordSessionProgress={onRecordSessionProgress}
+              onStartRelay={onStartRelay}
               onToast={onToast}
             />
           ) : activeEngine === "t3" ? (

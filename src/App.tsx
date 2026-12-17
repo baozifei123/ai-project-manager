@@ -8,6 +8,10 @@ import { OverviewPage } from "./components/OverviewPage";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import {
+  CrossEngineRelayModal,
+  type CrossEngineRelayTarget,
+} from "./components/CrossEngineRelayModal";
+import {
   SessionToProgressModal,
   type SessionProgressTarget,
 } from "./components/SessionToProgressModal";
@@ -273,6 +277,9 @@ export function App() {
   >(null);
   const [sessionProgressTarget, setSessionProgressTarget] =
     useState<SessionProgressTarget | null>(null);
+  const [relayTarget, setRelayTarget] = useState<CrossEngineRelayTarget | null>(
+    null
+  );
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [showOverviewHiddenSection, setShowOverviewHiddenSection] = useState(
     () => {
@@ -1895,6 +1902,7 @@ export function App() {
                           onQuickChangeStage={handleQuickChangeStage}
                           onTogglePin={handleTogglePin}
                           onRecordSessionProgress={setSessionProgressTarget}
+                          onStartRelay={setRelayTarget}
                           onProjectMutated={(id) => {
                             void refreshSingleProject(id);
                           }}
@@ -1930,6 +1938,7 @@ export function App() {
                 onSettingsSaved={(s) => setSettings(s)}
                 onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
+                onStartRelay={setRelayTarget}
                 onInspectProject={(id) => {
                   setSelectedProjectId(null);
                   setActiveTab("overview");
@@ -2047,6 +2056,25 @@ export function App() {
                 launchEngineInit(eff, created.path, projectTitle(created)).catch(
                   (e) => pushToast(String(e), "error")
                 );
+              }
+            }}
+            onToast={pushToast}
+          />
+        )}
+
+        {relayTarget && (
+          <CrossEngineRelayModal
+            target={relayTarget}
+            enabledAiEngines={getEnabledEngines(settings)}
+            t3HomeOverride={settings.t3codeHomePath?.trim() || null}
+            onClose={() => setRelayTarget(null)}
+            onRelayed={(pid, opts) => {
+              void refreshSingleProject(pid);
+              setRefreshNonce((n) => n + 1);
+              if (opts?.closedSource) {
+                void loadStealthOverview(true);
+                void refreshT3LinkageState();
+                window.dispatchEvent(new Event("codex-sessions-changed"));
               }
             }}
             onToast={pushToast}

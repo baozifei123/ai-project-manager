@@ -35,7 +35,6 @@ import type {
 } from "../types";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
-import { RemoteBotSettingsCard } from "./RemoteBotSettingsCard";
 
 export type SettingsTabId = "engines" | "workspace" | "desktop" | "data";
 
@@ -1345,9 +1344,6 @@ export function SettingsPage({
             </div>
           </div>
         </section>
-
-        {/* Remote Mobile Notification & Feishu Bidirectional Bot */}
-        <RemoteBotSettingsCard onToast={onToast} />
         </>
         )}
 

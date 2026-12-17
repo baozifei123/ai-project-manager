@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Archive,
+  ArrowLeftRight,
   ArrowRight,
   ChevronDown,
   ChevronRight,
@@ -47,6 +48,7 @@ import type {
   T3ThreadBatchAction,
   T3ThreadEntry,
 } from "../types";
+import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { T3ThreadPreviewDrawer } from "./t3code/T3ThreadPreviewDrawer";
 
@@ -103,6 +105,7 @@ export interface UnifiedRadarTabProps {
   onSwitchEngineTab: (engine: AiEngine) => void;
   onInspectProject?: (projectId: string) => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
+  onStartRelay?: (target: CrossEngineRelayTarget) => void;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -119,6 +122,7 @@ export function UnifiedRadarTab({
   onSwitchEngineTab,
   onInspectProject,
   onRecordSessionProgress,
+  onStartRelay,
   onToast,
 }: UnifiedRadarTabProps) {
   const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
@@ -663,6 +667,33 @@ export function UnifiedRadarTab({
                 <Crosshair className="h-3.5 w-3.5" />
               </button>
             )}
+            {s.projectId && onStartRelay && (() => {
+              const targetProj = projects.find((p) => p.id === s.projectId);
+              if (!targetProj) return null;
+              return (
+                <button
+                  type="button"
+                  title="跨引擎一键接力：提取此会话摘要与脏文件交给另一引擎继续"
+                  onClick={() =>
+                    onStartRelay({
+                      project: targetProj,
+                      sourceEngine: s.engine,
+                      sourceSessionTitle: s.title,
+                      sourceSessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
+                      sourceJobId: s.jobId,
+                      sourceT3ThreadId: s.t3ThreadId,
+                      sourceCodexRolloutPath: s.codexRolloutPath,
+                      sourcePreviewFallback: s.preview,
+                      isSourceRunning: s.status === "running" || s.status === "blocked",
+                    })
+                  }
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  接力
+                </button>
+              );
+            })()}
             {onRecordSessionProgress && (
               <button
                 type="button"

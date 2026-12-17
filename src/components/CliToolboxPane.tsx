@@ -51,9 +51,8 @@ import {
   type CliBindingFormState,
 } from "./cli/CliMaintenanceDrawer";
 import { CliMaturityTab } from "./cli/CliMaturityTab";
-import { CliRunnerTab } from "./cli/CliRunnerTab";
 
-type CliWorkbenchTab = "armory" | "runner" | "maturity";
+type CliWorkbenchTab = "armory" | "maturity";
 
 export function CliToolboxPane({
   projects,
@@ -83,7 +82,7 @@ export function CliToolboxPane({
   const [activeTab, setActiveTab] = useState<CliWorkbenchTab>(() => {
     try {
       const v = window.sessionStorage.getItem("ai-pm-cli-tab-v1");
-      if (v === "armory" || v === "runner" || v === "maturity") return v;
+      if (v === "armory" || v === "maturity") return v;
     } catch {
       // ignore storage errors
     }
@@ -98,8 +97,6 @@ export function CliToolboxPane({
     }
   }, [activeTab]);
   const [search, setSearch] = useState("");
-  const [runnerCommand, setRunnerCommand] = useState("");
-  const [runnerCwd, setRunnerCwd] = useState<string | null>(null);
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
 
   // Action states
@@ -625,7 +622,7 @@ export function CliToolboxPane({
               CLI 工具箱
             </h1>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              AI 武器库与跨引擎 Skill 分发 · 免黑框可视化命令试跑 · 伴生 CLI 5 维质量门禁
+              伴生 CLI 绑定台账 · 跨引擎 Skill 分发同步 · 过期/缺失体检
             </p>
           </div>
 
@@ -677,21 +674,14 @@ export function CliToolboxPane({
               [
                 {
                   id: "armory" as const,
-                  label: "AI 武器库",
+                  label: "CLI 台账与 Skill 同步",
                   icon: Layers,
                   badge: armoryCards.length,
                   warn: unsyncedSkillCount > 0,
                 },
                 {
-                  id: "runner" as const,
-                  label: "命令工作台",
-                  icon: Terminal,
-                  badge: undefined,
-                  warn: false,
-                },
-                {
                   id: "maturity" as const,
-                  label: "研发与质量门禁",
+                  label: "发现认领与过期体检",
                   icon: ShieldCheck,
                   badge:
                     maturityAttentionCount > 0
@@ -737,28 +727,26 @@ export function CliToolboxPane({
             })}
           </div>
 
-          {activeTab !== "runner" && (
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                type="text"
-                data-search-input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索命令、能力、项目..."
-                className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-sky-500"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          )}
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              data-search-input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索命令、能力、项目..."
+              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-sky-500"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -782,9 +770,17 @@ export function CliToolboxPane({
               void handleSyncAllMissingSkills(targets)
             }
             onRunInWorkbench={(cmd, defaultCwd) => {
-              setRunnerCommand(cmd);
-              setRunnerCwd(defaultCwd ?? null);
-              setActiveTab("runner");
+              if (defaultCwd) {
+                void api
+                  .openInTerminal(defaultCwd)
+                  .then(() => {
+                    void copyTextToClipboard(`${cmd} --help`).catch(() => {});
+                    onToast(`已打开终端并复制「${cmd} --help」`, "success");
+                  })
+                  .catch((e) => onToast(String(e), "error"));
+              } else {
+                handleCopyCommand(`${cmd} --help`);
+              }
             }}
             onOpenManual={(card: CliArmoryCard, initialTab) =>
               openPreviewModal({
@@ -806,16 +802,6 @@ export function CliToolboxPane({
             }
             onSwitchToMaturity={() => setActiveTab("maturity")}
             onOpenMaintenance={() => setMaintenanceOpen(true)}
-            onToast={onToast}
-          />
-        ) : activeTab === "runner" ? (
-          <CliRunnerTab
-            cards={armoryCards}
-            settings={settings}
-            selectedCommand={runnerCommand}
-            initialCwd={runnerCwd}
-            onSelectCommand={(cmd) => setRunnerCommand(cmd)}
-            onSettingsSaved={onSettingsSaved}
             onToast={onToast}
           />
         ) : (

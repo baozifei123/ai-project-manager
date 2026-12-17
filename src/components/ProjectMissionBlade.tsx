@@ -1,8 +1,10 @@
 import {
+  ArrowLeftRight,
   BookOpen,
   CheckCircle2,
   Circle,
   Code2,
+  Compass,
   CornerDownLeft,
   ExternalLink,
   FolderOpen,
@@ -27,6 +29,7 @@ import {
   launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
+import { buildResumeContextSnapshot } from "../lib/contextRelay";
 import { buildEnrichedPromptBundle, formatRelativeTime } from "../lib/promptBundle";
 import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
@@ -44,6 +47,7 @@ import {
   type ProjectView,
   type T3ProjectActivitySummary,
 } from "../types";
+import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { DetailTab } from "./ProjectDetailPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
@@ -68,6 +72,7 @@ export interface ProjectMissionBladeProps {
   onQuickChangeStage: (projectId: string, stage: LifecycleStage) => Promise<void> | void;
   onTogglePin: (project: ProjectView) => Promise<void> | void;
   onRecordSessionProgress: (target: SessionProgressTarget) => void;
+  onStartRelay?: (target: CrossEngineRelayTarget) => void;
   onProjectMutated: (projectId: string) => void;
   onToast: (
     msg: string,
@@ -101,6 +106,7 @@ export function ProjectMissionBlade({
   onQuickChangeStage,
   onTogglePin,
   onRecordSessionProgress,
+  onStartRelay,
   onProjectMutated,
   onToast,
 }: ProjectMissionBladeProps) {
@@ -350,6 +356,15 @@ export function ProjectMissionBlade({
   };
 
   const prioMeta = PRIORITY_META[project.priority];
+  const resumeSnap = useMemo(
+    () =>
+      buildResumeContextSnapshot({
+        project,
+        progressEntries,
+        openChanges,
+      }),
+    [project, progressEntries, openChanges]
+  );
 
   return (
     <aside
@@ -447,6 +462,84 @@ export function ProjectMissionBlade({
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* 3-Line Resume Context Card (3 秒恢复现场 + 一键跨引擎接力) */}
+      <div
+        data-testid="mission-blade-resume-card"
+        className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/75 px-4 py-2.5"
+      >
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+            <Compass className="h-3 w-3" />
+            3 秒现场恢复
+          </span>
+          {onStartRelay && (
+            <button
+              type="button"
+              data-testid="mission-blade-relay-btn"
+              onClick={() =>
+                onStartRelay({
+                  project,
+                  sourceEngine: activeEngine,
+                  sourceSessionTitle:
+                    linkedClaudeSessions[0]?.name ||
+                    linkedClaudeSessions[0]?.note ||
+                    undefined,
+                  sourceSessionId: linkedClaudeSessions[0]?.sessionId ?? undefined,
+                  sourceJobId: linkedClaudeSessions[0]?.id ?? undefined,
+                  sourcePreviewFallback: resumeSnap.lastStopped,
+                  isSourceRunning:
+                    linkedClaudeSessions[0]?.state === "working" ||
+                    linkedClaudeSessions[0]?.state === "blocked",
+                })
+              }
+              title="将当前项目现场、脏文件与最近结论一键交接给另一 AI 引擎"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent)] transition hover:brightness-110"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+              跨引擎接力
+            </button>
+          )}
+        </div>
+        <div className="space-y-1 text-[11px] leading-snug">
+          <div className="flex items-baseline gap-1.5">
+            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              上次停
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate text-[var(--text-primary)]"
+              title={resumeSnap.lastStopped}
+            >
+              {resumeSnap.lastStopped}
+            </span>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              工作区
+            </span>
+            <span
+              className={`min-w-0 flex-1 truncate font-mono text-[10.5px] ${
+                resumeSnap.hasDirtyWorkspace
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-[var(--text-secondary)]"
+              }`}
+            >
+              {resumeSnap.workspaceState}
+            </span>
+          </div>
+          <div className="flex items-baseline gap-1.5">
+            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              下一步
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]"
+              title={resumeSnap.nextAction}
+            >
+              {resumeSnap.nextAction}
+            </span>
+          </div>
         </div>
       </div>
 

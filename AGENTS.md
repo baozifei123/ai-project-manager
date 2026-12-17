@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与技术栈
 
-**AI 项目管理器 (AI Project Manager)**（版本以 `package.json` / `Cargo.toml` 为准）是 Windows 优先、纯本地、零云端上传的桌面总控台：Tauri v2 + Rust + 内嵌 SQLite（`src-tauri/`）；React 19 + TypeScript(strict) + Tailwind CSS v4 + Vite + Vitest（`src/`）。管理本地项目巡检、待改池与进展日志、四引擎（Claude Code / Antigravity `agy` / T3 Code / Codex CLI）会话与配置治理、Claude 隐身保险箱、贴边悬浮条、飞书双向机器人及无头命令行 `aipm`。
+**AI 项目管理器 (AI Project Manager)**（版本以 `package.json` / `Cargo.toml` 为准）是 Windows 优先、纯本地、零云端上传的桌面总控台：Tauri v2 + Rust + 内嵌 SQLite（`src-tauri/`）；React 19 + TypeScript(strict) + Tailwind CSS v4 + Vite + Vitest（`src/`）。管理本地项目巡检、待改池与进展日志、四引擎（Claude Code / Antigravity `agy` / T3 Code / Codex CLI）会话与配置治理、Claude 隐身保险箱、贴边悬浮条及无头命令行 `aipm`。
 
 ## 2. 常用命令（包管理器：`pnpm`，无 ESLint/Prettier）
 
