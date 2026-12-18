@@ -5,85 +5,94 @@
 <h1 align="center">AI 项目管理器</h1>
 
 <p align="center">
-  面向本地 AI 编程工作流的桌面项目总控台 · Tauri 2 + React 19 + Rust + SQLite + MCP
+  面向本地多引擎 AI 编程工作流的桌面项目总控台 · Tauri v2 + React 19 + Rust + SQLite + aipm CLI
 </p>
 
 ---
 
 ## 简介
 
-当你同时用 Claude Code、Codex 等 AI 编码助手推进几十个本地项目时，常见痛点是：**项目散落各目录、待改需求记在脑子里、`CLAUDE.md` 久未同步、Agent View 卡片爆满、Token 消耗缺乏按项目维度的复盘**。
+当你同时用 **Claude Code、Antigravity (`agy`)、T3 Code、Codex CLI** 推进几十个本地项目时，常见痛点是：**项目散落各目录、跨引擎会话状态失联、T3 线程与 Worktree 堆积、Agent View 卡片爆满、缺乏按项目与赛道维度的 Token 与产出复盘**。
 
-**AI 项目管理器**是一个**纯本地、零云端上传**的 Windows 桌面应用（内置独立 `stdio` MCP Server），将多项目管理、待改需求池、AI 配置治理、Agent 会话隐身保险箱与 Token 消耗分析收拢到一个轻量原生客户端中。
+**AI 项目管理器**是一个**纯本地、零云端上传**的 Windows 桌面总控台（配套共享核心库的无头命令行 `aipm`），把多项目观测、四引擎会话治理、贴边悬浮条监控、全局 Spotlight 检索、AI 资产配置、ULTE 本地遥测与多口径复盘排行收拢到一个轻量原生客户端中。
 
 ## 核心能力
 
-### 1. 项目总览与高效管理
-- **2 行极简顶栏 + 筛选/显示双面板**：统一视角条（`全部 / 进行中 / 对话中 / 需维护 / 沉睡` + 自定义保存视图），支持按阶段、标签、Agent 状态、开发与交付健康项组合筛选。
-- **多视图与手动排布**：表格视图（自适应列宽、列显隐、手动拖拽排序、右键移位）、卡片视图与 4 维度拖拽看板（阶段 / 优先级 / 自定义分组 / 类型）。
-- **项目标签与快速操作**：彩色 `#标签` 一键筛选与行内快速打标；一键续聊 Claude（`--continue`）、打开编辑器/终端/目录、快速记待改、批量操作模式（`Esc` 秒退）。
+### 1. 工作台与项目巡检
+- **多视图项目总览**：表格视图（表头冻结、自适应列宽、手动拖拽排序）、卡片视图、4 维度拖拽看板（阶段 / 优先级 / 自定义分组 / 类型），以及右侧停靠的 `ProjectMissionBlade` 快速检视面板。
+- **工程与交付健康度**：只读观测 Git 状态、AI Init（`CLAUDE.md` / `AGENTS.md`）滞后感知、CodeGraph 索引时效、三源版本一致性与交付产物就绪度。
+- **3 秒恢复与快捷动作**：按多引擎 + Git 统一活跃时间排序，支持一键续聊/直达线程、跨引擎上下文接力（Cross-Engine Relay）、会话沉淀进展日志（显式 Git 收尾，不静默提交）与快速打开编辑器/终端/目录。
 
-### 2. 待改需求池与执行闭环
-- **全流程需求管理**：项目工作台与全局待改池双向联动，支持手动拖拽排优、一键设为「下一步」、圆形按钮一键完成（5 秒 Toast 撤销）、批量完成与行内编辑。
-- **直启 Claude 执行**：勾选多条待改项后一键生成结构化 Prompt 或直接拉起终端让 Claude 执行。
+### 2. 四引擎会话中心与深度治理
+- **四引擎脉冲（Unified Radar）**：跨 Claude Code / T3 Code / Antigravity / Codex 汇聚运行中、待决策、限流（含 `resetAt` 提示）、失败与上下文红线会话，支持一键跳转或唤醒。
+- **T3 Code 工作台**：只读投影 `~/.t3/userdata/statev2.sqlite`，通过官方 `t3` CLI + WebSocket RPC 执行项目归档、线程结算、Worktree 安全清理（默认移入回收站）与三方基线防震荡同步。
+- **Claude 隐身保险箱**：仅迁移 Agent View 卡片索引至 `~/.claude/jobs-stealth/`，绝不删除 `~/.claude/projects/*.jsonl` 真实对话历史；支持置顶保护、按规则智能隐身与一键恢复。
+- **Antigravity 与 Codex 会话面板**：支持四引擎全文会话检索、会话摘要提取与一键续聊。
 
-### 3. 全景 AI 配置 & 工具工作台
-- **3 层配置优先级视图**：清晰呈现 `项目本机 (.claude/settings.local.json) > 项目共享 (.claude/settings.json) > 全局 (~/.claude/settings.json)`，默认写入本机私有层，写前自动 `.ai-pm.bak` 备份且拒绝覆盖损坏 JSON。
-- **统一治理面板**：MCP 服务管理（凭据脱敏展示）、插件 3 层开关与恢复继承、Skills / Agents / Commands / Workflows 能力库导入与模板创建、Hooks 脱敏预览、指令与 `.claude/rules/` 规则管理。
-- **AI Init 滞后感知**：基于提交数、改动文件数与核心清单变更自动提示 `CLAUDE.md` 滞后，支持一键增量刷新 Prompt 或「确认仍有效」消警。
+### 3. 贴边悬浮球与全局 Spotlight
+- **贴边悬浮球（`floating-ball`）**：独立置顶迷你窗，持续盯控多引擎运行中/待回复/限流/异常会话，点击直达对应线程或终端窗口。
+- **全局 Spotlight（`spotlight`）**：通过可配置全局快捷键（默认 `Alt+Space`）随时呼出，快速搜索项目、跨引擎会话并执行动作。
 
-### 4. Agent 隐身保险箱
-- **安全收纳非活跃会话**：将暂不关注的 Agent View 卡片移入本地保险箱（仅迁移卡片索引，绝不删除 `~/.claude/projects/*.jsonl` 真实对话历史），支持随时一键恢复。
-- **置顶、保护与智能隐身**：会话置顶、项目级/会话级防隐身保护、按超时与每项目保留条数的智能隐身预览及自动执行。
+### 4. ULTE 本地遥测、复盘报告与多口径排行榜
+- **统一本地遥测引擎（ULTE）**：在同一 `data.db` 内增量索引 Git 提交、Claude JSONL、T3 线程、Codex/AGY 会话与 `cc-switch` 小时汇总，由 `notify` 文件监听驱动脏标记，避免重复全盘扫盘与 Git 子进程风暴。
+- **三模式复盘报告**：支持 `workload`（四维工作量复盘）、`briefing`（按业务赛道归类的对外汇报周报，支持排除指定分组）、`audit`（精力与效率审计），支持 `今天 / 近 2/3/7/14/30 天 / 全部 / 自定义区间` 与 Markdown 分栏预览导出。
+- **确定性多口径排行榜**：100% 本地、零额外 LLM Token、因子透明可解释，覆盖项目榜（7 维：`value / potential / archived / roi / burn / health / risk`）、赛道榜（4 维）与会话榜（4 维），并与 Token 热力图、洞察分析、AGY 配额监控联动。
 
-### 5. 今日聚焦、Token 分析与进展复盘
-- **多数据源 Token 分析**：优先只读读取本地 `cc-switch` 数据库并兼容回退 Claude 本地 JSONL 日志，支持 `当天 / 近 24h 小时柱状图 / 近 14 天 / 近 30 天 / 全部 / 自定义`、多工具占比条、按项目下钻与单日明细固定。
-- **周期进展复盘**：自动汇总提交、已完成待改项与 Token 统计，提供分栏 Markdown 实时预览与一键复制。
+### 5. AI 资产治理、待改池与伴生 CLI 工具箱
+- **全局 AI 资产与更新雷达**：集中查看多引擎 MCP（凭据脱敏）、Skills / Plugins / Hooks 与资产更新状态；项目详情支持 3 层配置优先级视图与安全写入（写前校验 + `.ai-pm.bak` 备份；Codex TOML 使用 `toml_edit` 无损保留注释）。
+- **全局待改池（Change Pool）**：跨项目维护 `Feature / Bug / Polish / Chore` 待改项，支持一键打包 Prompt Bundle 交由任意引擎执行。
+- **伴生 CLI 工具箱**：纳管项目自研 CLI 的绑定关系、安装命令与 `--version` 巡检。
 
-### 6. 内置 MCP Bridge（`ai-pm-mcp`）
-- 打包内置独立 `ai-pm-mcp.exe`，支持在设置页一键注册到 Claude Code，让 AI 助手直接查询/登记项目待改项与进展记录。
+### 6. 无头命令行（`aipm`）
+- 与桌面端共享 `ai_project_manager_lib` 与同一 WAL SQLite 数据库，NSIS 安装包会自动将 `aipm.exe` 部署至 `%USERPROFILE%\.local\bin` 并加入用户 `PATH`。
+- 覆盖 14 个模块：`project`、`todo`、`log`、`stats`（`tokens / rank / telemetry`）、`search`、`ai`、`doctor`、`cli`、`backup`、`report`、`sync`、`restore`、`stealth`、`t3`，统一提供 `--json` 结构化输出与高危操作 `--dry-run` 预演，全面替代已下线的旧版 `ai-pm-mcp`。
 
 ## 隐私与安全边界
 
-- **100% 本地存储**：所有元数据存于本机 AppData SQLite，不采集、不上传任何代码或配置。
-- **凭据脱敏与防覆盖**：展示 MCP / Hooks 时自动脱敏密钥与令牌；表单草稿仅存内存、绝不写入 `localStorage`；写 JSON 前严格校验并自动备份。
-- **无损目录操作**：从管理器移除项目绝不删除磁盘上的源代码目录。
+- **100% 本地存储**：所有元数据与 ULTE 遥测索引均存于本机 `%APPDATA%\com.local.ai-project-manager\data.db`，不上传任何代码或会话。
+- **凭据脱敏与安全写入**：MCP / Hooks 展示自动脱敏；JSON 配置写前严格校验并自动原子写回留 `.ai-pm.bak`；Codex `config.toml` 无损保留注释。
+- **无损目录与会话保护**：移除项目仅移出管理器并写入忽略名单，绝不删磁盘仓库；Claude 隐身不删真实对话；Worktree 清理默认拦截脏工作区与活跃线程并移入回收站。
 
 ## 本地开发与构建
 
 ### 环境要求
 - Node.js 20+ 与 `pnpm`
 - Rust 工具链（`rustup` / `cargo`）
-- Windows 10/11（WebView2 + NSIS，用于打包 Windows 安装程序）
+- Windows 10/11（WebView2 + NSIS，用于构建 Windows 安装程序）
 
 ### 常用命令
 
-```bash
+```powershell
 # 安装前端依赖
 pnpm install
 
-# 启动 Tauri 桌面开发模式
+# 启动 Tauri 桌面开发模式（前端固定 localhost:1420）
 pnpm tauri dev
 
-# 类型检查与前端单元测试
-pnpm run typecheck
+# 前端类型检查、构建与单元测试
+pnpm typecheck
+pnpm build
 pnpm test
 
-# Rust 静态检查与单元测试
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+# Rust 编译检查、单元测试与静态检查
+cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
-# 构建 Windows NSIS 安装程序（含 ai-pm-mcp.exe）
-pnpm run build:installer
+# 构建完整 Windows NSIS 安装程序（含 asInvoker 权限的 aipm.exe）
+pnpm build:installer
 ```
 
-## 架构文档
+## 文档与架构索引
 
+- Agent 协作规则与硬红线：[AGENTS.md](AGENTS.md)
 - 领域术语表：[GLOSSARY.md](GLOSSARY.md)
 - 架构决策记录（ADR）：
   - [0001 — 本地集中式存储](docs/adr/0001-centralized-local-storage.md)
   - [0002 — Tauri 桌面架构](docs/adr/0002-tauri-desktop-architecture.md)
-  - [0003 — 独立 stdio MCP 桥接](docs/adr/0003-standalone-stdio-mcp-bridge.md)
+  - [0003 — 独立 stdio MCP 桥接（已替代）](docs/adr/0003-standalone-stdio-mcp-bridge.md)
+  - [0004 — 无头 CLI（aipm）替代 MCP](docs/adr/0004-headless-aipm-cli-over-mcp.md)
+  - [0005 — 统一本地遥测引擎（ULTE）与确定性排行](docs/adr/0005-unified-local-telemetry-engine.md)
 
 ## 开源协议
 

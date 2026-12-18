@@ -4,18 +4,19 @@
 
 ## 1. 项目定位与技术栈
 
-**AI 项目管理器 (AI Project Manager)**（版本以 `package.json` / `Cargo.toml` 为准）是 Windows 优先、纯本地、零云端上传的桌面总控台：Tauri v2 + Rust + 内嵌 SQLite（`src-tauri/`）；React 19 + TypeScript(strict) + Tailwind CSS v4 + Vite + Vitest（`src/`）。管理本地项目巡检、待改池与进展日志、四引擎（Claude Code / Antigravity `agy` / T3 Code / Codex CLI）会话与配置治理、Claude 隐身保险箱、贴边悬浮条及无头命令行 `aipm`。
+**AI 项目管理器 (AI Project Manager)**（版本以 `package.json` / `Cargo.toml` 为准）是 Windows 优先、纯本地、零云端上传的桌面总控台：Tauri v2 + Rust + 内嵌 SQLite（`src-tauri/`）；React 19 + TypeScript(strict) + Tailwind CSS v4 + Vite + Vitest（`src/`）。管理本地项目巡检、待改池与进展日志、四引擎（Claude Code / Antigravity `agy` / T3 Code / Codex CLI）会话与配置治理、Claude 隐身保险箱、贴边悬浮条与全局 Spotlight、ULTE 本地遥测与多口径复盘排行，以及无头命令行 `aipm`。
 
 ## 2. 常用命令（包管理器：`pnpm`，无 ESLint/Prettier）
 
 - **前端**：`pnpm dev`（`localhost:1420` 严格端口）、`pnpm typecheck`（`tsc --noEmit`）、`pnpm build`、`pnpm test`（单文件 `pnpm vitest run <file>`，按名 `-t "<pattern>"`）。
 - **桌面与 Rust**：`pnpm tauri dev`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml`（定向 `--lib <name>` / `--bin aipm` / `--test <name>`）、`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`。
 - **完整安装包**：`pnpm build:installer`（依次 `tauri build --no-bundle` → 以 `AI_PM_AS_INVOKER=1` 构建 `aipm` → NSIS 打包；`build.rs` 在首次构建缺失 `aipm.exe` 时建占位文件；NSIS 钩子清理旧版 `ai-pm-mcp.exe` 并将 `aipm.exe` 装入 `%USERPROFILE%\.local\bin` + 用户 PATH）。
-- **无头 CLI（`aipm`）**：`src-tauri/src/bin/aipm/` 多模块实现，覆盖 `project|todo|log|stats|search|ai|doctor|cli|backup|report|sync|restore|stealth|t3`（全面替代已下线的旧版 `ai-pm-mcp`），支持 `--json`、`--dry-run`、全局 `--db` / `--t3-home`。DB 默认 `%APPDATA%\com.local.ai-project-manager\data.db`（`AI_PM_DB_PATH` 可覆盖），T3 目录默认 `~/.t3`（`T3CODE_HOME` 可覆盖）。旧版遗留 MCP 可用 `aipm doctor --clean-legacy-mcp --dry-run` 预演清理。
+- **无头 CLI（`aipm`）**：`src-tauri/src/bin/aipm/` 多模块实现，覆盖 `project|todo|log|stats|search|ai|doctor|cli|backup|report|sync|restore|stealth|t3`（全面替代已下线的旧版 `ai-pm-mcp`），支持 `--json`、`--dry-run`、全局 `--db` / `--t3-home`。其中 `stats` 支持 `tokens|rank|telemetry`，`report` 支持 `--mode workload|briefing|audit`，`doctor` 支持 `--clean-legacy-mcp` 与 `--rebuild-telemetry`。DB 默认 `%APPDATA%\com.local.ai-project-manager\data.db`（`AI_PM_DB_PATH` 可覆盖），T3 目录默认 `~/.t3`（`T3CODE_HOME` 可覆盖）。
 
 ## 3. 核心架构边界与四引擎路径速查
 
-- **双二进制共享库**：`ai-project-manager`（桌面端 + `floating-ball` 独立窗）与 `aipm` 共享 `ai_project_manager_lib` 与同一 SQLite（WAL）。
+- **双二进制共享库**：`ai-project-manager`（桌面主窗 + `floating-ball` 悬浮球 + `spotlight` 全局呼出窗）与 `aipm` 共享 `ai_project_manager_lib` 与同一 SQLite（WAL）。
+- **本地遥测与排行引擎**：ULTE（`src-tauri/src/telemetry.rs`）在同一 `data.db` 内维护增量 `telemetry_*` 事实表，由 `notify` 文件监听驱动脏标记与单调 `telemetry_epoch`（全量清理/重建必须遵循固定锁序 `GIT -> CLAUDE -> T3 -> CODEX -> AGY -> CC_SWITCH` 防死锁与重复累计）；`rankings.rs` 在此之上提供零 LLM Token、确定性的项目/赛道/会话多口径排行，供桌面 `ReportPage` 与 `aipm stats rank` 共享。
 - **IPC 契约四处同步**：新增/修改 Tauri 命令必须同步 `src-tauri/src/commands.rs`（重活走 `run_blocking`）、`lib.rs` `generate_handler!`、`src/api.ts`、`src/types.ts`（DTO 统一 `#[serde(rename_all = "camelCase")]` + `serde` 默认值向后兼容）。
 - **前端与缓存**：`App.tsx` 两阶段启动（`listProjectsFast` → 后台 `scanAllProjects`），无 URL 路由；纯逻辑与 Vitest 落在 `src/lib/`。写操作后按需失效 SWR 缓存（`invalidate_all_ai_config_caches` / `invalidate_stealth_cache` / `invalidateT3OverviewCache` / `clearAllPageCaches`）。
 - **四引擎配置与状态源**：
