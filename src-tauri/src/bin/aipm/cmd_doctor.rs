@@ -6,6 +6,7 @@ use ai_project_manager_lib::codex;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::models::LifecycleStage;
 use ai_project_manager_lib::t3code;
+use ai_project_manager_lib::telemetry;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -201,6 +202,61 @@ pub fn handle_doctor(
         );
     }
 
+    if args.has("rebuild-telemetry") {
+        let t3_home = resolve_t3_home(db, args.get("t3-home"));
+        if args.has("dry-run") {
+            let st = telemetry::get_telemetry_status(db)?;
+            let val = json!({
+                "ok": true,
+                "dryRun": true,
+                "action": "rebuild_telemetry",
+                "current": st,
+            });
+            print_output(
+                as_json,
+                &val,
+                &format!(
+                    "[预演] 将清空并重建遥测事实库（当前：Git {} 仓/{} 提交 · Claude {} 文件 · T3 {} · Codex {} · AGY {} · 约 {:.1} KB）",
+                    st.git_repos_indexed,
+                    st.git_commits_indexed,
+                    st.claude_files_indexed,
+                    st.t3_threads_indexed,
+                    st.codex_sessions_indexed,
+                    st.agy_sessions_indexed,
+                    st.estimated_bytes as f64 / 1024.0
+                ),
+            );
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let st = telemetry::rebuild_telemetry(db, t3_home.as_deref())?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let val = json!({
+            "ok": true,
+            "action": "rebuild_telemetry",
+            "elapsedMs": elapsed_ms,
+            "telemetry": st,
+        });
+        print_output(
+            as_json,
+            &val,
+            &format!(
+                "已重建 ULTE 遥测事实库（耗时 {} ms）：Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                elapsed_ms,
+                st.git_repos_indexed,
+                st.git_commits_indexed,
+                st.claude_files_indexed,
+                st.claude_daily_rows,
+                st.t3_threads_indexed,
+                st.codex_sessions_indexed,
+                st.agy_sessions_indexed,
+                st.cc_switch_hourly_rows,
+                st.estimated_bytes as f64 / 1024.0
+            ),
+        );
+        return Ok(());
+    }
+
     let projects = db.list_projects()?;
     let scan_roots = db.list_scan_roots()?;
     let open_changes = db.list_global_change_items(false)?;
@@ -297,6 +353,7 @@ pub fn handle_doctor(
         ));
     }
 
+    let tele_status = telemetry::get_telemetry_status(db).ok();
     let val = json!({
         "ok": true,
         "database": {
@@ -351,8 +408,26 @@ pub fn handle_doctor(
             "serverName": LEGACY_MCP_SERVER_NAME,
             "engines": legacy_mcp_engines,
         },
+        "telemetry": tele_status,
         "warnings": warnings,
     });
+
+    let tele_line = tele_status
+        .map(|st| {
+            format!(
+                "ULTE 遥测库: Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                st.git_repos_indexed,
+                st.git_commits_indexed,
+                st.claude_files_indexed,
+                st.claude_daily_rows,
+                st.t3_threads_indexed,
+                st.codex_sessions_indexed,
+                st.agy_sessions_indexed,
+                st.cc_switch_hourly_rows,
+                st.estimated_bytes as f64 / 1024.0
+            )
+        })
+        .unwrap_or_else(|| "ULTE 遥测库: 未初始化".to_string());
 
     let mut lines = vec![
         format!(
@@ -384,6 +459,7 @@ pub fn handle_doctor(
             cli_missing,
             cli_ov.unbound_custom_bins.len()
         ),
+        tele_line,
     ];
     if warnings.is_empty() {
         lines.push("状态: 健康（无告警）".to_string());

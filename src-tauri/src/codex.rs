@@ -1404,6 +1404,10 @@ fn aggregate_codex_activity(
     map
 }
 
+pub(crate) fn find_latest_codex_state_db_pub(codex_home: &Path) -> Option<PathBuf> {
+    find_latest_codex_state_db(codex_home)
+}
+
 fn find_latest_codex_state_db(codex_home: &Path) -> Option<PathBuf> {
     let mut best: Option<(u32, PathBuf)> = None;
     let Ok(entries) = fs::read_dir(codex_home) else {
@@ -1497,8 +1501,7 @@ fn read_sessions_from_state_db(
                 {archived}, {pinned}, {tokens}, {updated}, {rollout}
          FROM threads
          {where_clause}
-         {order_clause}
-         LIMIT 250",
+         {order_clause}",
         name = col_str("name"),
         title = col_str("title"),
         preview = col_str("preview"),

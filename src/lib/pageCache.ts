@@ -2,6 +2,8 @@ import type {
   CliToolboxOverview,
   GlobalAiAssetsInventory,
   GlobalChangeItem,
+  PeriodReport,
+  RankingsSnapshot,
   T3Overview,
 } from "../types";
 
@@ -13,6 +15,8 @@ let todayHighChangesCache: GlobalChangeItem[] | null = null;
 const changePoolCache = new Map<string, GlobalChangeItem[]>();
 let aiAssetsInventoryCache: GlobalAiAssetsInventory | null = null;
 let cliToolboxOverviewCache: CliToolboxOverview | null = null;
+const periodReportCache = new Map<string, PeriodReport>();
+const rankingsSnapshotCache = new Map<string, RankingsSnapshot>();
 
 function t3Key(homeOverride: string | null): string {
   return (homeOverride ?? "__default__").toLowerCase();
@@ -76,10 +80,47 @@ export function invalidateCliToolboxOverviewCache(): void {
   cliToolboxOverviewCache = null;
 }
 
+export function getCachedPeriodReport(rangeKey: string): PeriodReport | null {
+  return periodReportCache.get(rangeKey) ?? null;
+}
+
+export function setCachedPeriodReport(rangeKey: string, report: PeriodReport): void {
+  if (periodReportCache.size > 16) {
+    const first = periodReportCache.keys().next().value;
+    if (first) periodReportCache.delete(first);
+  }
+  periodReportCache.set(rangeKey, report);
+}
+
+export function invalidatePeriodReportCache(): void {
+  periodReportCache.clear();
+}
+
+export function getCachedRankingsSnapshot(rangeKey: string): RankingsSnapshot | null {
+  return rankingsSnapshotCache.get(rangeKey) ?? null;
+}
+
+export function setCachedRankingsSnapshot(
+  rangeKey: string,
+  snap: RankingsSnapshot
+): void {
+  if (rankingsSnapshotCache.size > 16) {
+    const first = rankingsSnapshotCache.keys().next().value;
+    if (first) rankingsSnapshotCache.delete(first);
+  }
+  rankingsSnapshotCache.set(rangeKey, snap);
+}
+
+export function invalidateRankingsSnapshotCache(): void {
+  rankingsSnapshotCache.clear();
+}
+
 export function clearAllPageCaches(): void {
   t3OverviewCache.clear();
   todayHighChangesCache = null;
   changePoolCache.clear();
   aiAssetsInventoryCache = null;
   cliToolboxOverviewCache = null;
+  periodReportCache.clear();
+  rankingsSnapshotCache.clear();
 }

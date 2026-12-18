@@ -101,6 +101,14 @@ impl Database {
         f(&mut conn)
     }
 
+    pub(crate) fn with_read_conn<T, F>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&Connection) -> Result<T, String>,
+    {
+        let conn = self.lock_read()?;
+        f(&conn)
+    }
+
     /// Open an isolated in-memory SQLite database initialized with the full schema (for tests).
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -276,6 +284,7 @@ impl Database {
             "ALTER TABLE projects ADD COLUMN last_init_checked_at TEXT",
             "ALTER TABLE projects ADD COLUMN preferred_ai_engine TEXT",
             "ALTER TABLE projects ADD COLUMN companion_cli TEXT",
+            "ALTER TABLE projects ADD COLUMN value_tier TEXT",
             "ALTER TABLE change_items ADD COLUMN sort_order INTEGER",
         ];
         for sql in migrations {
@@ -291,6 +300,7 @@ impl Database {
         );
         Self::backfill_change_item_sort_order(&mut conn)?;
         crate::session_search::init_session_search_schema(&conn)?;
+        crate::telemetry::init_telemetry_schema(&conn)?;
         Ok(())
     }
 
@@ -470,6 +480,9 @@ impl Database {
         .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])
             .map_err(|e| e.to_string())?;
+        let _ = conn.execute("DELETE FROM telemetry_git_commits WHERE project_id = ?1", params![project_id]);
+        let _ = conn.execute("DELETE FROM telemetry_git_heads WHERE project_id = ?1", params![project_id]);
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 
@@ -495,7 +508,7 @@ impl Database {
         "SELECT id, path, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing,
                 is_pinned, last_reviewed_commit, last_reviewed_at, skip_github_check, skip_version_check, skip_review_check,
                 commands_json, created_at, updated_at, project_kind, priority, group_name, is_hidden,
-                last_init_checked_commit, last_init_checked_at, sort_order, preferred_ai_engine, companion_cli
+                last_init_checked_commit, last_init_checked_at, sort_order, preferred_ai_engine, companion_cli, value_tier
          FROM projects";
 
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>, String> {
@@ -563,6 +576,10 @@ impl Database {
                 .unwrap_or(None)
                 .and_then(|raw| serde_json::from_str::<CompanionCliConfig>(&raw).ok())
                 .filter(|c| !c.command.trim().is_empty()),
+            value_tier: row
+                .get::<_, Option<String>>(27)
+                .unwrap_or(None)
+                .and_then(|raw| crate::models::normalize_value_tier(&raw)),
             created_at: row.get(16)?,
             updated_at: row.get(17)?,
         })
@@ -647,6 +664,7 @@ impl Database {
             custom_commands: Vec::new(),
             preferred_ai_engine: None,
             companion_cli: None,
+            value_tier: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -748,6 +766,7 @@ impl Database {
         .map_err(|e| e.to_string())?;
 
         drop(conn);
+        crate::telemetry::bump_telemetry_epoch();
         self.get_project(id)?
             .ok_or_else(|| "项目不存在".to_string())
     }
@@ -864,6 +883,7 @@ impl Database {
             ],
         )
         .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(proj)
     }
 
@@ -908,6 +928,85 @@ impl Database {
         Ok(proj)
     }
 
+    pub fn set_project_value_tier(
+        &self,
+        id: &str,
+        value_tier: Option<String>,
+    ) -> Result<ProjectRecord, String> {
+        let mut proj = self
+            .get_project(id)?
+            .ok_or_else(|| format!("项目不存在: {id}"))?;
+        let cleaned = value_tier.and_then(|raw| crate::models::normalize_value_tier(&raw));
+        proj.value_tier = cleaned.clone();
+        proj.updated_at = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE projects SET value_tier = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, proj.updated_at, proj.id],
+        )
+        .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
+        Ok(proj)
+    }
+
+    /// Aggregate all-time change item status counts and progress entry counts per project
+    /// in two indexed queries (used by the multi-lens ranking engine).
+    #[allow(clippy::type_complexity)]
+    pub fn list_project_lifetime_activity_totals(
+        &self,
+    ) -> Result<HashMap<String, (u32, u32, u32, u32, u32, u32)>, String> {
+        let conn = self.lock_read()?;
+        // (done, open, in_progress, dropped, high_open, total_progress)
+        let mut out: HashMap<String, (u32, u32, u32, u32, u32, u32)> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id,
+                            SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status = 'dropped' THEN 1 ELSE 0 END),
+                            SUM(CASE WHEN status IN ('open', 'in_progress') AND priority = 'high' THEN 1 ELSE 0 END)
+                     FROM change_items
+                     GROUP BY project_id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1).unwrap_or(0).max(0) as u32,
+                        r.get::<_, i64>(2).unwrap_or(0).max(0) as u32,
+                        r.get::<_, i64>(3).unwrap_or(0).max(0) as u32,
+                        r.get::<_, i64>(4).unwrap_or(0).max(0) as u32,
+                        r.get::<_, i64>(5).unwrap_or(0).max(0) as u32,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                out.insert(row.0, (row.1, row.2, row.3, row.4, row.5, 0));
+            }
+        }
+        {
+            let mut stmt = conn
+                .prepare("SELECT project_id, COUNT(*) FROM progress_entries GROUP BY project_id")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1).unwrap_or(0).max(0) as u32,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                let entry = out.entry(row.0).or_insert((0, 0, 0, 0, 0, 0));
+                entry.5 = row.1;
+            }
+        }
+        Ok(out)
+    }
+
     pub fn batch_update_project_hidden(
         &self,
         ids: &[String],
@@ -930,6 +1029,7 @@ impl Database {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(updated)
     }
 
@@ -940,6 +1040,7 @@ impl Database {
             params![kind.as_str(), id],
         )
         .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 
@@ -988,6 +1089,7 @@ impl Database {
             updated += n as u32;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(updated)
     }
 
@@ -1012,6 +1114,7 @@ impl Database {
                 params![clean_new, now, old_trimmed],
             )
             .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(n as u32)
     }
 
@@ -1028,6 +1131,7 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         drop(conn);
+        crate::telemetry::bump_telemetry_epoch();
         self.get_project(id)?
             .ok_or_else(|| "项目不存在".to_string())
     }
@@ -1045,6 +1149,7 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         drop(conn);
+        crate::telemetry::bump_telemetry_epoch();
         self.get_project(id)?
             .ok_or_else(|| "项目不存在".to_string())
     }
@@ -1092,6 +1197,9 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        let _ = conn.execute("DELETE FROM telemetry_git_commits WHERE project_id = ?1", params![id]);
+        let _ = conn.execute("DELETE FROM telemetry_git_heads WHERE project_id = ?1", params![id]);
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 
@@ -1514,6 +1622,51 @@ impl Database {
     }
 
     /// Batch date-filtered query for period reports (replaces 2P+1 N+1 queries with 2 indexed queries).
+    pub fn list_period_new_change_counts_range(
+        &self,
+        cutoff_iso: &str,
+        until_exclusive_iso: Option<&str>,
+    ) -> Result<HashMap<String, u32>, String> {
+        let conn = self.lock_read()?;
+        let mut out: HashMap<String, u32> = HashMap::new();
+        if let Some(until_iso) = until_exclusive_iso {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id, COUNT(*)
+                     FROM change_items
+                     WHERE created_at >= ?1 AND created_at < ?2
+                     GROUP BY project_id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![cutoff_iso, until_iso], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1).unwrap_or(0).max(0) as u32))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT project_id, COUNT(*)
+                     FROM change_items
+                     WHERE created_at >= ?1
+                     GROUP BY project_id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![cutoff_iso], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1).unwrap_or(0).max(0) as u32))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows.flatten() {
+                out.insert(row.0, row.1);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn list_period_done_changes_and_progress(
         &self,
         cutoff_iso: &str,
@@ -1800,6 +1953,7 @@ impl Database {
             params![now, project_id],
         )
         .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(entry)
     }
 
@@ -1835,6 +1989,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM progress_entries WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 
@@ -2012,6 +2167,7 @@ impl Database {
             params![now, input.project_id],
         )
         .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(item)
     }
 
@@ -2089,6 +2245,7 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        crate::telemetry::bump_telemetry_epoch();
         Ok(item)
     }
 
@@ -2128,6 +2285,7 @@ impl Database {
             count += n as u32;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(count)
     }
 
@@ -2135,6 +2293,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM change_items WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 
@@ -2997,40 +3156,55 @@ impl Database {
     }
 
     pub fn get_token_cache_stats(&self) -> Result<TokenCacheStats, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let (range_entry_count, range_bytes): (i64, i64) = conn
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(summary_json)), 0) FROM jsonl_token_range_cache",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|e| e.to_string())?;
-        let (legacy_entry_count, legacy_bytes): (i64, i64) = conn
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(daily_json)), 0) FROM jsonl_token_cache",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|e| e.to_string())?;
+        let (legacy_range_count, legacy_range_bytes, legacy_entry_count, legacy_bytes) = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let (lrc, lrb): (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(summary_json)), 0) FROM jsonl_token_range_cache",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            let (lec, lb): (i64, i64) = conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(daily_json)), 0) FROM jsonl_token_cache",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            (lrc.max(0) as u64, lrb.max(0) as u64, lec.max(0) as u64, lb.max(0) as u64)
+        };
+        let ulte = crate::telemetry::get_telemetry_status(self).unwrap_or_default();
+        let ulte_total_entries = ulte
+            .git_commits_indexed
+            .saturating_add(ulte.claude_files_indexed)
+            .saturating_add(ulte.t3_threads_indexed)
+            .saturating_add(ulte.codex_sessions_indexed)
+            .saturating_add(ulte.agy_sessions_indexed)
+            .saturating_add(ulte.cc_switch_hourly_rows);
         Ok(TokenCacheStats {
-            range_entry_count: range_entry_count.max(0) as u64,
-            range_bytes: range_bytes.max(0) as u64,
-            legacy_entry_count: legacy_entry_count.max(0) as u64,
-            legacy_bytes: legacy_bytes.max(0) as u64,
+            range_entry_count: legacy_range_count.saturating_add(ulte_total_entries),
+            range_bytes: legacy_range_bytes.saturating_add(ulte.estimated_bytes),
+            legacy_entry_count,
+            legacy_bytes,
         })
     }
 
     pub fn clear_token_usage_cache(&self) -> Result<u64, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let a = tx
-            .execute("DELETE FROM jsonl_token_range_cache", [])
-            .map_err(|e| e.to_string())? as u64;
-        let b = tx
-            .execute("DELETE FROM jsonl_token_cache", [])
-            .map_err(|e| e.to_string())? as u64;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(a + b)
+        let cleared_legacy = {
+            let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let a = tx
+                .execute("DELETE FROM jsonl_token_range_cache", [])
+                .map_err(|e| e.to_string())? as u64;
+            let b = tx
+                .execute("DELETE FROM jsonl_token_cache", [])
+                .map_err(|e| e.to_string())? as u64;
+            tx.commit().map_err(|e| e.to_string())?;
+            a + b
+        };
+        let cleared_ulte = crate::telemetry::clear_telemetry_locked(self)?;
+        Ok(cleared_legacy.saturating_add(cleared_ulte))
     }
 
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {
@@ -3840,15 +4014,19 @@ impl Database {
                 .companion_cli
                 .as_ref()
                 .and_then(|c| serde_json::to_string(c).ok());
+            let value_tier = p
+                .value_tier
+                .as_deref()
+                .and_then(crate::models::normalize_value_tier);
             tx.execute(
                 "INSERT OR REPLACE INTO projects (
                     id, path, path_key, folder_name, display_name, stage, current_focus, tags_json,
                     is_manual, is_missing, is_pinned, last_reviewed_commit, last_reviewed_at,
                     last_init_checked_commit, last_init_checked_at,
                     skip_github_check, skip_version_check, skip_review_check, commands_json,
-                    project_kind, priority, group_name, is_hidden, sort_order, preferred_ai_engine, companion_cli, created_at, updated_at
+                    project_kind, priority, group_name, is_hidden, sort_order, preferred_ai_engine, companion_cli, value_tier, created_at, updated_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
                 params![
                     p.id,
                     norm,
@@ -3876,6 +4054,7 @@ impl Database {
                     p.sort_order,
                     p.preferred_ai_engine,
                     companion_cli_json,
+                    value_tier,
                     p.created_at,
                     p.updated_at
                 ],
@@ -3959,6 +4138,8 @@ impl Database {
         }
 
         tx.commit().map_err(|e| e.to_string())?;
+        crate::telemetry::mark_all_sources_dirty();
+        crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
 }

@@ -2,57 +2,10 @@ use crate::common::{print_output, ParsedArgs};
 use crate::help::module_help;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::git_ops;
-use ai_project_manager_lib::models::{BackupPayload, PeriodReport};
+use ai_project_manager_lib::models::BackupPayload;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
-
-fn format_period_report_markdown(rep: &PeriodReport) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "# 阶段工作复盘（{} ~ {}，近 {} 天）\n\n",
-        rep.since_date, rep.until_date, rep.days
-    ));
-    out.push_str(&format!(
-        "- 活跃项目：{} 个\n- 完成待改：{} 项\n- 进展日志：{} 条\n- Git 提交：{} 次\n- Token 消耗：{}（计费 {}，{} 条消息）\n\n",
-        rep.active_project_count,
-        rep.total_completed_changes,
-        rep.total_progress_entries,
-        rep.total_commits,
-        rep.total_tokens,
-        rep.total_billed_tokens,
-        rep.total_token_messages
-    ));
-
-    if rep.projects.is_empty() {
-        out.push_str("_该周期内暂无项目活动记录。_\n");
-        return out;
-    }
-
-    for item in &rep.projects {
-        out.push_str(&format!("## {}\n", item.project_name));
-        if !item.completed_changes.is_empty() {
-            out.push_str("### 已完成待改\n");
-            for c in &item.completed_changes {
-                out.push_str(&format!("- {c}\n"));
-            }
-        }
-        if !item.progress_entries.is_empty() {
-            out.push_str("### 进展记录\n");
-            for p in &item.progress_entries {
-                out.push_str(&format!("- {p}\n"));
-            }
-        }
-        if item.commit_count > 0 {
-            out.push_str(&format!("### Git 提交（{} 次）\n", item.commit_count));
-            for s in item.commit_subjects.iter().take(10) {
-                out.push_str(&format!("- {s}\n"));
-            }
-        }
-        out.push('\n');
-    }
-    out
-}
 
 pub fn handle_backup(
     db: &Database,
@@ -185,14 +138,37 @@ pub fn handle_backup(
 }
 
 pub fn handle_report(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
-    let days = args
-        .get("days")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(7)
-        .clamp(1, 365);
+    let all_time = args.has("all");
+    let days = if all_time {
+        0
+    } else {
+        args.get("days")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(7)
+            .clamp(1, 3650)
+    };
+    let start_date = if all_time {
+        Some("all".to_string())
+    } else {
+        args.get("from")
+            .or_else(|| args.get("since"))
+            .map(|s| s.to_string())
+    };
+    let end_date = args
+        .get("to")
+        .or_else(|| args.get("until"))
+        .map(|s| s.to_string());
+    let mode = args.get("mode").unwrap_or("workload").trim().to_lowercase();
+    let exclude_groups = args.csv("exclude-group");
 
-    let rep = git_ops::generate_period_report(db, days)?;
-    let md = format_period_report_markdown(&rep);
+    let rep = git_ops::generate_period_report_range_with_t3_home(
+        db,
+        days,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        args.get("t3-home"),
+    )?;
+    let md = git_ops::format_period_report_by_mode(&rep, &mode, &exclude_groups);
 
     let mut written_path: Option<String> = None;
     if let Some(out_path) = args.get("output").map(str::trim).filter(|s| !s.is_empty()) {
@@ -208,13 +184,18 @@ pub fn handle_report(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<
 
     let val = json!({
         "ok": true,
+        "mode": mode,
+        "excludeGroups": exclude_groups,
         "outputPath": written_path,
         "report": rep,
         "markdown": md,
     });
 
     let human = if let Some(ref p) = written_path {
-        format!("已生成近 {days} 天复盘报告并写入 {p}")
+        format!(
+            "已生成复盘报告（{} ~ {} · 模式 {mode}）并写入 {p}",
+            rep.since_date, rep.until_date
+        )
     } else {
         md.clone()
     };

@@ -108,6 +108,11 @@ fn is_known_bool_flag(name: &str) -> bool {
             | "clean-legacy-mcp"
             | "refresh"
             | "force"
+            | "include-archived"
+            | "only-archived"
+            | "only-gems"
+            | "hide-unassigned"
+            | "rebuild-telemetry"
     )
 }
 

@@ -11,11 +11,13 @@ mod commands;
 pub mod db;
 pub mod git_ops;
 pub mod models;
+pub mod rankings;
 pub mod scanner;
 pub mod session_search;
 pub mod skill_security;
 pub mod t3_code;
 pub mod t3code;
+pub mod telemetry;
 pub mod token_usage;
 pub mod token_usage_range;
 pub mod token_usage_series;
@@ -1518,6 +1520,10 @@ pub fn run() {
                 );
                 agent_stealth::start_stealth_fs_watcher(app.handle().clone());
                 agent_stealth::start_auto_hibernate_scheduler(app.handle().clone());
+                telemetry::start_telemetry_watcher_and_prewarm(
+                    db_state.inner().clone(),
+                    Some(app.handle().clone()),
+                );
             }
 
             Ok(())
@@ -1891,6 +1897,11 @@ pub fn run() {
             commands::check_ai_asset_updates,
             commands::update_claude_plugin_marketplace,
             commands::update_claude_plugin,
+            commands::get_rankings_snapshot,
+            commands::set_project_value_tier,
+            commands::get_telemetry_status,
+            commands::rebuild_telemetry,
+            commands::ensure_telemetry_fresh,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

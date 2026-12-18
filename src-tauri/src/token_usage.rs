@@ -1,13 +1,10 @@
 use crate::db::Database;
 use crate::models::ProjectRecord;
-use chrono::{DateTime, Duration, Local, NaiveDate};
-use rayon::prelude::*;
+use chrono::{Duration, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::time::{Instant, UNIX_EPOCH};
+use std::path::Path;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,160 +88,6 @@ pub struct TokenUsageOverview {
     pub elapsed_ms: u64,
 }
 
-#[derive(Debug, Deserialize)]
-struct JsonlRawLine {
-    #[serde(default)]
-    timestamp: Option<String>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default)]
-    message: Option<JsonlMessage>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JsonlMessage {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    usage: Option<JsonlUsage>,
-}
-
-#[derive(Debug, Deserialize)]
-struct JsonlUsage {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
-    cache_creation_input_tokens: u64,
-    #[serde(default)]
-    cache_read_input_tokens: u64,
-}
-
-struct ParsedFileSummary {
-    file_path: String,
-    mtime_secs: i64,
-    file_size: i64,
-    cwd: Option<String>,
-    daily: HashMap<String, DailyTokenBucket>,
-}
-
-fn collect_jsonl_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, depth + 1, out);
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("jsonl"))
-            .unwrap_or(false)
-        {
-            out.push(path);
-        }
-    }
-}
-
-fn parse_local_date(ts: &str) -> Option<String> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(ts) {
-        return Some(dt.with_timezone(&Local).format("%Y-%m-%d").to_string());
-    }
-    if ts.len() >= 10 && NaiveDate::parse_from_str(&ts[..10], "%Y-%m-%d").is_ok() {
-        return Some(ts[..10].to_string());
-    }
-    None
-}
-
-fn parse_jsonl_file_usage(path: &Path) -> (Option<String>, HashMap<String, DailyTokenBucket>) {
-    let mut cwd_found: Option<String> = None;
-    // Key by message.id (or synthetic per-line key when missing) so streamed
-    // duplicate frames for the same assistant message keep the max/final counts.
-    let mut per_msg: HashMap<String, (String, u64, u64, u64, u64)> = HashMap::new();
-    let mut anon_seq: u64 = 0;
-
-    let Ok(file) = File::open(path) else {
-        return (None, HashMap::new());
-    };
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
-    let mut line = String::new();
-
-    loop {
-        line.clear();
-        let Ok(n) = reader.read_line(&mut line) else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        let has_usage = line.contains("\"usage\"");
-        let need_cwd = cwd_found.is_none() && line.contains("\"cwd\"");
-        if !has_usage && !need_cwd {
-            continue;
-        }
-
-        let Ok(parsed) = serde_json::from_str::<JsonlRawLine>(&line) else {
-            continue;
-        };
-
-        if cwd_found.is_none() {
-            if let Some(c) = parsed.cwd.filter(|s| !s.trim().is_empty()) {
-                cwd_found = Some(c);
-            }
-        }
-
-        if !has_usage {
-            continue;
-        }
-        let Some(msg) = parsed.message else {
-            continue;
-        };
-        let Some(usage) = msg.usage else {
-            continue;
-        };
-        let Some(ts) = parsed.timestamp.as_deref() else {
-            continue;
-        };
-        let Some(day) = parse_local_date(ts) else {
-            continue;
-        };
-
-        let key = match msg.id.filter(|s| !s.trim().is_empty()) {
-            Some(id) => id,
-            None => {
-                anon_seq += 1;
-                format!("__anon_{anon_seq}")
-            }
-        };
-
-        let entry = per_msg.entry(key).or_insert((day, 0, 0, 0, 0));
-        entry.1 = entry.1.max(usage.input_tokens);
-        entry.2 = entry.2.max(usage.output_tokens);
-        entry.3 = entry.3.max(usage.cache_creation_input_tokens);
-        entry.4 = entry.4.max(usage.cache_read_input_tokens);
-    }
-
-    let mut daily: HashMap<String, DailyTokenBucket> = HashMap::new();
-    for (_id, (day, inp, out, cc, cr)) in per_msg {
-        if inp == 0 && out == 0 && cc == 0 && cr == 0 {
-            continue;
-        }
-        let b = daily.entry(day).or_default();
-        b.input_tokens = b.input_tokens.saturating_add(inp);
-        b.output_tokens = b.output_tokens.saturating_add(out);
-        b.cache_creation_tokens = b.cache_creation_tokens.saturating_add(cc);
-        b.cache_read_tokens = b.cache_read_tokens.saturating_add(cr);
-        b.messages = b.messages.saturating_add(1);
-    }
-
-    (cwd_found, daily)
-}
-
 pub(crate) fn norm_path_lower(p: &str) -> String {
     p.trim()
         .replace('/', "\\")
@@ -299,82 +142,14 @@ pub fn get_token_usage_overview_at(
     let span_days = days_count.clamp(14, 180);
     let today = Local::now().date_naive();
     let start_date = today - Duration::days(i64::from(span_days) - 1);
-    let cutoff_epoch = (Local::now() - Duration::days(i64::from(span_days) + 2)).timestamp();
 
-    let mut all_files = Vec::new();
-    if claude_projects_dir.is_dir() {
-        collect_jsonl_files(claude_projects_dir, 0, &mut all_files);
-    }
+    let sync = crate::telemetry::sync_claude_files_at(db, claude_projects_dir, false)?;
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let start_7d = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
+    let start_30d = (today - Duration::days(29)).format("%Y-%m-%d").to_string();
+    let start_span_str = start_date.format("%Y-%m-%d").to_string();
 
-    let cache_map = db.load_jsonl_token_cache().unwrap_or_default();
-
-    let mut cached_results: Vec<(PathBuf, Option<String>, HashMap<String, DailyTokenBucket>)> =
-        Vec::new();
-    let mut to_parse: Vec<(PathBuf, String, i64, i64)> = Vec::new();
-
-    for path in all_files {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        let file_size = meta.len() as i64;
-        if file_size == 0 {
-            continue;
-        }
-        let mtime_secs = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if mtime_secs < cutoff_epoch {
-            continue;
-        }
-
-        let key = path.to_string_lossy().to_string();
-        if let Some((cached_mtime, cached_size, cached_cwd, cached_json)) = cache_map.get(&key) {
-            if *cached_mtime == mtime_secs && *cached_size == file_size {
-                if let Ok(daily) =
-                    serde_json::from_str::<HashMap<String, DailyTokenBucket>>(cached_json)
-                {
-                    cached_results.push((path, cached_cwd.clone(), daily));
-                    continue;
-                }
-            }
-        }
-        to_parse.push((path, key, mtime_secs, file_size));
-    }
-
-    let parsed_count = to_parse.len() as u32;
-    let freshly_parsed: Vec<ParsedFileSummary> = to_parse
-        .into_par_iter()
-        .map(|(path, key, mtime_secs, file_size)| {
-            let (cwd, daily) = parse_jsonl_file_usage(&path);
-            ParsedFileSummary {
-                file_path: key,
-                mtime_secs,
-                file_size,
-                cwd,
-                daily,
-            }
-        })
-        .collect();
-
-    if !freshly_parsed.is_empty() {
-        let batch: Vec<(String, i64, i64, Option<String>, String)> = freshly_parsed
-            .iter()
-            .filter_map(|item| {
-                let json = serde_json::to_string(&item.daily).ok()?;
-                Some((
-                    item.file_path.clone(),
-                    item.mtime_secs,
-                    item.file_size,
-                    item.cwd.clone(),
-                    json,
-                ))
-            })
-            .collect();
-        let _ = db.upsert_jsonl_token_cache_batch(&batch);
-    }
+    let daily_rows = crate::telemetry::query_claude_daily_rows(db, &start_span_str, &today_str)?;
 
     let projects = db.list_projects().unwrap_or_default();
     let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
@@ -383,81 +158,66 @@ pub fn get_token_usage_overview_at(
         .collect();
     sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
 
-    let today_str = today.format("%Y-%m-%d").to_string();
-    let start_7d = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
-    let start_30d = (today - Duration::days(29)).format("%Y-%m-%d").to_string();
-    let start_span_str = start_date.format("%Y-%m-%d").to_string();
-
     let mut total_by_day: HashMap<String, DailyTokenBucket> = HashMap::new();
     let mut project_7d_agg: HashMap<String, ProjectTokenRank> = HashMap::new();
 
-    let scanned_files = cached_results.len() as u32 + parsed_count;
-
-    let mut accumulate =
-        |file_path: &Path, cwd: Option<&str>, daily: &HashMap<String, DailyTokenBucket>| {
-            let mut sum_7d = DailyTokenBucket::default();
-            for (day, bucket) in daily {
-                if day.as_str() >= start_span_str.as_str() && day.as_str() <= today_str.as_str() {
-                    total_by_day
-                        .entry(day.clone())
-                        .or_default()
-                        .merge_from(bucket);
-                }
-                if day.as_str() >= start_7d.as_str() && day.as_str() <= today_str.as_str() {
-                    sum_7d.merge_from(bucket);
-                }
-            }
-            if sum_7d.total_tokens() > 0 {
-                let (key, proj_id, proj_name, proj_path) =
-                    if let Some(proj) = match_managed_project(cwd, &sorted_projects) {
-                        let name = proj
-                            .display_name
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                            .unwrap_or(&proj.folder_name)
-                            .to_string();
-                        (
-                            format!("id:{}", proj.id),
-                            Some(proj.id.clone()),
-                            name,
-                            Some(proj.path.clone()),
-                        )
-                    } else {
-                        let label = fallback_project_label(cwd, file_path);
-                        let path_opt = cwd.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-                        (
-                            format!(
-                                "raw:{}",
-                                path_opt
-                                    .as_deref()
-                                    .map(norm_path_lower)
-                                    .unwrap_or_else(|| label.to_lowercase())
-                            ),
-                            None,
-                            label,
-                            path_opt,
-                        )
-                    };
-                let entry = project_7d_agg.entry(key).or_insert(ProjectTokenRank {
-                    project_id: proj_id,
-                    project_name: proj_name,
-                    project_path: proj_path,
-                    total_tokens: 0,
-                    billed_tokens: 0,
-                    messages: 0,
-                });
-                entry.total_tokens = entry.total_tokens.saturating_add(sum_7d.total_tokens());
-                entry.billed_tokens = entry.billed_tokens.saturating_add(sum_7d.billed_tokens());
-                entry.messages = entry.messages.saturating_add(sum_7d.messages);
-            }
-        };
-
-    for (path, cwd, daily) in &cached_results {
-        accumulate(path, cwd.as_deref(), daily);
+    for (day, cwd, bucket) in daily_rows {
+        total_by_day
+            .entry(day.clone())
+            .or_default()
+            .merge_from(&bucket);
+        if day.as_str() >= start_7d.as_str() && day.as_str() <= today_str.as_str() && bucket.total_tokens() > 0 {
+            let cwd_opt = if cwd.trim().is_empty() {
+                None
+            } else {
+                Some(cwd.as_str())
+            };
+            let (key, proj_id, proj_name, proj_path) =
+                if let Some(proj) = match_managed_project(cwd_opt, &sorted_projects) {
+                    let name = proj
+                        .display_name
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&proj.folder_name)
+                        .to_string();
+                    (
+                        format!("id:{}", proj.id),
+                        Some(proj.id.clone()),
+                        name,
+                        Some(proj.path.clone()),
+                    )
+                } else {
+                    let label = fallback_project_label(cwd_opt, Path::new(&cwd));
+                    let path_opt = cwd_opt.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+                    (
+                        format!(
+                            "raw:{}",
+                            path_opt
+                                .as_deref()
+                                .map(norm_path_lower)
+                                .unwrap_or_else(|| label.to_lowercase())
+                        ),
+                        None,
+                        label,
+                        path_opt,
+                    )
+                };
+            let entry = project_7d_agg.entry(key).or_insert(ProjectTokenRank {
+                project_id: proj_id,
+                project_name: proj_name,
+                project_path: proj_path,
+                total_tokens: 0,
+                billed_tokens: 0,
+                messages: 0,
+            });
+            entry.total_tokens = entry.total_tokens.saturating_add(bucket.total_tokens());
+            entry.billed_tokens = entry.billed_tokens.saturating_add(bucket.billed_tokens());
+            entry.messages = entry.messages.saturating_add(bucket.messages);
+        }
     }
-    for item in &freshly_parsed {
-        accumulate(Path::new(&item.file_path), item.cwd.as_deref(), &item.daily);
-    }
+
+    let scanned_files = sync.discovered_files;
+    let parsed_count = sync.parsed_files;
 
     let mut days = Vec::with_capacity(span_days as usize);
     let mut today_tokens = 0u64;
@@ -549,6 +309,7 @@ pub fn get_token_usage_overview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use chrono::Utc;
     use tempfile::tempdir;
 

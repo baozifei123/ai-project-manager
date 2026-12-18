@@ -337,6 +337,7 @@ export interface ProjectView {
   customCommands: RunbookCommand[];
   preferredAiEngine?: AiEngine | null;
   companionCli?: CompanionCliConfig | null;
+  valueTier?: ProjectValueTier | null;
   createdAt: string;
   updatedAt: string;
   health: EngineeringHealth;
@@ -703,13 +704,53 @@ export interface GithubRepoVisibilityInfo {
 export interface PeriodReportProjectItem {
   projectId: string;
   projectName: string;
+  groupName?: string | null;
+  stage?: string;
   completedChanges: string[];
   progressEntries: string[];
   commitCount: number;
   commitSubjects: string[];
+  linesAdded?: number;
+  linesDeleted?: number;
+  filesChanged?: number;
+  newChangesCount?: number;
   tokenTotal?: number;
   tokenBilled?: number;
   tokenMessages?: number;
+  codexTokens?: number;
+  agyTokens?: number;
+  claudeSessions?: number;
+  codexSessions?: number;
+  t3Sessions?: number;
+  agySessions?: number;
+  totalSessions?: number;
+  sessionTurns?: number;
+  isNewProject?: boolean;
+  newProjectReason?: string | null;
+  isArchivedInPeriod?: boolean;
+  sessionOnly?: boolean;
+  workloadScore?: number;
+}
+
+export interface PeriodNewProjectSummary {
+  projectId: string;
+  projectName: string;
+  groupName: string | null;
+  stage: string;
+  reason: string;
+  commitCount: number;
+  linesAdded: number;
+  totalSessions: number;
+}
+
+export interface PeriodDailyBucket {
+  date: string;
+  commitCount: number;
+  linesAdded: number;
+  linesDeleted: number;
+  sessionCount: number;
+  tokens: number;
+  activeProjects: string[];
 }
 
 export interface PeriodReport {
@@ -720,10 +761,23 @@ export interface PeriodReport {
   totalCompletedChanges: number;
   totalProgressEntries: number;
   totalCommits: number;
+  totalLinesAdded?: number;
+  totalLinesDeleted?: number;
+  totalFilesChanged?: number;
+  totalNewChanges?: number;
   totalTokens?: number;
   totalBilledTokens?: number;
   totalTokenMessages?: number;
+  totalCodexTokens?: number;
+  totalAgyTokens?: number;
+  totalSessions?: number;
+  sessionOnlyProjectCount?: number;
   tokenCacheHitRate?: number | null;
+  newProjects?: PeriodNewProjectSummary[];
+  archivedInPeriod?: string[];
+  dailyActivity?: PeriodDailyBucket[];
+  telemetryEpoch?: number;
+  elapsedMs?: number;
   projects: PeriodReportProjectItem[];
   markdown: string;
 }
@@ -843,6 +897,7 @@ export type TokenSeriesAppFilter =
   | "all"
   | "claude"
   | "codex"
+  | "antigravity"
   | "workbuddy"
   | "other";
 
@@ -2301,4 +2356,248 @@ export interface GlobalAiAssetsInventory {
   localOnlySkillsCount: number;
   engineSkillCounts: Record<string, number>;
   cachedRadar: AiUpdateRadarReport | null;
+}
+
+export type ProjectValueTier = "core" | "utility" | "milestone" | "experimental";
+
+export type ProjectRankingLens =
+  | "value"
+  | "potential"
+  | "archived"
+  | "roi"
+  | "burn"
+  | "health"
+  | "risk";
+
+export type SessionRankingLens = "burn" | "discipline" | "bloat" | "activity";
+
+export type GroupRankingLens = "burn" | "roi" | "value" | "health";
+
+export interface GroupChampionItem {
+  projectId: string;
+  projectName: string;
+  stage: LifecycleStage;
+  score: number;
+  grade: string;
+  metricLabel: string;
+  periodTokens: number;
+}
+
+export interface GroupRankRecord {
+  groupKey: string;
+  groupLabel: string;
+  projectCount: number;
+  activeCount: number;
+  maintainedCount: number;
+  pausedCount: number;
+  archivedCount: number;
+  otherCount: number;
+  totalTokens: number;
+  prevTotalTokens: number | null;
+  tokenDeltaPct: number | null;
+  burnSharePct: number;
+  totalSessions: number;
+  totalCommits: number;
+  totalCompletedChanges: number;
+  totalProgress: number;
+  avgValueScore: number;
+  highValueCount: number;
+  avgRoiScore: number;
+  avgHealthScore: number;
+  highRiskCount: number;
+  champions: GroupChampionItem[];
+}
+
+export interface RankingsRequest {
+  days?: number | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  t3HomeOverride?: string | null;
+  sessionLimit?: number | null;
+}
+
+export interface ScoreFactor {
+  key: string;
+  label: string;
+  points: number;
+  maxPoints: number;
+  detail: string;
+  tone: "positive" | "neutral" | "warning" | "negative" | string;
+}
+
+export interface LensScore {
+  score: number;
+  grade: string;
+  verdict: string;
+  factors: ScoreFactor[];
+}
+
+export interface SessionDrilldownItem {
+  id: string;
+  engine: AiEngine | string;
+  title: string;
+  metricTokens: number;
+  isContextWindowOnly: boolean;
+  activityUnits: number;
+  cacheHitRate: number | null;
+  isArchived: boolean;
+  isPinned: boolean;
+  isGem: boolean;
+  lastActiveTs: number;
+  sessionId: string | null;
+  t3ThreadId: string | null;
+  projectPath: string | null;
+  contextStatus: string | null;
+}
+
+export interface ProjectRankRecord {
+  projectId: string;
+  projectName: string;
+  projectPath: string;
+  stage: LifecycleStage;
+  effectiveKind: ProjectKind;
+  priority: Priority;
+  isPinned: boolean;
+  isHidden: boolean;
+  isMissing: boolean;
+  valueTier: ProjectValueTier | null;
+  groupName: string | null;
+  currentFocus: string;
+  hasCompanionCli: boolean;
+  companionCliCommand: string | null;
+
+  periodTokens: number;
+  periodBilledTokens: number;
+  periodClaudeTokens: number;
+  periodCodexTokens: number;
+  periodAgyTokens?: number;
+  periodMessages: number;
+  periodCompletedChanges: number;
+  periodCommits: number;
+  periodProgress: number;
+  periodOutputScore: number;
+  tokensPerOutput: number | null;
+  avgCacheHitRate: number | null;
+  burnSharePct: number;
+  prevPeriodTokens?: number | null;
+  tokenDeltaPct?: number | null;
+  isNewInPeriod?: boolean;
+
+  lifetimeDoneChanges: number;
+  lifetimeOpenChanges: number;
+  lifetimeInProgressChanges: number;
+  lifetimeDroppedChanges: number;
+  highPriorityOpen: number;
+  lifetimeProgress: number;
+  totalCommits: number;
+  releaseArtifactCount: number;
+  latestTag: string | null;
+
+  sessionCountInRange: number;
+  claudeSessionsInRange: number;
+  codexSessionsInRange: number;
+  t3SessionsInRange: number;
+  agySessionsInRange: number;
+  enginesWithData: string[];
+  tokenCoverageIncomplete: boolean;
+  idleDays: number | null;
+  lastActiveTs: number | null;
+
+  potentialEligible: boolean;
+  potentialSignals: number;
+  value: LensScore;
+  potential: LensScore;
+  archivedRetro: LensScore;
+  roi: LensScore;
+  health: LensScore;
+  risk: LensScore;
+
+  topSessions: SessionDrilldownItem[];
+}
+
+export interface SessionRankRecord {
+  id: string;
+  engine: AiEngine | string;
+  title: string;
+  projectId: string | null;
+  projectName: string;
+  projectPath: string | null;
+  isUnassigned: boolean;
+  metricTokens: number;
+  isContextWindowOnly: boolean;
+  billedTokens: number | null;
+  cacheHitRate: number | null;
+  messages: number;
+  activityUnits: number;
+  activityUnitLabel: string;
+  lastActiveTs: number;
+  isArchived: boolean;
+  isSettled: boolean;
+  isPinned: boolean;
+  hasNote: boolean;
+  notePreview: string | null;
+  isGem: boolean;
+  contextStatus: string | null;
+  provider: string | null;
+  model: string | null;
+  sessionId: string | null;
+  t3ThreadId: string | null;
+  burnSharePct: number;
+  discipline: LensScore;
+  bloat: LensScore;
+}
+
+export interface UnassignedBurnBucket {
+  cwd: string | null;
+  folderName: string;
+  totalTokens: number;
+  sessionCount: number;
+  engines: string[];
+}
+
+export interface RankingsSummary {
+  totalProjects: number;
+  archivedProjects: number;
+  potentialCandidates: number;
+  highRiskProjects: number;
+  totalTokensInRange: number;
+  totalClaudeTokens: number;
+  totalCodexTokens: number;
+  totalAgyTokens?: number;
+  activeProjectsTokens?: number;
+  archivedProjectsTokens?: number;
+  unassignedTokens?: number;
+  unassignedBuckets?: UnassignedBurnBucket[];
+  totalSessionsInRange: number;
+  archivedSessionsInRange: number;
+  gemSessionsInRange: number;
+  bloatedSessionsInRange: number;
+}
+
+export interface RankingsSnapshot {
+  startDate: string;
+  endDate: string;
+  isAllTime: boolean;
+  spanDays: number;
+  generatedAt: string;
+  elapsedMs: number;
+  telemetryEpoch?: number;
+  summary: RankingsSummary;
+  projects: ProjectRankRecord[];
+  sessions: SessionRankRecord[];
+}
+
+export interface TelemetryStatus {
+  epoch: number;
+  schemaVersion: string;
+  watcherActive: boolean;
+  gitReposIndexed: number;
+  gitCommitsIndexed: number;
+  claudeFilesIndexed: number;
+  claudeDailyRows: number;
+  t3ThreadsIndexed: number;
+  codexSessionsIndexed: number;
+  agySessionsIndexed: number;
+  ccSwitchHourlyRows: number;
+  estimatedBytes: number;
 }

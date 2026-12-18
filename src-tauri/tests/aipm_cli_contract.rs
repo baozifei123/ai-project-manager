@@ -603,7 +603,7 @@ fn phase2_search_ai_doctor_cli_backup_and_report_contracts() {
     assert_eq!(rep_json["ok"], Value::Bool(true));
     assert_eq!(rep_json["report"]["totalProgressEntries"], Value::from(1));
     let md_disk = fs::read_to_string(&report_file).unwrap();
-    assert!(md_disk.contains("阶段工作复盘"));
+    assert!(md_disk.contains("工作量复盘") || md_disk.contains("阶段工作复盘"));
     assert!(md_disk.contains("Shipped Phase 2 CLI commands"));
 }
 

@@ -6,32 +6,25 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
-  Info,
   Lightbulb,
   Link2,
-  Play,
   RefreshCw,
-  TrendingUp,
+  Trophy,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { engineShortTag } from "../lib/aiEngine";
-import { formatRelativeTime } from "../lib/promptBundle";
-import { formatContextTokensCompact } from "../lib/t3codeUtils";
+import { getCachedPeriodReport, setCachedPeriodReport } from "../lib/pageCache";
 import {
   buildCrossEngineTopSessions,
   buildProjectRoiRows,
   generateTokenDiagnostics,
-  type CrossEngineSessionRow,
   type DiagnosticAction,
   type InsightsDateRange,
-  type ProjectRoiRow,
 } from "../lib/tokenDiagnostics";
 import {
   addDaysIso,
   dayCount,
-  formatTokenCount,
   isIsoDate,
   todayIso,
 } from "../lib/tokenHeatmap";
@@ -40,7 +33,9 @@ import type {
   AppSettings,
   CodexSessionEntry,
   PeriodReport,
+  ProjectRankingLens,
   ProjectView,
+  SessionRankingLens,
   T3Overview,
   TokenSessionRank,
 } from "../types";
@@ -57,38 +52,23 @@ const RANGE_OPTIONS: { key: InsightsPresetKey; label: string }[] = [
   { key: "custom", label: "自定义" },
 ];
 
-const VERDICT_META: Record<
-  ProjectRoiRow["verdict"],
-  { label: string; cls: string }
-> = {
-  efficient: {
-    label: "高产高效",
-    cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-  },
-  balanced: {
-    label: "正常推进",
-    cls: "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]",
-  },
-  high_burn_low_output: {
-    label: "高烧低收敛",
-    cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35",
-  },
-  exploration: {
-    label: "探索/待沉淀",
-    cls: "bg-zinc-500/10 text-[var(--text-muted)] border-[var(--border-hairline)]",
-  },
-};
-
 export interface TokenInsightsPanelProps {
   projects: ProjectView[];
   settings?: AppSettings | null;
   enabledAiEngines: AiEngine[];
   syncedRange?: InsightsDateRange | null;
+  hideLocalRangeControls?: boolean;
+  refreshNonce?: number;
   onClearPinnedDay?: () => void;
   onInspectProject?: (id: string) => void;
   onOpenProjectTab?: (id: string, tab: DetailTab) => void;
   onOpenSessionsRadar?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
+  onOpenRankings?: (opts: {
+    target?: "projects" | "groups" | "sessions";
+    projectLens?: ProjectRankingLens;
+    sessionLens?: SessionRankingLens;
+  }) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -97,11 +77,14 @@ export function TokenInsightsPanel({
   settings,
   enabledAiEngines,
   syncedRange,
+  hideLocalRangeControls = false,
+  refreshNonce = 0,
   onClearPinnedDay,
   onInspectProject,
   onOpenProjectTab,
   onOpenSessionsRadar,
   onOpenT3Thread,
+  onOpenRankings,
   onToast,
 }: TokenInsightsPanelProps) {
   const [followHeatmap, setFollowHeatmap] = useState<boolean>(true);
@@ -110,14 +93,15 @@ export function TokenInsightsPanel({
     addDaysIso(todayIso(), -13)
   );
   const [customEnd, setCustomEnd] = useState<string>(() => todayIso());
-  const [engineFilter, setEngineFilter] = useState<"all" | "claude" | "codex" | "t3">("all");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [claudeSessions, setClaudeSessions] = useState<TokenSessionRank[]>([]);
   const [codexSessions, setCodexSessions] = useState<CodexSessionEntry[]>([]);
   const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
   const [periodReport, setPeriodReport] = useState<PeriodReport | null>(null);
   const [scannedCount, setScannedCount] = useState(0);
   const requestIdRef = useRef(0);
+  const lastRefreshNonceRef = useRef(refreshNonce);
   const prevPinnedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -133,7 +117,7 @@ export function TokenInsightsPanel({
   const t3HomeOverride = settings?.t3codeHomePath?.trim() || null;
 
   const activeRange = useMemo<InsightsDateRange>(() => {
-    if (followHeatmap && syncedRange) {
+    if ((hideLocalRangeControls || followHeatmap) && syncedRange) {
       return syncedRange;
     }
     const today = todayIso();
@@ -222,44 +206,89 @@ export function TokenInsightsPanel({
     setCustomEnd(nextEnd);
   };
 
-  const loadAll = useCallback(async () => {
-    const reqId = requestIdRef.current + 1;
-    requestIdRef.current = reqId;
-    setLoading(true);
-    try {
-      const rangeArg = {
-        startDate: activeRange.startDate,
-        endDate: activeRange.endDate,
-      };
-      const [board, rep, codex, t3] = await Promise.all([
-        api.getTokenSessionLeaderboard(spanDays, 25, rangeArg).catch(() => null),
-        api.generatePeriodReport(spanDays, rangeArg).catch(() => null),
-        enabledAiEngines.includes("codex")
-          ? api.listCodexSessions(false).catch(() => [] as CodexSessionEntry[])
-          : Promise.resolve([] as CodexSessionEntry[]),
-        enabledAiEngines.includes("t3")
-          ? api.getT3Overview(t3HomeOverride).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (requestIdRef.current !== reqId) return;
-      if (board) {
-        setClaudeSessions(board.sessions);
-        setScannedCount(board.totalSessionsScanned);
-      } else {
-        setClaudeSessions([]);
-        setScannedCount(0);
+  const loadAll = useCallback(
+    async (forceRefresh = false) => {
+      const reqId = requestIdRef.current + 1;
+      requestIdRef.current = reqId;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const rangeArg = {
+          startDate: activeRange.startDate,
+          endDate: activeRange.endDate,
+        };
+        const reportKey = `${activeRange.startDate}|${activeRange.endDate}`;
+        const cachedRep = forceRefresh ? null : getCachedPeriodReport(reportKey);
+        let reuseCachedRep = false;
+        if (forceRefresh) {
+          await api.ensureTelemetryFresh(t3HomeOverride, true).catch(() => -1);
+        } else if (cachedRep && (cachedRep.telemetryEpoch ?? 0) > 0) {
+          const liveEpoch = await api
+            .ensureTelemetryFresh(t3HomeOverride, false)
+            .catch(() => -1);
+          if (liveEpoch === cachedRep.telemetryEpoch) {
+            reuseCachedRep = true;
+          }
+        }
+        let anyError: string | null = null;
+        const [board, rep, codex, t3] = await Promise.all([
+          api.getTokenSessionLeaderboard(spanDays, 25, rangeArg).catch((e) => {
+            anyError = anyError ?? String(e);
+            return null;
+          }),
+          reuseCachedRep && cachedRep
+            ? Promise.resolve(cachedRep)
+            : api
+                .generatePeriodReport(spanDays, rangeArg)
+                .then((r) => {
+                  setCachedPeriodReport(reportKey, r);
+                  return r;
+                })
+                .catch((e) => {
+                  anyError = anyError ?? String(e);
+                  return null;
+                }),
+          enabledAiEngines.includes("codex")
+            ? api.listCodexSessions(false).catch(() => [] as CodexSessionEntry[])
+            : Promise.resolve([] as CodexSessionEntry[]),
+          enabledAiEngines.includes("t3")
+            ? api.getT3Overview(t3HomeOverride).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (requestIdRef.current !== reqId) return;
+        if (!board && !rep && anyError) {
+          setLoadError(anyError);
+          onToast(`效能诊断加载失败: ${anyError}`, "error");
+        }
+        if (board) {
+          setClaudeSessions(board.sessions);
+          setScannedCount(board.totalSessionsScanned);
+        } else {
+          setClaudeSessions([]);
+          setScannedCount(0);
+        }
+        setPeriodReport(rep);
+        setCodexSessions(codex);
+        setT3Overview(t3);
+      } finally {
+        if (requestIdRef.current === reqId) setLoading(false);
       }
-      setPeriodReport(rep);
-      setCodexSessions(codex);
-      setT3Overview(t3);
-    } finally {
-      if (requestIdRef.current === reqId) setLoading(false);
-    }
-  }, [activeRange.startDate, activeRange.endDate, spanDays, enabledAiEngines, t3HomeOverride]);
+    },
+    [
+      activeRange.startDate,
+      activeRange.endDate,
+      spanDays,
+      enabledAiEngines,
+      t3HomeOverride,
+      onToast,
+    ]
+  );
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    const isExplicitRefresh = refreshNonce !== lastRefreshNonceRef.current;
+    lastRefreshNonceRef.current = refreshNonce;
+    void loadAll(isExplicitRefresh);
+  }, [loadAll, refreshNonce]);
 
   const crossSessions = useMemo(
     () =>
@@ -285,12 +314,6 @@ export function TokenInsightsPanel({
     ]
   );
 
-  const visibleSessions = useMemo(() => {
-    return crossSessions
-      .filter((s) => engineFilter === "all" || s.engine === engineFilter)
-      .slice(0, 15);
-  }, [crossSessions, engineFilter]);
-
   const roiRows = useMemo(
     () => buildProjectRoiRows(periodReport, claudeSessions),
     [periodReport, claudeSessions]
@@ -304,8 +327,9 @@ export function TokenInsightsPanel({
         crossSessions,
         roiRows,
         projects,
+        rangeLabel: activeRange.label,
       }),
-    [periodReport, claudeSessions, crossSessions, roiRows, projects]
+    [periodReport, claudeSessions, crossSessions, roiRows, projects, activeRange.label]
   );
 
   const handleAction = (action: DiagnosticAction) => {
@@ -322,29 +346,6 @@ export function TokenInsightsPanel({
     }
   };
 
-  const handleResumeSession = async (s: CrossEngineSessionRow) => {
-    try {
-      if (s.engine === "t3" && s.t3ThreadId) {
-        await api.focusT3AppWindow(t3HomeOverride, s.projectPath, s.t3ThreadId);
-        onToast(`已聚焦 T3 线程：${s.title}`, "success");
-        return;
-      }
-      if (!s.projectPath || !s.sessionId) {
-        if (s.projectId) onInspectProject?.(s.projectId);
-        return;
-      }
-      if (s.engine === "claude") {
-        await api.openClaudeSessionSmart(s.projectPath, s.sessionId, null);
-        onToast(`已唤起 Claude 会话：${s.title}`, "success");
-      } else {
-        await api.openCodexResumeTerminal(s.projectPath, s.sessionId);
-        onToast(`已唤起 Codex 会话：${s.title}`, "success");
-      }
-    } catch (e) {
-      onToast(String(e), "error");
-    }
-  };
-
   return (
     <div data-testid="token-insights-panel" className="space-y-4">
       {/* Header Bar */}
@@ -354,7 +355,7 @@ export function TokenInsightsPanel({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <Lightbulb className="h-4 w-4 text-amber-500" />
-                深度效能诊断 · 单会话账单 · 项目投入产出比
+                行动型效能诊断与省流建议
               </h2>
               {followHeatmap && syncedRange ? (
                 syncedRange.isPinnedDay ? (
@@ -401,10 +402,17 @@ export function TokenInsightsPanel({
                   ? activeRange.startDate
                   : `${activeRange.startDate} ~ ${activeRange.endDate}`}
               </span>{" "}
-              · 已扫描 {scannedCount} 个 Claude 会话 + 区间活跃 Codex / T3
+              · 已扫描 {scannedCount} 个 Claude 会话
+              {(() => {
+                const extras: string[] = [];
+                if (enabledAiEngines.includes("codex")) extras.push("Codex");
+                if (enabledAiEngines.includes("t3")) extras.push("T3");
+                return extras.length > 0 ? ` + 区间活跃 ${extras.join(" / ")}` : "";
+              })()}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {!hideLocalRangeControls && (
             <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
               {RANGE_OPTIONS.map((opt) => {
                 const active = !followHeatmap && localPreset === opt.key;
@@ -425,7 +433,8 @@ export function TokenInsightsPanel({
                 );
               })}
             </div>
-            {!followHeatmap && localPreset === "custom" && (
+            )}
+            {!hideLocalRangeControls && !followHeatmap && localPreset === "custom" && (
               <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
@@ -476,19 +485,49 @@ export function TokenInsightsPanel({
                 </button>
               </div>
             )}
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadAll()}
-              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
-              title="重新诊断"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
+            {!hideLocalRangeControls && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void loadAll(true)}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+                title="重新诊断"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Section A: Actionable Local Diagnostics */}
+        {loading && advices.length === 0 ? (
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className="h-24 animate-pulse rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)]/60 p-3.5"
+              />
+            ))}
+          </div>
+        ) : loadError && advices.length === 0 ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/8 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-400">
+            <span className="truncate">效能诊断加载失败：{loadError}</span>
+            <button
+              type="button"
+              onClick={() => void loadAll(true)}
+              className="shrink-0 rounded-md border border-rose-500/35 px-2 py-0.5 text-[11px] font-semibold hover:bg-rose-500/10"
+            >
+              重试
+            </button>
+          </div>
+        ) : advices.length === 0 ? (
+          <div className="flex items-center gap-2 rounded-xl border border-dashed border-[var(--border-hairline)] bg-[var(--surface-base)]/40 px-4 py-3 text-xs text-[var(--text-muted)]">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500/80" />
+            <span>
+              当前统计区间（{activeRange.label}）暂无高耗或异常对话记录，切换更大时间窗可查看更多诊断建议。
+            </span>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
           {advices.map((a) => (
             <div
@@ -536,211 +575,52 @@ export function TokenInsightsPanel({
             </div>
           ))}
         </div>
-      </div>
-
-      {/* Section B & C Grid: Top Sessions Leaderboard + Project ROI Matrix */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        {/* Top Token Sessions Leaderboard */}
-        <div className="pm-card flex flex-col rounded-2xl border border-[var(--border-hairline)] p-5 xl:col-span-7">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                Top 烧 Token 会话榜（{activeRange.label}）
-              </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Claude 精确按区间聚合；Codex 为区间内活跃会话累计，T3 为活跃线程当前水位
-              </p>
-            </div>
-            <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+        )}
+        {/* Deep links to unified multi-lens Rankings tab */}
+        {onOpenRankings && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3.5">
+            <span className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <Trophy className="h-3.5 w-3.5 text-amber-500" />
+              单会话账单与项目 ROI 已统一升级至「榜单与评分」（含价值/潜力/归档复盘与透明算分拆解）：
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  { id: "all", label: "全部" },
-                  { id: "claude", label: "Claude" },
-                  { id: "codex", label: "Codex" },
-                  { id: "t3", label: "T3 水位" },
-                ] as const
-              ).map((tab) => (
+                  {
+                    label: "价值榜",
+                    opts: { target: "projects" as const, projectLens: "value" as const },
+                  },
+                  {
+                    label: "潜力遗珠",
+                    opts: { target: "projects" as const, projectLens: "potential" as const },
+                  },
+                  {
+                    label: "归档复盘",
+                    opts: { target: "projects" as const, projectLens: "archived" as const },
+                  },
+                  {
+                    label: "投入产出 ROI",
+                    opts: { target: "projects" as const, projectLens: "roi" as const },
+                  },
+                  {
+                    label: "高耗/膨胀会话",
+                    opts: { target: "sessions" as const, sessionLens: "bloat" as const },
+                  },
+                ]
+              ).map((link) => (
                 <button
-                  key={tab.id}
+                  key={link.label}
                   type="button"
-                  onClick={() => setEngineFilter(tab.id)}
-                  className={`rounded-md px-2 py-0.5 font-medium transition ${
-                    engineFilter === tab.id
-                      ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
+                  onClick={() => onOpenRankings(link.opts)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                 >
-                  {tab.label}
+                  {link.label}
+                  <ArrowUpRight className="h-3 w-3" />
                 </button>
               ))}
             </div>
           </div>
-
-          {loading && visibleSessions.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              正在汇总会话级 Token 账单…
-            </div>
-          ) : visibleSessions.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              该时间范围暂无会话消耗记录
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border-hairline)]">
-              {visibleSessions.map((s, idx) => (
-                <div
-                  key={s.id}
-                  className="group flex items-center gap-3 py-2.5 text-xs"
-                >
-                  <span className="w-5 shrink-0 font-mono text-[11px] font-semibold text-[var(--text-muted)]">
-                    {String(idx + 1).padStart(2, "0")}
-                  </span>
-                  <span className="flex h-6 w-8 shrink-0 items-center justify-center rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] font-mono text-[10px] font-bold text-[var(--accent)]">
-                    {engineShortTag(s.engine)}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className="truncate font-medium text-[var(--text-primary)]"
-                        title={s.title}
-                      >
-                        {s.title}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
-                      {s.projectId && onInspectProject ? (
-                        <button
-                          type="button"
-                          onClick={() => onInspectProject(s.projectId!)}
-                          className="font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
-                        >
-                          {s.projectName}
-                        </button>
-                      ) : (
-                        <span>{s.projectName}</span>
-                      )}
-                      {s.messages > 0 && <span>· {s.messages} 轮</span>}
-                      {s.cacheHitRate != null && (
-                        <span
-                          className={
-                            s.cacheHitRate < 0.65
-                              ? "font-semibold text-rose-500"
-                              : "text-emerald-600 dark:text-emerald-400"
-                          }
-                        >
-                          · 缓存 {(s.cacheHitRate * 100).toFixed(0)}%
-                        </span>
-                      )}
-                      {s.lastActiveTs > 0 && (
-                        <span>· {formatRelativeTime(s.lastActiveTs)}</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right font-mono">
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {s.isContextWindowOnly
-                        ? formatContextTokensCompact(s.metricTokens)
-                        : formatTokenCount(s.metricTokens)}
-                    </div>
-                    <div className="text-[10px] text-[var(--text-muted)]">
-                      {s.isContextWindowOnly
-                        ? "窗口水位"
-                        : s.engine === "codex"
-                        ? "会话累计"
-                        : s.billedTokens != null
-                        ? `新增 ${formatTokenCount(s.billedTokens)}`
-                        : "累计"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    title="唤起/定位此会话"
-                    onClick={() => void handleResumeSession(s)}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] opacity-70 transition group-hover:opacity-100 hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-                  >
-                    <Play className="h-3 w-3 fill-current" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Project Token vs Output ROI Matrix */}
-        <div className="pm-card flex flex-col rounded-2xl border border-[var(--border-hairline)] p-5 xl:col-span-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <TrendingUp className="h-4 w-4 text-[var(--accent)]" />
-                项目投入产出比（ROI）
-              </h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Token 消耗对照同期 Git 提交与已完成待改数
-              </p>
-            </div>
-            <span
-              title="产出分 = 完成待改×2 + Git提交 + 进展日志"
-              className="text-[var(--text-muted)]"
-            >
-              <Info className="h-3.5 w-3.5" />
-            </span>
-          </div>
-
-          {roiRows.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              暂无同期项目消耗与产出数据
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border-hairline)]">
-              {roiRows.slice(0, 12).map((row) => {
-                const vm = VERDICT_META[row.verdict];
-                return (
-                  <div
-                    key={row.projectId}
-                    onClick={() => onInspectProject?.(row.projectId)}
-                    className="flex cursor-pointer items-center justify-between gap-2.5 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/40 rounded-lg px-1.5 -mx-1.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-semibold text-[var(--text-primary)]">
-                          {row.projectName}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-md border px-1.5 py-0.2 text-[9.5px] font-semibold ${vm.cls}`}
-                        >
-                          {vm.label}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                        <span>提交 {row.commitCount}</span>
-                        <span>· 待改完成 {row.completedChanges}</span>
-                        <span>· 日志 {row.progressCount}</span>
-                        {row.avgCacheHitRate != null && (
-                          <span>
-                            · 缓存 {(row.avgCacheHitRate * 100).toFixed(0)}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right font-mono">
-                      <div className="font-semibold text-[var(--text-primary)]">
-                        {row.tokenTotal > 0
-                          ? formatTokenCount(row.tokenTotal)
-                          : "—"}
-                      </div>
-                      <div className="text-[10px] text-[var(--text-muted)]">
-                        {row.tokensPerOutput != null
-                          ? `${formatTokenCount(row.tokensPerOutput)}/产出`
-                          : row.tokenTotal > 0
-                          ? "暂无产出"
-                          : "零消耗"}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );

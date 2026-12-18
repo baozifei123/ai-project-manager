@@ -1,7 +1,8 @@
 use crate::common::{print_output, project_label, require_project, ParsedArgs};
 use crate::help::module_help;
 use ai_project_manager_lib::db::Database;
-use ai_project_manager_lib::models::UpdateProjectInput;
+use ai_project_manager_lib::models::{LifecycleStage, UpdateProjectInput};
+use ai_project_manager_lib::rankings::{self, RankingsRequest};
 use ai_project_manager_lib::token_usage_range;
 use chrono::{Duration, Local};
 use serde_json::{json, Value};
@@ -146,6 +147,417 @@ pub fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) 
                 from, to, total_tokens, total_messages, total_cost
             );
             print_output(as_json, &val, &human);
+            Ok(())
+        }
+        "rank" | "rankings" | "board" => {
+            let target = args
+                .get("target")
+                .unwrap_or("projects")
+                .trim()
+                .to_lowercase();
+            let is_sessions = matches!(target.as_str(), "session" | "sessions");
+            let is_groups = matches!(target.as_str(), "group" | "groups" | "category" | "categories" | "track" | "tracks");
+            let default_lens = if is_sessions || is_groups { "burn" } else { "value" };
+            let lens = args
+                .get("lens")
+                .unwrap_or(default_lens)
+                .trim()
+                .to_lowercase();
+            let limit: usize = args
+                .get("limit")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(20)
+                .clamp(1, 200);
+
+            let is_archived_lens = !is_sessions && !is_groups && lens == "archived";
+            let all_time = args.has("all") || (is_archived_lens && args.get("days").is_none() && args.get("from").is_none());
+            let days_opt = if all_time {
+                Some(0)
+            } else {
+                args.get("days").and_then(|s| s.parse::<u32>().ok())
+            };
+            let start_date = if all_time {
+                Some("all".to_string())
+            } else {
+                args.get("from")
+                    .or_else(|| args.get("since"))
+                    .map(|s| s.to_string())
+            };
+            let end_date = args
+                .get("to")
+                .or_else(|| args.get("until"))
+                .map(|s| s.to_string());
+
+            let snap = rankings::compute_rankings_snapshot(
+                db,
+                &RankingsRequest {
+                    days: days_opt,
+                    start_date,
+                    end_date,
+                    t3_home_override: args.get("t3-home").map(|s| s.to_string()),
+                    session_limit: Some(250),
+                },
+            )?;
+
+            if is_groups {
+                let only_archived = args.has("only-archived");
+                let include_archived = args.has("include-archived") || snap.is_all_time || only_archived;
+                let mut rows = rankings::build_group_rankings(
+                    &snap.projects,
+                    &lens,
+                    include_archived,
+                    only_archived,
+                );
+                rows.truncate(limit);
+
+                let lines: Vec<String> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, g)| {
+                        let champs: Vec<String> = g
+                            .champions
+                            .iter()
+                            .map(|c| format!("{}({})", c.project_name, c.metric_label))
+                            .collect();
+                        let headline = match lens.as_str() {
+                            "roi" => format!(
+                                "均ROI {}分 · {}提交/{}待改",
+                                g.avg_roi_score, g.total_commits, g.total_completed_changes
+                            ),
+                            "value" => format!(
+                                "均价值 {}分 · A/S主力 {}个",
+                                g.avg_value_score, g.high_value_count
+                            ),
+                            "health" => format!(
+                                "均工程 {}分 · 中高风险 {}个",
+                                g.avg_health_score, g.high_risk_count
+                            ),
+                            _ => format!(
+                                "{} tok ({:.1}%) · {}会话",
+                                g.total_tokens, g.burn_share_pct, g.total_sessions
+                            ),
+                        };
+                        format!(
+                            "{:>2}. {} ({}个项目) | {} | Top: {}",
+                            i + 1,
+                            g.group_label,
+                            g.project_count,
+                            headline,
+                            if champs.is_empty() { "—".to_string() } else { champs.join(" / ") }
+                        )
+                    })
+                    .collect();
+
+                let val = json!({
+                    "ok": true,
+                    "target": "groups",
+                    "lens": lens,
+                    "startDate": snap.start_date,
+                    "endDate": snap.end_date,
+                    "elapsedMs": snap.elapsed_ms,
+                    "telemetryEpoch": snap.telemetry_epoch,
+                    "summary": snap.summary,
+                    "items": rows,
+                });
+                let human = if lines.is_empty() {
+                    format!("赛道榜 ({lens}, {} ~ {}) 暂无匹配赛道", snap.start_date, snap.end_date)
+                } else {
+                    format!(
+                        "赛道榜 · 口径 `{}` ({} ~ {}, 共 {} 条赛道):\n{}",
+                        lens,
+                        snap.start_date,
+                        snap.end_date,
+                        lines.len(),
+                        lines.join("\n")
+                    )
+                };
+                print_output(as_json, &val, &human);
+                Ok(())
+            } else if is_sessions {
+                let engine_filter = args
+                    .get("engine")
+                    .unwrap_or("all")
+                    .trim()
+                    .to_lowercase();
+                let only_archived = args.has("only-archived");
+                let only_gems = args.has("only-gems");
+                let hide_unassigned = args.has("hide-unassigned");
+
+                let mut rows: Vec<_> = snap
+                    .sessions
+                    .into_iter()
+                    .filter(|s| engine_filter == "all" || s.engine == engine_filter)
+                    .filter(|s| !only_archived || s.is_archived)
+                    .filter(|s| !only_gems || s.is_gem)
+                    .filter(|s| !hide_unassigned || !s.is_unassigned)
+                    .collect();
+
+                match lens.as_str() {
+                    "discipline" => rows.sort_by(|a, b| {
+                        b.discipline
+                            .score
+                            .cmp(&a.discipline.score)
+                            .then_with(|| b.is_gem.cmp(&a.is_gem))
+                            .then_with(|| b.last_active_ts.cmp(&a.last_active_ts))
+                    }),
+                    "bloat" => rows.sort_by(|a, b| {
+                        b.bloat
+                            .score
+                            .cmp(&a.bloat.score)
+                            .then_with(|| b.metric_tokens.cmp(&a.metric_tokens))
+                    }),
+                    "activity" => rows.sort_by(|a, b| {
+                        b.activity_units
+                            .cmp(&a.activity_units)
+                            .then_with(|| b.last_active_ts.cmp(&a.last_active_ts))
+                    }),
+                    _ => rows.sort_by(|a, b| {
+                        b.metric_tokens
+                            .cmp(&a.metric_tokens)
+                            .then_with(|| b.activity_units.cmp(&a.activity_units))
+                    }),
+                }
+                rows.truncate(limit);
+
+                let lines: Vec<String> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let score_str = match lens.as_str() {
+                            "discipline" => format!("[{} {}分] {}", s.discipline.grade, s.discipline.score, s.discipline.verdict),
+                            "bloat" => format!("[{} {}分] {}", s.bloat.grade, s.bloat.score, s.bloat.verdict),
+                            "activity" => s.activity_unit_label.clone(),
+                            _ => format!(
+                                "{} tok{}",
+                                s.metric_tokens,
+                                if s.is_context_window_only { "(窗口)" } else { "" }
+                            ),
+                        };
+                        format!(
+                            "{:>2}. [{}] {} | {} | {}{}{}",
+                            i + 1,
+                            s.engine.to_uppercase(),
+                            s.title,
+                            s.project_name,
+                            score_str,
+                            if s.is_archived { " [已归档]" } else { "" },
+                            if s.is_gem { " ★" } else { "" }
+                        )
+                    })
+                    .collect();
+
+                let val = json!({
+                    "ok": true,
+                    "target": "sessions",
+                    "lens": lens,
+                    "startDate": snap.start_date,
+                    "endDate": snap.end_date,
+                    "elapsedMs": snap.elapsed_ms,
+                    "telemetryEpoch": snap.telemetry_epoch,
+                    "summary": snap.summary,
+                    "items": rows,
+                });
+                let human = if lines.is_empty() {
+                    format!("会话榜 ({lens}, {} ~ {}) 暂无匹配记录", snap.start_date, snap.end_date)
+                } else {
+                    format!(
+                        "会话榜 · 口径 `{}` ({} ~ {}, Top {}):\n{}",
+                        lens,
+                        snap.start_date,
+                        snap.end_date,
+                        lines.len(),
+                        lines.join("\n")
+                    )
+                };
+                print_output(as_json, &val, &human);
+                Ok(())
+            } else {
+                let only_archived = args.has("only-archived") || is_archived_lens;
+                let include_archived = args.has("include-archived") || snap.is_all_time || only_archived;
+
+                let mut rows: Vec<_> = snap
+                    .projects
+                    .into_iter()
+                    .filter(|p| {
+                        if only_archived {
+                            p.stage == LifecycleStage::Archived
+                        } else if include_archived {
+                            true
+                        } else {
+                            p.stage != LifecycleStage::Archived
+                        }
+                    })
+                    .filter(|p| lens != "potential" || p.potential_eligible)
+                    .collect();
+
+                match lens.as_str() {
+                    "potential" => rows.sort_by(|a, b| {
+                        b.potential
+                            .score
+                            .cmp(&a.potential.score)
+                            .then_with(|| b.potential_signals.cmp(&a.potential_signals))
+                    }),
+                    "archived" => rows.sort_by(|a, b| {
+                        b.archived_retro
+                            .score
+                            .cmp(&a.archived_retro.score)
+                            .then_with(|| b.lifetime_done_changes.cmp(&a.lifetime_done_changes))
+                    }),
+                    "roi" => rows.sort_by(|a, b| {
+                        b.roi
+                            .score
+                            .cmp(&a.roi.score)
+                            .then_with(|| b.period_output_score.cmp(&a.period_output_score))
+                    }),
+                    "burn" => rows.sort_by(|a, b| {
+                        b.period_tokens
+                            .cmp(&a.period_tokens)
+                            .then_with(|| b.session_count_in_range.cmp(&a.session_count_in_range))
+                    }),
+                    "health" => rows.sort_by(|a, b| {
+                        b.health
+                            .score
+                            .cmp(&a.health.score)
+                            .then_with(|| a.project_name.cmp(&b.project_name))
+                    }),
+                    "risk" => rows.sort_by(|a, b| {
+                        b.risk
+                            .score
+                            .cmp(&a.risk.score)
+                            .then_with(|| b.high_priority_open.cmp(&a.high_priority_open))
+                    }),
+                    _ => rows.sort_by(|a, b| {
+                        b.value
+                            .score
+                            .cmp(&a.value.score)
+                            .then_with(|| b.period_tokens.cmp(&a.period_tokens))
+                    }),
+                }
+                rows.truncate(limit);
+
+                let lines: Vec<String> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let badge = match lens.as_str() {
+                            "potential" => format!("[{} {}分] {}", p.potential.grade, p.potential.score, p.potential.verdict),
+                            "archived" => format!("[{} {}分] {}", p.archived_retro.grade, p.archived_retro.score, p.archived_retro.verdict),
+                            "roi" => format!("[{} {}分] {}", p.roi.grade, p.roi.score, p.roi.verdict),
+                            "burn" => format!(
+                                "{} tok ({:.1}% · C:{} X:{} AGY:{}) · {} 会话",
+                                p.period_tokens,
+                                p.burn_share_pct,
+                                p.period_claude_tokens,
+                                p.period_codex_tokens,
+                                p.period_agy_tokens,
+                                p.session_count_in_range
+                            ),
+                            "health" => format!("[{} {}分] {}", p.health.grade, p.health.score, p.health.verdict),
+                            "risk" => format!("[{} {}分] {}", p.risk.grade, p.risk.score, p.risk.verdict),
+                            _ => format!("[{} {}分] {}", p.value.grade, p.value.score, p.value.verdict),
+                        };
+                        format!(
+                            "{:>2}. {} ({}) | {}",
+                            i + 1,
+                            p.project_name,
+                            p.stage.as_str(),
+                            badge
+                        )
+                    })
+                    .collect();
+
+                let val = json!({
+                    "ok": true,
+                    "target": "projects",
+                    "lens": lens,
+                    "startDate": snap.start_date,
+                    "endDate": snap.end_date,
+                    "elapsedMs": snap.elapsed_ms,
+                    "telemetryEpoch": snap.telemetry_epoch,
+                    "summary": snap.summary,
+                    "items": rows,
+                });
+                let human = if lines.is_empty() {
+                    format!("项目榜 ({lens}, {} ~ {}) 暂无匹配项目", snap.start_date, snap.end_date)
+                } else {
+                    format!(
+                        "项目榜 · 口径 `{}` ({} ~ {}, Top {}):\n{}",
+                        lens,
+                        snap.start_date,
+                        snap.end_date,
+                        lines.len(),
+                        lines.join("\n")
+                    )
+                };
+                print_output(as_json, &val, &human);
+                Ok(())
+            }
+        }
+        "telemetry" => {
+            if args.has("rebuild-telemetry") || args.has("rebuild") {
+                let dry_run = args.has("dry-run");
+                if dry_run {
+                    let st = ai_project_manager_lib::telemetry::get_telemetry_status(db)?;
+                    let val = json!({ "ok": true, "dryRun": true, "wouldRebuild": true, "telemetry": st });
+                    print_output(
+                        as_json,
+                        &val,
+                        &format!(
+                            "[预演] 将清空并重建 ULTE 遥测事实库（当前：Git {} 仓/{} 提交 · Claude {} 文件 · T3 {} · Codex {} · AGY {} · 约 {:.1} KB）",
+                            st.git_repos_indexed,
+                            st.git_commits_indexed,
+                            st.claude_files_indexed,
+                            st.t3_threads_indexed,
+                            st.codex_sessions_indexed,
+                            st.agy_sessions_indexed,
+                            st.estimated_bytes as f64 / 1024.0
+                        ),
+                    );
+                    return Ok(());
+                }
+                let started = std::time::Instant::now();
+                let st = ai_project_manager_lib::telemetry::rebuild_telemetry(db, args.get("t3-home"))?;
+                let ms = started.elapsed().as_millis() as u64;
+                let val = json!({ "ok": true, "rebuilt": true, "elapsedMs": ms, "telemetry": st });
+                print_output(
+                    as_json,
+                    &val,
+                    &format!(
+                        "已重建 ULTE 遥测事实库（{} ms）：Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                        ms,
+                        st.git_repos_indexed,
+                        st.git_commits_indexed,
+                        st.claude_files_indexed,
+                        st.claude_daily_rows,
+                        st.t3_threads_indexed,
+                        st.codex_sessions_indexed,
+                        st.agy_sessions_indexed,
+                        st.cc_switch_hourly_rows,
+                        st.estimated_bytes as f64 / 1024.0
+                    ),
+                );
+                return Ok(());
+            }
+            let st = ai_project_manager_lib::telemetry::get_telemetry_status(db)?;
+            let val = json!({ "ok": true, "telemetry": st });
+            print_output(
+                as_json,
+                &val,
+                &format!(
+                    "ULTE 遥测库 (epoch #{}, {}): Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                    st.epoch,
+                    st.schema_version,
+                    st.git_repos_indexed,
+                    st.git_commits_indexed,
+                    st.claude_files_indexed,
+                    st.claude_daily_rows,
+                    st.t3_threads_indexed,
+                    st.codex_sessions_indexed,
+                    st.agy_sessions_indexed,
+                    st.cc_switch_hourly_rows,
+                    st.estimated_bytes as f64 / 1024.0
+                ),
+            );
             Ok(())
         }
         _ => Err(format!("未知 stats 子命令：{sub}\n\n{}", module_help("stats"))),

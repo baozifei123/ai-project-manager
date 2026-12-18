@@ -267,7 +267,8 @@ export function buildProjectRoiRows(
   const seenIds = new Set<string>();
   const rows: ProjectRoiRow[] = (report?.projects ?? []).map((p): ProjectRoiRow => {
     seenIds.add(p.projectId);
-    const tokenTotal = p.tokenTotal ?? 0;
+    const tokenTotal =
+      (p.tokenTotal ?? 0) + (p.codexTokens ?? 0) + (p.agyTokens ?? 0);
     const tokenBilled = p.tokenBilled ?? 0;
     const tokenMessages = p.tokenMessages ?? 0;
     const completedChanges = p.completedChanges.length;
@@ -340,6 +341,7 @@ export function generateTokenDiagnostics(params: {
   crossSessions: CrossEngineSessionRow[];
   roiRows: ProjectRoiRow[];
   projects: ProjectView[];
+  rangeLabel?: string;
 }): TokenDiagnosticAdvice[] {
   const { report, claudeSessions, crossSessions, roiRows, projects } = params;
   const advices: TokenDiagnosticAdvice[] = [];
@@ -444,7 +446,7 @@ export function generateTokenDiagnostics(params: {
       severity: "high",
       category: "roi",
       title: `高消耗低收敛：「${top.projectName}」尚未落地产出`,
-      detail: `近 ${report?.days ?? 14} 天已消耗 ${formatTokenCount(
+      detail: `${params.rangeLabel ?? `近 ${report?.days ?? 14} 天`}已消耗 ${formatTokenCount(
         top.tokenTotal
       )}（${top.tokenMessages} 轮），但同期 Git 提交 0 次、完成待改 0 项。建议先切 Plan 模式收口边界，或将大任务拆成 2~3 条小待改逐个闭环。`,
       metricBadge: `${formatTokenCount(top.tokenTotal)} / 0 提交`,
@@ -527,13 +529,15 @@ export function generateTokenDiagnostics(params: {
 
 export function formatDiagnosticsMarkdown(params: {
   days: number;
+  rangeLabel?: string;
   advices: TokenDiagnosticAdvice[];
   topSessions: CrossEngineSessionRow[];
   roiRows: ProjectRoiRow[];
 }): string {
-  const { days, advices, topSessions, roiRows } = params;
+  const { days, rangeLabel, advices, topSessions, roiRows } = params;
+  const label = rangeLabel?.trim() || (days <= 0 ? "全部历史" : `近 ${days} 天`);
   const lines: string[] = [];
-  lines.push(`## Token 效能诊断与省流建议（近 ${days} 天）`);
+  lines.push(`## Token 效能诊断与省流建议（${label}）`);
   lines.push("");
 
   if (advices.length > 0) {

@@ -104,6 +104,10 @@ import type {
   AiUpdateRadarReport,
   GlobalAiAssetsInventory,
   PluginUpdateExecResult,
+  ProjectValueTier,
+  RankingsRequest,
+  RankingsSnapshot,
+  TelemetryStatus,
 } from "./types";
 
 export const api = {
@@ -1485,6 +1489,31 @@ export const api = {
     }),
   updateClaudePlugin: (pluginId: string) =>
     invoke<PluginUpdateExecResult>("update_claude_plugin", { pluginId }),
+  getRankingsSnapshot: (request?: RankingsRequest | null) =>
+    invoke<RankingsSnapshot>("get_rankings_snapshot", {
+      request: request ?? null,
+    }),
+  setProjectValueTier: (
+    projectId: string,
+    valueTier: ProjectValueTier | null
+  ) =>
+    invoke<ProjectView>("set_project_value_tier", {
+      projectId,
+      valueTier,
+    }),
+  getTelemetryStatus: () => invoke<TelemetryStatus>("get_telemetry_status"),
+  rebuildTelemetry: (t3HomeOverride?: string | null) =>
+    invoke<TelemetryStatus>("rebuild_telemetry", {
+      t3HomeOverride: t3HomeOverride ?? null,
+    }),
+  ensureTelemetryFresh: (
+    t3HomeOverride?: string | null,
+    forceFull?: boolean
+  ) =>
+    invoke<number>("ensure_telemetry_fresh", {
+      t3HomeOverride: t3HomeOverride ?? null,
+      forceFull: forceFull ?? false,
+    }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

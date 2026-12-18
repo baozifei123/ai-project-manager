@@ -15,7 +15,7 @@ pub fn root_help() -> &'static str {
   project   项目查询/改阶段/置顶/隐藏/纳管/移除/扫描
   todo      待改项（需求/Bug）列表/新增/改状态/删除
   log       项目进展日志记录与查询
-  stats     本地 Token 消耗统计
+  stats     本地 Token 统计、多口径排行榜与 ULTE 遥测索引状态
   search    四引擎会话全文检索（Claude / Antigravity / Codex / T3 Code）
   ai        项目 AI 配置画像只读诊断（Claude / Antigravity / Codex）
   doctor    全局环境体检（DB / 扫描根 / 四引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
@@ -63,10 +63,24 @@ pub fn module_help(module: &str) -> &'static str {
   list    [<id|name|path>] [--limit 10]"#
         }
         "stats" => {
-            r#"aipm stats - 统计分析
+            r#"aipm stats - 统计分析与多口径排行榜
 
 子命令:
-  tokens  [--days 7] [--from YYYY-MM-DD] [--to YYYY-MM-DD]"#
+  tokens    [--days 7] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
+  rank      [--target projects|groups|sessions]
+            [--lens value|potential|archived|roi|burn|health|risk|discipline|bloat|activity]
+            [--days 14 | --all | --from YYYY-MM-DD --to YYYY-MM-DD]
+            [--include-archived | --only-archived] [--only-gems] [--engine all|claude|codex|t3|agy]
+            [--limit 20] [--json]
+  telemetry [--rebuild | --rebuild-telemetry] [--dry-run] [--json]
+
+说明:
+  - 项目榜支持 7 个口径：value(价值)、potential(潜力)、archived(归档复盘)、roi(投入产出)、
+    burn(重投入)、health(工程交付)、risk(风险预警)。
+  - 赛道榜（--target groups）按项目分组聚合，支持 4 个口径：burn(算力投入)、roi(投入产出)、
+    value(资产价值)、health(健康与风险)，并输出每条赛道 Top 3 冠军。
+  - 会话榜支持 4 个口径：burn(高耗)、discipline(高效纪律)、bloat(膨胀预警)、activity(深度活跃含AGY)。
+  - telemetry：查看 ULTE 本地遥测索引状态；加 --rebuild 清空并全量重建（支持 --dry-run 预演）。"#
         }
         "search" => {
             r#"aipm search - 四引擎会话全文检索（Claude / AGY / Codex / T3 Code）
@@ -100,13 +114,15 @@ pub fn module_help(module: &str) -> &'static str {
 用法:
   aipm doctor [--json]
   aipm doctor --clean-legacy-mcp [--dry-run] [--json]
+  aipm doctor --rebuild-telemetry [--dry-run] [--json]
 
 说明:
   - 默认只读体检数据库状态、扫描根目录、四引擎 CLI 可用性与信任覆盖率、
-    项目伴生 CLI 陈旧/缺失计数，以及旧版 ai-project-manager MCP 残留状态。
+    项目伴生 CLI 陈旧/缺失计数、ULTE 本地遥测索引健康度，以及旧版 ai-project-manager MCP 残留状态。
   - --clean-legacy-mcp：从 ~/.claude.json、~/.gemini/config/mcp_config.json、
     ~/.codex/config.toml 安全移除旧版 ai-project-manager MCP 条目
-    （原子写回 / toml_edit 无损保留注释，并自动备份 .ai-pm.bak；建议先 --dry-run）。"#
+    （原子写回 / toml_edit 无损保留注释，并自动备份 .ai-pm.bak；建议先 --dry-run）。
+  - --rebuild-telemetry：清空并全量重建 ULTE 本地遥测索引库（支持 --dry-run 预演）。"#
         }
         "cli" => {
             r#"aipm cli - 项目伴生 CLI 与本机工具台账
@@ -127,13 +143,18 @@ pub fn module_help(module: &str) -> &'static str {
   import  <input.json> [--dry-run]               从备份 JSON 还原（先 --dry-run 校验与预览条数）"#
         }
         "report" => {
-            r#"aipm report - 生成阶段工作复盘报告
+            r#"aipm report - 生成多维工作复盘报告
 
 用法:
-  aipm report [--days 7] [--format markdown|text] [--output <file.md>]
+  aipm report [--days 1|2|3|7|14|30 | --all | --from YYYY-MM-DD --to YYYY-MM-DD]
+              [--mode workload|briefing|audit]
+              [--exclude-group 游戏副业,未分类]
+              [--output <file.md>] [--json]
 
 说明:
-  汇总近 N 天各活跃项目的已完成待改项、进展日志、Git 提交与 Token 消耗。"#
+  - workload（默认）：四维工作量复盘（新增项目、代码增删行数、四引擎会话/Token、按日节奏与在途项目）。
+  - briefing：对外汇报周报（按业务赛道归类、支持 --exclude-group 过滤副业、自动折叠琐碎 commit）。
+  - audit：精力与效率审计（上下文切换密度、赛道算力配比、纯对话未提交尾账）。"#
         }
         "sync" => {
             r#"aipm sync - 工作台 ↔ 会话中心双向无损联动

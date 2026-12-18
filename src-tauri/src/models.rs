@@ -433,8 +433,22 @@ pub struct ProjectRecord {
     /// Optional companion CLI binding for this project (command, install command, paired skill).
     #[serde(default)]
     pub companion_cli: Option<CompanionCliConfig>,
+    /// Optional lightweight subjective value tier for the Value ranking lens:
+    /// "core" | "utility" | "milestone" | "experimental" (None = auto objective-only).
+    #[serde(default)]
+    pub value_tier: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+pub fn normalize_value_tier(raw: &str) -> Option<String> {
+    match raw.trim().to_lowercase().as_str() {
+        "core" | "核心高频" => Some("core".to_string()),
+        "utility" | "实用工具" => Some("utility".to_string()),
+        "milestone" | "阶段产出" => Some("milestone".to_string()),
+        "experimental" | "实验探索" => Some("experimental".to_string()),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -457,7 +471,7 @@ pub struct GitStatus {
     pub last_commit_subject: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiInitStatus {
     pub initialized: bool,
@@ -701,16 +715,79 @@ pub struct GithubRepoVisibilityInfo {
 pub struct PeriodReportProjectItem {
     pub project_id: String,
     pub project_name: String,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub stage: String,
     pub completed_changes: Vec<String>,
     pub progress_entries: Vec<String>,
     pub commit_count: u32,
     pub commit_subjects: Vec<String>,
+    #[serde(default)]
+    pub lines_added: u64,
+    #[serde(default)]
+    pub lines_deleted: u64,
+    #[serde(default)]
+    pub files_changed: u32,
+    #[serde(default)]
+    pub new_changes_count: u32,
     #[serde(default)]
     pub token_total: u64,
     #[serde(default)]
     pub token_billed: u64,
     #[serde(default)]
     pub token_messages: u64,
+    #[serde(default)]
+    pub codex_tokens: u64,
+    #[serde(default)]
+    pub agy_tokens: u64,
+    #[serde(default)]
+    pub claude_sessions: u32,
+    #[serde(default)]
+    pub codex_sessions: u32,
+    #[serde(default)]
+    pub t3_sessions: u32,
+    #[serde(default)]
+    pub agy_sessions: u32,
+    #[serde(default)]
+    pub total_sessions: u32,
+    #[serde(default)]
+    pub session_turns: u64,
+    #[serde(default)]
+    pub is_new_project: bool,
+    #[serde(default)]
+    pub new_project_reason: Option<String>,
+    #[serde(default)]
+    pub is_archived_in_period: bool,
+    #[serde(default)]
+    pub session_only: bool,
+    #[serde(default)]
+    pub workload_score: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodNewProjectSummary {
+    pub project_id: String,
+    pub project_name: String,
+    pub group_name: Option<String>,
+    pub stage: String,
+    pub reason: String,
+    pub commit_count: u32,
+    pub lines_added: u64,
+    pub total_sessions: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodDailyBucket {
+    pub date: String,
+    pub commit_count: u32,
+    pub lines_added: u64,
+    pub lines_deleted: u64,
+    pub session_count: u32,
+    pub tokens: u64,
+    pub active_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -724,13 +801,39 @@ pub struct PeriodReport {
     pub total_progress_entries: u32,
     pub total_commits: u32,
     #[serde(default)]
+    pub total_lines_added: u64,
+    #[serde(default)]
+    pub total_lines_deleted: u64,
+    #[serde(default)]
+    pub total_files_changed: u32,
+    #[serde(default)]
+    pub total_new_changes: u32,
+    #[serde(default)]
     pub total_tokens: u64,
     #[serde(default)]
     pub total_billed_tokens: u64,
     #[serde(default)]
     pub total_token_messages: u64,
     #[serde(default)]
+    pub total_codex_tokens: u64,
+    #[serde(default)]
+    pub total_agy_tokens: u64,
+    #[serde(default)]
+    pub total_sessions: u32,
+    #[serde(default)]
+    pub session_only_project_count: u32,
+    #[serde(default)]
     pub token_cache_hit_rate: Option<f64>,
+    #[serde(default)]
+    pub new_projects: Vec<PeriodNewProjectSummary>,
+    #[serde(default)]
+    pub archived_in_period: Vec<String>,
+    #[serde(default)]
+    pub daily_activity: Vec<PeriodDailyBucket>,
+    #[serde(default)]
+    pub telemetry_epoch: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
     pub projects: Vec<PeriodReportProjectItem>,
     pub markdown: String,
 }

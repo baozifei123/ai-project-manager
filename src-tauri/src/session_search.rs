@@ -1470,9 +1470,19 @@ mod tests {
         let proj = paths.projects_dir.join("E--code-Alpha");
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(paths.jobs_dir.join("1111aaaa")).unwrap();
+        fs::create_dir_all(&paths.sessions_dir).unwrap();
         fs::write(
             paths.jobs_dir.join("1111aaaa").join("state.json"),
             r#"{"state":"blocked","name":"新租赁台账设计","cwd":"E:\\code\\Alpha","sessionId":"1111aaaa-0000-4000-8000-000000000001"}"#,
+        )
+        .unwrap();
+        // Provide a live PID session marker so effective job state stays "blocked" (dead PIDs downgrade to "stopped" -> "visible")
+        let pid = std::process::id();
+        fs::write(
+            paths.sessions_dir.join(format!("{pid}.json")),
+            format!(
+                r#"{{"pid":{pid},"jobId":"1111aaaa","sessionId":"1111aaaa-0000-4000-8000-000000000001","cwd":"E:\\code\\Alpha"}}"#
+            ),
         )
         .unwrap();
 

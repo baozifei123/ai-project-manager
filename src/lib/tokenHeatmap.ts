@@ -33,6 +33,7 @@ export const APP_FILTER_LABELS: Record<TokenSeriesAppFilter, string> = {
   all: "全部工具",
   claude: "Claude",
   codex: "Codex",
+  antigravity: "Antigravity",
   workbuddy: "WorkBuddy",
   other: "其他工具",
 };

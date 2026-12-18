@@ -1,18 +1,27 @@
-use crate::db::{Database, TokenRangeCacheEntry};
+use crate::db::Database;
 use crate::token_usage::{match_managed_project, norm_path_lower, DailyTokenBucket};
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone};
-use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, Metadata};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use chrono::{Duration, Local, NaiveDate, TimeZone};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, UNIX_EPOCH};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::time::Instant;
 
-// Different range requests share one cache. Serialize scans so a fast sequence of
-// picker changes does not parse the same large files concurrently.
-static SCAN_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+use chrono::DateTime;
+#[cfg(test)]
+use serde::Deserialize;
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::fs::File;
+#[cfg(test)]
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+#[cfg(test)]
+use std::sync::OnceLock;
+
 const CACHE_FORMAT: &str = "range-v1";
 const MAX_RANGE_DAYS: i64 = 36_600;
 
@@ -53,6 +62,7 @@ pub struct TokenRangeOverview {
     pub coverage: TokenRangeCoverage,
 }
 
+#[cfg(test)]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct FileSummary {
     // The empty cwd key represents a record without a known working directory.
@@ -60,6 +70,7 @@ struct FileSummary {
     malformed_usage_lines: u64,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct RawLine {
     timestamp: Option<String>,
@@ -67,12 +78,14 @@ struct RawLine {
     message: Option<RawMessage>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct RawMessage {
     id: Option<String>,
     usage: Option<RawUsage>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Deserialize)]
 struct RawUsage {
     input_tokens: Option<u64>,
@@ -81,12 +94,14 @@ struct RawUsage {
     cache_read_input_tokens: Option<u64>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Hash, PartialEq, Eq)]
 enum MessageKey {
     Id(String),
     Anonymous(u64),
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 struct MessageUsage {
     date: String,
@@ -94,6 +109,7 @@ struct MessageUsage {
     usage: DailyTokenBucket,
 }
 
+#[cfg(test)]
 #[derive(Clone)]
 struct IncrementalFileCheckpoint {
     head_prefix: Vec<u8>,
@@ -104,11 +120,13 @@ struct IncrementalFileCheckpoint {
     malformed: u64,
 }
 
+#[cfg(test)]
 fn incremental_range_cache() -> &'static Mutex<HashMap<PathBuf, IncrementalFileCheckpoint>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, IncrementalFileCheckpoint>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+#[cfg(test)]
 fn read_head_prefix(file: &mut File) -> Vec<u8> {
     let mut head = [0u8; 64];
     if file.seek(SeekFrom::Start(0)).is_err() {
@@ -118,6 +136,7 @@ fn read_head_prefix(file: &mut File) -> Vec<u8> {
     head[..n].to_vec()
 }
 
+#[cfg(test)]
 fn local_date(timestamp: &str) -> Option<String> {
     if let Ok(date) = DateTime::parse_from_rfc3339(timestamp) {
         return Some(date.with_timezone(&Local).format("%Y-%m-%d").to_string());
@@ -131,6 +150,7 @@ pub(crate) fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     memchr::memmem::find(haystack, needle).is_some()
 }
 
+#[cfg(test)]
 fn summarize_checkpoint(cp: &IncrementalFileCheckpoint) -> FileSummary {
     let mut summary = FileSummary {
         daily: HashMap::new(),
@@ -158,6 +178,7 @@ fn summarize_checkpoint(cp: &IncrementalFileCheckpoint) -> FileSummary {
 /// If a growing session file keeps the same 64-byte header and `len >= saved byte_offset`,
 /// seeks directly to `byte_offset` and reads ONLY the newly appended bytes (e.g. 2KB vs 50MB).
 /// Safely resets to byte 0 if the file was truncated or replaced.
+#[cfg(test)]
 fn parse_file_incremental(path: &Path) -> Result<FileSummary, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let file_len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -377,14 +398,10 @@ pub(crate) fn collect_files(directory: &Path, files: &mut Vec<PathBuf>, failures
     }
 }
 
-fn modification_key(metadata: &Metadata) -> Option<String> {
-    metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|duration| duration.as_nanos().to_string())
-}
-
 // The cache stores local calendar days, so invalidate it when the local time
 // zone's historical offsets change. Sampling both winter and summer also covers
 // the usual daylight-saving transitions without depending on platform APIs.
-fn timezone_key() -> String {
+pub(crate) fn timezone_key() -> String {
     let mut key = CACHE_FORMAT.to_string();
     for year in [1970, 1980, 1990, 2000, 2010, 2020, 2030, 2040, 2050] {
         for month in [1, 7] {
@@ -414,14 +431,6 @@ fn parse_dates(start: &str, end: &str, today: NaiveDate) -> Result<(NaiveDate, N
     Ok((start, end, previous_start, previous_end))
 }
 
-struct ParsedFile {
-    path: String,
-    mtime_nanos: String,
-    file_size: i64,
-    summary: FileSummary,
-    changed_during_read: bool,
-}
-
 pub fn get_token_usage_range_at(
     db: &Database,
     directory: &Path,
@@ -429,124 +438,57 @@ pub fn get_token_usage_range_at(
     end_date: &str,
 ) -> Result<TokenRangeOverview, String> {
     let started = Instant::now();
-    let (start, end, previous_start, previous_end) = parse_dates(start_date, end_date, Local::now().date_naive())?;
-    let _guard = SCAN_LOCK.lock().map_err(|e| format!("用量统计锁失败: {e}"))?;
-    let mut coverage = TokenRangeCoverage::default();
-    let mut files = Vec::new();
-    match fs::metadata(directory) {
-        Ok(metadata) if metadata.is_dir() => {
-            coverage.source_exists = true;
-            collect_files(directory, &mut files, &mut coverage.failed_files);
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => coverage.failed_files = coverage.failed_files.saturating_add(1),
-    }
-    coverage.discovered_files = files.len().min(u32::MAX as usize) as u32;
-    let cache = match db.load_token_range_cache() {
-        Ok(cache) => cache,
-        Err(_) => {
-            coverage.cache_error = true;
-            HashMap::new()
-        }
-    };
-    let zone = timezone_key();
-    let mut summaries = Vec::new();
-    let mut to_parse = Vec::new();
-    let mut discovered_keys = HashSet::with_capacity(files.len());
-    for path in files {
-        let key = path.to_string_lossy().to_string();
-        discovered_keys.insert(key.clone());
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => {
-                coverage.failed_files = coverage.failed_files.saturating_add(1);
-                continue;
-            }
-        };
-        if metadata.len() == 0 {
-            continue;
-        }
-        let file_size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-        let mtime_nanos = modification_key(&metadata).unwrap_or_default();
-        if !mtime_nanos.is_empty() {
-            if let Some(entry) = cache.get(&key) {
-                if entry.mtime_nanos == mtime_nanos && entry.file_size == file_size && entry.timezone_key == zone {
-                    if let Ok(summary) = serde_json::from_str::<FileSummary>(&entry.summary_json) {
-                        coverage.cached_files = coverage.cached_files.saturating_add(1);
-                        summaries.push(summary);
-                        continue;
-                    }
-                }
-            }
-        }
-        to_parse.push((path, key, mtime_nanos, file_size));
-    }
+    let (start, end, previous_start, previous_end) =
+        parse_dates(start_date, end_date, Local::now().date_naive())?;
 
-    let parsed: Vec<Result<ParsedFile, String>> = to_parse.into_par_iter().map(|(path, key, mtime_nanos, file_size)| {
-        let summary = parse_file_incremental(&path)?;
-        let after = fs::metadata(&path).map_err(|e| e.to_string())?;
-        let changed = mtime_nanos.is_empty()
-            || modification_key(&after).as_deref() != Some(mtime_nanos.as_str())
-            || i64::try_from(after.len()).unwrap_or(i64::MAX) != file_size;
-        Ok(ParsedFile { path: key, mtime_nanos, file_size, summary, changed_during_read: changed })
-    }).collect();
-    let mut cache_entries = Vec::new();
-    for result in parsed {
-        match result {
-            Ok(file) => {
-                coverage.parsed_files = coverage.parsed_files.saturating_add(1);
-                if file.changed_during_read {
-                    coverage.changing_files = coverage.changing_files.saturating_add(1);
-                } else if let Ok(summary_json) = serde_json::to_string(&file.summary) {
-                    cache_entries.push(TokenRangeCacheEntry {
-                        file_path: file.path,
-                        mtime_nanos: file.mtime_nanos,
-                        file_size: file.file_size,
-                        timezone_key: zone.clone(),
-                        summary_json,
-                    });
-                } else {
-                    coverage.cache_error = true;
-                }
-                summaries.push(file.summary);
-            }
-            Err(_) => coverage.failed_files = coverage.failed_files.saturating_add(1),
-        }
-    }
-    if db.upsert_token_range_cache(&cache_entries).is_err() {
-        coverage.cache_error = true;
-    }
-    // Prune orphan cache rows only after a clean directory traversal so a transient
-    // filesystem hiccup never discards valid cached summaries.
-    if coverage.source_exists && coverage.failed_files == 0 && !coverage.cache_error {
-        let _ = db.prune_token_range_cache(&discovered_keys);
-    }
-
-    let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<_> = projects.iter().map(|project| (norm_path_lower(&project.path), project)).collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let sync = crate::telemetry::sync_claude_files_at(db, directory, false)?;
     let earliest = previous_start.format("%Y-%m-%d").to_string();
     let latest = end.format("%Y-%m-%d").to_string();
+    let daily_rows = crate::telemetry::query_claude_daily_rows(db, &earliest, &latest)?;
+
+    let projects = db.list_projects()?;
+    let mut sorted_projects: Vec<_> = projects
+        .iter()
+        .map(|project| (norm_path_lower(&project.path), project))
+        .collect();
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+
     let mut aggregated: BTreeMap<(String, String), TokenRangeRow> = BTreeMap::new();
-    for summary in summaries {
-        coverage.malformed_usage_lines = coverage.malformed_usage_lines.saturating_add(summary.malformed_usage_lines);
-        for (date, paths) in summary.daily {
-            if date < earliest || date > latest {
-                continue;
-            }
-            for (cwd, usage) in paths {
-                let project = match_managed_project(Some(&cwd), &sorted_projects);
-                let project_id = project.map(|project| project.id.clone());
-                let project_name = project.map(|project| project.display_name.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(&project.folder_name).to_string()).unwrap_or_else(|| "未归属".to_string());
-                let key = (date.clone(), project_id.clone().unwrap_or_default());
-                let row = aggregated.entry(key).or_insert_with(|| TokenRangeRow {
-                    date: date.clone(), project_id, project_name, usage: DailyTokenBucket::default(),
-                });
-                row.usage.merge_from(&usage);
-            }
-        }
+    for (date, cwd, usage) in daily_rows {
+        let project = match_managed_project(Some(&cwd), &sorted_projects);
+        let project_id = project.map(|project| project.id.clone());
+        let project_name = project
+            .map(|project| {
+                project
+                    .display_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&project.folder_name)
+                    .to_string()
+            })
+            .unwrap_or_else(|| "未归属".to_string());
+        let key = (date.clone(), project_id.clone().unwrap_or_default());
+        let row = aggregated.entry(key).or_insert_with(|| TokenRangeRow {
+            date,
+            project_id,
+            project_name,
+            usage: DailyTokenBucket::default(),
+        });
+        row.usage.merge_from(&usage);
     }
-    coverage.elapsed_ms = started.elapsed().as_millis() as u64;
+
+    let coverage = TokenRangeCoverage {
+        source_exists: sync.source_exists,
+        discovered_files: sync.discovered_files,
+        parsed_files: sync.parsed_files,
+        cached_files: sync.cached_files,
+        failed_files: sync.failed_files,
+        changing_files: sync.changing_files,
+        malformed_usage_lines: sync.malformed_usage_lines,
+        cache_error: false,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    };
+
     Ok(TokenRangeOverview {
         start_date: start.format("%Y-%m-%d").to_string(),
         end_date: end.format("%Y-%m-%d").to_string(),
@@ -592,11 +534,151 @@ pub struct TokenSessionLeaderboard {
     pub elapsed_ms: u64,
 }
 
+fn extract_skill_name_from_boilerplate(text: &str) -> Option<String> {
+    let first = text.lines().find(|l| !l.trim().is_empty())?.trim();
+    let rest = first
+        .strip_prefix("Base directory for this skill:")
+        .or_else(|| first.strip_prefix("base directory for this skill:"))?
+        .trim();
+    let norm = rest.replace('\\', "/");
+    let seg = norm
+        .trim_end_matches('/')
+        .rsplit('/')
+        .find(|s| !s.is_empty())?;
+    // Trim any trailing instructions pasted on the same line
+    let clean = seg.split_whitespace().next().unwrap_or(seg).trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+fn extract_continuation_summary(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let lower = line.to_lowercase();
+        if lower.contains("primary request") || lower.starts_with("summary:") || lower.starts_with("1. primary request") {
+            for next in lines.iter().skip(idx + 1).take(6) {
+                let t = next.trim_start_matches(['-', '*', ' ', '#']);
+                if t.len() >= 6 && !t.to_lowercase().starts_with("analysis") {
+                    let s: String = t.chars().take(62).collect();
+                    return Some(format!("[续接] {s}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn clean_claude_prompt_candidate(text: &str) -> (Option<String>, Option<String>, bool) {
+    // Returns: (usable_title, detected_skill_name, is_boilerplate_fallback)
+    let trimmed_all = text.trim();
+    if trimmed_all.is_empty() {
+        return (None, None, false);
+    }
+    let lower_head: String = trimmed_all.chars().take(160).collect::<String>().to_lowercase();
+
+    if lower_head.starts_with("base directory for this skill:") {
+        let skill = extract_skill_name_from_boilerplate(trimmed_all);
+        return (None, skill, true);
+    }
+
+    if lower_head.starts_with("this session is being continued from a previous conversation") {
+        let summary = extract_continuation_summary(trimmed_all);
+        return (summary, None, true);
+    }
+
+    // Extract optional <command-name>/foo</command-name> + <command-args>bar</command-args>
+    let mut cmd_name: Option<String> = None;
+    let mut cmd_args: Option<String> = None;
+    if let (Some(s), Some(e)) = (trimmed_all.find("<command-name>"), trimmed_all.find("</command-name>")) {
+        if e > s + 14 {
+            let v = trimmed_all[s + 14..e].trim();
+            if !v.is_empty() {
+                cmd_name = Some(v.to_string());
+            }
+        }
+    }
+    if let (Some(s), Some(e)) = (trimmed_all.find("<command-args>"), trimmed_all.find("</command-args>")) {
+        if e > s + 14 {
+            let v = trimmed_all[s + 14..e].trim();
+            if !v.is_empty() {
+                cmd_args = Some(v.to_string());
+            }
+        }
+    }
+    if let Some(cn) = cmd_name {
+        let combined = match cmd_args {
+            Some(ca) => format!("{cn} {ca}"),
+            None => cn,
+        };
+        let title: String = combined.chars().take(72).collect();
+        return (Some(title), None, false);
+    }
+
+    let mut in_tag_block = false;
+    let mut kept_lines = Vec::new();
+    for raw_line in trimmed_all.lines() {
+        let l = raw_line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with("<system-reminder>")
+            || l.starts_with("<local-command-caveat>")
+            || l.starts_with("<ide_opened_file>")
+            || l.starts_with("<ide_selection>")
+            || l.starts_with("<user-prompt-submit-hook>")
+        {
+            if !l.contains("</") {
+                in_tag_block = true;
+            }
+            continue;
+        }
+        if in_tag_block {
+            if l.contains("</system-reminder>")
+                || l.contains("</local-command-caveat>")
+                || l.contains("</ide_opened_file>")
+                || l.contains("</ide_selection>")
+                || l.contains("</user-prompt-submit-hook>")
+            {
+                in_tag_block = false;
+            }
+            continue;
+        }
+        if l.starts_with("<command-")
+            || l.starts_with("</command-")
+            || l.starts_with("<local-command")
+            || l.starts_with("</local-command")
+            || l.starts_with("<system-")
+            || l.starts_with("</system-")
+            || l.starts_with("<ide_")
+            || l.starts_with("</ide_")
+        {
+            continue;
+        }
+        kept_lines.push(l);
+    }
+
+    let cleaned = kept_lines.join(" ");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        (None, None, false)
+    } else {
+        let title: String = trimmed.chars().take(72).collect();
+        (Some(title), None, false)
+    }
+}
+
+#[cfg(test)]
 fn extract_first_prompt_title(path: &Path) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::with_capacity(16 * 1024, file);
     let mut line = Vec::new();
-    for _ in 0..80 {
+    let mut seen_skill: Option<String> = None;
+    let mut fallback_title: Option<String> = None;
+
+    for _ in 0..160 {
         line.clear();
         if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
             break;
@@ -635,26 +717,34 @@ fn extract_first_prompt_title(path: &Path) -> Option<String> {
             _ => None,
         };
         if let Some(text) = raw_text {
-            let cleaned: String = text
-                .lines()
-                .map(str::trim)
-                .filter(|l| {
-                    !l.is_empty()
-                        && !l.starts_with("<command-")
-                        && !l.starts_with("<local-command")
-                        && !l.starts_with("<system-")
-                        && !l.starts_with("<ide_")
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let trimmed = cleaned.trim();
-            if !trimmed.is_empty() {
-                let title: String = trimmed.chars().take(72).collect();
-                return Some(title);
+            let (candidate, skill, is_fallback) = clean_claude_prompt_candidate(&text);
+            if let Some(sk) = skill {
+                if seen_skill.is_none() {
+                    seen_skill = Some(sk);
+                }
+            }
+            if let Some(t) = candidate {
+                if is_fallback {
+                    if fallback_title.is_none() {
+                        fallback_title = Some(t);
+                    }
+                    continue;
+                }
+                let final_title = if let Some(ref sk) = seen_skill {
+                    if !t.contains(sk.as_str()) {
+                        format!("[{sk}] {t}").chars().take(72).collect()
+                    } else {
+                        t
+                    }
+                } else {
+                    t
+                };
+                return Some(final_title);
             }
         }
     }
-    None
+
+    fallback_title.or_else(|| seen_skill.map(|sk| format!("[{sk}] 技能会话")))
 }
 
 pub fn get_token_session_leaderboard_at(
@@ -666,6 +756,79 @@ pub fn get_token_session_leaderboard_at(
     get_token_session_leaderboard_range_at(db, directory, days, limit, None, None)
 }
 
+pub(crate) fn load_claude_sessions_from_telemetry(
+    db: &Database,
+    start_date: Option<&str>,
+    end_date: &str,
+    limit: usize,
+) -> Result<(Vec<TokenSessionRank>, u32, Option<String>), String> {
+    let effective_limit = if limit == 0 { 0 } else { limit.clamp(1, 500) };
+    let (raw_rows, total_sessions_scanned, earliest_seen) =
+        crate::telemetry::query_claude_session_ranks(db, start_date, end_date, effective_limit)?;
+
+    let projects = db.list_projects()?;
+    let mut sorted_projects: Vec<_> = projects
+        .iter()
+        .map(|project| (norm_path_lower(&project.path), project))
+        .collect();
+    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+
+    let sessions = raw_rows
+        .into_iter()
+        .map(|c| {
+            let project = match_managed_project(c.cwd.as_deref(), &sorted_projects);
+            let project_id = project.map(|p| p.id.clone());
+            let project_name = project
+                .map(|p| {
+                    p.display_name
+                        .as_deref()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(&p.folder_name)
+                        .to_string()
+                })
+                .unwrap_or_else(|| "未归属".to_string());
+            let project_path = project.map(|p| p.path.clone()).or(c.cwd);
+            let total = c
+                .input_tokens
+                .saturating_add(c.output_tokens)
+                .saturating_add(c.cache_creation_tokens)
+                .saturating_add(c.cache_read_tokens);
+            let billed = c
+                .input_tokens
+                .saturating_add(c.output_tokens)
+                .saturating_add(c.cache_creation_tokens);
+            let cache_denom = c
+                .input_tokens
+                .saturating_add(c.cache_creation_tokens)
+                .saturating_add(c.cache_read_tokens);
+            let cache_hit_rate = if cache_denom > 0 {
+                (c.cache_read_tokens as f64) / (cache_denom as f64)
+            } else {
+                0.0
+            };
+            TokenSessionRank {
+                session_id: c.session_id,
+                jsonl_path: c.file_path,
+                title: c.title,
+                project_id,
+                project_name,
+                project_path,
+                input_tokens: c.input_tokens,
+                output_tokens: c.output_tokens,
+                cache_creation_tokens: c.cache_creation_tokens,
+                cache_read_tokens: c.cache_read_tokens,
+                total_tokens: total,
+                billed_tokens: billed,
+                cache_hit_rate,
+                messages: c.messages,
+                last_active_ts: c.last_active_ts,
+            }
+        })
+        .collect();
+
+    Ok((sessions, total_sessions_scanned, earliest_seen))
+}
+
 pub fn get_token_session_leaderboard_range_at(
     db: &Database,
     directory: &Path,
@@ -675,7 +838,7 @@ pub fn get_token_session_leaderboard_range_at(
     end_date: Option<&str>,
 ) -> Result<TokenSessionLeaderboard, String> {
     let started = Instant::now();
-    let clamped_limit = limit.clamp(1, 100);
+    let clamped_limit = limit.clamp(1, 500);
     let today = Local::now().date_naive();
     let parse_opt_date = |raw: Option<&str>| -> Option<NaiveDate> {
         raw.map(str::trim)
@@ -698,90 +861,14 @@ pub fn get_token_session_leaderboard_range_at(
     let start_filter = start_opt.map(|d| d.format("%Y-%m-%d").to_string());
     let end_str = end.format("%Y-%m-%d").to_string();
 
-    let _guard = SCAN_LOCK.lock().map_err(|e| format!("用量统计锁失败: {e}"))?;
-    let mut files = Vec::new();
-    let mut failures = 0u32;
-    if fs::metadata(directory).map(|m| m.is_dir()).unwrap_or(false) {
-        collect_files(directory, &mut files, &mut failures);
-    }
-
-    let cache = db.load_token_range_cache().unwrap_or_default();
-    let zone = timezone_key();
-
-    let mut per_file: Vec<(PathBuf, i64, FileSummary)> = Vec::new();
-    let mut to_parse = Vec::new();
-    for path in files {
-        let key = path.to_string_lossy().to_string();
-        let Ok(metadata) = fs::metadata(&path) else { continue };
-        if metadata.len() == 0 {
-            continue;
-        }
-        let mtime_secs = metadata
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let file_size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-        let mtime_nanos = modification_key(&metadata).unwrap_or_default();
-        if !mtime_nanos.is_empty() {
-            if let Some(entry) = cache.get(&key) {
-                if entry.mtime_nanos == mtime_nanos
-                    && entry.file_size == file_size
-                    && entry.timezone_key == zone
-                {
-                    if let Ok(summary) = serde_json::from_str::<FileSummary>(&entry.summary_json) {
-                        per_file.push((path, mtime_secs, summary));
-                        continue;
-                    }
-                }
-            }
-        }
-        to_parse.push((path, key, mtime_nanos, file_size, mtime_secs));
-    }
-
-    let parsed: Vec<Result<(PathBuf, i64, ParsedFile), String>> = to_parse
-        .into_par_iter()
-        .map(|(path, key, mtime_nanos, file_size, mtime_secs)| {
-            let summary = parse_file_incremental(&path)?;
-            let after = fs::metadata(&path).map_err(|e| e.to_string())?;
-            let changed = mtime_nanos.is_empty()
-                || modification_key(&after).as_deref() != Some(mtime_nanos.as_str())
-                || i64::try_from(after.len()).unwrap_or(i64::MAX) != file_size;
-            Ok((
-                path,
-                mtime_secs,
-                ParsedFile {
-                    path: key,
-                    mtime_nanos,
-                    file_size,
-                    summary,
-                    changed_during_read: changed,
-                },
-            ))
-        })
-        .collect();
-
-    let mut cache_entries = Vec::new();
-    for res in parsed {
-        if let Ok((path, mtime_secs, pf)) = res {
-            if !pf.changed_during_read {
-                if let Ok(summary_json) = serde_json::to_string(&pf.summary) {
-                    cache_entries.push(TokenRangeCacheEntry {
-                        file_path: pf.path,
-                        mtime_nanos: pf.mtime_nanos,
-                        file_size: pf.file_size,
-                        timezone_key: zone.clone(),
-                        summary_json,
-                    });
-                }
-            }
-            per_file.push((path, mtime_secs, pf.summary));
-        }
-    }
-    if !cache_entries.is_empty() {
-        let _ = db.upsert_token_range_cache(&cache_entries);
-    }
+    let _ = crate::telemetry::sync_claude_files_at(db, directory, false)?;
+    let (raw_rows, total_sessions_scanned, earliest_seen) =
+        crate::telemetry::query_claude_session_ranks(
+            db,
+            start_filter.as_deref(),
+            &end_str,
+            clamped_limit,
+        )?;
 
     let projects = db.list_projects()?;
     let mut sorted_projects: Vec<_> = projects
@@ -790,68 +877,9 @@ pub fn get_token_session_leaderboard_range_at(
         .collect();
     sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
 
-    struct Candidate {
-        path: PathBuf,
-        mtime_secs: i64,
-        cwd: Option<String>,
-        usage: DailyTokenBucket,
-    }
-
-    let mut candidates: Vec<Candidate> = Vec::new();
-    let mut earliest_seen: Option<String> = None;
-    for (path, mtime_secs, summary) in per_file {
-        let mut usage = DailyTokenBucket::default();
-        let mut best_cwd: Option<(u64, String)> = None;
-        for (date, cwds) in summary.daily {
-            if let Some(ref sf) = start_filter {
-                if date < *sf {
-                    continue;
-                }
-            }
-            if date > end_str {
-                continue;
-            }
-            if earliest_seen.as_ref().map(|e| date < *e).unwrap_or(true) {
-                earliest_seen = Some(date.clone());
-            }
-            for (cwd, bucket) in cwds {
-                let tok = bucket.total_tokens();
-                usage.merge_from(&bucket);
-                if !cwd.is_empty() {
-                    if best_cwd.as_ref().map(|(v, _)| tok > *v).unwrap_or(true) {
-                        best_cwd = Some((tok, cwd));
-                    }
-                }
-            }
-        }
-        if usage.total_tokens() > 0 {
-            candidates.push(Candidate {
-                path,
-                mtime_secs,
-                cwd: best_cwd.map(|(_, c)| c),
-                usage,
-            });
-        }
-    }
-
-    let total_sessions_scanned = candidates.len().min(u32::MAX as usize) as u32;
-    candidates.sort_by(|a, b| {
-        b.usage
-            .total_tokens()
-            .cmp(&a.usage.total_tokens())
-            .then_with(|| b.mtime_secs.cmp(&a.mtime_secs))
-    });
-    candidates.truncate(clamped_limit);
-
-    let sessions = candidates
+    let sessions = raw_rows
         .into_iter()
         .map(|c| {
-            let session_id = c
-                .path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
-                .to_string();
             let project = match_managed_project(c.cwd.as_deref(), &sorted_projects);
             let project_id = project.map(|p| p.id.clone());
             let project_name = project
@@ -864,36 +892,40 @@ pub fn get_token_session_leaderboard_range_at(
                 })
                 .unwrap_or_else(|| "未归属".to_string());
             let project_path = project.map(|p| p.path.clone()).or(c.cwd);
-            let total = c.usage.total_tokens();
-            let billed = c.usage.billed_tokens();
-            let cache_denom = c
-                .usage
+            let total = c
                 .input_tokens
-                .saturating_add(c.usage.cache_creation_tokens)
-                .saturating_add(c.usage.cache_read_tokens);
+                .saturating_add(c.output_tokens)
+                .saturating_add(c.cache_creation_tokens)
+                .saturating_add(c.cache_read_tokens);
+            let billed = c
+                .input_tokens
+                .saturating_add(c.output_tokens)
+                .saturating_add(c.cache_creation_tokens);
+            let cache_denom = c
+                .input_tokens
+                .saturating_add(c.cache_creation_tokens)
+                .saturating_add(c.cache_read_tokens);
             let cache_hit_rate = if cache_denom > 0 {
-                (c.usage.cache_read_tokens as f64) / (cache_denom as f64)
+                (c.cache_read_tokens as f64) / (cache_denom as f64)
             } else {
                 0.0
             };
-            let title = extract_first_prompt_title(&c.path)
-                .unwrap_or_else(|| format!("Claude 会话 {}", &session_id[..session_id.len().min(8)]));
             TokenSessionRank {
-                session_id,
-                jsonl_path: c.path.to_string_lossy().to_string(),
-                title,
+                session_id: c.session_id,
+                jsonl_path: c.file_path,
+                title: c.title,
                 project_id,
                 project_name,
                 project_path,
-                input_tokens: c.usage.input_tokens,
-                output_tokens: c.usage.output_tokens,
-                cache_creation_tokens: c.usage.cache_creation_tokens,
-                cache_read_tokens: c.usage.cache_read_tokens,
+                input_tokens: c.input_tokens,
+                output_tokens: c.output_tokens,
+                cache_creation_tokens: c.cache_creation_tokens,
+                cache_read_tokens: c.cache_read_tokens,
                 total_tokens: total,
                 billed_tokens: billed,
                 cache_hit_rate,
-                messages: c.usage.messages,
-                last_active_ts: c.mtime_secs,
+                messages: c.messages,
+                last_active_ts: c.last_active_ts,
             }
         })
         .collect();
@@ -1138,5 +1170,31 @@ mod tests {
         assert_eq!(all_board.sessions.len(), 2);
         assert_eq!(all_board.sessions[0].session_id, "sess-multi");
         assert_eq!(all_board.sessions[0].total_tokens, 4220);
+    }
+
+    #[test]
+    fn cleans_skill_and_compaction_boilerplate_from_claude_titles() {
+        let temp = tempdir().unwrap();
+        let fp = temp.path().join("skill-sess.jsonl");
+        let l1 = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": "Base directory for this skill: C:\\Users\\baozi\\.claude\\skills\\grill-me\n\nInstructions..." }
+        });
+        let l2 = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": "<system-reminder>\ninternal\n</system-reminder>\n帮我重构年审视频分镜脚本" }
+        });
+        fs::write(&fp, format!("{l1}\n{l2}\n")).unwrap();
+        let title = extract_first_prompt_title(&fp).unwrap();
+        assert_eq!(title, "[grill-me] 帮我重构年审视频分镜脚本");
+
+        let fp2 = temp.path().join("compact-sess.jsonl");
+        let c1 = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": "This session is being continued from a previous conversation that ran out of context.\nSummary:\n- 优化试算表导出公式重算链路\n" }
+        });
+        fs::write(&fp2, format!("{c1}\n")).unwrap();
+        let title2 = extract_first_prompt_title(&fp2).unwrap();
+        assert!(title2.contains("[续接]") && title2.contains("优化试算表导出公式重算链路"));
     }
 }

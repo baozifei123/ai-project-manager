@@ -35,8 +35,10 @@ function renderQuotaEntries(raw: Record<string, unknown>) {
 }
 
 export function AgyQuotaCard({
+  refreshNonce = 0,
   onToast,
 }: {
+  refreshNonce?: number;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const [report, setReport] = useState<AgyUsageReport | null>(null);
@@ -63,8 +65,8 @@ export function AgyQuotaCard({
   }, []);
 
   useEffect(() => {
-    loadUsage();
-  }, [loadUsage]);
+    void loadUsage();
+  }, [loadUsage, refreshNonce]);
 
   return (
     <section

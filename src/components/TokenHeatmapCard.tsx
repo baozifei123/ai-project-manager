@@ -60,11 +60,18 @@ export interface TokenSummaryInfo {
   hasRecords: boolean;
 }
 
-const TOOL_ORDER: TokenSeriesAppFilter[] = ["claude", "codex", "workbuddy", "other"];
+const TOOL_ORDER: TokenSeriesAppFilter[] = [
+  "claude",
+  "codex",
+  "antigravity",
+  "workbuddy",
+  "other",
+];
 
 const TOOL_COLORS: Record<string, string> = {
   claude: "#0284c7",
   codex: "#d97706",
+  antigravity: "#10b981",
   workbuddy: "#8b5cf6",
   other: "#0d9488",
 };
@@ -121,6 +128,7 @@ function restorePrefs(): HeatmapPrefs {
     const appFilter: TokenSeriesAppFilter =
       p.appFilter === "claude" ||
       p.appFilter === "codex" ||
+      p.appFilter === "antigravity" ||
       p.appFilter === "workbuddy" ||
       p.appFilter === "other"
         ? p.appFilter
@@ -141,11 +149,17 @@ export function TokenHeatmapCard({
   onSummaryChange,
   onEffectiveRangeChange,
   clearPinnedDayNonce,
+  syncedRange,
+  hideLocalRangeControls = false,
+  refreshNonce = 0,
 }: {
   onOpenProject: (id: string) => void;
   onSummaryChange?: (summary: TokenSummaryInfo | null) => void;
   onEffectiveRangeChange?: (range: InsightsDateRange) => void;
   clearPinnedDayNonce?: number;
+  syncedRange?: InsightsDateRange;
+  hideLocalRangeControls?: boolean;
+  refreshNonce?: number;
 }) {
   const [prefs, setPrefs] = useState<HeatmapPrefs>(restorePrefs);
   const [data, setData] = useState<TokenUsageSeriesOverview | null>(null);
@@ -164,6 +178,36 @@ export function TokenHeatmapCard({
   });
   const requestIdRef = useRef(0);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // When controlled by ReportPage's unified top-bar range, derive query range directly from `syncedRange`
+  // (ignoring pinned single-day so clicking a cell highlights & pins that day without collapsing the heatmap).
+  const effectiveQueryPrefs = useMemo<HeatmapPrefs>(() => {
+    if (!syncedRange) return prefs;
+    const today = todayIso();
+    if (syncedRange.isPinnedDay) {
+      return prefs;
+    }
+    if (syncedRange.preset === "today") {
+      return { ...prefs, preset: "today", customStart: today, customEnd: today };
+    }
+    if (syncedRange.preset === "14d") {
+      return { ...prefs, preset: "14d", customStart: addDaysIso(today, -13), customEnd: today };
+    }
+    if (syncedRange.preset === "30d") {
+      return { ...prefs, preset: "30d", customStart: addDaysIso(today, -29), customEnd: today };
+    }
+    if (syncedRange.preset === "all" || syncedRange.startDate === "all") {
+      return { ...prefs, preset: "all", customStart: prefs.customStart, customEnd: today };
+    }
+    const cs = isIsoDate(syncedRange.startDate) ? syncedRange.startDate : prefs.customStart;
+    const ce = isIsoDate(syncedRange.endDate) ? syncedRange.endDate : today;
+    return {
+      ...prefs,
+      preset: "custom",
+      customStart: cs,
+      customEnd: ce >= cs ? ce : cs,
+    };
+  }, [syncedRange, prefs]);
 
   const loadUsage = useCallback(async (next: HeatmapPrefs) => {
     const reqId = requestIdRef.current + 1;
@@ -189,23 +233,29 @@ export function TokenHeatmapCard({
   }, []);
 
   useEffect(() => {
-    loadUsage(prefs);
+    void loadUsage(effectiveQueryPrefs);
   }, [
-    prefs.preset,
-    prefs.customStart,
-    prefs.customEnd,
-    prefs.source,
-    prefs.appFilter,
+    effectiveQueryPrefs.preset,
+    effectiveQueryPrefs.customStart,
+    effectiveQueryPrefs.customEnd,
+    effectiveQueryPrefs.source,
+    effectiveQueryPrefs.appFilter,
+    refreshNonce,
     loadUsage,
   ]);
 
   useEffect(() => {
+    if (syncedRange) return;
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
     } catch {}
-  }, [prefs]);
+  }, [prefs, syncedRange]);
 
-  const granularity = data?.granularity ?? (prefs.preset === "today" || prefs.preset === "24h" ? "hour" : "day");
+  const granularity =
+    data?.granularity ??
+    (effectiveQueryPrefs.preset === "today" || effectiveQueryPrefs.preset === "24h"
+      ? "hour"
+      : "day");
   const mode = prefs.mode;
 
   useEffect(() => {
@@ -466,9 +516,12 @@ export function TokenHeatmapCard({
       ? `${prefs.customStart} ~ ${prefs.customEnd}`
       : SERIES_PRESET_LABELS[prefs.preset];
 
+  const lastEmittedRangeKeyRef = useRef<string>("");
+
   useEffect(() => {
     if (!clearPinnedDayNonce) return;
     setPinnedBucket(null);
+    lastEmittedRangeKeyRef.current = "";
   }, [clearPinnedDayNonce]);
 
   const effectiveRange = useMemo<InsightsDateRange>(() => {
@@ -485,7 +538,7 @@ export function TokenHeatmapCard({
         };
       }
     }
-    switch (prefs.preset) {
+    switch (effectiveQueryPrefs.preset) {
       case "today":
         return { startDate: today, endDate: today, label: "今天", preset: "today" };
       case "24h":
@@ -518,18 +571,22 @@ export function TokenHeatmapCard({
         };
       case "custom":
         return {
-          startDate: prefs.customStart,
-          endDate: prefs.customEnd,
+          startDate: effectiveQueryPrefs.customStart,
+          endDate: effectiveQueryPrefs.customEnd,
           label:
-            prefs.customStart === prefs.customEnd
-              ? prefs.customStart
-              : `${prefs.customStart} ~ ${prefs.customEnd}`,
+            effectiveQueryPrefs.customStart === effectiveQueryPrefs.customEnd
+              ? effectiveQueryPrefs.customStart
+              : `${effectiveQueryPrefs.customStart} ~ ${effectiveQueryPrefs.customEnd}`,
           preset: "custom",
         };
     }
-  }, [prefs.preset, prefs.customStart, prefs.customEnd, pinnedBucket]);
+  }, [
+    effectiveQueryPrefs.preset,
+    effectiveQueryPrefs.customStart,
+    effectiveQueryPrefs.customEnd,
+    pinnedBucket,
+  ]);
 
-  const lastEmittedRangeKeyRef = useRef<string>("");
   useEffect(() => {
     if (!onEffectiveRangeChange) return;
     const key = `${effectiveRange.startDate}|${effectiveRange.endDate}|${effectiveRange.label}|${effectiveRange.isPinnedDay ? 1 : 0}`;
@@ -568,13 +625,14 @@ export function TokenHeatmapCard({
   } | null>(null);
 
   const currentToolBreakdown = useMemo(() => {
-    if (!data || data.activeSource !== "cc_switch") return [];
+    if (!data) return [];
     const byApp = new Map<TokenSeriesAppFilter, number>();
     let grand = 0;
     for (const row of visibleCurrentRows) {
       const appKey: TokenSeriesAppFilter =
         row.appType === "claude" ||
         row.appType === "codex" ||
+        row.appType === "antigravity" ||
         row.appType === "workbuddy"
           ? row.appType
           : "other";
@@ -614,7 +672,10 @@ export function TokenHeatmapCard({
     const base: TokenSeriesAppFilter[] = ["all", "claude"];
     for (const a of data?.availableApps ?? []) {
       if (
-        (a === "codex" || a === "workbuddy" || a === "other") &&
+        (a === "codex" ||
+          a === "antigravity" ||
+          a === "workbuddy" ||
+          a === "other") &&
         !base.includes(a)
       ) {
         base.push(a);
@@ -654,7 +715,11 @@ export function TokenHeatmapCard({
                 className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-muted)]"
               >
                 {data.activeSource === "cc_switch"
-                  ? "cc-switch 网关"
+                  ? data.availableApps.includes("antigravity")
+                    ? "cc-switch + T3(AGY)"
+                    : "cc-switch 网关"
+                  : data.availableApps.includes("antigravity")
+                  ? "Claude 本地日志 + T3(AGY)"
                   : "Claude 本地日志"}
               </span>
             )}
@@ -728,8 +793,9 @@ export function TokenHeatmapCard({
                 </div>
               )}
 
-              {/* App Filter (when reading cc-switch) */}
-              {data?.activeSource === "cc_switch" && (
+              {/* App Filter (when cc-switch OR multiple tools such as Antigravity are present) */}
+              {(data?.activeSource === "cc_switch" ||
+                availableAppOptions.length > 2) && (
                 <select
                   data-testid="heatmap-app-filter"
                   aria-label="工具筛选"
@@ -801,49 +867,53 @@ export function TokenHeatmapCard({
             </>
           )}
 
-          <button
-            type="button"
-            data-testid="heatmap-refresh"
-            onClick={() => loadUsage(prefs)}
-            disabled={loading}
-            title={
-              data
-                ? `数据源：${
-                    data.activeSource === "cc_switch"
-                      ? "cc-switch 只读网关库"
-                      : "Claude 本地 JSONL"
-                  } · 耗时 ${data.coverage.elapsedMs}ms`
-                : "刷新统计"
-            }
-            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-          </button>
+          {!hideLocalRangeControls && (
+            <button
+              type="button"
+              data-testid="heatmap-refresh"
+              onClick={() => loadUsage(effectiveQueryPrefs)}
+              disabled={loading}
+              title={
+                data
+                  ? `数据源：${
+                      data.activeSource === "cc_switch"
+                        ? "cc-switch 只读网关库"
+                        : "Claude 本地 JSONL"
+                    } · 耗时 ${data.coverage.elapsedMs}ms`
+                  : "刷新统计"
+              }
+              className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Range Control Strip */}
       {!collapsed && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border-hairline)]/60 bg-[var(--surface-base)]/40 px-4 py-1.5">
-          <div className="inline-flex flex-wrap items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-[10.5px]">
-            {SERIES_PRESET_ORDER.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                data-testid={`heatmap-preset-${preset}`}
-                onClick={() => applyPreset(preset)}
-                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                  prefs.preset === preset
-                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {SERIES_PRESET_LABELS[preset]}
-              </button>
-            ))}
-          </div>
+          {!hideLocalRangeControls && (
+            <div className="inline-flex flex-wrap items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-[10.5px]">
+              {SERIES_PRESET_ORDER.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  data-testid={`heatmap-preset-${preset}`}
+                  onClick={() => applyPreset(preset)}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    prefs.preset === preset
+                      ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {SERIES_PRESET_LABELS[preset]}
+                </button>
+              ))}
+            </div>
+          )}
 
-          {canShiftDays && (
+          {!hideLocalRangeControls && canShiftDays && (
             <div className="inline-flex items-center gap-0.5">
               <button
                 type="button"
@@ -881,7 +951,7 @@ export function TokenHeatmapCard({
               : `共 ${buckets.length} 天`}
           </span>
 
-          {prefs.preset === "custom" && (
+          {!hideLocalRangeControls && prefs.preset === "custom" && (
             <span className="inline-flex items-center gap-1">
               <input
                 type="date"
@@ -1086,8 +1156,9 @@ export function TokenHeatmapCard({
                   </div>
                 </div>
 
-                {/* Multi-tool distribution percentage bar (cc-switch source) */}
-                {data.activeSource === "cc_switch" &&
+                {/* Multi-tool distribution percentage bar (cc-switch or multi-engine merged) */}
+                {(data.activeSource === "cc_switch" ||
+                  displayToolBreakdown.length > 1) &&
                   displayToolBreakdown.length > 0 && (
                     <div
                       data-testid="heatmap-tool-distribution"

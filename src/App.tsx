@@ -38,7 +38,7 @@ import {
   resolveEffectiveEngine,
 } from "./lib/aiEngine";
 import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
-import { invalidateT3OverviewCache } from "./lib/pageCache";
+import { clearAllPageCaches, invalidateT3OverviewCache } from "./lib/pageCache";
 import { buildEnrichedPromptBundle } from "./lib/promptBundle";
 import {
   hasReversibleSessionChanges,
@@ -2278,6 +2278,10 @@ export function App() {
                   setFocusT3ThreadId(threadId);
                   setSelectedProjectId(null);
                   setActiveTab("sessions");
+                }}
+                onProjectUpdated={() => {
+                  clearAllPageCaches();
+                  void scanAll(true);
                 }}
                 onToast={pushToast}
               />

@@ -1879,8 +1879,9 @@ pub fn get_token_cache_stats(db: State<'_, Database>) -> Result<crate::db::Token
 }
 
 #[tauri::command]
-pub fn clear_token_usage_cache(db: State<'_, Database>) -> Result<u64, String> {
-    db.clear_token_usage_cache()
+pub async fn clear_token_usage_cache(db: State<'_, Database>) -> Result<u64, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.clear_token_usage_cache()).await
 }
 
 #[tauri::command]
@@ -4223,4 +4224,65 @@ pub async fn update_claude_plugin(
 ) -> Result<crate::ai_updates::PluginUpdateExecResult, String> {
     let db = db.inner().clone();
     run_blocking(move || crate::ai_updates::update_claude_plugin(&db, &plugin_id)).await
+}
+
+#[tauri::command]
+pub async fn get_rankings_snapshot(
+    db: State<'_, Database>,
+    request: Option<crate::rankings::RankingsRequest>,
+) -> Result<crate::rankings::RankingsSnapshot, String> {
+    let db = db.inner().clone();
+    let req = request.unwrap_or_default();
+    run_blocking(move || crate::rankings::compute_rankings_snapshot(&db, &req)).await
+}
+
+#[tauri::command]
+pub async fn set_project_value_tier(
+    db: State<'_, Database>,
+    project_id: String,
+    value_tier: Option<String>,
+) -> Result<ProjectView, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let rec = db.set_project_value_tier(&project_id, value_tier)?;
+        scanner::build_single_project_view(&db, &rec.id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_telemetry_status(
+    db: State<'_, Database>,
+) -> Result<crate::telemetry::TelemetryStatus, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::telemetry::get_telemetry_status(&db)).await
+}
+
+#[tauri::command]
+pub async fn rebuild_telemetry(
+    db: State<'_, Database>,
+    t3_home_override: Option<String>,
+) -> Result<crate::telemetry::TelemetryStatus, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::telemetry::rebuild_telemetry(&db, t3_home_override.as_deref()))
+        .await
+}
+
+#[tauri::command]
+pub async fn ensure_telemetry_fresh(
+    db: State<'_, Database>,
+    t3_home_override: Option<String>,
+    force_full: Option<bool>,
+) -> Result<u64, String> {
+    let db = db.inner().clone();
+    let force = force_full.unwrap_or(false);
+    run_blocking(move || {
+        let res = crate::telemetry::ensure_analytics_fresh(
+            &db,
+            t3_home_override.as_deref(),
+            force,
+        )?;
+        Ok(res.epoch)
+    })
+    .await
 }

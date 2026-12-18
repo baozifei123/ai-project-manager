@@ -1,13 +1,13 @@
 use crate::actions::run_git_push;
 use crate::db::Database;
 use crate::models::{
-    GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
-    GithubRepoVisibilityInfo, PeriodReport, PeriodReportProjectItem,
+    path_key, GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
+    GithubRepoVisibilityInfo, LifecycleStage, PeriodDailyBucket, PeriodNewProjectSummary,
+    PeriodReport, PeriodReportProjectItem,
 };
-use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
-use rayon::prelude::*;
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -540,11 +540,542 @@ pub fn generate_period_report(db: &Database, days: i64) -> Result<PeriodReport, 
     generate_period_report_range(db, days, None, None)
 }
 
+pub(crate) fn is_lock_or_generated_path(path: &str) -> bool {
+    let lower = path.trim().replace('\\', "/").to_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    if matches!(
+        file_name,
+        "cargo.lock"
+            | "pnpm-lock.yaml"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "bun.lockb"
+            | "bun.lock"
+            | "poetry.lock"
+            | "uv.lock"
+            | "composer.lock"
+            | "gemfile.lock"
+            | "pipfile.lock"
+    ) {
+        return true;
+    }
+    if lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".map")
+        || lower.starts_with("dist/")
+        || lower.contains("/dist/")
+        || lower.starts_with(".codegraph/")
+        || lower.contains("/.codegraph/")
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct ParsedGitPeriodLog {
+    commit_subjects: Vec<String>,
+    commit_count: u32,
+    lines_added: u64,
+    lines_deleted: u64,
+    files_changed: u32,
+    /// date (YYYY-MM-DD) -> (commits, added, deleted)
+    daily: HashMap<String, (u32, u64, u64)>,
+}
+
+#[cfg(test)]
+fn parse_git_numstat_log(raw: &str) -> ParsedGitPeriodLog {
+    let mut out = ParsedGitPeriodLog::default();
+    let mut files: HashSet<String> = HashSet::new();
+    let mut current_date: Option<String> = None;
+    let mut expect_header = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed == "__COMMIT__" {
+            expect_header = true;
+            continue;
+        }
+        if expect_header {
+            expect_header = false;
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.splitn(3, '\t').collect();
+            if parts.len() >= 3 {
+                let hash = parts[0].trim();
+                let date = parts[1].trim();
+                let subj = parts[2].trim();
+                out.commit_count += 1;
+                if out.commit_subjects.len() < 20 {
+                    out.commit_subjects.push(format!("{hash} {subj}"));
+                }
+                if date.len() == 10 {
+                    current_date = Some(date.to_string());
+                    let entry = out.daily.entry(date.to_string()).or_insert((0, 0, 0));
+                    entry.0 += 1;
+                }
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        // numstat line: <added>\t<deleted>\t<file_path>
+        let cols: Vec<&str> = line.splitn(3, '\t').collect();
+        if cols.len() == 3 {
+            let file_path = cols[2].trim();
+            if file_path.is_empty() || is_lock_or_generated_path(file_path) {
+                continue;
+            }
+            files.insert(file_path.to_string());
+            let added = cols[0].trim().parse::<u64>().unwrap_or(0);
+            let deleted = cols[1].trim().parse::<u64>().unwrap_or(0);
+            out.lines_added = out.lines_added.saturating_add(added);
+            out.lines_deleted = out.lines_deleted.saturating_add(deleted);
+            if let Some(ref d) = current_date {
+                let entry = out.daily.entry(d.clone()).or_insert((0, 0, 0));
+                entry.1 = entry.1.saturating_add(added);
+                entry.2 = entry.2.saturating_add(deleted);
+            }
+        }
+    }
+    out.files_changed = files.len() as u32;
+    out
+}
+
+fn ts_to_local_date(ts: i64) -> Option<String> {
+    if ts <= 0 {
+        return None;
+    }
+    Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+}
+
+fn match_project_id_by_cwd(
+    cwd: Option<&str>,
+    by_key: &HashMap<String, String>,
+    keys_desc: &[(String, String)],
+) -> Option<String> {
+    let raw = cwd?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let key = path_key(raw);
+    if let Some(id) = by_key.get(&key) {
+        return Some(id.clone());
+    }
+    for (pk, id) in keys_desc {
+        if key.len() > pk.len()
+            && key.starts_with(pk)
+            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
+        {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
+fn is_noisy_briefing_commit(subject: &str) -> bool {
+    let body = subject
+        .split_once(' ')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(subject)
+        .to_lowercase();
+    body.starts_with("chore:")
+        || body.starts_with("chore(")
+        || body.starts_with("style:")
+        || body.starts_with("style(")
+        || body.starts_with("wip")
+        || body.contains("sync cargo.lock")
+        || body.contains("bump version")
+}
+
+/// Format a `PeriodReport` into one of 3 retrospective Markdown modes:
+/// - `"workload"` (default, detailed 4D workload & new projects for personal review)
+/// - `"briefing"` (grouped by track/category, optional group exclusions, cleaned commit noise for sharing)
+/// - `"audit"` (context-switch density, track distribution, session-only unfinished tails)
+pub fn format_period_report_by_mode(
+    rep: &PeriodReport,
+    mode: &str,
+    exclude_groups: &[String],
+) -> String {
+    let excluded: HashSet<String> = exclude_groups
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_excluded = |g: Option<&str>| -> bool {
+        if excluded.is_empty() {
+            return false;
+        }
+        let name = g.unwrap_or("未分类").trim().to_lowercase();
+        excluded.contains(&name)
+    };
+
+    let filtered_projects: Vec<&PeriodReportProjectItem> = rep
+        .projects
+        .iter()
+        .filter(|p| !is_excluded(p.group_name.as_deref()))
+        .collect();
+
+    let heading_range = if rep.since_date == rep.until_date {
+        rep.until_date.clone()
+    } else {
+        format!("{} ~ {}，共 {} 天", rep.since_date, rep.until_date, rep.days)
+    };
+
+    let mut md = Vec::new();
+    match mode.trim().to_lowercase().as_str() {
+        "briefing" => {
+            md.push(format!("# 阶段工作汇报（{heading_range}）"));
+            md.push(String::new());
+            let total_commits: u32 = filtered_projects.iter().map(|p| p.commit_count).sum();
+            let total_done: u32 = filtered_projects
+                .iter()
+                .map(|p| p.completed_changes.len() as u32)
+                .sum();
+            let total_added: u64 = filtered_projects.iter().map(|p| p.lines_added).sum();
+            let total_deleted: u64 = filtered_projects.iter().map(|p| p.lines_deleted).sum();
+            md.push(format!(
+                "- 推进项目：**{}** 个 · 交付提交：**{}** 次（`+{}` / `-{}` 行）· 完成需求：**{}** 项 · AI 协作会话：**{}** 次",
+                filtered_projects.len(),
+                total_commits,
+                total_added,
+                total_deleted,
+                total_done,
+                filtered_projects.iter().map(|p| p.total_sessions).sum::<u32>()
+            ));
+            if !excluded.is_empty() {
+                md.push(format!("- 已过滤非汇报赛道：{}", exclude_groups.join("、")));
+            }
+
+            let new_filtered: Vec<_> = rep
+                .new_projects
+                .iter()
+                .filter(|n| !is_excluded(n.group_name.as_deref()))
+                .collect();
+            if !new_filtered.is_empty() {
+                md.push(String::new());
+                md.push("## 本期新增项目".to_string());
+                for np in new_filtered {
+                    md.push(format!(
+                        "- **{}**（{} · {}）：{} 次提交 / +{} 行 / {} 次会话",
+                        np.project_name,
+                        np.group_name.as_deref().unwrap_or("未分类"),
+                        np.reason,
+                        np.commit_count,
+                        np.lines_added,
+                        np.total_sessions
+                    ));
+                }
+            }
+
+            let mut by_group: BTreeMap<String, Vec<&PeriodReportProjectItem>> = BTreeMap::new();
+            for p in &filtered_projects {
+                let g = p
+                    .group_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("未分类")
+                    .to_string();
+                by_group.entry(g).or_default().push(p);
+            }
+            for (group, items) in by_group {
+                md.push(String::new());
+                md.push(format!("## {group}（{} 个项目）", items.len()));
+                for item in items {
+                    let mut highlights = Vec::new();
+                    if item.commit_count > 0 {
+                        highlights.push(format!(
+                            "{} 提交 (+{}/-{})",
+                            item.commit_count, item.lines_added, item.lines_deleted
+                        ));
+                    }
+                    if !item.completed_changes.is_empty() {
+                        highlights.push(format!("完成 {} 项需求", item.completed_changes.len()));
+                    }
+                    if item.total_sessions > 0 {
+                        highlights.push(format!("{} 次 AI 协作", item.total_sessions));
+                    }
+                    md.push(format!(
+                        "### {}（{}）",
+                        item.project_name,
+                        highlights.join(" · ")
+                    ));
+                    for c in &item.completed_changes {
+                        md.push(format!("- [x] {c}"));
+                    }
+                    for e in &item.progress_entries {
+                        md.push(format!("- {}", e.replace('\n', " ")));
+                    }
+                    let clean_commits: Vec<&String> = item
+                        .commit_subjects
+                        .iter()
+                        .filter(|c| !is_noisy_briefing_commit(c))
+                        .take(8)
+                        .collect();
+                    for c in clean_commits {
+                        md.push(format!("- `{c}`"));
+                    }
+                }
+            }
+        }
+        "audit" => {
+            md.push(format!("# 精力与效率审计复盘（{heading_range}）"));
+            md.push(String::new());
+            let total_tokens = rep
+                .total_tokens
+                .saturating_add(rep.total_codex_tokens)
+                .saturating_add(rep.total_agy_tokens);
+            let avg_proj_per_day = if rep.days > 0 {
+                rep.active_project_count as f64 / rep.days as f64
+            } else {
+                rep.active_project_count as f64
+            };
+            md.push(format!(
+                "- 上下文切换密度：**{} 天触达 {} 个项目**（日均 {:.1} 个）· 新增开坑 **{}** 个 · 归档收口 **{}** 个",
+                rep.days,
+                rep.active_project_count,
+                avg_proj_per_day,
+                rep.new_projects.len(),
+                rep.archived_in_period.len()
+            ));
+            md.push(format!(
+                "- 算力与交付：总 Token **{}**（Claude {} + Codex {} + AGY {}）· 四引擎会话 **{}** 次 · 代码 `+{}` / `-{}` 行",
+                format_compact_tokens(total_tokens),
+                format_compact_tokens(rep.total_tokens),
+                format_compact_tokens(rep.total_codex_tokens),
+                format_compact_tokens(rep.total_agy_tokens),
+                rep.total_sessions,
+                rep.total_lines_added,
+                rep.total_lines_deleted
+            ));
+
+            // Track allocation table
+            let mut track_map: HashMap<String, (u32, u64, u32, u32)> = HashMap::new();
+            for p in &filtered_projects {
+                let g = p
+                    .group_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("未分类")
+                    .to_string();
+                let e = track_map.entry(g).or_insert((0, 0, 0, 0));
+                e.0 += 1;
+                e.1 = e
+                    .1
+                    .saturating_add(p.token_total + p.codex_tokens + p.agy_tokens);
+                e.2 += p.total_sessions;
+                e.3 += p.commit_count;
+            }
+            let mut tracks: Vec<_> = track_map.into_iter().collect();
+            tracks.sort_by_key(|a| std::cmp::Reverse(a.1 .1 + a.1 .2 as u64 * 100_000));
+            if !tracks.is_empty() {
+                md.push(String::new());
+                md.push("## 各赛道精力与算力分配".to_string());
+                md.push("| 赛道 | 活跃项目 | 算力 Token | 四引擎会话 | Git 提交 |".to_string());
+                md.push("|---|---:|---:|---:|---:|".to_string());
+                for (g, (cnt, tok, sess, commits)) in tracks {
+                    md.push(format!(
+                        "| {} | {} | {} | {} | {} |",
+                        g,
+                        cnt,
+                        format_compact_tokens(tok),
+                        sess,
+                        commits
+                    ));
+                }
+            }
+
+            let session_only: Vec<_> = filtered_projects.iter().filter(|p| p.session_only).collect();
+            if !session_only.is_empty() {
+                md.push(String::new());
+                md.push(format!(
+                    "## 仅对话/未提交在途项目（{} 个）",
+                    session_only.len()
+                ));
+                for p in session_only.iter().take(15) {
+                    md.push(format!(
+                        "- **{}**（{}）：{} 次会话 · Token {}（尚未形成提交或进度记录）",
+                        p.project_name,
+                        p.group_name.as_deref().unwrap_or("未分类"),
+                        p.total_sessions,
+                        format_compact_tokens(p.token_total + p.codex_tokens + p.agy_tokens)
+                    ));
+                }
+            }
+        }
+        _ => {
+            // Default: workload retrospective
+            md.push(format!("# AI 项目工作量复盘（{heading_range}）"));
+            md.push(String::new());
+            let combined_tokens = rep
+                .total_tokens
+                .saturating_add(rep.total_codex_tokens)
+                .saturating_add(rep.total_agy_tokens);
+            md.push(format!(
+                "- 版图动态：活跃项目 **{}** 个（含新增 **{}** 个 · 仅对话在途 **{}** 个 · 本期归档 **{}** 个）",
+                rep.active_project_count,
+                rep.new_projects.len(),
+                rep.session_only_project_count,
+                rep.archived_in_period.len()
+            ));
+            md.push(format!(
+                "- 代码与推进：Git 提交 **{}** 次（`+{}` / `-{}` 行，改 {} 文件）· 完成待改 **{}** 项 · 新立待改 **{}** 项 · 进度日志 **{}** 条",
+                rep.total_commits,
+                rep.total_lines_added,
+                rep.total_lines_deleted,
+                rep.total_files_changed,
+                rep.total_completed_changes,
+                rep.total_new_changes,
+                rep.total_progress_entries
+            ));
+            if combined_tokens > 0 || rep.total_sessions > 0 {
+                let hit = rep
+                    .token_cache_hit_rate
+                    .map(|r| format!(" · Claude 缓存 {:.1}%", r * 100.0))
+                    .unwrap_or_default();
+                md.push(format!(
+                    "- 四引擎协作：总会话 **{}** 次 · 累计 Token **{}**（Claude {} + Codex {} + AGY {}）{}",
+                    rep.total_sessions,
+                    format_compact_tokens(combined_tokens),
+                    format_compact_tokens(rep.total_tokens),
+                    format_compact_tokens(rep.total_codex_tokens),
+                    format_compact_tokens(rep.total_agy_tokens),
+                    hit
+                ));
+            }
+
+            if !rep.new_projects.is_empty() {
+                md.push(String::new());
+                md.push(format!("## 本期新增项目（{} 个）", rep.new_projects.len()));
+                for np in &rep.new_projects {
+                    md.push(format!(
+                        "- **{}**（{} · {}）：{} 次提交 · +{} 行 · {} 次会话",
+                        np.project_name,
+                        np.group_name.as_deref().unwrap_or("未分类"),
+                        np.reason,
+                        np.commit_count,
+                        np.lines_added,
+                        np.total_sessions
+                    ));
+                }
+            }
+
+            if !rep.daily_activity.is_empty() && rep.days > 1 {
+                md.push(String::new());
+                md.push("## 按日节奏概览".to_string());
+                md.push("| 日期 | 涉及项目 | Git 提交 | 代码增删 | 会话数 | Token |".to_string());
+                md.push("|---|---:|---:|---|---:|---:|".to_string());
+                for d in &rep.daily_activity {
+                    md.push(format!(
+                        "| {} | {} | {} | `+{}` / `-{}` | {} | {} |",
+                        d.date,
+                        d.active_projects.len(),
+                        d.commit_count,
+                        d.lines_added,
+                        d.lines_deleted,
+                        d.session_count,
+                        format_compact_tokens(d.tokens)
+                    ));
+                }
+            }
+
+            md.push(String::new());
+            if filtered_projects.is_empty() {
+                md.push("该时间段内暂无项目活动记录。".to_string());
+            } else {
+                md.push("## 各项目工作量明细".to_string());
+                md.push(String::new());
+                for item in &filtered_projects {
+                    let badge = if item.is_new_project {
+                        " · 🆕 新增"
+                    } else if item.session_only {
+                        " · 仅对话在途"
+                    } else {
+                        ""
+                    };
+                    md.push(format!(
+                        "### {}（{}{}）",
+                        item.project_name,
+                        item.group_name.as_deref().unwrap_or("未分类"),
+                        badge
+                    ));
+                    let p_tokens = item
+                        .token_total
+                        .saturating_add(item.codex_tokens)
+                        .saturating_add(item.agy_tokens);
+                    md.push(format!(
+                        "> 工作量指数 **{}** · 代码 {} 提交 (`+{}` / `-{}` 行, {} 文件) · 四引擎 {} 会话 (C:{} X:{} T3:{} AGY:{}) · Token {}",
+                        item.workload_score,
+                        item.commit_count,
+                        item.lines_added,
+                        item.lines_deleted,
+                        item.files_changed,
+                        item.total_sessions,
+                        item.claude_sessions,
+                        item.codex_sessions,
+                        item.t3_sessions,
+                        item.agy_sessions,
+                        format_compact_tokens(p_tokens)
+                    ));
+                    if !item.completed_changes.is_empty() {
+                        for c in &item.completed_changes {
+                            md.push(format!("- [x] {c}"));
+                        }
+                    }
+                    if !item.progress_entries.is_empty() {
+                        for e in &item.progress_entries {
+                            md.push(format!("- 📝 {}", e.replace('\n', " ")));
+                        }
+                    }
+                    if !item.commit_subjects.is_empty() {
+                        for c in item.commit_subjects.iter().take(10) {
+                            md.push(format!("- `{c}`"));
+                        }
+                    }
+                    md.push(String::new());
+                }
+            }
+        }
+    }
+
+    md.join("\n")
+}
+
 pub fn generate_period_report_range(
     db: &Database,
     days: i64,
     start_date: Option<&str>,
     end_date: Option<&str>,
+) -> Result<PeriodReport, String> {
+    generate_period_report_range_with_t3_home(db, days, start_date, end_date, None)
+}
+
+pub fn generate_period_report_range_with_t3_home(
+    db: &Database,
+    days: i64,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    t3_home_override: Option<&str>,
+) -> Result<PeriodReport, String> {
+    let started = std::time::Instant::now();
+    let _ = crate::telemetry::ensure_analytics_fresh(db, t3_home_override, false);
+    generate_period_report_range_from_telemetry(db, days, start_date, end_date, started)
+}
+
+pub(crate) fn generate_period_report_range_from_telemetry(
+    db: &Database,
+    days: i64,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    started: std::time::Instant,
 ) -> Result<PeriodReport, String> {
     let today = Local::now().date_naive();
     let parse_opt_date = |raw: Option<&str>| -> Option<NaiveDate> {
@@ -573,97 +1104,387 @@ pub fn generate_period_report_range(
     let since_date = start_day.format("%Y-%m-%d").to_string();
     let until_date = end_day.format("%Y-%m-%d").to_string();
 
-    // Reuse cached range token usage so report totals match the Today heatmap 1:1.
+    let min_sec = DateTime::parse_from_rfc3339(&cutoff_iso)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0);
+    let max_sec_excl = DateTime::parse_from_rfc3339(&until_exclusive_iso)
+        .map(|dt| dt.timestamp())
+        .unwrap_or(i64::MAX);
+
+    let projects = db.list_projects()?;
+
+    let mut id_by_key: HashMap<String, String> = HashMap::with_capacity(projects.len());
+    let mut name_by_id: HashMap<String, String> = HashMap::with_capacity(projects.len());
+    let mut keys_desc: Vec<(String, String)> = Vec::with_capacity(projects.len());
+    for p in &projects {
+        let pk = path_key(&p.path);
+        id_by_key.insert(pk.clone(), p.id.clone());
+        keys_desc.push((pk, p.id.clone()));
+        let label = p
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&p.folder_name)
+            .to_string();
+        name_by_id.insert(p.id.clone(), label);
+    }
+    keys_desc.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+
+    // Daily bucket map: date -> (commits, added, deleted, sessions, tokens, project_names)
+    #[allow(clippy::type_complexity)]
+    let mut daily_map: BTreeMap<String, (u32, u64, u64, u32, u64, HashSet<String>)> = BTreeMap::new();
+
+    // 1. Claude daily tokens directly from indexed telemetry_claude_daily (0 file opens!)
     let mut total_tokens = 0u64;
     let mut total_billed_tokens = 0u64;
     let mut total_cache_read = 0u64;
+    let mut total_cache_denom = 0u64;
     let mut total_token_messages = 0u64;
     let mut project_tokens: HashMap<String, (u64, u64, u64)> = HashMap::new();
-    if let Ok(token_ov) = crate::token_usage_range::get_token_usage_range(db, &since_date, &until_date) {
-        for row in token_ov.rows {
-            if row.date < since_date || row.date > until_date {
-                continue;
-            }
-            let t_total = row.usage.total_tokens();
-            let t_billed = row.usage.billed_tokens();
+    if let Ok(daily_rows) = crate::telemetry::query_claude_daily_rows(db, &since_date, &until_date) {
+        for (date, cwd, usage) in daily_rows {
+            let t_total = usage.total_tokens();
+            let t_billed = usage.billed_tokens();
+            let t_cache_denom = usage
+                .input_tokens
+                .saturating_add(usage.cache_creation_tokens)
+                .saturating_add(usage.cache_read_tokens);
             total_tokens = total_tokens.saturating_add(t_total);
             total_billed_tokens = total_billed_tokens.saturating_add(t_billed);
-            total_cache_read = total_cache_read.saturating_add(row.usage.cache_read_tokens);
-            total_token_messages = total_token_messages.saturating_add(row.usage.messages);
-            if let Some(pid) = row.project_id {
-                let entry = project_tokens.entry(pid).or_insert((0, 0, 0));
+            total_cache_read = total_cache_read.saturating_add(usage.cache_read_tokens);
+            total_cache_denom = total_cache_denom.saturating_add(t_cache_denom);
+            total_token_messages = total_token_messages.saturating_add(usage.messages);
+            let d_entry = daily_map
+                .entry(date)
+                .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+            d_entry.4 = d_entry.4.saturating_add(t_total);
+            let cwd_opt = if cwd.trim().is_empty() { None } else { Some(cwd.as_str()) };
+            if let Some(pid) = match_project_id_by_cwd(cwd_opt, &id_by_key, &keys_desc) {
+                let entry = project_tokens.entry(pid.clone()).or_insert((0, 0, 0));
                 entry.0 = entry.0.saturating_add(t_total);
                 entry.1 = entry.1.saturating_add(t_billed);
-                entry.2 = entry.2.saturating_add(row.usage.messages);
+                entry.2 = entry.2.saturating_add(usage.messages);
+                if let Some(pname) = name_by_id.get(&pid) {
+                    d_entry.5.insert(pname.clone());
+                }
             }
         }
     }
-    let token_cache_hit_rate = if total_tokens > 0 {
-        Some(total_cache_read as f64 / total_tokens as f64)
+    // Unified cache hit rate formula (matches Rankings & Token Insights: excludes output_tokens)
+    let token_cache_hit_rate = if total_cache_denom > 0 {
+        Some(total_cache_read as f64 / total_cache_denom as f64)
     } else {
         None
     };
 
-    let projects = db.list_projects()?;
+    // 2. 4-Engine sessions directly from ULTE SQLite fact tables (0 disk scans, 0 TCP probes!)
+    // per project: (claude_s, codex_s, t3_s, agy_s, codex_tok, turns)
+    let mut proj_sessions: HashMap<String, (u32, u32, u32, u32, u64, u64)> = HashMap::new();
+    let mut proj_agy_tokens: HashMap<String, u64> = HashMap::new();
+    let mut total_codex_tokens = 0u64;
+    let mut total_agy_tokens = 0u64;
 
-    // Pre-fetch SQLite progress & completed changes in 2 indexed queries (replaces 2P+1 N+1 queries)
-    let (mut done_by_proj, mut progress_by_proj) =
-        db.list_period_done_changes_and_progress_range(&cutoff_iso, Some(&until_exclusive_iso))?;
-    let mut project_db_data = Vec::with_capacity(projects.len());
-    for proj in projects {
-        let completed_changes = done_by_proj.remove(&proj.id).unwrap_or_default();
-        let progress_entries = progress_by_proj.remove(&proj.id).unwrap_or_default();
-        let token_stat = project_tokens.get(&proj.id).copied().unwrap_or((0, 0, 0));
-        project_db_data.push((proj, completed_changes, progress_entries, token_stat));
-    }
-
-    let since_arg = format!("--since={cutoff_iso}");
-    let before_arg = format!("--before={until_exclusive_iso}");
-
-    // Collect git commits in parallel across projects
-    let mut report_items: Vec<PeriodReportProjectItem> = project_db_data
-        .into_par_iter()
-        .filter_map(|(proj, completed_changes, progress_entries, (token_total, token_billed, token_messages))| {
-            let mut commit_subjects = Vec::new();
-            let dir = Path::new(&proj.path);
-            if !proj.is_missing && dir.join(".git").exists() {
-                if let Ok(log_out) = run_git_ok(
-                    &proj.path,
-                    &["log", &since_arg, &before_arg, "--no-merges", "--format=%h %s"],
-                ) {
-                    for line in log_out.lines() {
-                        let t = line.trim();
-                        if !t.is_empty() {
-                            commit_subjects.push(t.to_string());
+    if let Ok((claude_rows, _, _)) = crate::telemetry::query_claude_session_ranks(
+        db,
+        if is_all_time { None } else { Some(&since_date) },
+        &until_date,
+        0, // Uncapped: prevents >500 session truncation in all-time / 30d reports
+    ) {
+        for s in claude_rows {
+            if let Some(pid) = match_project_id_by_cwd(s.cwd.as_deref(), &id_by_key, &keys_desc) {
+                let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
+                e.0 += 1;
+                e.5 = e.5.saturating_add(s.messages);
+                if let Some(d) = ts_to_local_date(s.last_active_ts) {
+                    if d >= since_date && d <= until_date {
+                        let de = daily_map
+                            .entry(d)
+                            .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                        de.3 += 1;
+                        if let Some(pname) = name_by_id.get(&pid) {
+                            de.5.insert(pname.clone());
                         }
                     }
                 }
             }
-            let commit_count = commit_subjects.len() as u32;
-            if completed_changes.is_empty() && progress_entries.is_empty() && commit_count == 0 {
-                return None;
+        }
+    }
+
+    if let Ok(codex_list) = crate::telemetry::query_codex_sessions(db, true) {
+        for cx in codex_list {
+            let ts = cx.updated_ts.unwrap_or(0);
+            if !is_all_time && (ts < min_sec || ts >= max_sec_excl) {
+                continue;
             }
-            commit_subjects.truncate(20);
-            Some(PeriodReportProjectItem {
-                project_id: proj.id,
-                project_name: proj.display_name.unwrap_or(proj.folder_name),
-                completed_changes,
-                progress_entries,
-                commit_count,
-                commit_subjects,
-                token_total,
-                token_billed,
-                token_messages,
-            })
-        })
-        .collect();
+            if cx.tokens_used == 0 && ts == 0 {
+                continue;
+            }
+            total_codex_tokens = total_codex_tokens.saturating_add(cx.tokens_used);
+            let pid = match_project_id_by_cwd(cx.cwd.as_deref(), &id_by_key, &keys_desc);
+            if let Some(ref pid) = pid {
+                let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
+                e.1 += 1;
+                e.4 = e.4.saturating_add(cx.tokens_used);
+                e.5 = e.5.saturating_add((cx.tokens_used / 50_000).max(1));
+            }
+            if let Some(d) = ts_to_local_date(ts) {
+                if d >= since_date && d <= until_date {
+                    let de = daily_map
+                        .entry(d)
+                        .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                    de.3 += 1;
+                    de.4 = de.4.saturating_add(cx.tokens_used);
+                    if let Some(ref pid) = pid {
+                        if let Some(pname) = name_by_id.get(pid) {
+                            de.5.insert(pname.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(t3_threads) = crate::telemetry::query_t3_threads(db, min_sec, max_sec_excl, is_all_time) {
+        for th in t3_threads {
+            // Match Rankings filtering: skip empty T3 shells with 0 items and 0 context
+            if th.item_count == 0 && th.context_used_tokens.unwrap_or(0) == 0 {
+                continue;
+            }
+            let pid = match_project_id_by_cwd(Some(&th.workspace_root), &id_by_key, &keys_desc);
+            if let Some(ref pid) = pid {
+                let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
+                e.2 += 1;
+                e.5 = e.5.saturating_add(th.item_count.max(0) as u64);
+            }
+            if let Some(d) = ts_to_local_date(th.updated_ts) {
+                if d >= since_date && d <= until_date {
+                    let de = daily_map
+                        .entry(d)
+                        .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                    de.3 += 1;
+                    if let Some(ref pid) = pid {
+                        if let Some(pname) = name_by_id.get(pid) {
+                            de.5.insert(pname.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(agy_list) = crate::telemetry::query_agy_sessions(db) {
+        for agy in agy_list {
+            let ts = agy.updated_ts.unwrap_or(0);
+            if !is_all_time && (ts < min_sec || ts >= max_sec_excl) {
+                continue;
+            }
+            let mut pid = match_project_id_by_cwd(agy.cwd.as_deref(), &id_by_key, &keys_desc);
+            if pid.is_none() {
+                for ws in &agy.workspaces {
+                    if let Some(m) = match_project_id_by_cwd(Some(ws), &id_by_key, &keys_desc) {
+                        pid = Some(m);
+                        break;
+                    }
+                }
+            }
+            if let Some(ref pid) = pid {
+                let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
+                e.3 += 1;
+                e.5 = e.5.saturating_add(agy.step_count as u64);
+            }
+            if let Some(d) = ts_to_local_date(ts) {
+                if d >= since_date && d <= until_date {
+                    let de = daily_map
+                        .entry(d)
+                        .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                    de.3 += 1;
+                    if let Some(ref pid) = pid {
+                        if let Some(pname) = name_by_id.get(pid) {
+                            de.5.insert(pname.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(agy_turns) =
+        crate::telemetry::query_t3_agy_turns(db, min_sec, max_sec_excl, is_all_time)
+    {
+        for turn in agy_turns {
+            let tok = turn.total_tokens();
+            if tok == 0 {
+                continue;
+            }
+            total_agy_tokens = total_agy_tokens.saturating_add(tok);
+            let ws_opt = if turn.workspace_root.trim().is_empty() {
+                None
+            } else {
+                Some(turn.workspace_root.as_str())
+            };
+            let pid = match_project_id_by_cwd(ws_opt, &id_by_key, &keys_desc);
+            if let Some(ref pid) = pid {
+                let e = proj_agy_tokens.entry(pid.clone()).or_insert(0);
+                *e = e.saturating_add(tok);
+            }
+            if let Some(d) = ts_to_local_date(turn.completed_ts) {
+                if d >= since_date && d <= until_date {
+                    let de = daily_map
+                        .entry(d)
+                        .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                    de.4 = de.4.saturating_add(tok);
+                    if let Some(ref pid) = pid {
+                        if let Some(pname) = name_by_id.get(pid) {
+                            de.5.insert(pname.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Git commit stats directly from immutable SQLite fact table (0 `git.exe` spawns!)
+    let mut git_by_proj = crate::telemetry::query_git_period_stats(
+        db,
+        if is_all_time { 0 } else { min_sec },
+        max_sec_excl,
+        is_all_time,
+    )
+    .unwrap_or_default();
+
+    // 4. Pre-fetch SQLite progress, completed changes & new changes
+    let (mut done_by_proj, mut progress_by_proj) =
+        db.list_period_done_changes_and_progress_range(&cutoff_iso, Some(&until_exclusive_iso))?;
+    let mut new_changes_by_proj = db
+        .list_period_new_change_counts_range(&cutoff_iso, Some(&until_exclusive_iso))
+        .unwrap_or_default();
+
+    let mut report_items = Vec::with_capacity(projects.len());
+    for proj in projects {
+        let completed_changes = done_by_proj.remove(&proj.id).unwrap_or_default();
+        let progress_entries = progress_by_proj.remove(&proj.id).unwrap_or_default();
+        let new_changes_count = new_changes_by_proj.remove(&proj.id).unwrap_or(0);
+        let (token_total, token_billed, token_messages) =
+            project_tokens.get(&proj.id).copied().unwrap_or((0, 0, 0));
+        let (claude_s, codex_s, t3_s, agy_s, codex_tokens, session_turns) = proj_sessions
+            .get(&proj.id)
+            .copied()
+            .unwrap_or((0, 0, 0, 0, 0, 0));
+        let agy_tokens = proj_agy_tokens.get(&proj.id).copied().unwrap_or(0);
+        let git_stat = git_by_proj.remove(&proj.id).unwrap_or_default();
+
+        let created_in_period = !is_all_time
+            && proj.created_at.as_str() >= cutoff_iso.as_str()
+            && proj.created_at.as_str() < until_exclusive_iso.as_str();
+        let first_commit_in_period = !is_all_time
+            && git_stat.commit_count > 0
+            && git_stat
+                .first_commit_ts
+                .is_some_and(|fts| fts >= min_sec && fts < max_sec_excl);
+        let is_new_project = created_in_period || first_commit_in_period;
+        let new_project_reason = if created_in_period {
+            Some("新建/新纳管".to_string())
+        } else if first_commit_in_period {
+            Some("首次提交开坑".to_string())
+        } else {
+            None
+        };
+        let is_archived_in_period = !is_all_time
+            && proj.stage == LifecycleStage::Archived
+            && proj.updated_at.as_str() >= cutoff_iso.as_str()
+            && proj.updated_at.as_str() < until_exclusive_iso.as_str();
+
+        let total_sessions = claude_s + codex_s + t3_s + agy_s;
+        let has_code_or_mgmt = !completed_changes.is_empty()
+            || !progress_entries.is_empty()
+            || git_stat.commit_count > 0
+            || new_changes_count > 0;
+        let has_session_or_token =
+            total_sessions > 0 || token_total > 0 || codex_tokens > 0 || agy_tokens > 0;
+
+        if !has_code_or_mgmt
+            && !has_session_or_token
+            && !is_new_project
+            && !is_archived_in_period
+        {
+            continue;
+        }
+
+        let session_only = !has_code_or_mgmt && has_session_or_token;
+        let churn = git_stat.lines_added.saturating_add(git_stat.lines_deleted);
+        let churn_pts = if churn > 0 {
+            ((1.0 + churn as f64).ln() * 3.0).round() as u32
+        } else {
+            0
+        };
+        let workload_score = git_stat.commit_count * 4
+            + completed_changes.len() as u32 * 5
+            + progress_entries.len() as u32 * 3
+            + new_changes_count * 2
+            + total_sessions * 2
+            + churn_pts;
+
+        let project_name = proj
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&proj.folder_name)
+            .to_string();
+
+        for (date, (commits, added, deleted)) in git_stat.daily {
+            if date >= since_date && date <= until_date {
+                let de = daily_map
+                    .entry(date)
+                    .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
+                de.0 += commits;
+                de.1 = de.1.saturating_add(added);
+                de.2 = de.2.saturating_add(deleted);
+                de.5.insert(project_name.clone());
+            }
+        }
+
+        report_items.push(PeriodReportProjectItem {
+            project_id: proj.id,
+            project_name,
+            group_name: proj.group_name,
+            stage: proj.stage.as_str().to_string(),
+            completed_changes,
+            progress_entries,
+            commit_count: git_stat.commit_count,
+            commit_subjects: git_stat.commit_subjects,
+            lines_added: git_stat.lines_added,
+            lines_deleted: git_stat.lines_deleted,
+            files_changed: git_stat.files_changed,
+            new_changes_count,
+            token_total,
+            token_billed,
+            token_messages,
+            codex_tokens,
+            agy_tokens,
+            claude_sessions: claude_s,
+            codex_sessions: codex_s,
+            t3_sessions: t3_s,
+            agy_sessions: agy_s,
+            total_sessions,
+            session_turns,
+            is_new_project,
+            new_project_reason,
+            is_archived_in_period,
+            session_only,
+            workload_score,
+        });
+    }
 
     report_items.sort_by(|a, b| {
-        let a_score =
-            (a.completed_changes.len() * 3 + a.progress_entries.len() * 2) as u32 + a.commit_count;
-        let b_score =
-            (b.completed_changes.len() * 3 + b.progress_entries.len() * 2) as u32 + b.commit_count;
-        b_score.cmp(&a_score).then(a.project_name.cmp(&b.project_name))
+        b.workload_score
+            .cmp(&a.workload_score)
+            .then_with(|| {
+                (b.token_total + b.codex_tokens + b.agy_tokens)
+                    .cmp(&(a.token_total + a.codex_tokens + a.agy_tokens))
+            })
+            .then_with(|| a.project_name.cmp(&b.project_name))
     });
 
     let total_completed_changes: u32 = report_items
@@ -675,71 +1496,56 @@ pub fn generate_period_report_range(
         .map(|p| p.progress_entries.len() as u32)
         .sum();
     let total_commits: u32 = report_items.iter().map(|p| p.commit_count).sum();
+    let total_lines_added: u64 = report_items.iter().map(|p| p.lines_added).sum();
+    let total_lines_deleted: u64 = report_items.iter().map(|p| p.lines_deleted).sum();
+    let total_files_changed: u32 = report_items.iter().map(|p| p.files_changed).sum();
+    let total_new_changes: u32 = report_items.iter().map(|p| p.new_changes_count).sum();
+    let total_sessions: u32 = report_items.iter().map(|p| p.total_sessions).sum();
+    let session_only_project_count: u32 = report_items.iter().filter(|p| p.session_only).count() as u32;
     let active_project_count = report_items.len() as u32;
 
-    let mut md = Vec::new();
-    let heading_range = if is_all_time {
-        format!("全部历史 ~ {until_date}")
-    } else if end_day != today {
-        format!("{since_date} ~ {until_date}，共 {span_days} 天")
-    } else {
-        format!("{since_date} ~ {until_date}，近 {span_days} 天")
-    };
-    md.push(format!("# AI 项目进展复盘（{heading_range}）"));
-    md.push(String::new());
-    md.push(format!(
-        "- 活跃项目：**{active_project_count}** 个 · 已完成待改项：**{total_completed_changes}** 项 · 进度日志：**{total_progress_entries}** 条 · Git 提交：**{total_commits}** 次"
-    ));
-    if total_tokens > 0 || total_token_messages > 0 {
-        let hit = token_cache_hit_rate
-            .map(|r| format!(" · 缓存读取占比 **{:.1}%**", r * 100.0))
-            .unwrap_or_default();
-        md.push(format!(
-            "- Claude 本地 Token 消耗：含缓存 **{}** · 仅新增 **{}** · 助手消息 **{}** 条{}",
-            format_compact_tokens(total_tokens),
-            format_compact_tokens(total_billed_tokens),
-            total_token_messages,
-            hit
-        ));
-    }
-    md.push(String::new());
+    let new_projects: Vec<PeriodNewProjectSummary> = report_items
+        .iter()
+        .filter(|p| p.is_new_project)
+        .map(|p| PeriodNewProjectSummary {
+            project_id: p.project_id.clone(),
+            project_name: p.project_name.clone(),
+            group_name: p.group_name.clone(),
+            stage: p.stage.clone(),
+            reason: p
+                .new_project_reason
+                .clone()
+                .unwrap_or_else(|| "本期新增".to_string()),
+            commit_count: p.commit_count,
+            lines_added: p.lines_added,
+            total_sessions: p.total_sessions,
+        })
+        .collect();
 
-    if report_items.is_empty() {
-        md.push("该时间段内暂无已完成待改项、进度日志或 Git 提交记录。".to_string());
-    } else {
-        for item in &report_items {
-            md.push(format!("## {}", item.project_name));
-            if item.token_total > 0 || item.token_messages > 0 {
-                md.push(format!(
-                    "> 本期 Claude Token：含缓存 **{}**（仅新增 {}，{} 条助手消息）",
-                    format_compact_tokens(item.token_total),
-                    format_compact_tokens(item.token_billed),
-                    item.token_messages
-                ));
-            }
-            if !item.completed_changes.is_empty() {
-                md.push("### 已完成待改项".to_string());
-                for c in &item.completed_changes {
-                    md.push(format!("- [x] {c}"));
-                }
-            }
-            if !item.progress_entries.is_empty() {
-                md.push("### 进度日志".to_string());
-                for e in &item.progress_entries {
-                    md.push(format!("- {}", e.replace('\n', " ")));
-                }
-            }
-            if !item.commit_subjects.is_empty() {
-                md.push(format!("### Git 提交（共 {} 次）", item.commit_count));
-                for c in &item.commit_subjects {
-                    md.push(format!("- `{c}`"));
-                }
-            }
-            md.push(String::new());
-        }
-    }
+    let archived_in_period: Vec<String> = report_items
+        .iter()
+        .filter(|p| p.is_archived_in_period)
+        .map(|p| p.project_name.clone())
+        .collect();
 
-    Ok(PeriodReport {
+    let daily_activity: Vec<PeriodDailyBucket> = daily_map
+        .into_iter()
+        .map(|(date, (commit_count, lines_added, lines_deleted, session_count, tokens, set))| {
+            let mut active_projects: Vec<String> = set.into_iter().collect();
+            active_projects.sort();
+            PeriodDailyBucket {
+                date,
+                commit_count,
+                lines_added,
+                lines_deleted,
+                session_count,
+                tokens,
+                active_projects,
+            }
+        })
+        .collect();
+
+    let mut report = PeriodReport {
         days: span_days,
         since_date,
         until_date,
@@ -747,13 +1553,28 @@ pub fn generate_period_report_range(
         total_completed_changes,
         total_progress_entries,
         total_commits,
+        total_lines_added,
+        total_lines_deleted,
+        total_files_changed,
+        total_new_changes,
         total_tokens,
         total_billed_tokens,
         total_token_messages,
+        total_codex_tokens,
+        total_agy_tokens,
+        total_sessions,
+        session_only_project_count,
         token_cache_hit_rate,
+        new_projects,
+        archived_in_period,
+        daily_activity,
+        telemetry_epoch: crate::telemetry::current_telemetry_epoch(),
+        elapsed_ms: started.elapsed().as_millis() as u64,
         projects: report_items,
-        markdown: md.join("\n"),
-    })
+        markdown: String::new(),
+    };
+    report.markdown = format_period_report_by_mode(&report, "workload", &[]);
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -784,5 +1605,27 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
         let iso = local_day_start_utc_rfc3339(day);
         assert!(chrono::DateTime::parse_from_rfc3339(&iso).is_ok());
+    }
+
+    #[test]
+    fn test_parse_git_numstat_skips_lockfiles_and_counts_daily() {
+        let raw = "\
+__COMMIT__
+abc1234\t2026-12-17\tfeat: add retro cockpit
+120\t15\tsrc/ReportPage.tsx
+5000\t4000\tCargo.lock
+-\t-\tassets/logo.png
+__COMMIT__
+def5678\t2026-12-18\tfix: polish chart
+30\t5\tsrc/ReportPage.tsx
+10\t2\tsrc/types.ts
+";
+        let parsed = parse_git_numstat_log(raw);
+        assert_eq!(parsed.commit_count, 2);
+        assert_eq!(parsed.lines_added, 160);
+        assert_eq!(parsed.lines_deleted, 22);
+        assert_eq!(parsed.files_changed, 3);
+        assert_eq!(parsed.daily.get("2026-12-17"), Some(&(1, 120, 15)));
+        assert_eq!(parsed.daily.get("2026-12-18"), Some(&(1, 40, 7)));
     }
 }
