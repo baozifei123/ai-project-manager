@@ -50,6 +50,7 @@ interface RetroModalProps {
   report: PeriodReport | null;
   rankings: RankingsSnapshot | null;
   retroArchives: RetroArchiveRecord[];
+  initialFlags?: RetroFlagItem[];
   sharedRange: InsightsDateRange;
   projects: ProjectView[];
   settings: AppSettings | null;
@@ -72,6 +73,7 @@ export function RetroModal({
   report,
   rankings,
   retroArchives,
+  initialFlags = [],
   sharedRange,
   projects,
   settings,
@@ -129,9 +131,9 @@ export function RetroModal({
     setDiagIncluded(false);
     setAntiAmnesiaIncluded(false);
     setSelectedArchiveId(null);
-    setSelectedFlags([]);
+    setSelectedFlags(initialFlags);
     setCustomFlagText("");
-  }, [open, report, retroMode, excludeNonWork]);
+  }, [open, report, retroMode, excludeNonWork, initialFlags]);
 
   // Esc key closes modal
   useEffect(() => {
@@ -836,7 +838,9 @@ export function RetroModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                 {selectedFlags
-                  .filter((f) => f.id.startsWith("custom:"))
+                  .filter(
+                    (f) => f.id.startsWith("custom:") || f.id.startsWith("triage:")
+                  )
                   .map((f) => (
                     <span
                       key={f.id}

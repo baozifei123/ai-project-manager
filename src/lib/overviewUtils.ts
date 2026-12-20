@@ -15,6 +15,10 @@ import {
 import { getProjectStealthStats } from "./stealthUtils";
 import { lookupT3ActivityForProject } from "./sessionLinkage";
 import { formatRelativeTime, type HealthFilter } from "./promptBundle";
+import {
+  classifyProjectTemperature,
+  type ProjectTemperatureTier,
+} from "./reportInsights";
 
 export type SortKey = "active" | "manual" | "priority" | "changes" | "updated" | "name";
 export type GroupByMode = "none" | "custom" | "kind" | "priority" | "stage";
@@ -596,6 +600,7 @@ export interface OverviewSavedView {
   healthFilter?: HealthFilter | null;
   attentionOnly?: boolean;
   dormantOnly?: boolean;
+  temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter?: "live" | "in_agent_view" | "hidden" | null;
   tagFilter?: string | null;
   groupBy?: GroupByMode;
@@ -667,6 +672,7 @@ export interface OverviewFilterSnapshot {
   healthFilter: HealthFilter | null;
   attentionOnly: boolean;
   dormantOnly: boolean;
+  temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter: "live" | "in_agent_view" | "hidden" | null;
   tagFilter: string | null;
   groupBy: GroupByMode;
@@ -690,6 +696,9 @@ export function matchesSavedView(
   }
   if (Boolean(view.attentionOnly) !== cur.attentionOnly) return false;
   if (Boolean(view.dormantOnly) !== cur.dormantOnly) return false;
+  if ((view.temperatureFilter ?? null) !== (cur.temperatureFilter ?? null)) {
+    return false;
+  }
   if (view.agentFilter !== undefined && view.agentFilter !== cur.agentFilter) {
     return false;
   }
@@ -702,4 +711,63 @@ export function matchesSavedView(
     return false;
   }
   return true;
+}
+
+export interface ProjectTemperatureDescriptor {
+  tier: ProjectTemperatureTier;
+  label: string;
+  hint: string;
+  dotColor: string;
+  idleDays: number | null;
+}
+
+const TEMP_META: Record<
+  ProjectTemperatureTier,
+  { label: string; hint: string; dotColor: string }
+> = {
+  hot: { label: "活跃", hint: "7 天内有推进", dotColor: "#10b981" },
+  warm: { label: "温热", hint: "闲置 8–14 天", dotColor: "#3b82f6" },
+  sleeping: { label: "沉睡", hint: "闲置 15–30 天", dotColor: "#f59e0b" },
+  frozen: { label: "冰封", hint: "超 30 天或未动过", dotColor: "#6366f1" },
+  paused: { label: "已暂停", hint: "主动搁置", dotColor: "#94a3b8" },
+  archived: { label: "已归档", hint: "已收官归档", dotColor: "#cbd5e1" },
+};
+
+export const WORKBENCH_TEMP_FILTERS: {
+  tier: ProjectTemperatureTier;
+  label: string;
+  dotColor: string;
+}[] = [
+  { tier: "hot", label: "活跃", dotColor: TEMP_META.hot.dotColor },
+  { tier: "warm", label: "温热", dotColor: TEMP_META.warm.dotColor },
+  { tier: "sleeping", label: "沉睡", dotColor: TEMP_META.sleeping.dotColor },
+  { tier: "frozen", label: "冰封", dotColor: TEMP_META.frozen.dotColor },
+];
+
+export function describeProjectTemperature(
+  project: ProjectView,
+  stealthOverview?: AgentStealthOverview | null,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
+): ProjectTemperatureDescriptor {
+  const activity = describeProjectActivity(
+    project,
+    stealthOverview,
+    t3ActivityMap
+  );
+  const idleDays =
+    activity.liveState !== "idle"
+      ? 0
+      : activity.activeTs > 0
+      ? Math.max(0, Math.floor((nowSec - activity.activeTs) / 86_400))
+      : null;
+  const tier = classifyProjectTemperature(project.stage, idleDays);
+  const meta = TEMP_META[tier];
+  return {
+    tier,
+    label: meta.label,
+    hint: meta.hint,
+    dotColor: meta.dotColor,
+    idleDays,
+  };
 }

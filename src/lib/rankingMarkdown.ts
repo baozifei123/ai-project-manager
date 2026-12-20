@@ -280,15 +280,21 @@ export interface PortfolioQuadrantSummary {
   archivedWins: ProjectRankRecord[];
 }
 
+export const RISK_ENTRY_THRESHOLD = 35;
+export const BLOAT_ENTRY_THRESHOLD = 35;
+export const STAR_VALUE_THRESHOLD = 75;
+
 export function buildPortfolioQuadrants(
   projects: ProjectRankRecord[],
   excludeSandbox = false
 ): PortfolioQuadrantSummary {
-  const pool = excludeSandbox
-    ? projects.filter((p) => !isSandboxOrExperimentalProject(p))
-    : projects;
+  const pool = projects.filter((p) => {
+    if (p.isHidden || p.isMissing) return false;
+    if (excludeSandbox && isSandboxOrExperimentalProject(p)) return false;
+    return true;
+  });
   const stars = pool
-    .filter((p) => p.stage !== "archived")
+    .filter((p) => p.stage !== "archived" && p.value.score >= STAR_VALUE_THRESHOLD)
     .sort((a, b) => b.value.score - a.value.score || b.roi.score - a.roi.score);
   const potentials = pool
     .filter((p) => p.potentialEligible)
@@ -300,8 +306,7 @@ export function buildPortfolioQuadrants(
   const watch = pool
     .filter(
       (p) =>
-        p.stage !== "archived" &&
-        (p.risk.score >= 35 || p.roi.verdict === "高烧低收敛")
+        p.stage !== "archived" && p.risk.score >= RISK_ENTRY_THRESHOLD
     )
     .sort((a, b) => b.risk.score - a.risk.score || b.periodTokens - a.periodTokens);
   const archivedWins = pool
@@ -320,8 +325,30 @@ export function filterAndSortProjects(
 ): ProjectRankRecord[] {
   const q = (opts.search ?? "").trim().toLowerCase();
   const filtered = projects.filter((p) => {
+    if (p.isHidden || p.isMissing) return false;
     if (opts.excludeSandbox && isSandboxOrExperimentalProject(p)) return false;
+
+    // Strict entry gates so zero-burn / zero-risk / zero-output projects don't pad leaderboards
     if (opts.lens === "potential" && !p.potentialEligible) return false;
+    if (
+      opts.lens === "burn" &&
+      p.periodTokens <= 0 &&
+      p.sessionCountInRange <= 0
+    ) {
+      return false;
+    }
+    if (
+      opts.lens === "roi" &&
+      p.periodTokens <= 0 &&
+      p.periodOutputScore <= 0 &&
+      p.periodCommits <= 0 &&
+      p.periodCompletedChanges <= 0
+    ) {
+      return false;
+    }
+    if (opts.lens === "risk" && p.risk.score < RISK_ENTRY_THRESHOLD) {
+      return false;
+    }
 
     if (opts.lens === "archived") {
       if (opts.includeMaintainedInArchived) {
@@ -421,8 +448,10 @@ export function filterAndSortSessions(
     if (opts.archiveFilter === "archived" && !s.isArchived) return false;
     if (opts.onlyGems && !s.isGem) return false;
     if (opts.hideUnassigned && s.isUnassigned) return false;
+    if (opts.lens === "bloat" && s.bloat.score < BLOAT_ENTRY_THRESHOLD) return false;
+    if (opts.lens === "burn" && s.metricTokens <= 0) return false;
     if (q) {
-      const hay = `${s.title} ${s.projectName} ${s.engine} ${s.notePreview ?? ""}`.toLowerCase();
+      const hay = `${s.title} ${s.projectName} ${s.engine} ${s.model ?? ""} ${s.notePreview ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -476,6 +505,7 @@ export function buildGroupRankings(
   let grandTokens = 0;
 
   for (const p of projects) {
+    if (p.isHidden || p.isMissing) continue;
     if (opts.excludeSandbox && isSandboxOrExperimentalProject(p)) continue;
     if (opts.archiveMode === "only" && p.stage !== "archived") continue;
     if (opts.archiveMode === "exclude" && p.stage === "archived") continue;

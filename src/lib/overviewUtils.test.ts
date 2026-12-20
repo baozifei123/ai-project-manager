@@ -6,6 +6,7 @@ import {
   GOVERNANCE_VISIBLE_COLS,
   buildProjectGroups,
   describeProjectActivity,
+  describeProjectTemperature,
   effectiveLastActiveTs,
   hasAnyHealthAttention,
   isClearedSessionsProject,
@@ -612,5 +613,37 @@ describe("saved views, attention, dormancy & tags", () => {
       },
     });
     expect(isProjectDormant(recentCodex, null, now, 14, null)).toBe(false);
+
+    // Unified 6-tier temperature matches reportInsights classification
+    const frozenProj = makeProj("frozen-1", {
+      stage: "idea",
+      claudeActivity: {
+        lastActiveTs: null,
+        lastPromptPreview: null,
+        sessionCount: 0,
+        memoryCount: 0,
+      },
+    });
+    expect(describeProjectTemperature(frozenProj, null, now).tier).toBe("frozen");
+    const sleepingProj = makeProj("sleep-1", {
+      stage: "active",
+      claudeActivity: {
+        lastActiveTs: now - 20 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    expect(describeProjectTemperature(sleepingProj, null, now).tier).toBe("sleeping");
+    const pausedProj = makeProj("pause-1", {
+      stage: "paused",
+      claudeActivity: {
+        lastActiveTs: now - 40 * 86400,
+        lastPromptPreview: null,
+        sessionCount: 1,
+        memoryCount: 0,
+      },
+    });
+    expect(describeProjectTemperature(pausedProj, null, now).tier).toBe("paused");
   });
 });

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  Layers,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -20,10 +21,14 @@ import {
   setCachedRankingsSnapshot,
 } from "../lib/pageCache";
 import {
+  buildTriageQueue,
   getLastMonthRange,
   getLastWeekRange,
   getThisMonthRange,
   getThisWeekRange,
+  loadTriageSnoozes,
+  saveTriageSnoozes,
+  type TriageSnoozeMap,
 } from "../lib/reportInsights";
 import type { InsightsDateRange } from "../lib/tokenDiagnostics";
 import {
@@ -40,6 +45,7 @@ import type {
   ProjectView,
   RankingsSnapshot,
   RetroArchiveRecord,
+  RetroFlagItem,
   TokenSeriesAppFilter,
   TokenSeriesPreset,
   TokenSeriesSource,
@@ -53,6 +59,7 @@ import {
 import { OverviewView } from "./report/OverviewView";
 import { RankingsView, type RankingsDeepLink } from "./report/RankingsView";
 import { RetroModal } from "./report/RetroModal";
+import { RetroTriageModal } from "./report/RetroTriageModal";
 import { UsageBillingView } from "./report/UsageBillingView";
 
 type ReportTab = "overview" | "rankings" | "usage";
@@ -147,6 +154,13 @@ export function ReportPage({
   const [customOpen, setCustomOpen] = useState<boolean>(false);
   const [pinnedDate, setPinnedDate] = useState<string | null>(null);
   const [retroModalOpen, setRetroModalOpen] = useState<boolean>(false);
+  const [pendingRetroFlags, setPendingRetroFlags] = useState<RetroFlagItem[]>(
+    []
+  );
+  const [triageOpen, setTriageOpen] = useState<boolean>(false);
+  const [triageSnoozes, setTriageSnoozes] = useState<TriageSnoozeMap>(() =>
+    loadTriageSnoozes()
+  );
   const [inspectorTarget, setInspectorTarget] =
     useState<InspectorTarget | null>(null);
   const [rankingsDeepLink, setRankingsDeepLink] =
@@ -540,6 +554,22 @@ export function ReportPage({
     setCustomEnd(nextEnd);
   };
 
+  const handleUpdateTriageSnoozes = useCallback((next: TriageSnoozeMap) => {
+    setTriageSnoozes(next);
+    saveTriageSnoozes(next);
+  }, []);
+
+  const triageQueue = useMemo(
+    () =>
+      buildTriageQueue({
+        report,
+        rankings,
+        projects,
+        snoozes: triageSnoozes,
+      }),
+    [report, rankings, projects, triageSnoozes]
+  );
+
   const inspectProject = onInspectProject ?? onOpenProject;
 
   return (
@@ -786,10 +816,28 @@ export function ReportPage({
               )}
             </button>
 
+            {triageQueue.length > 0 && (
+              <button
+                type="button"
+                data-testid="report-open-triage-modal"
+                onClick={() => setTriageOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent)] transition hover:brightness-95"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                复盘过筛
+                <span className="font-mono text-[11px]">
+                  {triageQueue.length}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="report-open-retro-modal"
-              onClick={() => setRetroModalOpen(true)}
+              onClick={() => {
+                setPendingRetroFlags([]);
+                setRetroModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-solid-hover)]"
             >
               <FileText className="h-3.5 w-3.5" />
@@ -815,12 +863,14 @@ export function ReportPage({
             pinnedDate={pinnedDate}
             loading={loading}
             t3HomeOverride={t3HomeOverride}
+            triageCount={triageQueue.length}
             onSelectDate={handleSelectDate}
             onInspect={setInspectorTarget}
             onOpenProjectDetail={inspectProject}
             onOpenProjectTab={onOpenProjectTab}
             onOpenT3Thread={onOpenT3Thread}
             onJumpToRankings={() => setActiveTab("rankings")}
+            onStartTriage={() => setTriageOpen(true)}
             onToggleRetroFlag={handleToggleRetroFlag}
             onAdoptedDirectory={() => {
               onProjectUpdated?.();
@@ -898,13 +948,40 @@ export function ReportPage({
         onToast={onToast}
       />
 
+      {/* 3-Minute Guided Retro Triage Modal */}
+      <RetroTriageModal
+        open={triageOpen}
+        queue={triageQueue}
+        snoozes={triageSnoozes}
+        t3HomeOverride={t3HomeOverride}
+        onClose={() => setTriageOpen(false)}
+        onUpdateSnoozes={handleUpdateTriageSnoozes}
+        onMutated={() => {
+          onProjectUpdated?.();
+          handleGlobalRefresh();
+        }}
+        onFinishWithFlags={(flags) => {
+          setTriageOpen(false);
+          setPendingRetroFlags(flags);
+          setRetroModalOpen(true);
+        }}
+        onOpenProjectDetail={inspectProject}
+        onOpenProjectTab={onOpenProjectTab}
+        onOpenT3Thread={onOpenT3Thread}
+        onToast={onToast}
+      />
+
       {/* Focused Output Modal for Markdown Retro & Archive History */}
       <RetroModal
         open={retroModalOpen}
-        onClose={() => setRetroModalOpen(false)}
+        onClose={() => {
+          setRetroModalOpen(false);
+          setPendingRetroFlags([]);
+        }}
         report={report}
         rankings={rankings}
         retroArchives={retroArchives}
+        initialFlags={pendingRetroFlags}
         sharedRange={sharedRange}
         projects={projects}
         settings={settings}

@@ -9,7 +9,6 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
-  Clock,
   Code2,
   Edit3,
   Eye,
@@ -90,8 +89,10 @@ import {
   GOVERNANCE_VISIBLE_COLS,
   GROUP_BY_OPTIONS,
   TOGGLEABLE_COLS,
+  WORKBENCH_TEMP_FILTERS,
   buildProjectGroups,
   describeProjectActivity,
+  describeProjectTemperature,
   hasAnyHealthAttention,
   isClearedSessionsProject,
   isDeletedSessionsProject,
@@ -125,6 +126,7 @@ import {
 import { TodayFocusStrip } from "./TodayFocusStrip";
 import { OverviewConversationHitsStrip } from "./OverviewConversationHitsStrip";
 import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
+import type { ProjectTemperatureTier } from "../lib/reportInsights";
 
 const HEALTH_GROUPS: {
   title: string;
@@ -238,6 +240,7 @@ interface OverviewUiSnapshot {
   healthFilter: HealthFilter | null;
   attentionOnly?: boolean;
   dormantOnly?: boolean;
+  temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter: "live" | "in_agent_view" | "hidden" | null;
   tagFilter?: string | null;
   viewMode: "table" | "card";
@@ -625,6 +628,10 @@ export function OverviewPage({
   const [dormantOnly, setDormantOnly] = useState<boolean>(
     initialUi.dormantOnly ?? false
   );
+  const [temperatureFilter, setTemperatureFilter] =
+    useState<ProjectTemperatureTier | null>(
+      initialUi.temperatureFilter ?? null
+    );
   const [agentFilter, setAgentFilter] = useState<
     "live" | "in_agent_view" | "hidden" | null
   >(initialUi.agentFilter ?? null);
@@ -695,6 +702,7 @@ export function OverviewPage({
       healthFilter,
       attentionOnly,
       dormantOnly,
+      temperatureFilter,
       agentFilter,
       tagFilter,
       viewMode,
@@ -712,6 +720,7 @@ export function OverviewPage({
     healthFilter,
     attentionOnly,
     dormantOnly,
+    temperatureFilter,
     agentFilter,
     tagFilter,
     viewMode,
@@ -1086,6 +1095,7 @@ export function OverviewPage({
       healthFilter,
       attentionOnly,
       dormantOnly,
+      temperatureFilter,
       agentFilter,
       tagFilter,
       groupBy,
@@ -1098,6 +1108,7 @@ export function OverviewPage({
       healthFilter,
       attentionOnly,
       dormantOnly,
+      temperatureFilter,
       agentFilter,
       tagFilter,
       groupBy,
@@ -1112,6 +1123,7 @@ export function OverviewPage({
     setHealthFilter(v.healthFilter ?? null);
     setAttentionOnly(Boolean(v.attentionOnly));
     setDormantOnly(Boolean(v.dormantOnly));
+    setTemperatureFilter(v.temperatureFilter ?? null);
     setAgentFilter(v.agentFilter ?? null);
     setTagFilter(v.tagFilter ?? null);
     if (v.groupBy !== undefined) setGroupBy(v.groupBy);
@@ -1132,6 +1144,7 @@ export function OverviewPage({
       healthFilter,
       attentionOnly,
       dormantOnly,
+      temperatureFilter,
       agentFilter,
       tagFilter,
       groupBy,
@@ -1181,6 +1194,13 @@ export function OverviewPage({
         return false;
       }
       if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)) {
+        return false;
+      }
+      if (
+        temperatureFilter &&
+        describeProjectTemperature(p, stealthOverview, nowSec, t3ActivityMap)
+          .tier !== temperatureFilter
+      ) {
         return false;
       }
       if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts)) {
@@ -1236,6 +1256,7 @@ export function OverviewPage({
     healthFilter,
     attentionOnly,
     dormantOnly,
+    temperatureFilter,
     activeAiOnly,
     crossEngineAlerts,
     agentFilter,
@@ -1989,6 +2010,7 @@ export function OverviewPage({
                 (stageFilter !== "all" ? 1 : 0) +
                 (tagFilter ? 1 : 0) +
                 (healthFilter ? 1 : 0) +
+                (temperatureFilter ? 1 : 0) +
                 (agentFilter ? 1 : 0);
               return (
                 <div className="relative" ref={filterRef}>
@@ -2111,6 +2133,56 @@ export function OverviewPage({
                         </div>
                       )}
 
+                      {/* Section 2.5: Temperature Tier */}
+                      <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                        <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                          项目温冷
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {WORKBENCH_TEMP_FILTERS.map((tf) => {
+                            const active = temperatureFilter === tf.tier;
+                            const nowSec = Math.floor(Date.now() / 1000);
+                            const count = projects.filter(
+                              (p) =>
+                                !p.isHidden &&
+                                !p.isMissing &&
+                                (includeArchived || p.stage !== "archived") &&
+                                describeProjectTemperature(
+                                  p,
+                                  stealthOverview,
+                                  nowSec,
+                                  t3ActivityMap
+                                ).tier === tf.tier
+                            ).length;
+                            return (
+                              <button
+                                key={tf.tier}
+                                type="button"
+                                data-testid={`filter-temp-${tf.tier}`}
+                                onClick={() => {
+                                  setDormantOnly(false);
+                                  setTemperatureFilter(active ? null : tf.tier);
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                                  active
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                                }`}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: tf.dotColor }}
+                                />
+                                <span>{tf.label}</span>
+                                <span className="font-mono text-[10px] opacity-60">
+                                  {count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
                       {/* Section 3: Agent Status */}
                       <div className="border-t border-[var(--border-hairline)] pt-2.5">
                         <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
@@ -2200,6 +2272,7 @@ export function OverviewPage({
                               setHealthFilter(null);
                               setAttentionOnly(false);
                               setDormantOnly(false);
+                              setTemperatureFilter(null);
                               setAgentFilter(null);
                               setTagFilter(null);
                               setFilterOpen(false);
@@ -2470,6 +2543,7 @@ export function OverviewPage({
         {/* Conditional Active Filter Chips (0px when idle; appears only when secondary filters are active) */}
         {(healthFilter ||
           tagFilter ||
+          temperatureFilter ||
           (stageFilter !== "all" && stageFilter !== "active") ||
           (agentFilter && agentFilter !== "live")) && (
           <div
@@ -2509,6 +2583,21 @@ export function OverviewPage({
                 <X className="h-2.5 w-2.5" />
               </button>
             )}
+            {temperatureFilter && (
+              <button
+                type="button"
+                data-testid="active-temp-filter-chip"
+                onClick={() => setTemperatureFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)] hover:brightness-95"
+              >
+                <span>
+                  温冷：
+                  {WORKBENCH_TEMP_FILTERS.find((t) => t.tier === temperatureFilter)
+                    ?.label ?? temperatureFilter}
+                </span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
             {agentFilter && agentFilter !== "live" && (
               <button
                 type="button"
@@ -2530,6 +2619,7 @@ export function OverviewPage({
                 setHealthFilter(null);
                 setAttentionOnly(false);
                 setDormantOnly(false);
+                setTemperatureFilter(null);
                 setAgentFilter(null);
                 setTagFilter(null);
               }}
@@ -3351,38 +3441,52 @@ export function OverviewPage({
                                 </td>
                               )}
 
-                              {/* Last Active */}
+                              {/* Last Active + Unified Temperature Dot (Zero extra columns) */}
                               {visibleCols.active && (() => {
                                 const activity = describeProjectActivity(
                                   p,
                                   stealthOverview,
                                   t3ActivityMap
                                 );
+                                const temp = describeProjectTemperature(
+                                  p,
+                                  stealthOverview,
+                                  Math.floor(Date.now() / 1000),
+                                  t3ActivityMap
+                                );
                                 const hasActivity =
                                   activity.liveState !== "idle" ||
                                   activity.activeTs > 0;
+                                const tooltip = [
+                                  `温冷状态：${temp.label}（${temp.hint}）`,
+                                  ...activity.tooltipLines,
+                                ].join("\n");
                                 return (
                                   <td className="overflow-hidden px-1.5 py-2.5">
-                                    {hasActivity ? (
+                                    <span
+                                      title={tooltip}
+                                      className={`inline-flex max-w-full items-center gap-1.5 font-mono text-[11px] ${
+                                        activity.liveState !== "idle"
+                                          ? "font-medium text-emerald-600 dark:text-emerald-400"
+                                          : "text-[var(--text-muted)]"
+                                      }`}
+                                    >
                                       <span
-                                        title={
-                                          activity.tooltipLines.length > 0
-                                            ? activity.tooltipLines.join("\n")
+                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                          activity.liveState !== "idle"
+                                            ? "animate-pulse bg-emerald-500"
+                                            : ""
+                                        }`}
+                                        style={
+                                          activity.liveState === "idle"
+                                            ? { backgroundColor: temp.dotColor }
                                             : undefined
                                         }
-                                        className={`block truncate font-mono text-[11px] ${
-                                          activity.liveState !== "idle"
-                                            ? "font-medium text-emerald-600 dark:text-emerald-400"
-                                            : "text-[var(--text-muted)]"
-                                        }`}
-                                      >
-                                        {activity.label}
+                                      />
+                                      <span className="truncate">
+                                        {hasActivity ? activity.label : "未动过"}
                                       </span>
-                                    ) : (
-                                      <span className="text-xs text-[var(--text-muted)]/40">
-                                        —
-                                      </span>
-                                    )}
+                                    </span>
                                   </td>
                                 );
                               })()}
@@ -3933,27 +4037,41 @@ export function OverviewPage({
                                     stealthOverview,
                                     t3ActivityMap
                                   );
-                                  if (
-                                    activity.liveState === "idle" &&
-                                    activity.activeTs <= 0
-                                  ) {
-                                    return null;
-                                  }
+                                  const temp = describeProjectTemperature(
+                                    p,
+                                    stealthOverview,
+                                    Math.floor(Date.now() / 1000),
+                                    t3ActivityMap
+                                  );
+                                  const hasActivity =
+                                    activity.liveState !== "idle" ||
+                                    activity.activeTs > 0;
+                                  const tooltip = [
+                                    `温冷状态：${temp.label}（${temp.hint}）`,
+                                    ...activity.tooltipLines,
+                                  ].join("\n");
                                   return (
                                     <span
-                                      title={
-                                        activity.tooltipLines.length > 0
-                                          ? activity.tooltipLines.join("\n")
-                                          : undefined
-                                      }
-                                      className={`inline-flex items-center gap-1 font-mono text-[11px] ${
+                                      title={tooltip}
+                                      className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
                                         activity.liveState !== "idle"
                                           ? "font-medium text-emerald-600 dark:text-emerald-400"
                                           : ""
                                       }`}
                                     >
-                                      <Clock className="h-3 w-3 opacity-55" />
-                                      {activity.label}
+                                      <span
+                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                          activity.liveState !== "idle"
+                                            ? "animate-pulse bg-emerald-500"
+                                            : ""
+                                        }`}
+                                        style={
+                                          activity.liveState === "idle"
+                                            ? { backgroundColor: temp.dotColor }
+                                            : undefined
+                                        }
+                                      />
+                                      {hasActivity ? activity.label : "未动过"}
                                     </span>
                                   );
                                 })()}

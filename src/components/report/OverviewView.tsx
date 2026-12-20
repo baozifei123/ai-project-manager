@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FolderPlus,
   GitBranch,
+  Layers,
   Play,
   Search,
   SlidersHorizontal,
@@ -18,11 +19,13 @@ import {
   buildAntiAmnesiaBuckets,
   buildDailyTrendSeries,
   buildOverviewProjectRows,
+  buildProjectTemperatureSummary,
   computeFocusRhythmSummary,
   computeOverviewHeroKpis,
   filterAndSortOverviewProjects,
   type OverviewProjectFilter,
   type OverviewSortKey,
+  type ProjectTemperatureTier,
   type SortDirection,
 } from "../../lib/reportInsights";
 import { formatCostUsd, formatTokenCount } from "../../lib/tokenHeatmap";
@@ -51,12 +54,14 @@ interface OverviewViewProps {
   pinnedDate: string | null;
   loading: boolean;
   t3HomeOverride: string | null;
+  triageCount?: number;
   onSelectDate: (date: string) => void;
   onInspect: (target: InspectorTarget) => void;
   onOpenProjectDetail?: (projectId: string) => void;
   onOpenProjectTab?: (projectId: string, tab: DetailTab) => void;
   onOpenT3Thread?: (threadId: string) => void;
   onJumpToRankings?: () => void;
+  onStartTriage?: () => void;
   onToggleRetroFlag?: (
     archiveId: string,
     flagId: string,
@@ -88,12 +93,14 @@ export function OverviewView({
   pinnedDate,
   loading,
   t3HomeOverride,
+  triageCount = 0,
   onSelectDate,
   onInspect,
   onOpenProjectDetail,
   onOpenProjectTab,
   onOpenT3Thread,
   onJumpToRankings,
+  onStartTriage,
   onToggleRetroFlag,
   onAdoptedDirectory,
   onToast,
@@ -103,6 +110,8 @@ export function OverviewView({
   const [includeArchived, setIncludeArchived] = useState<boolean>(false);
   const [excludeSandbox, setExcludeSandbox] = useState<boolean>(false);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const [temperatureFilter, setTemperatureFilter] =
+    useState<ProjectTemperatureTier | null>(null);
   const [search, setSearch] = useState<string>("");
   const [sortKey, setSortKey] = useState<OverviewSortKey>("tokens");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
@@ -113,6 +122,7 @@ export function OverviewView({
   const [busyFlagId, setBusyFlagId] = useState<string | null>(null);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const reminderSectionRef = useRef<HTMLElement | null>(null);
+  const tableSectionRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!filterMenuOpen) return;
@@ -182,8 +192,14 @@ export function OverviewView({
         report,
         rankings,
         tokenSeries: effectiveTokenSeries,
+        projects,
       }),
-    [report, rankings, effectiveTokenSeries]
+    [report, rankings, effectiveTokenSeries, projects]
+  );
+
+  const temperatureSummary = useMemo(
+    () => buildProjectTemperatureSummary(allProjects, excludeSandbox),
+    [allProjects, excludeSandbox]
   );
 
   const scopedProjects = useMemo(
@@ -236,6 +252,7 @@ export function OverviewView({
         includeArchived,
         excludeSandbox,
         groupFilter,
+        temperatureFilter,
         search,
         sortKey,
         sortDir,
@@ -246,6 +263,7 @@ export function OverviewView({
       includeArchived,
       excludeSandbox,
       groupFilter,
+      temperatureFilter,
       search,
       sortKey,
       sortDir,
@@ -574,6 +592,121 @@ export function OverviewView({
         onSelectDate={onSelectDate}
       />
 
+      {/* 2.5 Full-Portfolio 6-Tier Temperature Strip (Zero Blind Spots) */}
+      {temperatureSummary.total > 0 && (
+        <section
+          data-testid="overview-temperature-strip"
+          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-3.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="font-semibold text-[var(--text-primary)]">
+                全项目温冷全景{" "}
+                <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
+                  ({temperatureSummary.total})
+                </span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {temperatureSummary.tiers.map((t) => {
+                  const selected = temperatureFilter === t.tier;
+                  return (
+                    <button
+                      key={t.tier}
+                      type="button"
+                      data-testid={`temp-tier-${t.tier}`}
+                      disabled={t.count === 0 && !selected}
+                      title={`${t.label}：${t.hint}（点击在下方项目表查看全部）`}
+                      onClick={() => {
+                        const next = selected ? null : t.tier;
+                        setTemperatureFilter(next);
+                        if (next) {
+                          setTableMode("projects");
+                          setFilter("all");
+                          tableSectionRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "nearest",
+                          });
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 transition disabled:cursor-default disabled:opacity-40 ${
+                        selected
+                          ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)] ring-1 ring-[var(--accent-border)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: t.color }}
+                      />
+                      <span>{t.label}</span>
+                      <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                        {t.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {temperatureFilter && (
+                <button
+                  type="button"
+                  onClick={() => setTemperatureFilter(null)}
+                  className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                >
+                  清除温层筛选
+                </button>
+              )}
+              {antiAmnesia.totalCount === 0 && triageCount > 0 && onStartTriage && (
+                <button
+                  type="button"
+                  data-testid="overview-start-triage-btn"
+                  onClick={onStartTriage}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] transition hover:brightness-95"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  开始过筛 ({triageCount})
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-2.5 flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+            {temperatureSummary.tiers
+              .filter((t) => t.count > 0)
+              .map((t) => {
+                const selected = temperatureFilter === t.tier;
+                const dimmed = temperatureFilter !== null && !selected;
+                return (
+                  <button
+                    key={t.tier}
+                    type="button"
+                    onClick={() => {
+                      const next = selected ? null : t.tier;
+                      setTemperatureFilter(next);
+                      if (next) {
+                        setTableMode("projects");
+                        setFilter("all");
+                      }
+                    }}
+                    title={`${t.label} · ${t.count} 个项目 (${t.pct.toFixed(0)}%) · ${t.hint}`}
+                    style={{
+                      width: `${Math.max(t.pct, 1.5)}%`,
+                      backgroundColor: t.color,
+                    }}
+                    className={`h-full transition-opacity ${
+                      dimmed
+                        ? "opacity-25 hover:opacity-75"
+                        : "opacity-90 hover:opacity-100"
+                    }`}
+                  />
+                );
+              })}
+          </div>
+        </section>
+      )}
+
       {/* 3. Anti-Amnesia Radar ("别让自己忘记什么项目") */}
       {antiAmnesia.totalCount > 0 && (
         <section
@@ -666,9 +799,22 @@ export function OverviewView({
                 )}
               </div>
             </div>
-            <span className="text-[11px] text-[var(--text-muted)]">
-              点击项目可在右侧抽屉一键拍板「继续 / 暂停 / 归档」或写复盘备忘
-            </span>
+            <div className="flex items-center gap-2.5">
+              <span className="hidden text-[11px] text-[var(--text-muted)] lg:inline">
+                点击项目在右侧抽屉拍板，或一键进入 3 分钟过筛清零
+              </span>
+              {triageCount > 0 && onStartTriage && (
+                <button
+                  type="button"
+                  data-testid="overview-start-triage-btn"
+                  onClick={onStartTriage}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent)] transition hover:brightness-95"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  开始过筛 ({triageCount})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="divide-y divide-[var(--border-hairline)]">
@@ -920,6 +1066,7 @@ export function OverviewView({
 
       {/* 5. Unified Sortable Breakdown Table */}
       <section
+        ref={tableSectionRef}
         data-testid="overview-projects-table"
         className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]"
       >
@@ -991,6 +1138,21 @@ export function OverviewView({
                 <button
                   type="button"
                   onClick={() => setGroupFilter(null)}
+                  className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+
+            {temperatureFilter && tableMode === "projects" && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--accent)]">
+                温层：
+                {temperatureSummary.tiers.find((t) => t.tier === temperatureFilter)
+                  ?.label ?? temperatureFilter}
+                <button
+                  type="button"
+                  onClick={() => setTemperatureFilter(null)}
                   className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
                 >
                   <X className="h-3 w-3" />
@@ -1240,6 +1402,20 @@ export function OverviewView({
                                 <span className="truncate">
                                   {row.attentionReason ?? "需关注"}
                                 </span>
+                              </span>
+                            ) : row.temperatureTier === "paused" ? (
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                已暂停
+                                {row.idleDays !== null ? ` · ${row.idleDays}d` : ""}
+                              </span>
+                            ) : temperatureFilter === "sleeping" ||
+                              temperatureFilter === "frozen" ||
+                              row.temperatureTier === "sleeping" ||
+                              row.temperatureTier === "frozen" ? (
+                              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                                {row.idleDays !== null
+                                  ? `闲置 ${row.idleDays}d`
+                                  : "从未动过"}
                               </span>
                             ) : row.sessionOnly ? (
                               <span className="text-[11px] text-[var(--text-muted)]">

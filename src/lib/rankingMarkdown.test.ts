@@ -312,4 +312,82 @@ describe("rankingMarkdown helpers", () => {
     expect(md).toContain("游戏副业");
     expect(md).toContain("70.0%");
   });
+
+  it("enforces strict entry gates, excludes hidden/missing projects, and searches session models", () => {
+    const healthy = makeProject({
+      projectId: "h",
+      projectName: "ZeroBurnHealthy",
+      periodTokens: 0,
+      sessionCountInRange: 0,
+      periodCommits: 0,
+      periodOutputScore: 0,
+      periodCompletedChanges: 0,
+      risk: { score: 10, grade: "正常", verdict: "健康", factors: [] },
+      value: { score: 50, grade: "C", verdict: "常规", factors: [] },
+    });
+    const hidden = makeProject({
+      projectId: "hid",
+      projectName: "HiddenRepo",
+      isHidden: true,
+      risk: { score: 80, grade: "高危", verdict: "高危", factors: [] },
+    });
+    const risky = makeProject({
+      projectId: "r",
+      projectName: "RealRisk",
+      risk: { score: 55, grade: "中危", verdict: "中危", factors: [] },
+      value: { score: 88, grade: "A", verdict: "核心", factors: [] },
+    });
+
+    expect(
+      filterAndSortProjects([healthy, hidden, risky], {
+        lens: "burn",
+        archiveMode: "exclude",
+      }).map((p) => p.projectId)
+    ).toEqual(["r"]);
+
+    expect(
+      filterAndSortProjects([healthy, hidden, risky], {
+        lens: "risk",
+        archiveMode: "exclude",
+      }).map((p) => p.projectId)
+    ).toEqual(["r"]);
+
+    const quads = buildPortfolioQuadrants([healthy, hidden, risky], false);
+    expect(quads.stars.map((p) => p.projectId)).toEqual(["r"]);
+    expect(quads.watch.map((p) => p.projectId)).toEqual(["r"]);
+
+    const opusSession = makeSession({
+      id: "opus1",
+      model: "claude-opus-4-6-20260205",
+      bloat: { score: 68, grade: "高危", verdict: "偏长", factors: [] },
+    });
+    const cleanSession = makeSession({
+      id: "sonnet1",
+      model: "claude-sonnet-4-5",
+      bloat: { score: 12, grade: "健康", verdict: "正常", factors: [] },
+    });
+
+    expect(
+      filterAndSortSessions([opusSession, cleanSession], {
+        lens: "burn",
+        engineFilter: "all",
+        archiveFilter: "all",
+        onlyGems: false,
+        hideUnassigned: false,
+        search: "claude-opus-4",
+        limit: 10,
+      }).map((s) => s.id)
+    ).toEqual(["opus1"]);
+
+    expect(
+      filterAndSortSessions([opusSession, cleanSession], {
+        lens: "bloat",
+        engineFilter: "all",
+        archiveFilter: "all",
+        onlyGems: false,
+        hideUnassigned: false,
+        limit: 10,
+      }).map((s) => s.id)
+    ).toEqual(["opus1"]);
+  });
 });

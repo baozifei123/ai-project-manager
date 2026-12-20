@@ -14,7 +14,10 @@ import {
   buildDailyTrendSeries,
   buildModelUsageBreakdown,
   buildOverviewProjectRows,
+  buildProjectTemperatureSummary,
+  buildTriageQueue,
   buildUsageTopProjects,
+  classifyProjectTemperature,
   computeFocusRhythmSummary,
   computeOverviewHeroKpis,
   filterAndSortOverviewProjects,
@@ -25,6 +28,7 @@ import {
   getLastWeekRange,
   getThisMonthRange,
   getThisWeekRange,
+  isProjectTriageSnoozed,
   normalizeModelFamily,
 } from "./reportInsights";
 
@@ -640,5 +644,140 @@ describe("reportInsights", () => {
     expect(breakdown[0].pct).toBeCloseTo(66.67, 1);
     expect(breakdown[1].family).toBe("GPT-5.4");
     expect(breakdown[1].tokensPerTurn).toBe(50_000);
+  });
+
+  it("classifies 6-tier project temperature map and filters zero-activity cold projects", () => {
+    expect(classifyProjectTemperature("active", 3)).toBe("hot");
+    expect(classifyProjectTemperature("active", 10)).toBe("warm");
+    expect(classifyProjectTemperature("inbox", 20)).toBe("sleeping");
+    expect(classifyProjectTemperature("idea", null)).toBe("frozen");
+    expect(classifyProjectTemperature("paused", 45)).toBe("paused");
+    expect(classifyProjectTemperature("archived", 2)).toBe("archived");
+
+    const rankings = {
+      projects: [
+        makeRankProject({ projectId: "p-hot", projectName: "热项", stage: "active", idleDays: 1 }),
+        makeRankProject({ projectId: "p-sleep", projectName: "沉睡项", stage: "inbox", idleDays: 22 }),
+        makeRankProject({ projectId: "p-frozen", projectName: "冰封项", stage: "idea", idleDays: null }),
+        makeRankProject({ projectId: "p-paused", projectName: "暂停项", stage: "paused", idleDays: 40 }),
+        makeRankProject({ projectId: "p-arch", projectName: "归档项", stage: "archived", idleDays: 5 }),
+      ],
+      sessions: [],
+      summary: {},
+    } as unknown as RankingsSnapshot;
+
+    const rows = buildOverviewProjectRows({
+      report: null,
+      rankings,
+      tokenSeries: null,
+    });
+    const tempSummary = buildProjectTemperatureSummary(rows, false);
+    expect(tempSummary.total).toBe(5);
+    expect(tempSummary.tiers.find((t) => t.tier === "paused")?.count).toBe(1);
+    expect(tempSummary.tiers.find((t) => t.tier === "frozen")?.count).toBe(1);
+
+    // Clicking "frozen" tier reveals zero-activity idea project that default "all" hides
+    const frozenOnly = filterAndSortOverviewProjects(rows, {
+      filter: "all",
+      includeArchived: false,
+      excludeSandbox: false,
+      temperatureFilter: "frozen",
+      search: "",
+      sortKey: "name",
+      sortDir: "asc",
+    });
+    expect(frozenOnly.map((r) => r.projectId)).toEqual(["p-frozen"]);
+
+    // Clicking "archived" tier reveals archived project even when includeArchived is false
+    const archOnly = filterAndSortOverviewProjects(rows, {
+      filter: "all",
+      includeArchived: false,
+      excludeSandbox: false,
+      temperatureFilter: "archived",
+      search: "",
+      sortKey: "name",
+      sortDir: "asc",
+    });
+    expect(archOnly.map((r) => r.projectId)).toEqual(["p-arch"]);
+  });
+
+  it("builds prioritized triage queue and wakes snoozed projects on new dirty files", () => {
+    const nowMs = 1_800_000_000_000;
+    const snoozes = {
+      "p-snoozed-clean": { snoozedUntilMs: nowMs + 86_400_000, dirtyCountAtSnooze: 0 },
+      "p-snoozed-woken": { snoozedUntilMs: nowMs + 86_400_000, dirtyCountAtSnooze: 1 },
+    };
+
+    expect(isProjectTriageSnoozed("p-snoozed-clean", 0, snoozes, nowMs)).toBe(true);
+    expect(isProjectTriageSnoozed("p-snoozed-woken", 3, snoozes, nowMs)).toBe(false);
+
+    const projects = [
+      {
+        id: "p-snoozed-clean",
+        folderName: "snoozed-clean",
+        displayName: "已免打扰沉睡项",
+        stage: "inbox",
+        isHidden: false,
+        isMissing: false,
+        skipReviewCheck: false,
+        health: { git: { dirtyCount: 0 } },
+        delivery: { aheadCount: 0, needsReview: false },
+      },
+      {
+        id: "p-snoozed-woken",
+        folderName: "snoozed-woken",
+        displayName: "新脏改动唤醒项",
+        stage: "active",
+        isHidden: false,
+        isMissing: false,
+        skipReviewCheck: false,
+        health: { git: { dirtyCount: 3, branch: "feat/x" } },
+        delivery: { aheadCount: 0, needsReview: false },
+      },
+      {
+        id: "p-dormant",
+        folderName: "dormant-idea",
+        displayName: "沉睡点子",
+        stage: "idea",
+        isHidden: false,
+        isMissing: false,
+        skipReviewCheck: false,
+        health: { git: { dirtyCount: 0 } },
+        delivery: { aheadCount: 0, needsReview: false },
+      },
+      {
+        id: "p-paused",
+        folderName: "paused-proj",
+        displayName: "主动暂停",
+        stage: "paused",
+        isHidden: false,
+        isMissing: false,
+        skipReviewCheck: false,
+        health: { git: { dirtyCount: 2 } },
+        delivery: { aheadCount: 0, needsReview: false },
+      },
+    ] as unknown as ProjectView[];
+
+    const rankings = {
+      projects: [
+        makeRankProject({ projectId: "p-snoozed-clean", projectName: "已免打扰沉睡项", stage: "inbox", idleDays: 25 }),
+        makeRankProject({ projectId: "p-snoozed-woken", projectName: "新脏改动唤醒项", stage: "active", idleDays: 2 }),
+        makeRankProject({ projectId: "p-dormant", projectName: "沉睡点子", stage: "idea", idleDays: 20 }),
+        makeRankProject({ projectId: "p-paused", projectName: "主动暂停", stage: "paused", idleDays: 30 }),
+      ],
+      sessions: [],
+      summary: {},
+    } as unknown as RankingsSnapshot;
+
+    const queue = buildTriageQueue({
+      report: null,
+      rankings,
+      projects,
+      snoozes,
+      nowMs,
+    });
+    expect(queue.map((q) => q.projectId)).toEqual(["p-snoozed-woken", "p-dormant"]);
+    expect(queue[0].primaryReason).toBe("unfinished");
+    expect(queue[1].primaryReason).toBe("dormant_undecided");
   });
 });

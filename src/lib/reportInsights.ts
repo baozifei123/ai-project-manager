@@ -31,6 +31,69 @@ export type OverviewProjectFilter = "all" | "active" | "high_burn" | "attention"
 export type OverviewSortKey = "tokens" | "commits" | "lines" | "sessions" | "cost" | "name";
 export type SortDirection = "asc" | "desc";
 
+export type ProjectTemperatureTier =
+  | "hot"
+  | "warm"
+  | "sleeping"
+  | "frozen"
+  | "paused"
+  | "archived";
+
+export interface TemperatureTierStat {
+  tier: ProjectTemperatureTier;
+  label: string;
+  hint: string;
+  count: number;
+  pct: number;
+  color: string;
+}
+
+export interface ProjectTemperatureSummary {
+  total: number;
+  tiers: TemperatureTierStat[];
+}
+
+export type TriageReasonKind =
+  | "unfinished"
+  | "stalled"
+  | "uncommitted"
+  | "dormant_undecided";
+
+export interface TriageSnoozeEntry {
+  snoozedUntilMs: number;
+  dirtyCountAtSnooze: number;
+}
+
+export type TriageSnoozeMap = Record<string, TriageSnoozeEntry>;
+
+export interface TriageQueueItem {
+  projectId: string;
+  projectName: string;
+  groupName: string | null;
+  stage: string;
+  idleDays: number | null;
+  temperatureTier: ProjectTemperatureTier;
+  primaryReason: TriageReasonKind;
+  reasonLabel: string;
+  reasonDetail: string;
+  urgencyRank: number;
+  dirtyCount: number;
+  aheadCount: number;
+  needsReview: boolean;
+  branch: string | null;
+  nextChangeTitle: string | null;
+  nextChangeStatus: string | null;
+  lastCommitSubject: string | null;
+  lastPromptPreview: string | null;
+  openChanges: number;
+  inProgressChanges: number;
+  highPriorityOpen: number;
+  periodCommits: number;
+  periodSessions: number;
+  periodTokens: number;
+  topSession: SessionDrilldownItem | null;
+}
+
 export interface OverviewProjectRow {
   projectId: string;
   projectName: string;
@@ -38,8 +101,12 @@ export interface OverviewProjectRow {
   isUngrouped: boolean;
   stage: string;
   isArchived: boolean;
+  isHidden: boolean;
+  isMissing: boolean;
   isSandbox: boolean;
   isNew: boolean;
+  idleDays: number | null;
+  temperatureTier: ProjectTemperatureTier;
   commits: number;
   linesAdded: number;
   linesDeleted: number;
@@ -407,22 +474,53 @@ export function formatAntiAmnesiaMarkdown(buckets: AntiAmnesiaBuckets): string {
   return lines.join("\n");
 }
 
+export function classifyProjectTemperature(
+  stage: string,
+  idleDays: number | null
+): ProjectTemperatureTier {
+  if (stage === "archived") return "archived";
+  if (stage === "paused") return "paused";
+  if (idleDays !== null && idleDays <= 7) return "hot";
+  if (idleDays !== null && idleDays <= 14) return "warm";
+  if (idleDays !== null && idleDays <= 30) return "sleeping";
+  return "frozen";
+}
+
+function estimateIdleDaysFromProjectView(
+  pv?: ProjectView,
+  nowMs: number = Date.now()
+): number | null {
+  if (!pv) return null;
+  const candidates = [
+    pv.health?.git?.lastCommitTs ?? null,
+    pv.claudeActivity?.lastActiveTs ?? null,
+    pv.codexActivity?.lastActiveTs ?? null,
+    pv.agyActivity?.lastActiveTs ?? null,
+  ].filter((ts): ts is number => typeof ts === "number" && ts > 0);
+  if (candidates.length === 0) return null;
+  const maxTs = Math.max(...candidates);
+  const diffDays = Math.floor((nowMs / 1000 - maxTs) / 86_400);
+  return Math.max(0, diffDays);
+}
+
 /**
- * Merges PeriodReport, RankingsSnapshot, and TokenUsageSeriesOverview into a single
- * clean per-project table dataset with accurate cost & attention signals.
+ * Merges PeriodReport, RankingsSnapshot, ProjectView[], and TokenUsageSeriesOverview
+ * into a single clean per-project table dataset with accurate cost, temperature & attention signals.
  */
 export function buildOverviewProjectRows(params: {
   report: PeriodReport | null;
   rankings: RankingsSnapshot | null;
   tokenSeries: TokenUsageSeriesOverview | null;
+  projects?: ProjectView[];
 }): OverviewProjectRow[] {
-  const { report, rankings, tokenSeries } = params;
+  const { report, rankings, tokenSeries, projects = [] } = params;
   const reportById = new Map(
     (report?.projects ?? []).map((p) => [p.projectId, p])
   );
   const rankById = new Map(
     (rankings?.projects ?? []).map((p) => [p.projectId, p])
   );
+  const viewById = new Map(projects.map((p) => [p.id, p]));
 
   const hasRealCost = tokenSeries?.activeSource === "cc_switch";
   const costTotalsByProject = new Map<string, ReturnType<typeof emptyTotals>>();
@@ -436,19 +534,31 @@ export function buildOverviewProjectRows(params: {
     addTotals(bucket, rowTotals(row));
   }
 
-  const allIds = new Set<string>([...reportById.keys(), ...rankById.keys()]);
+  const allIds = new Set<string>([
+    ...reportById.keys(),
+    ...rankById.keys(),
+    ...viewById.keys(),
+  ]);
 
   const rows: OverviewProjectRow[] = [];
   for (const id of allIds) {
     const rep = reportById.get(id);
     const rank = rankById.get(id);
-    if (!rep && !rank) continue;
+    const pv = viewById.get(id);
+    if (!rep && !rank && !pv) continue;
 
-    const rawGroup = (rep?.groupName ?? rank?.groupName ?? "").trim();
+    const rawGroup = (
+      rep?.groupName ??
+      rank?.groupName ??
+      pv?.groupName ??
+      ""
+    ).trim();
     const isUngrouped = rawGroup.length === 0;
     const groupName = isUngrouped ? "未分组" : rawGroup;
-    const stage = rep?.stage ?? rank?.stage ?? "active";
+    const stage = pv?.stage ?? rank?.stage ?? rep?.stage ?? "active";
     const isArchived = stage === "archived" || Boolean(rep?.isArchivedInPeriod);
+    const isHidden = Boolean(rank?.isHidden ?? pv?.isHidden);
+    const isMissing = Boolean(rank?.isMissing ?? pv?.isMissing);
     const isSandbox = isSandboxProject(rank, rawGroup);
 
     const commits = rep?.commitCount ?? rank?.periodCommits ?? 0;
@@ -482,15 +592,32 @@ export function buildOverviewProjectRows(params: {
       ? calcCacheHitRate(seriesTotals)
       : rank?.avgCacheHitRate ?? null;
 
+    const idleDays =
+      rank?.idleDays !== undefined && rank.idleDays !== null
+        ? rank.idleDays
+        : commits > 0 || sessions > 0
+        ? 0
+        : estimateIdleDaysFromProjectView(pv);
+    const temperatureTier = classifyProjectTemperature(stage, idleDays);
+
     rows.push({
       projectId: id,
-      projectName: rep?.projectName ?? rank?.projectName ?? id,
+      projectName:
+        rep?.projectName ??
+        rank?.projectName ??
+        pv?.displayName?.trim() ??
+        pv?.folderName ??
+        id,
       groupName,
       isUngrouped,
       stage,
       isArchived,
+      isHidden,
+      isMissing,
       isSandbox,
       isNew: Boolean(rep?.isNewProject || rank?.isNewInPeriod),
+      idleDays,
+      temperatureTier,
       commits,
       linesAdded,
       linesDeleted,
@@ -519,16 +646,25 @@ export function filterAndSortOverviewProjects(
     includeArchived: boolean;
     excludeSandbox: boolean;
     groupFilter?: string | null;
+    temperatureFilter?: ProjectTemperatureTier | null;
     search: string;
     sortKey: OverviewSortKey;
     sortDir: SortDirection;
   }
 ): OverviewProjectRow[] {
   const q = opts.search.trim().toLowerCase();
+  const hasTempFilter = Boolean(opts.temperatureFilter);
 
   const filtered = rows.filter((row) => {
-    if (!opts.includeArchived && row.isArchived) return false;
+    if (row.isHidden || row.isMissing) return false;
     if (opts.excludeSandbox && row.isSandbox) return false;
+
+    if (hasTempFilter) {
+      if (row.temperatureTier !== opts.temperatureFilter) return false;
+    } else if (!opts.includeArchived && row.isArchived) {
+      return false;
+    }
+
     if (opts.groupFilter) {
       const key = row.isUngrouped ? "__ungrouped__" : row.groupName;
       if (key !== opts.groupFilter) return false;
@@ -537,6 +673,13 @@ export function filterAndSortOverviewProjects(
       const hay =
         `${row.projectName} ${row.groupName} ${row.attentionReason ?? ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
+    }
+
+    if (hasTempFilter) {
+      // Temperature drilldown intentionally reveals zero-activity projects so zero blind spots exist
+      if (opts.filter === "attention") return row.needsAttention;
+      if (opts.filter === "high_burn") return row.tokens > 0;
+      return true;
     }
 
     switch (opts.filter) {
@@ -1261,4 +1404,267 @@ export function buildModelUsageBreakdown(
     searchTerm: b.searchTerm,
     color: MODEL_PALETTE[idx % MODEL_PALETTE.length],
   }));
+}
+
+// ============================================================================
+// Full-Portfolio Temperature Strip & 3-Minute Smart Triage Queue
+// ============================================================================
+
+const TEMPERATURE_TIER_META: {
+  tier: ProjectTemperatureTier;
+  label: string;
+  hint: string;
+  color: string;
+}[] = [
+  { tier: "hot", label: "活跃", hint: "7 天内有推进", color: "#10b981" },
+  { tier: "warm", label: "温热", hint: "闲置 8–14 天", color: "#3b82f6" },
+  { tier: "sleeping", label: "沉睡", hint: "闲置 15–30 天", color: "#f59e0b" },
+  { tier: "frozen", label: "冰封", hint: "超 30 天或未动过", color: "#6366f1" },
+  { tier: "paused", label: "已暂停", hint: "主动搁置可随时回看", color: "#94a3b8" },
+  { tier: "archived", label: "已归档", hint: "已收官归档", color: "#cbd5e1" },
+];
+
+export function buildProjectTemperatureSummary(
+  rows: OverviewProjectRow[],
+  excludeSandbox: boolean
+): ProjectTemperatureSummary {
+  const counts = new Map<ProjectTemperatureTier, number>();
+  let total = 0;
+  for (const r of rows) {
+    if (r.isHidden || r.isMissing) continue;
+    if (excludeSandbox && r.isSandbox) continue;
+    counts.set(r.temperatureTier, (counts.get(r.temperatureTier) ?? 0) + 1);
+    total += 1;
+  }
+  return {
+    total,
+    tiers: TEMPERATURE_TIER_META.map((m) => {
+      const count = counts.get(m.tier) ?? 0;
+      return {
+        ...m,
+        count,
+        pct: total > 0 ? (count / total) * 100 : 0,
+      };
+    }),
+  };
+}
+
+const TRIAGE_SNOOZE_STORAGE_KEY = "ai-pm-triage-snooze-v1";
+export const TRIAGE_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function loadTriageSnoozes(): TriageSnoozeMap {
+  try {
+    const raw = window.localStorage.getItem(TRIAGE_SNOOZE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as TriageSnoozeMap;
+  } catch {
+    return {};
+  }
+}
+
+export function saveTriageSnoozes(map: TriageSnoozeMap): void {
+  try {
+    window.localStorage.setItem(TRIAGE_SNOOZE_STORAGE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function isProjectTriageSnoozed(
+  projectId: string,
+  currentDirtyCount: number,
+  snoozes: TriageSnoozeMap,
+  nowMs: number = Date.now()
+): boolean {
+  const entry = snoozes[projectId];
+  if (!entry) return false;
+  if (entry.snoozedUntilMs <= nowMs) return false;
+  // Wake up immediately if new uncommitted changes appeared since snoozing
+  if (currentDirtyCount > entry.dirtyCountAtSnooze) return false;
+  return true;
+}
+
+export function buildTriageQueue(params: {
+  report: PeriodReport | null;
+  rankings: RankingsSnapshot | null;
+  projects: ProjectView[];
+  snoozes: TriageSnoozeMap;
+  excludeSandbox?: boolean;
+  nowMs?: number;
+}): TriageQueueItem[] {
+  const {
+    report,
+    rankings,
+    projects,
+    snoozes,
+    excludeSandbox = true,
+    nowMs = Date.now(),
+  } = params;
+
+  const rankById = new Map(
+    (rankings?.projects ?? []).map((p) => [p.projectId, p])
+  );
+  const reportById = new Map(
+    (report?.projects ?? []).map((p) => [p.projectId, p])
+  );
+  const viewById = new Map(projects.map((p) => [p.id, p]));
+
+  const allIds = new Set<string>([
+    ...viewById.keys(),
+    ...rankById.keys(),
+    ...reportById.keys(),
+  ]);
+
+  const items: TriageQueueItem[] = [];
+
+  for (const id of allIds) {
+    const pv = viewById.get(id);
+    const rank = rankById.get(id);
+    const rep = reportById.get(id);
+    if (!pv && !rank && !rep) continue;
+
+    const stage = pv?.stage ?? rank?.stage ?? rep?.stage ?? "active";
+    if (stage === "archived" || stage === "paused") continue;
+    if (rank?.isHidden || pv?.isHidden || rank?.isMissing || pv?.isMissing) {
+      continue;
+    }
+
+    const groupName = pv?.groupName ?? rank?.groupName ?? rep?.groupName ?? null;
+    if (excludeSandbox && isSandboxProject(rank, groupName)) continue;
+
+    const dirtyCount = pv?.health?.git?.dirtyCount ?? 0;
+    const aheadCount = pv?.delivery?.aheadCount ?? 0;
+    const needsReview = Boolean(pv?.delivery?.needsReview && !pv?.skipReviewCheck);
+
+    if (isProjectTriageSnoozed(id, dirtyCount, snoozes, nowMs)) continue;
+
+    const periodCommits = rep?.commitCount ?? rank?.periodCommits ?? 0;
+    const periodSessions = rep?.totalSessions ?? rank?.sessionCountInRange ?? 0;
+    const periodTokens = Math.max(
+      (rep?.tokenTotal ?? 0) + (rep?.codexTokens ?? 0) + (rep?.agyTokens ?? 0),
+      rank?.periodTokens ?? 0
+    );
+
+    const idleDays =
+      rank?.idleDays !== undefined && rank.idleDays !== null
+        ? rank.idleDays
+        : periodCommits > 0 || periodSessions > 0
+        ? 0
+        : estimateIdleDaysFromProjectView(pv, nowMs);
+    const temperatureTier = classifyProjectTemperature(stage, idleDays);
+
+    const openChanges = rank?.lifetimeOpenChanges ?? pv?.openChangeCount ?? 0;
+    const inProgressChanges =
+      rank?.lifetimeInProgressChanges ?? pv?.inProgressChangeCount ?? 0;
+    const highPriorityOpen =
+      rank?.highPriorityOpen ?? pv?.highPriorityCount ?? 0;
+
+    let primaryReason: TriageReasonKind | null = null;
+    let reasonLabel = "";
+    let reasonDetail = "";
+    let urgencyRank = 99;
+
+    // 1. Unfinished working tree (highest urgency)
+    if (dirtyCount > 0 || aheadCount > 0 || needsReview) {
+      primaryReason = "unfinished";
+      reasonLabel = "未收尾现场";
+      reasonDetail = [
+        dirtyCount > 0 ? `${dirtyCount} 个未提交改动` : null,
+        aheadCount > 0 ? `${aheadCount} 个待推送提交` : null,
+        needsReview ? "待代码复盘" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      urgencyRank = 1;
+    }
+    // 2. Stalled active/committed project (>= 7d idle)
+    else if (
+      idleDays !== null &&
+      idleDays >= 7 &&
+      (stage === "active" || inProgressChanges > 0 || highPriorityOpen > 0)
+    ) {
+      primaryReason = "stalled";
+      reasonLabel = "半途搁置";
+      const extras = [
+        `已闲置 ${idleDays} 天`,
+        inProgressChanges > 0 ? `${inProgressChanges} 进行中` : null,
+        highPriorityOpen > 0 ? `${highPriorityOpen} 高优待办` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      reasonDetail = extras;
+      urgencyRank = 2;
+    }
+    // 3. Chat-only uncommitted in period
+    else if (periodCommits === 0 && (periodSessions > 0 || periodTokens > 0)) {
+      primaryReason = "uncommitted";
+      reasonLabel = "仅聊未落盘";
+      reasonDetail = `${periodSessions} 次会话${
+        periodTokens > 0 ? ` · ${formatTokenCount(periodTokens)}` : ""
+      } · 本期 0 提交`;
+      urgencyRank = 3;
+    }
+    // 4. Dormant undecided inbox/idea/maintained (>= 15d idle or never touched)
+    else if (
+      (stage === "inbox" || stage === "idea" || stage === "maintained") &&
+      (idleDays === null || idleDays >= 15)
+    ) {
+      primaryReason = "dormant_undecided";
+      reasonLabel = idleDays === null ? "长期未动" : "沉睡未表态";
+      reasonDetail =
+        idleDays === null
+          ? `阶段「${stage}」，尚无提交或会话记录`
+          : `阶段「${stage}」，已沉睡 ${idleDays} 天`;
+      urgencyRank = 4;
+    }
+
+    if (!primaryReason) continue;
+
+    items.push({
+      projectId: id,
+      projectName:
+        pv?.displayName?.trim() ||
+        pv?.folderName ||
+        rank?.projectName ||
+        rep?.projectName ||
+        id,
+      groupName,
+      stage,
+      idleDays,
+      temperatureTier,
+      primaryReason,
+      reasonLabel,
+      reasonDetail,
+      urgencyRank,
+      dirtyCount,
+      aheadCount,
+      needsReview,
+      branch: pv?.health?.git?.branch ?? null,
+      nextChangeTitle: pv?.nextChange?.title ?? null,
+      nextChangeStatus: pv?.nextChange?.status ?? null,
+      lastCommitSubject: pv?.health?.git?.lastCommitSubject?.trim() || null,
+      lastPromptPreview: pv?.claudeActivity?.lastPromptPreview?.trim() || null,
+      openChanges,
+      inProgressChanges,
+      highPriorityOpen,
+      periodCommits,
+      periodSessions,
+      periodTokens,
+      topSession: rank?.topSessions[0] ?? null,
+    });
+  }
+
+  items.sort((a, b) => {
+    if (a.urgencyRank !== b.urgencyRank) return a.urgencyRank - b.urgencyRank;
+    if (a.dirtyCount !== b.dirtyCount) return b.dirtyCount - a.dirtyCount;
+    if (a.highPriorityOpen !== b.highPriorityOpen) {
+      return b.highPriorityOpen - a.highPriorityOpen;
+    }
+    if ((b.idleDays ?? 999) !== (a.idleDays ?? 999)) {
+      return (b.idleDays ?? 999) - (a.idleDays ?? 999);
+    }
+    return b.periodTokens - a.periodTokens;
+  });
+
+  return items;
 }
