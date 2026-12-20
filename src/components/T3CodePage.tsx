@@ -41,7 +41,7 @@ const T3WorktreesPane = lazy(() =>
   import("./t3code/T3WorktreesPane").then((m) => ({ default: m.T3WorktreesPane }))
 );
 
-type T3SubTab = "threads" | "projects" | "worktrees" | "migration";
+type T3SubTab = "threads" | "projects" | "worktrees";
 
 export type T3ToastFn = (
   msg: string,
@@ -90,6 +90,7 @@ export function T3CodePage({
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<T3BatchProgressEvent | null>(null);
   const [homeConfigOpen, setHomeConfigOpen] = useState(false);
+  const [migrationOpen, setMigrationOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(settings.t3codeHomePath ?? "");
 
   const loadOverview = useCallback(
@@ -350,11 +351,6 @@ export function T3CodePage({
       label: "Worktree 清理",
       icon: GitFork,
     },
-    {
-      id: "migration",
-      label: "跨工具迁移",
-      icon: ArrowRightLeft,
-    },
   ];
 
   return (
@@ -397,6 +393,15 @@ export function T3CodePage({
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMigrationOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              title="跨工具迁移向导（导入/导出）"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              跨工具迁移
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -583,26 +588,63 @@ export function T3CodePage({
                 onJumpToProjectThreads={handleJumpToProjectThreads}
                 onToast={onToast}
               />
-            ) : subTab === "worktrees" ? (
+            ) : (
               <T3WorktreesPane
                 homeOverride={homeOverride}
                 busy={busy}
                 onBusyChange={setBusy}
                 onToast={onToast}
               />
-            ) : (
-              <T3MigrationPane
-                overview={overview}
-                homeOverride={homeOverride}
-                busy={busy}
-                onBusyChange={setBusy}
-                onReload={() => loadOverview(true)}
-                onToast={onToast}
-              />
             )}
           </Suspense>
         )}
       </div>
+
+      {/* One-off Cross-Tool Migration Modal (sunk out of primary sub-tabs) */}
+      {migrationOpen && overview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setMigrationOpen(false)}
+        >
+          <div
+            className="flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <ArrowRightLeft className="h-4 w-4 text-[var(--accent)]" />
+                跨工具迁移向导
+              </div>
+              <button
+                type="button"
+                onClick={() => setMigrationOpen(false)}
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-16 text-xs text-[var(--text-muted)]">
+                    <RefreshCw className="mr-2 h-4 w-4 animate-spin" />
+                    加载迁移面板...
+                  </div>
+                }
+              >
+                <T3MigrationPane
+                  overview={overview}
+                  homeOverride={homeOverride}
+                  busy={busy}
+                  onBusyChange={setBusy}
+                  onReload={() => loadOverview(true)}
+                  onToast={onToast}
+                />
+              </Suspense>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Custom T3CODE_HOME Modal */}
       {homeConfigOpen && (

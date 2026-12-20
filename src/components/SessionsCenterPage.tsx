@@ -331,7 +331,6 @@ export function SessionsCenterPage({
               overview={stealthOverview}
               loading={stealthLoading}
               lastAutoHideRun={lastAutoHideRun}
-              hideAgyTab={true}
               initialProjectFilter={initialProjectFilter}
               onClearInitialProjectFilter={onClearInitialProjectFilter}
               onReloadOverview={onReloadStealth}

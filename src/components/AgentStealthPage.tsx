@@ -45,7 +45,6 @@ import {
   type Priority,
   type ProjectView,
 } from "../types";
-import { AgySessionsPane } from "./AgySessionsPane";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
@@ -53,7 +52,7 @@ import { HighlightSnippet } from "./HighlightSnippet";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
-type StealthStatusTab = "visible" | "agy" | "hidden" | "deleted";
+type StealthStatusTab = "visible" | "hidden" | "deleted";
 type StealthLayoutMode = "projects" | "sessions";
 type VisibleFilter = "active_pinned" | "live" | "protected" | "all";
 type VisibleProjectFilter = "all" | "live" | "protected";
@@ -251,7 +250,6 @@ export function AgentStealthPage({
   overview,
   loading,
   lastAutoHideRun = null,
-  hideAgyTab = false,
   initialProjectFilter = null,
   onClearInitialProjectFilter,
   onReloadOverview,
@@ -264,7 +262,6 @@ export function AgentStealthPage({
   overview: AgentStealthOverview | null;
   loading: boolean;
   lastAutoHideRun?: AutoHideRunInfo | null;
-  hideAgyTab?: boolean;
   initialProjectFilter?: SessionsProjectFilter | null;
   onClearInitialProjectFilter?: () => void;
   onReloadOverview: (silent?: boolean) => Promise<void>;
@@ -281,8 +278,7 @@ export function AgentStealthPage({
   const [statusTab, setStatusTab] = useState<StealthStatusTab>(() => {
     try {
       const v = window.localStorage.getItem("ai-pm-stealth-status-tab-v1");
-      if (v === "agy" && hideAgyTab) return "visible";
-      if (v === "visible" || v === "agy" || v === "hidden" || v === "deleted") return v;
+      if (v === "visible" || v === "hidden" || v === "deleted") return v;
     } catch {}
     return "visible";
   });
@@ -471,7 +467,7 @@ export function AgentStealthPage({
   const switchStatusTab = (next: StealthStatusTab) => {
     setStatusTab(next);
     setSelectedSessionIds(new Set());
-    if (next === "deleted" || next === "agy") {
+    if (next === "deleted") {
       setBatchMode(false);
     }
   };
@@ -2101,24 +2097,6 @@ export function AgentStealthPage({
                   {overview?.visibleAgents.length ?? 0}
                 </span>
               </button>
-              {!hideAgyTab && (
-                <button
-                  type="button"
-                  data-testid="stealth-tab-agy"
-                  onClick={() => switchStatusTab("agy")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                    statusTab === "agy"
-                      ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  反重力会话
-                  <span className="font-mono text-[10px] opacity-75">
-                    {overview?.agySessions?.length ?? 0}
-                  </span>
-                </button>
-              )}
               <button
                 type="button"
                 data-testid="stealth-tab-hidden"
@@ -2150,7 +2128,7 @@ export function AgentStealthPage({
               </button>
             </div>
 
-            {statusTab !== "deleted" && statusTab !== "agy" && (
+            {statusTab !== "deleted" && (
               <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
                 <button
                   type="button"
@@ -2957,15 +2935,7 @@ export function AgentStealthPage({
           </div>
         )}
 
-        {statusTab === "agy" ? (
-          <AgySessionsPane
-            sessions={overview?.agySessions ?? []}
-            projects={projects}
-            onReload={onReloadOverview}
-            onConfirm={onConfirm}
-            onToast={onToast}
-          />
-        ) : statusTab === "deleted" ? (
+        {statusTab === "deleted" ? (
           <DeletedSessionsPane
             onRestored={async () => {
               await onReloadOverview(true);
@@ -3329,7 +3299,7 @@ export function AgentStealthPage({
         )}
 
         {/* Cross-state / history full-text hits not in current tab */}
-        {extraFtsHits.length > 0 && statusTab !== "agy" && statusTab !== "deleted" && (
+        {extraFtsHits.length > 0 && statusTab !== "deleted" && (
           <div
             data-testid="stealth-extra-fts-hits"
             className="overflow-hidden rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)]"

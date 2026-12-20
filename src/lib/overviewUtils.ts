@@ -18,24 +18,6 @@ import { formatRelativeTime, type HealthFilter } from "./promptBundle";
 
 export type SortKey = "active" | "manual" | "priority" | "changes" | "updated" | "name";
 export type GroupByMode = "none" | "custom" | "kind" | "priority" | "stage";
-export type KanbanLaneMode = "stage" | "priority" | "custom" | "kind";
-
-export const KANBAN_LANE_OPTIONS: { value: KanbanLaneMode; label: string }[] = [
-  { value: "stage", label: "按阶段" },
-  { value: "priority", label: "按优先级" },
-  { value: "custom", label: "自定义分组" },
-  { value: "kind", label: "按类型" },
-];
-
-export interface KanbanLane {
-  id: string;
-  targetValue: string;
-  label: string;
-  dotClass?: string;
-  badgeClass?: string;
-  isCustomGroup?: boolean;
-  items: ProjectView[];
-}
 
 export type ColKey =
   | "project"
@@ -554,94 +536,6 @@ export function buildProjectGroups(
   return buckets;
 }
 
-export function buildKanbanLanes(
-  items: ProjectView[],
-  mode: KanbanLaneMode,
-  options?: {
-    showArchived?: boolean;
-    extraCustomGroups?: string[];
-  }
-): KanbanLane[] {
-  const showArchived = options?.showArchived ?? false;
-  const extraCustomGroups = options?.extraCustomGroups ?? [];
-
-  if (mode === "stage") {
-    const stages = STAGE_ORDER.filter((s) => showArchived || s !== "archived");
-    return stages.map((stage) => ({
-      id: `stage:${stage}`,
-      targetValue: stage,
-      label: STAGE_META[stage].label,
-      dotClass: STAGE_META[stage].dotClass,
-      items: items.filter((p) => p.stage === stage),
-    }));
-  }
-
-  if (mode === "priority") {
-    return (PRIORITY_ORDER as Priority[]).map((pr) => ({
-      id: `priority:${pr}`,
-      targetValue: pr,
-      label: `${PRIORITY_META[pr].label}优先级`,
-      dotClass: PRIORITY_META[pr].dotClass,
-      items: items.filter((p) => p.priority === pr),
-    }));
-  }
-
-  if (mode === "kind") {
-    return [
-      {
-        id: "kind:dev",
-        targetValue: "dev",
-        label: `${PROJECT_KIND_META.dev.label}项目`,
-        badgeClass: PROJECT_KIND_META.dev.badgeClass,
-        items: items.filter((p) => (p.projectKind ?? "dev") === "dev"),
-      },
-      {
-        id: "kind:general",
-        targetValue: "general",
-        label: `${PROJECT_KIND_META.general.label}项目`,
-        badgeClass: PROJECT_KIND_META.general.badgeClass,
-        items: items.filter((p) => p.projectKind === "general"),
-      },
-    ];
-  }
-
-  // mode === "custom"
-  const byName = new Map<string, ProjectView[]>();
-  for (const extra of extraCustomGroups) {
-    const clean = extra.trim();
-    if (clean && !byName.has(clean)) {
-      byName.set(clean, []);
-    }
-  }
-  const ungrouped: ProjectView[] = [];
-  for (const p of items) {
-    const g = p.groupName?.trim() ?? "";
-    if (!g) {
-      ungrouped.push(p);
-    } else {
-      const arr = byName.get(g);
-      if (arr) arr.push(p);
-      else byName.set(g, [p]);
-    }
-  }
-  const names = [...byName.keys()].sort((a, b) => a.localeCompare(b, "zh-CN"));
-  const lanes: KanbanLane[] = names.map((name) => ({
-    id: `custom:${name}`,
-    targetValue: name,
-    label: name,
-    isCustomGroup: true,
-    items: byName.get(name) ?? [],
-  }));
-  lanes.push({
-    id: "custom:__ungrouped__",
-    targetValue: "",
-    label: "未分组",
-    isCustomGroup: false,
-    items: ungrouped,
-  });
-  return lanes;
-}
-
 export function hasAnyHealthAttention(p: ProjectView): boolean {
   if (p.isMissing) return true;
   if (!p.health.aiInit.initialized || Boolean(p.health.aiInit.stale)) {
@@ -706,7 +600,7 @@ export interface OverviewSavedView {
   tagFilter?: string | null;
   groupBy?: GroupByMode;
   sortKey?: SortKey;
-  viewMode?: "table" | "card" | "kanban";
+  viewMode?: "table" | "card";
 }
 
 export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
@@ -777,7 +671,7 @@ export interface OverviewFilterSnapshot {
   tagFilter: string | null;
   groupBy: GroupByMode;
   sortKey: SortKey;
-  viewMode: "table" | "card" | "kanban";
+  viewMode: "table" | "card";
 }
 
 export function matchesSavedView(

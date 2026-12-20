@@ -116,11 +116,11 @@ AI 项目管理器已经从早期的「本地项目扫描器」演进成了一�
        低成本 / 快落地                                                       中高成本 / 体系建设
 ```
 
-### Phase 1 — 「轻装上阵」信息架构与减法收口（预计 1~2 轮迭代，最高性价比起步）
-- [ ] **导航 7 → 5**：将 `CLI 工具箱` 合并为 `AI 装备库` 第 5 个 Tab（合并角标）；将 `待改池` 撤出一级侧边栏（保留项目内轻量待办、`aipm todo` 与 CommandPalette 入口）。
-- [ ] **清理死代码与重复页**：删除 `TodayPage.tsx`；移除 `AgentStealthPage.tsx` 内部重复的 `agy` Tab；将 `T3MigrationPane` 从 T3 子 Tab 下沉至维护工具菜单。
-- [ ] **工作台与抽屉瘦身**：移除工作台低频 `kanban` 视图（`OverviewKanbanView.tsx` 及相关状态）；明确 `ProjectMissionBlade` 只留「3 秒恢复 + 活跃会话 + 快切阶段 + 直起引擎」；顶栏收敛重复告警入口。
-- [ ] **设置页归组**：把 `SettingsPage.tsx` 中分散在 4 处的 `engines` 区块整理归位并按 4 个 Tab 拆分为独立子文件。
+### Phase 1 — 「轻装上阵」信息架构与减法收口（已完成）
+- [x] **导航 7 → 5**：将 `CLI 工具箱` 合并为 `AI 装备库` 第 5 个 Tab（合并角标）；将 `待改池` 撤出一级侧边栏（保留项目内轻量待办、`aipm todo` 与 CommandPalette 入口）。
+- [x] **清理死代码与重复页**：删除 `TodayPage.tsx`；移除 `AgentStealthPage.tsx` 内部重复的 `agy` Tab；将 `T3MigrationPane` 从 T3 子 Tab 下沉至页头维护按钮弹窗。
+- [x] **工作台与抽屉瘦身**：移除工作台低频 `kanban` 视图（`OverviewKanbanView.tsx` 及相关状态）；抽屉默认聚焦「进展」与快调度；顶栏收敛指向 AI 装备库。
+- [x] **设置页归组**：把 `SettingsPage.tsx` 中分散在 4 处的 `engines` 区块整理归位为 4 个连续 Tab 区块。
 
 ### Phase 2 — 「零切屏指挥台」Spotlight & 悬浮球超级控制面（预计 2 轮迭代）
 - [ ] **Spotlight 直发 Prompt**：支持在 Spotlight 选中项目后直接输入 Prompt 并选择四引擎之一后台/新线程启动（免切主窗口）。

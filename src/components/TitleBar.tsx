@@ -33,8 +33,7 @@ const TAB_LABELS: Record<NavTab, string> = {
   pool: "待改池",
   sessions: "会话中心",
   report: "复盘统计",
-  cli: "CLI 工具箱",
-  assets: "AI 资产",
+  assets: "AI 装备库",
   settings: "设置",
 };
 
@@ -674,7 +673,7 @@ export function TitleBar({
                       <div className="flex items-center gap-2">
                         <Blocks className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                         <span className="text-[var(--text-primary)]">
-                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项 AI 资产可更新
+                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项 AI 装备库资产可更新
                         </span>
                       </div>
                       <button

@@ -18,7 +18,6 @@ import {
   FolderOpen,
   FolderPlus,
   GripVertical,
-  Kanban,
   Layers,
   LayoutGrid,
   MoreHorizontal,
@@ -85,7 +84,6 @@ import {
   FOCUS_VISIBLE_COLS,
   GOVERNANCE_VISIBLE_COLS,
   GROUP_BY_OPTIONS,
-  KANBAN_LANE_OPTIONS,
   TOGGLEABLE_COLS,
   buildProjectGroups,
   describeProjectActivity,
@@ -101,16 +99,10 @@ import {
   tagChipClass,
   type ColKey,
   type GroupByMode,
-  type KanbanLaneMode,
   type OverviewSavedView,
   type SortKey,
   type ToggleableColKey,
 } from "../lib/overviewUtils";
-const OverviewKanbanView = lazy(() =>
-  import("./OverviewKanbanView").then((m) => ({
-    default: m.OverviewKanbanView,
-  }))
-);
 import { NextChangeSwitcher } from "./NextChangePopover";
 import {
   matchesHealthFilter,
@@ -173,17 +165,6 @@ const HEALTH_LABEL_MAP: Record<HealthFilter, string> = {
 const COL_WIDTHS_STORAGE_KEY = "ai-pm-overview-col-overrides-v3";
 const COL_VISIBLE_STORAGE_KEY = "ai-pm-overview-col-visible-v2";
 const GROUP_BY_STORAGE_KEY = "ai-pm-overview-group-by-v1";
-const KANBAN_LANE_STORAGE_KEY = "ai-pm-overview-kanban-lane-v1";
-
-function loadSavedKanbanLane(): KanbanLaneMode {
-  try {
-    const v = window.localStorage.getItem(KANBAN_LANE_STORAGE_KEY);
-    if (v === "stage" || v === "priority" || v === "custom" || v === "kind") {
-      return v;
-    }
-  } catch {}
-  return "stage";
-}
 
 function loadSavedColOverrides(): Partial<Record<ColKey, number>> {
   try {
@@ -254,7 +235,7 @@ interface OverviewUiSnapshot {
   dormantOnly?: boolean;
   agentFilter: "live" | "in_agent_view" | "hidden" | null;
   tagFilter?: string | null;
-  viewMode: "table" | "card" | "kanban";
+  viewMode: "table" | "card";
   selectedIds: string[];
   scrollTop: number;
 }
@@ -275,11 +256,11 @@ function loadSavedViews(): OverviewSavedView[] {
 }
 
 function loadSavedViewMode(
-  fallback?: "table" | "card" | "kanban"
-): "table" | "card" | "kanban" {
+  fallback?: "table" | "card"
+): "table" | "card" {
   try {
     const v = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
-    if (v === "table" || v === "card" || v === "kanban") return v;
+    if (v === "table" || v === "card") return v;
   } catch {}
   return fallback ?? "table";
 }
@@ -335,7 +316,7 @@ export function OverviewPage({
   onQuickChangeStage,
   onQuickChangePriority,
   onQuickChangeGroup,
-  onQuickChangeProjectKind,
+  onQuickChangeProjectKind: _onQuickChangeProjectKind,
   onTogglePin,
   onToggleProtectProject,
   onToggleHideProject,
@@ -621,12 +602,11 @@ export function OverviewPage({
     await runHide(false);
   };
 
-  const [viewMode, setViewMode] = useState<"table" | "card" | "kanban">(() =>
-    loadSavedViewMode(initialUi.viewMode)
+  const [viewMode, setViewMode] = useState<"table" | "card">(() =>
+    loadSavedViewMode(
+      initialUi.viewMode === "card" ? "card" : "table"
+    )
   );
-  const [kanbanLaneMode, setKanbanLaneMode] =
-    useState<KanbanLaneMode>(loadSavedKanbanLane);
-  const [showArchivedLane, setShowArchivedLane] = useState(false);
   const [search, setSearch] = useState(initialUi.search ?? "");
   const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">(
     initialUi.stageFilter ?? "all"
@@ -700,12 +680,6 @@ export function OverviewPage({
       window.localStorage.setItem(GROUP_BY_STORAGE_KEY, groupBy);
     } catch {}
   }, [groupBy]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(KANBAN_LANE_STORAGE_KEY, kanbanLaneMode);
-    } catch {}
-  }, [kanbanLaneMode]);
 
   // Persist filter/search/selection so navigating into a project and back keeps context
   useEffect(() => {
@@ -1136,7 +1110,9 @@ export function OverviewPage({
     setTagFilter(v.tagFilter ?? null);
     if (v.groupBy !== undefined) setGroupBy(v.groupBy);
     if (v.sortKey !== undefined) setSortKey(v.sortKey);
-    if (v.viewMode !== undefined) setViewMode(v.viewMode);
+    if (v.viewMode === "table" || v.viewMode === "card") {
+      setViewMode(v.viewMode);
+    }
   };
 
   const handleSaveCurrentView = () => {
@@ -1350,7 +1326,7 @@ export function OverviewPage({
       onOpenProject(nextProj.id);
       window.requestAnimationFrame(() => {
         const node = document.querySelector(
-          `[data-testid="overview-row-${nextProj.id}"], [data-testid="overview-card-${nextProj.id}"], [data-testid="kanban-card-${nextProj.id}"]`
+          `[data-testid="overview-row-${nextProj.id}"], [data-testid="overview-card-${nextProj.id}"]`
         );
         node?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       });
@@ -1414,7 +1390,7 @@ export function OverviewPage({
     });
   };
 
-  const canManualReorder = groupBy === "none" && viewMode !== "kanban";
+  const canManualReorder = groupBy === "none";
 
   const persistVisibleTierReorder = async (
     nextTierIds: string[],
@@ -1495,84 +1471,6 @@ export function OverviewPage({
         : `已将「${projectTitle(project)}」下移一位`;
     await persistVisibleTierReorder(nextTierIds, new Set(tierIds), label);
   };
-
-  const kanbanProjects = useMemo(() => {
-    if (
-      !(
-        viewMode === "kanban" &&
-        kanbanLaneMode === "stage" &&
-        showArchivedLane &&
-        stageFilter === "all"
-      )
-    ) {
-      return filtered;
-    }
-    const q = search.trim().toLowerCase();
-    const nowSec = Math.floor(Date.now() / 1000);
-    const list = projects.filter((p) => {
-      if (p.isHidden) return false;
-      if (healthFilter && !matchesHealthFilter(p, healthFilter)) return false;
-      if (attentionOnly && !hasAnyHealthAttention(p)) return false;
-      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap))
-        return false;
-      if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts))
-        return false;
-      if (tagFilter && !p.tags.includes(tagFilter)) return false;
-      const stats = getProjectStealthStats(stealthOverview, p.path);
-      if (
-        hideStealthProjects &&
-        agentFilter !== "hidden" &&
-        isClearedSessionsProject(p, stealthOverview)
-      ) {
-        return false;
-      }
-      if (agentFilter) {
-        if (
-          agentFilter === "live" &&
-          describeProjectActivity(p, stealthOverview, t3ActivityMap).liveTier === 0
-        )
-          return false;
-        if (agentFilter === "in_agent_view" && stats.visible.length === 0)
-          return false;
-        if (agentFilter === "hidden" && stats.hidden.length === 0) return false;
-      }
-      if (q) {
-        const hay = [
-          p.displayName ?? "",
-          p.folderName,
-          p.path,
-          p.groupName ?? "",
-          p.currentFocus,
-          p.nextChange?.title ?? "",
-          p.tags.join(" "),
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-    return sortProjects(list, sortKey, stealthOverview, t3ActivityMap);
-  }, [
-    viewMode,
-    kanbanLaneMode,
-    showArchivedLane,
-    stageFilter,
-    filtered,
-    projects,
-    search,
-    healthFilter,
-    attentionOnly,
-    dormantOnly,
-    activeAiOnly,
-    crossEngineAlerts,
-    agentFilter,
-    tagFilter,
-    hideStealthProjects,
-    stealthOverview,
-    t3ActivityMap,
-    sortKey,
-  ]);
 
   const toggleGroupCollapsed = (key: string) => {
     setCollapsedGroups((prev) => {
@@ -2077,19 +1975,6 @@ export function OverviewPage({
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                data-testid="view-mode-kanban"
-                onClick={() => setViewMode("kanban")}
-                title="看板视图（支持跨列拖拽）"
-                className={`rounded-md p-1 transition ${
-                  viewMode === "kanban"
-                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Kanban className="h-3.5 w-3.5" />
-              </button>
             </div>
 
             {/* 2. Consolidated Filter Popover (Stage + Tags + Agent State + Health/Delivery) */}
@@ -2385,52 +2270,27 @@ export function OverviewPage({
                         </select>
                       </div>
 
-                      {/* Group By OR Kanban Lane Dimension */}
-                      {viewMode === "kanban" ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                            <Kanban className="h-3.5 w-3.5 text-[var(--accent)]" />
-                            看板分列
-                          </span>
-                          <select
-                            data-testid="overview-kanban-lane-select"
-                            value={kanbanLaneMode}
-                            onChange={(e) =>
-                              setKanbanLaneMode(
-                                e.target.value as KanbanLaneMode
-                              )
-                            }
-                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                          >
-                            {KANBAN_LANE_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
-                            <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                            分组方式
-                          </span>
-                          <select
-                            data-testid="overview-group-select"
-                            value={groupBy}
-                            onChange={(e) =>
-                              setGroupBy(e.target.value as GroupByMode)
-                            }
-                            className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                          >
-                            {GROUP_BY_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
+                      {/* Group By */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                          <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          分组方式
+                        </span>
+                        <select
+                          data-testid="overview-group-select"
+                          value={groupBy}
+                          onChange={(e) =>
+                            setGroupBy(e.target.value as GroupByMode)
+                          }
+                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                        >
+                          {GROUP_BY_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
                       {/* Compact vs Expanded Engineering Health Mode */}
                       <div className="border-t border-[var(--border-hairline)] pt-2.5">
@@ -2584,22 +2444,20 @@ export function OverviewPage({
             })()}
 
             {/* 4. Explicit Batch Mode Toggle */}
-            {viewMode !== "kanban" && (
-              <button
-                type="button"
-                data-testid="overview-batch-toggle"
-                onClick={toggleBatchMode}
-                title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
-                  batchMode
-                    ? "pm-pill-active"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <CheckSquare className="h-3.5 w-3.5" />
-                <span>{batchMode ? "退出批量" : "批量"}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="overview-batch-toggle"
+              onClick={toggleBatchMode}
+              title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
+                batchMode
+                  ? "pm-pill-active"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <CheckSquare className="h-3.5 w-3.5" />
+              <span>{batchMode ? "退出批量" : "批量"}</span>
+            </button>
           </div>
         </div>
 
@@ -2727,41 +2585,9 @@ export function OverviewPage({
       <div
         ref={scrollRef}
         onScroll={handleContentScroll}
-        className={`flex-1 px-5 py-2.5 ${
-          viewMode === "kanban" ? "overflow-hidden" : "overflow-y-auto"
-        }`}
+        className="flex-1 overflow-y-auto px-5 py-2.5"
       >
-        {viewMode === "kanban" ? (
-          <Suspense
-            fallback={
-              <div className="flex h-60 items-center justify-center text-xs text-[var(--text-muted)]">
-                加载看板视图...
-              </div>
-            }
-          >
-            <OverviewKanbanView
-              projects={kanbanProjects}
-              laneMode={kanbanLaneMode}
-              showArchivedLane={showArchivedLane}
-              onToggleShowArchived={setShowArchivedLane}
-              stealthOverview={stealthOverview}
-              t3ActivityMap={t3ActivityMap}
-              onRestoreProjectSessions={onRestoreProjectSessions}
-              inspectedProjectId={inspectedProjectId}
-              onOpenProject={onOpenProject}
-              onDeepOpenProject={onDeepOpenProject}
-              onTogglePin={onTogglePin}
-              onQuickChangeStage={onQuickChangeStage}
-              onQuickChangePriority={onQuickChangePriority}
-              onQuickChangeGroup={onQuickChangeGroup}
-              onQuickChangeKind={onQuickChangeProjectKind}
-              onRenameGroup={handleRenameGroup}
-              onCompleteNextChange={onCompleteNextChange}
-              onOpenEditor={onOpenEditor}
-              onOpenTerminal={onOpenTerminal}
-            />
-          </Suspense>
-        ) : filtered.length === 0 ? (
+        {filtered.length === 0 ? (
           <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
             <p className="text-sm font-medium text-[var(--text-secondary)]">
               当前筛选条件下没有匹配的项目
@@ -4202,8 +4028,7 @@ export function OverviewPage({
         />
 
         {/* Subtle bottom-of-list link to expand Hidden/Archived Zone when collapsed */}
-        {viewMode !== "kanban" &&
-          !showHiddenSection &&
+        {!showHiddenSection &&
           hiddenZoneTotalCount > 0 &&
           onToggleShowHiddenSection && (
             <div className="mt-4 flex justify-center">
@@ -4220,7 +4045,7 @@ export function OverviewPage({
           )}
 
         {/* Collapsible Hidden & Archived Zone at bottom of Overview */}
-        {viewMode !== "kanban" && showHiddenSection && (
+        {showHiddenSection && (
           <div
             data-testid="overview-hidden-zone"
             className="pm-card mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"

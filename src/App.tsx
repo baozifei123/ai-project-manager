@@ -86,11 +86,6 @@ const ProjectMissionBlade = lazy(() =>
 const ReportPage = lazy(() =>
   import("./components/ReportPage").then((m) => ({ default: m.ReportPage }))
 );
-const CliToolboxPane = lazy(() =>
-  import("./components/CliToolboxPane").then((m) => ({
-    default: m.CliToolboxPane,
-  }))
-);
 const SettingsPage = lazy(() =>
   import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -180,6 +175,7 @@ export function App() {
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
   const [assetsAutoCheckNonce, setAssetsAutoCheckNonce] = useState(0);
   const [openMcp, setOpenMcp] = useState(false);
+  const [openCli, setOpenCli] = useState(false);
   const [cliBadgeStats, setCliBadgeStats] = useState<{
     boundCount: number;
     alertCount: number;
@@ -784,10 +780,8 @@ export function App() {
   useEffect(() => {
     const NAV_ORDER: NavTab[] = [
       "overview",
-      "pool",
       "sessions",
       "report",
-      "cli",
       "assets",
       "settings",
     ];
@@ -948,7 +942,12 @@ export function App() {
         setSelectedProjectId(p.projectId);
       } else if (type === "select_tab" && typeof p.tab === "string") {
         setSelectedProjectId(null);
-        setActiveTab(p.tab as NavTab);
+        if (p.tab === "cli") {
+          setOpenCli(true);
+          setActiveTab("assets");
+        } else {
+          setActiveTab(p.tab as NavTab);
+        }
       } else if (type === "open_t3_thread" && typeof p.threadId === "string") {
         setFocusT3ThreadId(p.threadId);
         setSelectedProjectId(null);
@@ -1986,7 +1985,10 @@ export function App() {
         updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
         onOpenAiAssets={() => handleSelectTab("assets")}
         cliAlertCount={cliBadgeStats.alertCount}
-        onOpenCliToolbox={() => handleSelectTab("cli")}
+        onOpenCliToolbox={() => {
+          setOpenCli(true);
+          handleSelectTab("assets");
+        }}
         spotlightConflictMessage={spotlightStatus?.conflictMessage ?? null}
         onOpenDesktopSettings={() => {
           try {
@@ -2062,10 +2064,8 @@ export function App() {
                     ? "返回会话中心"
                     : activeTab === "report"
                     ? "返回复盘统计"
-                    : activeTab === "cli"
-                    ? "返回 CLI 工具箱"
                     : activeTab === "assets"
-                    ? "返回 AI 资产"
+                    ? "返回 AI 装备库"
                     : activeTab === "settings"
                     ? "返回设置"
                     : "返回工作台"
@@ -2322,10 +2322,17 @@ export function App() {
                 }}
                 onToast={pushToast}
               />
-            ) : activeTab === "cli" ? (
-              <CliToolboxPane
+            ) : activeTab === "assets" ? (
+              <AiAssetsPage
+                autoCheckNonce={assetsAutoCheckNonce}
+                openMcp={openMcp}
+                onMcpOpened={() => setOpenMcp(false)}
+                openCli={openCli}
+                onCliOpened={() => setOpenCli(false)}
                 projects={projects}
                 settings={settings}
+                cliBoundCount={cliBadgeStats.boundCount}
+                cliAlertCount={cliBadgeStats.alertCount}
                 onOpenProject={(id) => {
                   setSelectedProjectId(id);
                 }}
@@ -2337,14 +2344,7 @@ export function App() {
                   setSettings(s);
                   settingsRef.current = s;
                 }}
-                onBadgeStatsChange={setCliBadgeStats}
-                onToast={pushToast}
-              />
-            ) : activeTab === "assets" ? (
-              <AiAssetsPage
-                autoCheckNonce={assetsAutoCheckNonce}
-                openMcp={openMcp}
-                onMcpOpened={() => setOpenMcp(false)}
+                onCliBadgeStatsChange={setCliBadgeStats}
                 onRadarUpdated={setCachedUpdateRadar}
                 onToast={pushToast}
               />
@@ -2511,7 +2511,8 @@ export function App() {
             }}
             onOpenShortcuts={() => setShortcutHelpOpen(true)}
             onOpenCliToolbox={() => {
-              handleSelectTab("cli");
+              setOpenCli(true);
+              handleSelectTab("assets");
             }}
             onOpenAiAssets={() => {
               handleSelectTab("assets");

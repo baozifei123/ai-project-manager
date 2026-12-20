@@ -123,7 +123,7 @@ export function ProjectMissionBlade({
     })
   );
   const [promptDraft, setPromptDraft] = useState("");
-  const [feedTab, setFeedTab] = useState<"changes" | "progress">("changes");
+  const [feedTab, setFeedTab] = useState<"changes" | "progress">("progress");
   const [newTodoTitle, setNewTodoTitle] = useState("");
   const [newTodoPriority, setNewTodoPriority] = useState<Priority>("medium");
   const [newLogText, setNewLogText] = useState("");
@@ -953,18 +953,6 @@ export function ProjectMissionBlade({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setFeedTab("changes")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              feedTab === "changes"
-                ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-            }`}
-          >
-            <ListChecks className="h-3.5 w-3.5" />
-            待改 ({openChanges.length})
-          </button>
-          <button
-            type="button"
             onClick={() => setFeedTab("progress")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
               feedTab === "progress"
@@ -974,6 +962,18 @@ export function ProjectMissionBlade({
           >
             <History className="h-3.5 w-3.5" />
             进展 ({progressEntries.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFeedTab("changes")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+              feedTab === "changes"
+                ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+            }`}
+          >
+            <ListChecks className="h-3.5 w-3.5" />
+            待改 ({openChanges.length})
           </button>
         </div>
         {feedTab === "changes" && doneCount > 0 && (

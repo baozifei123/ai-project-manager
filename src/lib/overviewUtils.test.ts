@@ -4,7 +4,6 @@ import {
   BUILTIN_OVERVIEW_VIEWS,
   FOCUS_VISIBLE_COLS,
   GOVERNANCE_VISIBLE_COLS,
-  buildKanbanLanes,
   buildProjectGroups,
   describeProjectActivity,
   effectiveLastActiveTs,
@@ -298,58 +297,6 @@ describe("buildProjectGroups", () => {
 
     const byStage = buildProjectGroups([a, b, c], "stage");
     expect(byStage.map((g) => g.key)).toEqual(["stage:active", "stage:paused"]);
-  });
-});
-
-describe("buildKanbanLanes", () => {
-  it("builds lanes for stage (archived toggle), priority, kind, and custom with empty draft lanes", () => {
-    const a = makeProj("a", {
-      stage: "active",
-      priority: "high",
-      projectKind: "dev",
-      groupName: "核心产品",
-    });
-    const b = makeProj("b", {
-      stage: "archived",
-      priority: "low",
-      projectKind: "general",
-      groupName: null,
-    });
-
-    const stageHidden = buildKanbanLanes([a, b], "stage", {
-      showArchived: false,
-    });
-    expect(stageHidden.map((l) => l.targetValue)).toEqual([
-      "inbox",
-      "idea",
-      "active",
-      "maintained",
-      "paused",
-    ]);
-
-    const stageShown = buildKanbanLanes([a, b], "stage", {
-      showArchived: true,
-    });
-    expect(stageShown.map((l) => l.targetValue)).toContain("archived");
-    expect(
-      stageShown.find((l) => l.targetValue === "archived")?.items.map((p) => p.id)
-    ).toEqual(["b"]);
-
-    const customLanes = buildKanbanLanes([a, b], "custom", {
-      extraCustomGroups: ["新方向"],
-    });
-    expect(customLanes.map((l) => l.label)).toEqual([
-      "核心产品",
-      "新方向",
-      "未分组",
-    ]);
-    expect(customLanes[1].items).toEqual([]);
-
-    const kindLanes = buildKanbanLanes([a, b], "kind");
-    expect(kindLanes.map((l) => `${l.targetValue}:${l.items.length}`)).toEqual([
-      "dev:1",
-      "general:1",
-    ]);
   });
 });
 

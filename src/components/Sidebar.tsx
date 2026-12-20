@@ -6,11 +6,9 @@ import {
   FolderKanban,
   Keyboard,
   Layers,
-  ListChecks,
   Pin,
   RefreshCw,
   Settings,
-  Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { formatRelativeTime } from "../lib/promptBundle";
@@ -33,7 +31,6 @@ export type NavTab =
   | "pool"
   | "sessions"
   | "report"
-  | "cli"
   | "assets"
   | "settings";
 
@@ -101,14 +98,6 @@ export function Sidebar({
   const nonArchivedCount = projects.filter(
     (p) => p.stage !== "archived" && !p.isHidden
   ).length;
-  const openChangesTotal = projects.reduce(
-    (acc, p) => acc + p.openChangeCount + p.inProgressChangeCount,
-    0
-  );
-  const highPriorityTotal = projects.reduce(
-    (acc, p) => acc + p.highPriorityCount,
-    0
-  );
   const claudeEnabled = enabledAiEngines.includes("claude");
   const sessionAlertCount = crossEngineAlerts
     ? crossEngineAlerts.blockedCount + crossEngineAlerts.redlineCount
@@ -156,16 +145,6 @@ export function Sidebar({
           : "工作台",
     },
     {
-      id: "pool",
-      label: "待改池",
-      icon: ListChecks,
-      badge: openChangesTotal > 0 ? openChangesTotal : undefined,
-      badgeTone:
-        highPriorityTotal > 0
-          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300 font-semibold"
-          : undefined,
-    },
-    {
       id: "sessions",
       label: "会话中心",
       icon: Layers,
@@ -185,6 +164,18 @@ export function Sidebar({
     },
   ];
 
+  const combinedAssetsAlertCount = updateRadarOutdatedCount + cliAlertCount;
+  const assetTooltipParts: string[] = [];
+  if (updateRadarOutdatedCount > 0) {
+    assetTooltipParts.push(`${updateRadarOutdatedCount} 项资产待更新`);
+  }
+  if (cliBoundCount > 0) {
+    assetTooltipParts.push(`已绑定 ${cliBoundCount} 个项目 CLI`);
+  }
+  if (cliAlertCount > 0) {
+    assetTooltipParts.push(`${cliAlertCount} 个 CLI 需关注`);
+  }
+
   const assetNavItems: NavItemDef[] = [
     {
       id: "report",
@@ -192,29 +183,19 @@ export function Sidebar({
       icon: FileBarChart2,
     },
     {
-      id: "cli",
-      label: "CLI 工具箱",
-      icon: Terminal,
-      badge: cliAlertCount > 0 ? cliAlertCount : undefined,
+      id: "assets",
+      label: "AI 装备库",
+      icon: Blocks,
+      badge:
+        combinedAssetsAlertCount > 0 ? combinedAssetsAlertCount : undefined,
       badgeTone:
-        cliAlertCount > 0
+        combinedAssetsAlertCount > 0
           ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
           : undefined,
       tooltip:
-        cliBoundCount > 0
-          ? `CLI 工具箱 · 已绑定 ${cliBoundCount} 个项目 CLI`
-          : "CLI 工具箱",
-    },
-    {
-      id: "assets",
-      label: "AI 资产",
-      icon: Blocks,
-      badge:
-        updateRadarOutdatedCount > 0 ? updateRadarOutdatedCount : undefined,
-      badgeTone:
-        updateRadarOutdatedCount > 0
-          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
-          : undefined,
+        assetTooltipParts.length > 0
+          ? `AI 装备库 · ${assetTooltipParts.join(" · ")}`
+          : "AI 装备库（插件 / MCP / Skills / CLI 工具箱）",
     },
   ];
 

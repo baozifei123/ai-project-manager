@@ -891,6 +891,179 @@ export function SettingsPage({
         </section>
         )}
 
+        {/* Claude Folder Trust Governance (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (claudeEnabled || agyEnabled) && (
+        <ClaudeTrustCard
+          autoTrustEnabled={draft.autoTrustManagedProjects ?? true}
+          onToggleAutoTrust={(enabled) => {
+            const next = { ...draft, autoTrustManagedProjects: enabled };
+            setDraft(next);
+            handleSaveSettings(next);
+          }}
+          onToast={onToast}
+        />
+        )}
+
+        {/* Workbench <-> Sessions Center Linkage Card (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (
+        <section
+          data-testid="settings-session-linkage-card"
+          className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                <RefreshCw className="h-4 w-4 text-cyan-500" />
+                工作台 ↔ 会话中心联动
+              </h2>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                无损联动项目阶段/隐藏/置顶与 T3 Code 侧栏归档及 Claude 隐身保险箱；始终跳过运行中会话，绝不删除历史对话。
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-sync-all-sessions-btn"
+              disabled={syncingLinkage}
+              onClick={async () => {
+                setSyncingLinkage(true);
+                const home = draft.t3codeHomePath?.trim() || null;
+                try {
+                  const rep = await api.syncAllProjectsToSessions(home);
+                  invalidateT3OverviewCache();
+                  const hasErrs = (rep.errors?.length ?? 0) > 0;
+                  if (hasSessionSyncChanges(rep)) {
+                    onToast(rep.message, hasErrs ? "error" : "success", {
+                      label: "撤销",
+                      onClick: async () => {
+                        await undoSessionLinkageSync(rep, home);
+                        onToast("已撤销本次全量会话对齐", "info");
+                      },
+                    });
+                  } else {
+                    onToast(rep.message, hasErrs ? "error" : "info");
+                  }
+                } catch (err) {
+                  onToast(`全量对齐失败: ${String(err)}`, "error");
+                } finally {
+                  setSyncingLinkage(false);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:opacity-40 dark:text-cyan-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingLinkage ? "animate-spin" : ""}`} />
+              {syncingLinkage ? "对齐中..." : "立即按项目阶段对齐全部会话"}
+            </button>
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={Boolean(draft.autoSyncStageToSessions)}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    autoSyncStageToSessions: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  工作台 ↔ T3 Code / Claude 自动双向联动（推荐）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  开启后采用三路基线双向同步：工作台暂停/归档/隐藏自动归档 T3 项目及非运行线程并隐身 Claude 会话（全部写入精确快照可无损还原与撤销）；在 T3 Code 侧置顶、归档或恢复项目也会实时反向同步回工作台，且「维护中」项目保留 T3 归档自由、不会被反向降级为「已归档」。
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={draft.autoDiscoverProjects ?? true}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    autoDiscoverProjects: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  自动发现并纳管新项目（默认开启）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  自动扫描已启用 AI 引擎（Claude / T3 / Codex / AGY）近 14 天活跃会话目录并直接入库为「开发中」（扫描根目录下的纯本地仓库仍入「待整理」）。自动排除系统/容器根、Worktree 与已忽略目录，并将 Git 子目录自动归并至仓库根；误收项目可在提示条一键「撤销并忽略」。关闭后改为手动兜底导入。
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={draft.promptProgressOnSessionClose ?? true}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    promptProgressOnSessionClose: e.target.checked,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="mt-0.5 h-3.5 w-3.5 rounded accent-emerald-600"
+              />
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  会话收口（T3 Settle / 归档、Claude 隐身）后 Toast 提示「记入项目进展」
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  单条会话收口时提供低打扰快捷入口直达进展摘要与待改项勾选闭环，不弹窗打断操作流。
+                </div>
+              </div>
+            </label>
+          </div>
+        </section>
+        )}
+
+        {/* Headless CLI Control Plane (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (
+        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                <Terminal className="h-4 w-4 text-[var(--accent)]" />
+                无头 CLI 控制面（<code className="font-mono">aipm</code>，已全面替代旧版 MCP）
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                AI Agent 与终端脚本可通过{" "}
+                <code className="font-mono">aipm</code>（安装于{" "}
+                <code className="font-mono">%USERPROFILE%\.local\bin\aipm.exe</code>
+                ）零常驻进程直连本机 SQLite，支持项目、待改、进展、四引擎全文检索、AI 画像、备份复盘与 T3/Claude 联动。如曾注册过旧版{" "}
+                <code className="font-mono">ai-project-manager</code> MCP，可执行{" "}
+                <code className="font-mono">aipm doctor --clean-legacy-mcp --dry-run</code>{" "}
+                安全预演并移除残留条目。
+              </p>
+            </div>
+            <button
+              onClick={async () => {
+                await copyTextToClipboard("aipm doctor --clean-legacy-mcp --dry-run");
+                onToast("已复制遗留 MCP 预演清理命令", "success");
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              复制清理命令
+            </button>
+          </div>
+        </section>
+        )}
+
         {/* TAB 2: Workspace & Scan */}
         {settingsTab === "workspace" && (
         <>
@@ -1082,6 +1255,77 @@ export function SettingsPage({
           )}
         </section>
         </>
+        )}
+
+        {/* Release Policy Standard (Tab 2: Workspace) */}
+        {settingsTab === "workspace" && (
+        <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
+          <div>
+            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+              <Package className="h-4 w-4 text-violet-500" />
+              版本与发布规范标准（全机唯一基准）
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-muted)]">
+              管理器依据此标准对项目进行三源版本体检与旧包清理，并通过本地 MCP
+              按需透传给各 AI CLI；需要发版的项目可在各自详情页一键写入项目级{" "}
+              <code className="font-mono">AGENTS.md</code>（自动保留{" "}
+              <code className="font-mono">CLAUDE.md</code> 兼容指针），不污染非软件会话的全局上下文。
+            </p>
+          </div>
+
+          <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs text-[var(--text-secondary)]">
+            <div>
+              • 统一归档目录：<code className="font-mono text-[var(--text-primary)]">release/</code>
+            </div>
+            <div>
+              • 规范命名模板：
+              <code className="font-mono text-[var(--text-primary)]">
+                {"<工具名>-v<X.Y.Z>[-形态].<扩展名>"}
+              </code>
+            </div>
+            <div>
+              • 二进制忽略约定：
+              <code className="font-mono text-[var(--text-primary)]">
+                release/*.exe, *.msi, *.zip, *.7z
+              </code>{" "}
+              写入项目 <code className="font-mono">.gitignore</code>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              release/ 历史版本保留数（超出部分在详情页可一键移入回收站）
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={draft.releaseKeepVersions}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    releaseKeepVersions: Math.min(
+                      20,
+                      Math.max(1, Number(e.target.value) || 3)
+                    ),
+                  })
+                }
+                className="w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
+              />
+              <button
+                onClick={async () => {
+                  await handleSaveSettings(draft);
+                  onRescanRequired();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存保留策略
+              </button>
+            </div>
+          </div>
+        </section>
         )}
 
         {/* TAB 3: Desktop & Appearance */}
@@ -1584,19 +1828,6 @@ export function SettingsPage({
         </>
         )}
 
-        {/* Claude Folder Trust Governance (Tab 1: AI Engines) */}
-        {settingsTab === "engines" && (claudeEnabled || agyEnabled) && (
-        <ClaudeTrustCard
-          autoTrustEnabled={draft.autoTrustManagedProjects ?? true}
-          onToggleAutoTrust={(enabled) => {
-            const next = { ...draft, autoTrustManagedProjects: enabled };
-            setDraft(next);
-            handleSaveSettings(next);
-          }}
-          onToast={onToast}
-        />
-        )}
-
         {/* Appearance & Tools (Tab 3: Desktop) */}
         {settingsTab === "desktop" && (
         <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
@@ -1786,237 +2017,6 @@ export function SettingsPage({
             >
               <Save className="h-3.5 w-3.5" />
               保存命令与阈值
-            </button>
-          </div>
-        </section>
-        )}
-
-        {/* Workbench <-> Sessions Center Linkage Card (Tab 1: AI Engines) */}
-        {settingsTab === "engines" && (
-        <section
-          data-testid="settings-session-linkage-card"
-          className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <RefreshCw className="h-4 w-4 text-cyan-500" />
-                工作台 ↔ 会话中心联动
-              </h2>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                无损联动项目阶段/隐藏/置顶与 T3 Code 侧栏归档及 Claude 隐身保险箱；始终跳过运行中会话，绝不删除历史对话。
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="settings-sync-all-sessions-btn"
-              disabled={syncingLinkage}
-              onClick={async () => {
-                setSyncingLinkage(true);
-                const home = draft.t3codeHomePath?.trim() || null;
-                try {
-                  const rep = await api.syncAllProjectsToSessions(home);
-                  invalidateT3OverviewCache();
-                  const hasErrs = (rep.errors?.length ?? 0) > 0;
-                  if (hasSessionSyncChanges(rep)) {
-                    onToast(rep.message, hasErrs ? "error" : "success", {
-                      label: "撤销",
-                      onClick: async () => {
-                        await undoSessionLinkageSync(rep, home);
-                        onToast("已撤销本次全量会话对齐", "info");
-                      },
-                    });
-                  } else {
-                    onToast(rep.message, hasErrs ? "error" : "info");
-                  }
-                } catch (err) {
-                  onToast(`全量对齐失败: ${String(err)}`, "error");
-                } finally {
-                  setSyncingLinkage(false);
-                }
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 disabled:opacity-40 dark:text-cyan-300"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncingLinkage ? "animate-spin" : ""}`} />
-              {syncingLinkage ? "对齐中..." : "立即按项目阶段对齐全部会话"}
-            </button>
-          </div>
-
-          <div className="space-y-2.5 text-xs">
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
-              <input
-                type="checkbox"
-                checked={Boolean(draft.autoSyncStageToSessions)}
-                onChange={(e) => {
-                  const next: AppSettings = {
-                    ...draft,
-                    autoSyncStageToSessions: e.target.checked,
-                  };
-                  setDraft(next);
-                  handleSaveSettings(next);
-                }}
-                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
-              />
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  工作台 ↔ T3 Code / Claude 自动双向联动（推荐）
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  开启后采用三路基线双向同步：工作台暂停/归档/隐藏自动归档 T3 项目及非运行线程并隐身 Claude 会话（全部写入精确快照可无损还原与撤销）；在 T3 Code 侧置顶、归档或恢复项目也会实时反向同步回工作台，且「维护中」项目保留 T3 归档自由、不会被反向降级为「已归档」。
-                </div>
-              </div>
-            </label>
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
-              <input
-                type="checkbox"
-                checked={draft.autoDiscoverProjects ?? true}
-                onChange={(e) => {
-                  const next: AppSettings = {
-                    ...draft,
-                    autoDiscoverProjects: e.target.checked,
-                  };
-                  setDraft(next);
-                  handleSaveSettings(next);
-                }}
-                className="mt-0.5 h-3.5 w-3.5 rounded accent-cyan-600"
-              />
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  自动发现并纳管新项目（默认开启）
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  自动扫描已启用 AI 引擎（Claude / T3 / Codex / AGY）近 14 天活跃会话目录并直接入库为「开发中」（扫描根目录下的纯本地仓库仍入「待整理」）。自动排除系统/容器根、Worktree 与已忽略目录，并将 Git 子目录自动归并至仓库根；误收项目可在提示条一键「撤销并忽略」。关闭后改为手动兜底导入。
-                </div>
-              </div>
-            </label>
-
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
-              <input
-                type="checkbox"
-                checked={draft.promptProgressOnSessionClose ?? true}
-                onChange={(e) => {
-                  const next: AppSettings = {
-                    ...draft,
-                    promptProgressOnSessionClose: e.target.checked,
-                  };
-                  setDraft(next);
-                  handleSaveSettings(next);
-                }}
-                className="mt-0.5 h-3.5 w-3.5 rounded accent-emerald-600"
-              />
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  会话收口（T3 Settle / 归档、Claude 隐身）后 Toast 提示「记入项目进展」
-                </div>
-                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  单条会话收口时提供低打扰快捷入口直达进展摘要与待改项勾选闭环，不弹窗打断操作流。
-                </div>
-              </div>
-            </label>
-          </div>
-        </section>
-        )}
-
-        {/* Release Policy Standard (Tab 2: Workspace) */}
-        {settingsTab === "workspace" && (
-        <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div>
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-              <Package className="h-4 w-4 text-violet-500" />
-              版本与发布规范标准（全机唯一基准）
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              管理器依据此标准对项目进行三源版本体检与旧包清理，并通过本地 MCP
-              按需透传给各 AI CLI；需要发版的项目可在各自详情页一键写入项目级{" "}
-              <code className="font-mono">AGENTS.md</code>（自动保留{" "}
-              <code className="font-mono">CLAUDE.md</code> 兼容指针），不污染非软件会话的全局上下文。
-            </p>
-          </div>
-
-          <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs text-[var(--text-secondary)]">
-            <div>
-              • 统一归档目录：<code className="font-mono text-[var(--text-primary)]">release/</code>
-            </div>
-            <div>
-              • 规范命名模板：
-              <code className="font-mono text-[var(--text-primary)]">
-                {"<工具名>-v<X.Y.Z>[-形态].<扩展名>"}
-              </code>
-            </div>
-            <div>
-              • 二进制忽略约定：
-              <code className="font-mono text-[var(--text-primary)]">
-                release/*.exe, *.msi, *.zip, *.7z
-              </code>{" "}
-              写入项目 <code className="font-mono">.gitignore</code>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              release/ 历史版本保留数（超出部分在详情页可一键移入回收站）
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={draft.releaseKeepVersions}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    releaseKeepVersions: Math.min(
-                      20,
-                      Math.max(1, Number(e.target.value) || 3)
-                    ),
-                  })
-                }
-                className="w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
-              />
-              <button
-                onClick={async () => {
-                  await handleSaveSettings(draft);
-                  onRescanRequired();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
-              >
-                <Save className="h-3.5 w-3.5" />
-                保存保留策略
-              </button>
-            </div>
-          </div>
-        </section>
-        )}
-
-        {/* Headless CLI Control Plane (Tab 1: AI Engines) */}
-        {settingsTab === "engines" && (
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Terminal className="h-4 w-4 text-[var(--accent)]" />
-                无头 CLI 控制面（<code className="font-mono">aipm</code>，已全面替代旧版 MCP）
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                AI Agent 与终端脚本可通过{" "}
-                <code className="font-mono">aipm</code>（安装于{" "}
-                <code className="font-mono">%USERPROFILE%\.local\bin\aipm.exe</code>
-                ）零常驻进程直连本机 SQLite，支持项目、待改、进展、四引擎全文检索、AI 画像、备份复盘与 T3/Claude 联动。如曾注册过旧版{" "}
-                <code className="font-mono">ai-project-manager</code> MCP，可执行{" "}
-                <code className="font-mono">aipm doctor --clean-legacy-mcp --dry-run</code>{" "}
-                安全预演并移除残留条目。
-              </p>
-            </div>
-            <button
-              onClick={async () => {
-                await copyTextToClipboard("aipm doctor --clean-legacy-mcp --dry-run");
-                onToast("已复制遗留 MCP 预演清理命令", "success");
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              复制清理命令
             </button>
           </div>
         </section>

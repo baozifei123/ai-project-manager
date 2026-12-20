@@ -13,10 +13,11 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Terminal,
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { McpHealthPanel } from "./ai-config/McpHealthPanel";
 import { clearAllAiConfigCaches } from "../lib/aiConfigCache";
@@ -26,13 +27,21 @@ import {
 } from "../lib/pageCache";
 import type {
   AiUpdateRadarReport,
+  AppSettings,
   GlobalAiAssetsInventory,
   McpUpdateItem,
   PluginUpdateItem,
+  ProjectView,
   SkillRepoUpdateItem,
 } from "../types";
 
-type AssetsTab = "updates" | "plugins" | "mcps" | "skills";
+const CliToolboxPane = lazy(() =>
+  import("./CliToolboxPane").then((m) => ({
+    default: m.CliToolboxPane,
+  }))
+);
+
+type AssetsTab = "updates" | "plugins" | "mcps" | "skills" | "cli";
 type McpFilter = "all" | "outdated" | "local_pinned" | "remote_dynamic";
 type SkillFilter = "all" | "upstream" | "local" | "outdated";
 
@@ -41,7 +50,13 @@ const ASSETS_TAB_KEY = "ai-pm-assets-tab-v1";
 function loadSavedAssetsTab(): AssetsTab {
   try {
     const v = window.sessionStorage.getItem(ASSETS_TAB_KEY);
-    if (v === "updates" || v === "plugins" || v === "mcps" || v === "skills") {
+    if (
+      v === "updates" ||
+      v === "plugins" ||
+      v === "mcps" ||
+      v === "skills" ||
+      v === "cli"
+    ) {
       return v;
     }
   } catch {
@@ -54,6 +69,16 @@ interface Props {
   autoCheckNonce?: number;
   openMcp?: boolean;
   onMcpOpened?: () => void;
+  openCli?: boolean;
+  onCliOpened?: () => void;
+  projects?: ProjectView[];
+  settings?: AppSettings;
+  cliBoundCount?: number;
+  cliAlertCount?: number;
+  onOpenProject?: (projectId: string) => void;
+  onProjectUpdated?: (projectId: string) => void;
+  onSettingsSaved?: (next: AppSettings) => void;
+  onCliBadgeStatsChange?: (stats: { boundCount: number; alertCount: number }) => void;
   onRadarUpdated?: (report: AiUpdateRadarReport) => void;
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
@@ -94,6 +119,16 @@ export function AiAssetsPage({
   autoCheckNonce = 0,
   openMcp,
   onMcpOpened,
+  openCli,
+  onCliOpened,
+  projects = [],
+  settings,
+  cliBoundCount = 0,
+  cliAlertCount = 0,
+  onOpenProject,
+  onProjectUpdated,
+  onSettingsSaved,
+  onCliBadgeStatsChange,
   onRadarUpdated,
   onToast,
 }: Props) {
@@ -116,6 +151,11 @@ export function AiAssetsPage({
     setMcpScan(n => n + 1);
     onMcpOpened?.();
   }, [openMcp, onMcpOpened]);
+  useEffect(() => {
+    if (!openCli) return;
+    setTab("cli");
+    onCliOpened?.();
+  }, [openCli, onCliOpened]);
 
   useEffect(() => {
     try {
@@ -337,7 +377,7 @@ export function AiAssetsPage({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-              AI 资产总览
+              AI 装备库
             </h1>
             {radar && (
               <span
@@ -352,7 +392,7 @@ export function AiAssetsPage({
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            整机全局 Claude 插件 · 跨引擎 MCP 矩阵 · CC-Switch 全局 Skills 与按需更新雷达
+            整机全局 Claude 插件 · 跨引擎 MCP 矩阵 · CC-Switch 全局 Skills · 项目伴生 CLI 台账与按需更新雷达
           </p>
         </div>
 
@@ -396,8 +436,8 @@ export function AiAssetsPage({
       {/* Scrollable Body */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
-          {/* 4 Compact KPI Cards acting as the SOLE view switcher (zero duplicate tab bar) */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {/* 5 Compact KPI Cards acting as the SOLE view switcher (zero duplicate tab bar) */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             {(
               [
                 {
@@ -437,6 +477,22 @@ export function AiAssetsPage({
                   icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
                   value: String(inventory?.totalSkills ?? 0),
                   sub: `上游 ${inventory?.repoBackedSkillsCount ?? 0} · 自研 ${inventory?.localOnlySkillsCount ?? 0}`,
+                },
+                {
+                  key: "cli" as const,
+                  title: "CLI 工具箱",
+                  icon: (
+                    <Terminal
+                      className={`h-4 w-4 ${
+                        cliAlertCount > 0 ? "text-amber-500" : "text-[var(--accent)]"
+                      }`}
+                    />
+                  ),
+                  value: String(cliBoundCount),
+                  sub:
+                    cliAlertCount > 0
+                      ? `${cliAlertCount} 个伴生 CLI 需关注`
+                      : "本机项目伴生 CLI 台账",
                 },
               ] as const
             ).map((card) => {
@@ -479,7 +535,8 @@ export function AiAssetsPage({
             })}
           </div>
 
-          {/* Slim Unified Toolbar: Context Filters on Left + Search Input with Clear on Right */}
+          {/* Slim Unified Toolbar (hidden when CLI Toolbox tab renders its own toolbar) */}
+          {tab !== "cli" && (
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               {tab === "mcps" &&
@@ -573,6 +630,30 @@ export function AiAssetsPage({
               )}
             </div>
           </div>
+          )}
+
+          {tab === "cli" && settings && (
+            <div className="-mx-6 -mb-5 min-h-[540px] flex-1 overflow-hidden border-t border-[var(--border-hairline)]">
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-16 text-xs text-[var(--text-muted)]">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    正在加载 CLI 工具箱...
+                  </div>
+                }
+              >
+                <CliToolboxPane
+                  projects={projects}
+                  settings={settings}
+                  onOpenProject={(id) => onOpenProject?.(id)}
+                  onProjectUpdated={(id) => onProjectUpdated?.(id)}
+                  onSettingsSaved={(next) => onSettingsSaved?.(next)}
+                  onBadgeStatsChange={onCliBadgeStatsChange}
+                  onToast={onToast}
+                />
+              </Suspense>
+            </div>
+          )}
 
           {/* Loading */}
           {loading && !inventory ? (
