@@ -177,6 +177,8 @@ export interface CommandPaletteProps {
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }
 
+const DEFAULT_ENABLED_AI_ENGINES: AiEngine[] = ["claude", "agy", "t3"];
+
 export function CommandPalette({
   open,
   standalone = false,
@@ -187,7 +189,7 @@ export function CommandPalette({
   stealthOverview,
   t3ActivityMap,
   defaultAiEngine = "claude",
-  enabledAiEngines = ["claude", "agy", "t3"],
+  enabledAiEngines = DEFAULT_ENABLED_AI_ENGINES,
   onOpenProject,
   onOpenProjectTab,
   onContinueClaude,

@@ -67,13 +67,15 @@ interface SuggestedFlag {
   text: string;
 }
 
+const EMPTY_RETRO_FLAGS: RetroFlagItem[] = [];
+
 export function RetroModal({
   open,
   onClose,
   report,
   rankings,
   retroArchives,
-  initialFlags = [],
+  initialFlags = EMPTY_RETRO_FLAGS,
   sharedRange,
   projects,
   settings,

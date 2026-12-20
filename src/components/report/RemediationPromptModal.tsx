@@ -75,7 +75,7 @@ export function RemediationPromptModal({
 
   const singlePlan = mode === "single" ? plans[0] ?? null : null;
 
-  // Initialize selections whenever modal opens
+  // Initialize selections only when modal opens or target plans change (not on background project/settings refresh)
   useEffect(() => {
     if (!open) return;
     const initProjectIds =
@@ -100,7 +100,8 @@ export function RemediationPromptModal({
     const targetProj =
       mode === "single" && plans[0] ? projectById.get(plans[0].projectId) : null;
     setSelectedEngine(resolveEffectiveEngine(targetProj, settings));
-  }, [open, mode, plans, projectById, settings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, plans]);
 
   // Enrich single-project mode with live dirty file list
   useEffect(() => {
