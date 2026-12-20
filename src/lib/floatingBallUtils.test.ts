@@ -254,5 +254,20 @@ describe("floatingBallUtils", () => {
       needsReply: true,
     });
     expect(floatingBallStatusSublabel(reply, now).label).toBe("待回复");
+    const normalUnread = mk({
+      id: "u1",
+      state: "completed",
+      isLive: false,
+      isUnread: true,
+    });
+    expect(floatingBallStatusSublabel(normalUnread, now).label).toBe("刚完成");
+    const manualUnread = mk({
+      id: "u2",
+      state: "completed",
+      isLive: false,
+      isUnread: true,
+      markedUnreadAt: "2026-12-17T05:59:00Z",
+    });
+    expect(floatingBallStatusSublabel(manualUnread, now).label).toBe("标记未读");
   });
 });

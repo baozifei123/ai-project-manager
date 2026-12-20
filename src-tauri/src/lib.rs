@@ -52,8 +52,16 @@ pub struct FloatingBallTrayMenuItem {
     pub item: MenuItem<tauri::Wry>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FloatingBallDragState {
+    win_origin_x: i32,
+    win_origin_y: i32,
+    cursor_origin: Option<(i32, i32)>,
+}
+
 static ALLOW_EXIT: AtomicBool = AtomicBool::new(false);
-static FB_DRAG_ORIGIN: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static FB_DRAG_ORIGIN: Mutex<Option<FloatingBallDragState>> = Mutex::new(None);
+static FB_LAST_EXPANDED: AtomicBool = AtomicBool::new(false);
 static FB_LAST_EXTRA_ROWS: AtomicU32 = AtomicU32::new(0);
 static FB_LAST_EXTRA_HEIGHT_PX: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_SPOTLIGHT_SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
@@ -500,26 +508,254 @@ pub fn trigger_floating_ball_open_session_progress(
     let _ = app.emit("floating-ball-open-session-progress", payload);
 }
 
-fn dock_floating_ball_geometry(
+#[derive(Debug, Clone, PartialEq)]
+struct MonitorRect {
+    name: Option<String>,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+    is_primary: bool,
+}
+
+impl MonitorRect {
+    fn right(&self) -> i32 {
+        self.x.saturating_add(self.width as i32)
+    }
+
+    fn bottom(&self) -> i32 {
+        self.y.saturating_add(self.height as i32)
+    }
+
+    fn bounds_tuple(&self) -> (i32, i32, u32, u32) {
+        (self.x, self.y, self.width, self.height)
+    }
+
+    fn contains_point(&self, px: i32, py: i32) -> bool {
+        px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+
+    fn from_tauri(mon: &tauri::Monitor, is_primary: bool) -> Self {
+        let p = mon.position();
+        let s = mon.size();
+        Self {
+            name: mon.name().cloned(),
+            x: p.x,
+            y: p.y,
+            width: s.width,
+            height: s.height,
+            scale: mon.scale_factor().max(0.5),
+            is_primary,
+        }
+    }
+}
+
+fn collect_monitor_rects(
     app: &tauri::AppHandle,
-    win: &tauri::WebviewWindow,
+    win: Option<&tauri::WebviewWindow>,
+) -> Vec<MonitorRect> {
+    let primary = app.primary_monitor().ok().flatten();
+    let raw = win
+        .and_then(|w| w.available_monitors().ok())
+        .or_else(|| app.available_monitors().ok())
+        .unwrap_or_default();
+
+    let mut rects: Vec<MonitorRect> = raw
+        .iter()
+        .map(|m| {
+            let is_primary = primary.as_ref().is_some_and(|pm| {
+                pm.name() == m.name() && pm.position() == m.position() && pm.size() == m.size()
+            });
+            MonitorRect::from_tauri(m, is_primary)
+        })
+        .collect();
+
+    if rects.is_empty() {
+        if let Some(pm) = primary {
+            rects.push(MonitorRect::from_tauri(&pm, true));
+        }
+    }
+    rects
+}
+
+fn primary_or_first_monitor(monitors: &[MonitorRect]) -> Option<MonitorRect> {
+    monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
+        .cloned()
+}
+
+/// Resolves which monitor the floating ball is anchored to based on saved persistence.
+/// Returns `(monitor, is_fallback)` where `is_fallback == true` means the user's saved monitor
+/// is currently absent/unplugged so we temporarily fall back to primary WITHOUT overwriting DB.
+fn resolve_anchored_monitor(
+    saved: Option<&FloatingBallPosition>,
+    monitors: &[MonitorRect],
+) -> Option<(MonitorRect, bool)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let Some(pos) = saved else {
+        return primary_or_first_monitor(monitors).map(|m| (m, false));
+    };
+
+    if let Some(saved_name) = pos.monitor_name.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(m) = monitors
+            .iter()
+            .find(|m| m.name.as_deref() == Some(saved_name))
+        {
+            return Some((m.clone(), false));
+        }
+    }
+
+    if let Some(saved_bounds) = pos.monitor_bounds {
+        if let Some(m) = monitors.iter().find(|m| m.bounds_tuple() == saved_bounds) {
+            return Some((m.clone(), false));
+        }
+    }
+
+    // Legacy DB record (`monitor_name` and `monitor_bounds` absent): infer monitor from saved point.
+    if pos.monitor_name.is_none() && pos.monitor_bounds.is_none() {
+        if let Some(m) = monitors
+            .iter()
+            .find(|m| m.contains_point(pos.x.saturating_add(1), pos.y.saturating_add(1)))
+        {
+            return Some((m.clone(), false));
+        }
+    }
+
+    // Anchored monitor is temporarily unplugged/absent -> fall back to primary cleanly.
+    primary_or_first_monitor(monitors).map(|m| (m, true))
+}
+
+/// Picks the monitor the user actually dropped the floating ball onto at drag end:
+/// prefers the monitor containing the live physical cursor, then window center, then nearest.
+fn resolve_drop_monitor(
+    cursor: Option<(i32, i32)>,
+    win_center: (i32, i32),
+    monitors: &[MonitorRect],
+) -> Option<MonitorRect> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some((cx, cy)) = cursor {
+        if let Some(m) = monitors.iter().find(|m| m.contains_point(cx, cy)) {
+            return Some(m.clone());
+        }
+    }
+    if let Some(m) = monitors
+        .iter()
+        .find(|m| m.contains_point(win_center.0, win_center.1))
+    {
+        return Some(m.clone());
+    }
+    let (tx, ty) = cursor.unwrap_or(win_center);
+    monitors
+        .iter()
+        .min_by_key(|m| {
+            let clamped_x = tx.clamp(m.x, m.right());
+            let clamped_y = ty.clamp(m.y, m.bottom());
+            let dx = (tx - clamped_x) as i64;
+            let dy = (ty - clamped_y) as i64;
+            dx * dx + dy * dy
+        })
+        .cloned()
+}
+
+/// Detects whether `(left, right, top)` edges of `mon` border another attached monitor
+/// (allowing up to 24px gap for Windows virtual display arrangement offsets).
+fn monitor_inner_seams(mon: &MonitorRect, all: &[MonitorRect]) -> (bool, bool, bool) {
+    const SEAM_TOLERANCE_PX: i32 = 24;
+    let mut left_seam = false;
+    let mut right_seam = false;
+    let mut top_seam = false;
+
+    for other in all {
+        if other.bounds_tuple() == mon.bounds_tuple() && other.name == mon.name {
+            continue;
+        }
+        let y_overlap = other.y < mon.bottom() && other.bottom() > mon.y;
+        if y_overlap {
+            if (other.right() - mon.x).abs() <= SEAM_TOLERANCE_PX {
+                left_seam = true;
+            }
+            if (other.x - mon.right()).abs() <= SEAM_TOLERANCE_PX {
+                right_seam = true;
+            }
+        }
+        let x_overlap = other.x < mon.right() && other.right() > mon.x;
+        if x_overlap && (other.bottom() - mon.y).abs() <= SEAM_TOLERANCE_PX {
+            top_seam = true;
+        }
+    }
+    (left_seam, right_seam, top_seam)
+}
+
+/// Computes magnetic snap edge on `mon`: outer edges use 32 logical px while inner seams
+/// between adjacent monitors use a tighter 12 logical px zone so cross-monitor drags don't snag.
+fn detect_snap_edge_for_monitor(
+    mon: &MonitorRect,
+    all: &[MonitorRect],
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+) -> &'static str {
+    let (left_seam, right_seam, top_seam) = monitor_inner_seams(mon, all);
+    let outer_px = (32.0 * mon.scale).round() as i32;
+    let seam_px = (12.0 * mon.scale).round() as i32;
+
+    let top_thresh = if top_seam { seam_px } else { outer_px };
+    let left_thresh = if left_seam { seam_px } else { outer_px };
+    let right_thresh = if right_seam { seam_px } else { outer_px };
+
+    let dist_top = win_y - mon.y;
+    let dist_left = win_x - mon.x;
+    let dist_right = mon.right() - (win_x + win_w);
+
+    if dist_top <= top_thresh {
+        "top"
+    } else if dist_left <= left_thresh {
+        "left"
+    } else if dist_right <= right_thresh {
+        "right"
+    } else {
+        "free"
+    }
+}
+
+/// Maps a saved position from an unplugged monitor proportionally onto the temporary fallback
+/// monitor so the window appears in a familiar relative spot without overwriting saved DB anchor.
+fn map_fallback_anchor(
+    saved: &FloatingBallPosition,
+    fallback: &MonitorRect,
+) -> (Option<i32>, Option<i32>) {
+    if let Some((bx, by, bw, bh)) = saved.monitor_bounds {
+        if bw > 0 && bh > 0 {
+            let rx = ((saved.x - bx) as f64 / bw as f64).clamp(0.0, 1.0);
+            let ry = ((saved.y - by) as f64 / bh as f64).clamp(0.0, 1.0);
+            let mapped_x = fallback.x + (rx * fallback.width as f64).round() as i32;
+            let mapped_y = fallback.y + (ry * fallback.height as f64).round() as i32;
+            return (Some(mapped_x), Some(mapped_y));
+        }
+    }
+    (Some(saved.x), Some(saved.y))
+}
+
+fn dock_floating_ball_geometry_on_monitor(
+    app: &tauri::AppHandle,
+    mon: &MonitorRect,
     edge: &str,
     expanded: bool,
     extra_rows: u32,
     preferred_x: Option<i32>,
     preferred_y: Option<i32>,
-) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> {
-    let mon = win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())?;
-    let mpos = mon.position();
-    let msize = mon.size();
-    let scale = mon.scale_factor();
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let scale = mon.scale.max(0.5);
     let edge = normalize_edge(edge);
 
-    let mon_logical_h = (msize.height as f64) / scale.max(0.5);
+    let mon_logical_h = (mon.height as f64) / scale;
     let row_h = if current_floating_ball_two_line(app) {
         FB_EXPANDED_ROW_H_TWO_LINE
     } else {
@@ -549,46 +785,45 @@ fn dock_floating_ball_geometry(
     let target_w = (w_log * scale).round() as u32;
     let target_h = (h_log * scale).round() as u32;
 
-    let min_x = mpos.x + (8.0 * scale).round() as i32;
-    let max_x = (mpos.x + msize.width as i32 - target_w as i32 - (8.0 * scale).round() as i32)
-        .max(min_x);
-    let min_y = mpos.y + (12.0 * scale).round() as i32;
-    let max_y = (mpos.y + msize.height as i32 - target_h as i32 - (56.0 * scale).round() as i32)
-        .max(min_y);
+    let min_x = mon.x + (8.0 * scale).round() as i32;
+    let max_x = (mon.right() - target_w as i32 - (8.0 * scale).round() as i32).max(min_x);
+    let min_y = mon.y + (12.0 * scale).round() as i32;
+    let max_y = (mon.bottom() - target_h as i32 - (56.0 * scale).round() as i32).max(min_y);
 
     let (x, y) = match edge {
         "left" => {
-            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
-            (mpos.x, preferred_y.unwrap_or(default_y).clamp(min_y, max_y))
+            let default_y = mon.y + ((mon.height as f64) * 0.62).round() as i32;
+            (mon.x, preferred_y.unwrap_or(default_y).clamp(min_y, max_y))
         }
         "right" => {
-            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
+            let default_y = mon.y + ((mon.height as f64) * 0.62).round() as i32;
             (
-                mpos.x + msize.width as i32 - target_w as i32,
+                mon.right() - target_w as i32,
                 preferred_y.unwrap_or(default_y).clamp(min_y, max_y),
             )
         }
         "top" => {
-            let default_cx = mpos.x + (msize.width as i32) / 2;
+            let default_cx = mon.x + (mon.width as i32) / 2;
             let x = preferred_x
                 .unwrap_or(default_cx - (target_w as i32) / 2)
                 .clamp(min_x, max_x);
-            (x, mpos.y)
+            (x, mon.y)
         }
         _ => {
-            // "free": stay pinned right where dropped, always-on-top
+            // "free": stay pinned at user's saved anchor, shifting inward only while expanded
+            // so the list never bleeds across an adjacent monitor seam.
             let default_x = max_x - (16.0 * scale).round() as i32;
-            let default_y = mpos.y + ((msize.height as f64) * 0.62).round() as i32;
+            let default_y = mon.y + ((mon.height as f64) * 0.62).round() as i32;
             (
                 preferred_x.unwrap_or(default_x).clamp(min_x, max_x),
                 preferred_y.unwrap_or(default_y).clamp(min_y, max_y),
             )
         }
     };
-    Some((
+    (
         PhysicalPosition::new(x, y),
         PhysicalSize::new(target_w, target_h),
-    ))
+    )
 }
 
 /// Explicitly strip Windows 11 DWM rounded-corner shadow/frame and 1px border
@@ -638,21 +873,142 @@ fn disable_floating_ball_dwm_chrome(win: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 fn disable_floating_ball_dwm_chrome(_win: &tauri::WebviewWindow) {}
 
+/// Moves and resizes the floating-ball window in a single atomic Win32 `SetWindowPos` call
+/// so intermediate states never cross an adjacent monitor seam or trigger unintended DPI jumps.
+#[cfg(windows)]
+fn set_window_rect_atomic_topmost(
+    win: &tauri::WebviewWindow,
+    pos: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+) -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+
+    let Ok(hwnd) = win.hwnd() else {
+        return false;
+    };
+    let ok = unsafe {
+        SetWindowPos(
+            hwnd.0,
+            HWND_TOPMOST,
+            pos.x,
+            pos.y,
+            size.width as i32,
+            size.height as i32,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+
+    // Crossing mixed-DPI monitors (e.g. 150% -> 125%) can trigger WM_DPICHANGED suggested rect
+    // inside tao; if the resulting physical rect drifted, re-assert exact target rect once.
+    let drifted = match (win.outer_position(), win.outer_size()) {
+        (Ok(actual_pos), Ok(actual_size)) => {
+            (actual_pos.x - pos.x).abs() > 2
+                || (actual_pos.y - pos.y).abs() > 2
+                || (actual_size.width as i32 - size.width as i32).abs() > 2
+                || (actual_size.height as i32 - size.height as i32).abs() > 2
+        }
+        _ => false,
+    };
+    if drifted {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                pos.x,
+                pos.y,
+                size.width as i32,
+                size.height as i32,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn set_window_pos_atomic_topmost(win: &tauri::WebviewWindow, pos: PhysicalPosition<i32>) -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+
+    if let Ok(hwnd) = win.hwnd() {
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd.0,
+                HWND_TOPMOST,
+                pos.x,
+                pos.y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+        };
+        return ok != 0;
+    }
+    false
+}
+
 fn apply_dock_geometry(
     win: &tauri::WebviewWindow,
     pos: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
     move_first: bool,
 ) {
-    if move_first {
-        let _ = win.set_position(pos);
-        let _ = win.set_size(size);
-    } else {
-        let _ = win.set_size(size);
-        let _ = win.set_position(pos);
+    #[cfg(windows)]
+    let applied_atomic = {
+        let _ = move_first;
+        set_window_rect_atomic_topmost(win, pos, size)
+    };
+    #[cfg(not(windows))]
+    let applied_atomic = false;
+
+    if !applied_atomic {
+        if move_first {
+            let _ = win.set_position(pos);
+            let _ = win.set_size(size);
+        } else {
+            let _ = win.set_size(size);
+            let _ = win.set_position(pos);
+        }
+        let _ = win.set_always_on_top(true);
     }
     disable_floating_ball_dwm_chrome(win);
-    let _ = win.set_always_on_top(true);
 }
 
 fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
@@ -660,36 +1016,53 @@ fn dock_floating_ball_to_edge(app: &tauri::AppHandle, target_edge: &str) {
     let Some(w) = app.get_webview_window("floating-ball") else {
         return;
     };
+    let monitors = collect_monitor_rects(app, Some(&w));
+    let saved = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_floating_ball_position());
+    let Some((mon, _)) = resolve_anchored_monitor(saved.as_ref(), &monitors) else {
+        return;
+    };
     let cur_pos = w.outer_position().ok();
     let cur_size = w.outer_size().ok();
-    let cur_y = cur_pos.map(|p| p.y);
+    let cur_y = saved.as_ref().map(|p| p.y).or_else(|| cur_pos.map(|p| p.y));
     let cur_x = if target_edge == "top" {
         match (cur_pos, cur_size) {
-            (Some(p), Some(s)) => Some(p.x + (s.width as i32) / 2 - (FB_COLLAPSED_H_W / 2.0) as i32),
+            (Some(p), Some(s)) if mon.contains_point(p.x + (s.width as i32) / 2, p.y + 4) => {
+                Some(p.x + (s.width as i32) / 2 - ((FB_COLLAPSED_H_W * mon.scale) / 2.0) as i32)
+            }
             _ => None,
         }
     } else {
         cur_pos.map(|p| p.x)
     };
     let expanded = target_edge == "free";
+    FB_LAST_EXPANDED.store(expanded, Ordering::Relaxed);
     let preserved_rows = if expanded {
         FB_LAST_EXTRA_ROWS.load(Ordering::Relaxed)
     } else {
         0
     };
-    if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &w, target_edge, expanded, preserved_rows, cur_x, cur_y)
-    {
-        apply_dock_geometry(&w, pos, size, false);
-        if let Some(db) = app.try_state::<Database>() {
-            db.save_floating_ball_position(&FloatingBallPosition {
-                x: pos.x,
-                y: pos.y,
-                edge: target_edge.to_string(),
-            });
-        }
-        let _ = app.emit("floating-ball-edge-changed", target_edge);
+    let (pos, size) = dock_floating_ball_geometry_on_monitor(
+        app,
+        &mon,
+        target_edge,
+        expanded,
+        preserved_rows,
+        cur_x,
+        cur_y,
+    );
+    apply_dock_geometry(&w, pos, size, false);
+    if let Some(db) = app.try_state::<Database>() {
+        db.save_floating_ball_position(&FloatingBallPosition {
+            x: pos.x,
+            y: pos.y,
+            edge: target_edge.to_string(),
+            monitor_name: mon.name.clone(),
+            monitor_bounds: Some(mon.bounds_tuple()),
+        });
     }
+    let _ = app.emit("floating-ball-edge-changed", target_edge);
 }
 
 fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
@@ -729,11 +1102,17 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
 
     disable_floating_ball_dwm_chrome(&fb_win);
 
-    let pref_x = saved.as_ref().map(|p| p.x);
-    let pref_y = saved.as_ref().map(|p| p.y);
-    if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &fb_win, edge, false, 0, pref_x, pref_y)
-    {
+    // Resolve target monitor directly from saved anchor (never trust newly created hidden window's
+    // default primary monitor), and preserve saved anchor intact if the saved monitor is unplugged.
+    let monitors = collect_monitor_rects(app, Some(&fb_win));
+    if let Some((mon, is_fallback)) = resolve_anchored_monitor(saved.as_ref(), &monitors) {
+        let (pref_x, pref_y) = match (saved.as_ref(), is_fallback) {
+            (Some(s), true) => map_fallback_anchor(s, &mon),
+            (Some(s), false) => (Some(s.x), Some(s.y)),
+            (None, _) => (None, None),
+        };
+        let (pos, size) =
+            dock_floating_ball_geometry_on_monitor(app, &mon, edge, false, 0, pref_x, pref_y);
         apply_dock_geometry(&fb_win, pos, size, false);
     }
 
@@ -827,21 +1206,60 @@ pub fn begin_floating_ball_drag_op(app: &tauri::AppHandle) -> Result<(), String>
             edge == "right" || edge == "top",
         );
     }
+    let cursor_origin = app
+        .cursor_position()
+        .ok()
+        .map(|cp| (cp.x.round() as i32, cp.y.round() as i32));
     if let Ok(mut guard) = FB_DRAG_ORIGIN.lock() {
-        *guard = Some((start_x, start_y));
+        *guard = Some(FloatingBallDragState {
+            win_origin_x: start_x,
+            win_origin_y: start_y,
+            cursor_origin,
+        });
     }
     Ok(())
 }
 
 pub fn move_floating_ball_by_op(app: &tauri::AppHandle, dx_px: i32, dy_px: i32) -> Result<(), String> {
-    let origin = FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g);
-    let Some((ox, oy)) = origin else {
+    let state = FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g);
+    let Some(drag) = state else {
         return Ok(());
     };
     let Some(win) = app.get_webview_window("floating-ball") else {
         return Ok(());
     };
-    let _ = win.set_position(PhysicalPosition::new(ox + dx_px, oy + dy_px));
+
+    // On mixed-DPI multi-monitor setups (e.g. 150% <-> 125%), track live physical cursor coords
+    // directly so dragging never drifts or jumps when crossing monitor DPI boundaries.
+    let (next_x, next_y) = if let (Some((cx0, cy0)), Ok(cur_cp)) =
+        (drag.cursor_origin, app.cursor_position())
+    {
+        let cur_x = cur_cp.x.round() as i32;
+        let cur_y = cur_cp.y.round() as i32;
+        let mut grab_dx = cx0 - drag.win_origin_x;
+        let mut grab_dy = cy0 - drag.win_origin_y;
+        if let Ok(cur_size) = win.outer_size() {
+            let max_dx = (cur_size.width as i32 - 12).max(0);
+            let max_dy = (cur_size.height as i32 - 12).max(0);
+            grab_dx = grab_dx.clamp(0, max_dx);
+            grab_dy = grab_dy.clamp(0, max_dy);
+        }
+        (cur_x - grab_dx, cur_y - grab_dy)
+    } else {
+        (drag.win_origin_x + dx_px, drag.win_origin_y + dy_px)
+    };
+
+    let target = PhysicalPosition::new(next_x, next_y);
+    #[cfg(windows)]
+    {
+        if !set_window_pos_atomic_topmost(&win, target) {
+            let _ = win.set_position(target);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = win.set_position(target);
+    }
     Ok(())
 }
 
@@ -866,65 +1284,128 @@ pub fn set_floating_ball_expanded_state(
     let Some(win) = app.get_webview_window("floating-ball") else {
         return Ok(edge);
     };
-    let cur_pos = win.outer_position().ok();
-    let cur_size = win.outer_size().ok();
-    let saved_pos = app
-        .try_state::<Database>()
-        .and_then(|db| db.get_floating_ball_position());
-    // Always anchor vertical position to the user's saved drag anchor when available so
-    // expanding a tall list near the bottom of the screen never permanently drifts the bar upward.
-    let pref_y = saved_pos
-        .as_ref()
-        .map(|p| p.y)
-        .or_else(|| cur_pos.map(|p| p.y));
     let clamped_rows = extra_rows.min(11);
+    FB_LAST_EXPANDED.store(expanded, Ordering::Relaxed);
     FB_LAST_EXTRA_ROWS.store(if expanded { clamped_rows } else { 0 }, Ordering::Relaxed);
     FB_LAST_EXTRA_HEIGHT_PX.store(
         if expanded { extra_height_px.min(180) } else { 0 },
         Ordering::Relaxed,
     );
+
+    let monitors = collect_monitor_rects(app, Some(&win));
+    let saved_pos = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_floating_ball_position());
+    let Some((mon, is_fallback)) = resolve_anchored_monitor(saved_pos.as_ref(), &monitors) else {
+        return Ok(edge);
+    };
+
+    let cur_pos = win.outer_position().ok();
+    let cur_size = win.outer_size().ok();
     let expanded_w = if clamped_rows > 0 {
         FB_EXPANDED_LIST_W
     } else {
         FB_EXPANDED_W
     };
-    // Keep horizontal anchor stable:
-    // - "top": keep horizontal center anchored
-    // - "free": keep saved anchor x (left orb position) when expanding/collapsing so the orb never jumps under cursor
+
+    let (fallback_x, fallback_y) = match (saved_pos.as_ref(), is_fallback) {
+        (Some(s), true) => map_fallback_anchor(s, &mon),
+        (Some(s), false) => (Some(s.x), Some(s.y)),
+        (None, _) => (None, None),
+    };
+
+    // Always anchor vertical position to the user's saved drag anchor so expanding a tall list
+    // near the bottom never permanently drifts the bar upward or jumps monitors.
+    let pref_y = fallback_y.or_else(|| cur_pos.map(|p| p.y));
+
+    // Keep horizontal anchor stable on the anchored monitor:
+    // - "top": keep horizontal center anchored when already on target monitor; else use saved/mapped x
+    // - "free": keep saved/mapped anchor x (dynamically clamped inward while expanded, returning cleanly on collapse)
     let pref_x = if edge == "top" {
         match (cur_pos, cur_size) {
-            (Some(p), Some(s)) => {
-                let scale = win
-                    .current_monitor()
-                    .ok()
-                    .flatten()
-                    .map(|m| m.scale_factor())
-                    .unwrap_or(1.0);
+            (Some(p), Some(s)) if mon.contains_point(p.x + (s.width as i32) / 2, p.y + 4) => {
                 let next_w = ((if expanded {
                     expanded_w
                 } else {
                     FB_COLLAPSED_H_W
-                }) * scale)
+                }) * mon.scale)
                     .round() as i32;
                 Some(p.x + (s.width as i32 - next_w) / 2)
             }
-            _ => None,
+            _ => fallback_x,
         }
     } else if edge == "free" {
-        saved_pos
-            .as_ref()
-            .map(|p| p.x)
-            .or_else(|| cur_pos.map(|p| p.x))
+        fallback_x.or_else(|| cur_pos.map(|p| p.x))
     } else {
-        cur_pos.map(|p| p.x)
+        fallback_x.or_else(|| cur_pos.map(|p| p.x))
     };
 
-    if let Some((pos, size)) =
-        dock_floating_ball_geometry(app, &win, &edge, expanded, clamped_rows, pref_x, pref_y)
-    {
-        apply_dock_geometry(&win, pos, size, expanded && (edge == "right" || edge == "top"));
-    }
+    let (pos, size) = dock_floating_ball_geometry_on_monitor(
+        app,
+        &mon,
+        &edge,
+        expanded,
+        clamped_rows,
+        pref_x,
+        pref_y,
+    );
+    apply_dock_geometry(&win, pos, size, expanded && (edge == "right" || edge == "top"));
     Ok(edge)
+}
+
+/// Re-asserts the floating ball's anchored monitor & geometry (used after display topology
+/// changes, wake-from-sleep, or monitor reconnect) without overwriting saved DB anchor.
+fn reconcile_floating_ball_geometry(app: &tauri::AppHandle) {
+    if FB_DRAG_ORIGIN.lock().ok().and_then(|g| *g).is_some() {
+        return;
+    }
+    let Some(win) = app.get_webview_window("floating-ball") else {
+        return;
+    };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+    let expanded = FB_LAST_EXPANDED.load(Ordering::Relaxed);
+    let rows = FB_LAST_EXTRA_ROWS.load(Ordering::Relaxed);
+    let extra_h = FB_LAST_EXTRA_HEIGHT_PX.load(Ordering::Relaxed);
+    let _ = set_floating_ball_expanded_state(app, expanded, rows, extra_h);
+}
+
+/// Lightweight display-topology watcher: detects monitor plug/unplug, sleep-wake rearrangement,
+/// or DPI scale changes and restores the floating ball to its anchored monitor automatically.
+fn start_floating_ball_monitor_watcher(app: tauri::AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("fb-monitor-topology-watcher".to_string())
+        .spawn(move || {
+            let fingerprint = |handle: &tauri::AppHandle| -> Vec<(Option<String>, i32, i32, u32, u32, i32)> {
+                let win = handle.get_webview_window("floating-ball");
+                collect_monitor_rects(handle, win.as_ref())
+                    .into_iter()
+                    .map(|m| {
+                        (
+                            m.name,
+                            m.x,
+                            m.y,
+                            m.width,
+                            m.height,
+                            (m.scale * 100.0).round() as i32,
+                        )
+                    })
+                    .collect()
+            };
+            let mut last_fp = fingerprint(&app);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                let cur_fp = fingerprint(&app);
+                if cur_fp != last_fp {
+                    last_fp = cur_fp;
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        reconcile_floating_ball_geometry(&handle);
+                    });
+                }
+            }
+        });
 }
 
 pub fn sync_floating_ball(app: &tauri::AppHandle, enabled: bool) {
@@ -933,6 +1414,7 @@ pub fn sync_floating_ball(app: &tauri::AppHandle, enabled: bool) {
         if let Ok(win) = ensure_floating_ball_window(app) {
             let _ = win.show();
             let _ = win.set_always_on_top(true);
+            reconcile_floating_ball_geometry(app);
             emit_main_window_visibility(app);
         }
     } else if let Some(win) = app.get_webview_window("floating-ball") {
@@ -947,52 +1429,44 @@ pub fn snap_and_save_floating_ball_position(app: &tauri::AppHandle) -> Result<St
     let pos = win.outer_position().map_err(|e| e.to_string())?;
     let size = win.outer_size().map_err(|e| e.to_string())?;
     let win_w = size.width as i32;
+    let win_h = size.height as i32;
+    let win_center = (pos.x + win_w / 2, pos.y + win_h / 2);
 
-    let mon = win
-        .current_monitor()
+    let monitors = collect_monitor_rects(app, Some(&win));
+    let cursor = app
+        .cursor_position()
         .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-
-    let edge = if let Some(m) = mon {
-        let mpos = m.position();
-        let msize = m.size();
-        let scale = m.scale_factor();
-        let snap_dist = (32.0 * scale).round() as i32;
-        let dist_left = pos.x - mpos.x;
-        let dist_right = (mpos.x + msize.width as i32) - (pos.x + win_w);
-        let dist_top = pos.y - mpos.y;
-
-        if dist_top <= snap_dist {
-            "top"
-        } else if dist_left <= snap_dist {
-            "left"
-        } else if dist_right <= snap_dist {
-            "right"
-        } else {
-            "free"
-        }
-    } else {
-        "free"
+        .map(|cp| (cp.x.round() as i32, cp.y.round() as i32));
+    let Some(mon) = resolve_drop_monitor(cursor, win_center, &monitors) else {
+        return Ok(current_floating_ball_edge(app));
     };
 
+    let edge = detect_snap_edge_for_monitor(&mon, &monitors, pos.x, pos.y, win_w);
     let expanded = size.width > 80;
+    FB_LAST_EXPANDED.store(expanded, Ordering::Relaxed);
     let preserved_rows = if expanded {
         FB_LAST_EXTRA_ROWS.load(Ordering::Relaxed)
     } else {
         0
     };
-    if let Some((snap_pos, snap_size)) =
-        dock_floating_ball_geometry(app, &win, edge, expanded, preserved_rows, Some(pos.x), Some(pos.y))
-    {
-        apply_dock_geometry(&win, snap_pos, snap_size, false);
-        if let Some(db) = app.try_state::<Database>() {
-            db.save_floating_ball_position(&FloatingBallPosition {
-                x: snap_pos.x,
-                y: snap_pos.y,
-                edge: edge.to_string(),
-            });
-        }
+    let (snap_pos, snap_size) = dock_floating_ball_geometry_on_monitor(
+        app,
+        &mon,
+        edge,
+        expanded,
+        preserved_rows,
+        Some(pos.x),
+        Some(pos.y),
+    );
+    apply_dock_geometry(&win, snap_pos, snap_size, false);
+    if let Some(db) = app.try_state::<Database>() {
+        db.save_floating_ball_position(&FloatingBallPosition {
+            x: snap_pos.x,
+            y: snap_pos.y,
+            edge: edge.to_string(),
+            monitor_name: mon.name.clone(),
+            monitor_bounds: Some(mon.bounds_tuple()),
+        });
     }
     let _ = app.emit("floating-ball-edge-changed", edge);
     Ok(edge.to_string())
@@ -1518,6 +1992,7 @@ pub fn run() {
             // Pre-warm hidden Spotlight window so Alt+Space opens instantaneously
             let _ = ensure_spotlight_window(app.handle());
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
+            start_floating_ball_monitor_watcher(app.handle().clone());
             if let Some(db_state) = app.try_state::<Database>() {
                 agent_stealth::start_native_agent_view_read_watcher(
                     app.handle().clone(),
@@ -2007,5 +2482,113 @@ mod window_geometry_tests {
             parse_spotlight_shortcut("Alt+Shift+Space"),
             Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space)
         );
+    }
+
+    fn sample_three_monitors() -> Vec<MonitorRect> {
+        vec![
+            MonitorRect {
+                name: Some(r"\\.\DISPLAY1".to_string()),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1600,
+                scale: 1.5,
+                is_primary: true,
+            },
+            MonitorRect {
+                name: Some(r"\\.\DISPLAY2".to_string()),
+                x: 2570,
+                y: -1292,
+                width: 2560,
+                height: 1440,
+                scale: 1.25,
+                is_primary: false,
+            },
+            MonitorRect {
+                name: Some(r"\\.\DISPLAY3".to_string()),
+                x: 2560,
+                y: 148,
+                width: 2560,
+                height: 1440,
+                scale: 1.25,
+                is_primary: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn floating_ball_anchored_monitor_stays_pinned_and_recovers_after_unplug() {
+        let all = sample_three_monitors();
+        let saved_d2 = FloatingBallPosition {
+            x: 4700,
+            y: -600,
+            edge: "free".to_string(),
+            monitor_name: Some(r"\\.\DISPLAY2".to_string()),
+            monitor_bounds: Some((2570, -1292, 2560, 1440)),
+        };
+
+        // 1. All monitors attached -> stays pinned on DISPLAY2 (never pulled back to primary)
+        let (m, fb) = resolve_anchored_monitor(Some(&saved_d2), &all).unwrap();
+        assert_eq!(m.name.as_deref(), Some(r"\\.\DISPLAY2"));
+        assert!(!fb);
+
+        // 2. DISPLAY2 unplugged -> temporary fallback to primary DISPLAY1 + proportional anchor mapping
+        let without_d2 = vec![all[0].clone(), all[2].clone()];
+        let (m_fb, is_fb) = resolve_anchored_monitor(Some(&saved_d2), &without_d2).unwrap();
+        assert_eq!(m_fb.name.as_deref(), Some(r"\\.\DISPLAY1"));
+        assert!(is_fb);
+        let (mx, my) = map_fallback_anchor(&saved_d2, &m_fb);
+        assert!(mx.unwrap() > 1800 && mx.unwrap() < 2560);
+        assert!(my.unwrap() > 500 && my.unwrap() < 1100);
+
+        // 3. DISPLAY2 reconnects -> automatically resolves back to DISPLAY2
+        let (m_back, is_fb_back) = resolve_anchored_monitor(Some(&saved_d2), &all).unwrap();
+        assert_eq!(m_back.name.as_deref(), Some(r"\\.\DISPLAY2"));
+        assert!(!is_fb_back);
+
+        // 4. Legacy DB record without monitor_name/monitor_bounds still deserializes and infers monitor
+        let legacy: FloatingBallPosition =
+            serde_json::from_str(r#"{"x":4800,"y":600,"edge":"free"}"#).unwrap();
+        assert!(legacy.monitor_name.is_none());
+        let (m_leg, fb_leg) = resolve_anchored_monitor(Some(&legacy), &all).unwrap();
+        assert_eq!(m_leg.name.as_deref(), Some(r"\\.\DISPLAY3"));
+        assert!(!fb_leg);
+    }
+
+    #[test]
+    fn floating_ball_inner_seams_tighten_snap_while_outer_edges_keep_32px() {
+        let all = sample_three_monitors();
+        assert_eq!(monitor_inner_seams(&all[0], &all), (false, true, false));
+        assert_eq!(monitor_inner_seams(&all[1], &all), (true, false, false));
+        assert_eq!(monitor_inner_seams(&all[2], &all), (true, false, true));
+
+        // DISPLAY1 (scale 1.5): outer left snaps at 36px (24 logical px <= 32)
+        assert_eq!(
+            detect_snap_edge_for_monitor(&all[0], &all, 36, 500, 276),
+            "left"
+        );
+        // DISPLAY1 inner right seam (2560): 36px from right (24 logical px > 12) stays "free"
+        assert_eq!(
+            detect_snap_edge_for_monitor(&all[0], &all, 2560 - 276 - 36, 500, 276),
+            "free"
+        );
+        // DISPLAY1 inner right seam: 12px from right (8 logical px <= 12) snaps "right"
+        assert_eq!(
+            detect_snap_edge_for_monitor(&all[0], &all, 2560 - 276 - 12, 500, 276),
+            "right"
+        );
+        // DISPLAY3 inner top seam (y=148, scale 1.25): 24px below seam (>15px) stays "free"
+        assert_eq!(
+            detect_snap_edge_for_monitor(&all[2], &all, 3200, 148 + 24, 230),
+            "free"
+        );
+    }
+
+    #[test]
+    fn floating_ball_drop_monitor_prefers_cursor_across_mixed_dpi_seams() {
+        let all = sample_three_monitors();
+        // Window center still on DISPLAY1, cursor already crossed into DISPLAY3 -> lands on DISPLAY3
+        let chosen = resolve_drop_monitor(Some((2600, 500)), (2500, 500), &all).unwrap();
+        assert_eq!(chosen.name.as_deref(), Some(r"\\.\DISPLAY3"));
     }
 }

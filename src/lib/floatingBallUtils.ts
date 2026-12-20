@@ -4,6 +4,7 @@ export interface FloatingBallSessionLike {
   state: string;
   isLive: boolean;
   isUnread?: boolean;
+  markedUnreadAt?: string | null;
   isStickyIssue?: boolean;
   needsReply?: boolean;
   updatedAt: string | null;
@@ -311,7 +312,10 @@ export function floatingBallStatusSublabel(
     case "needs_reply":
       return { label: "待回复", toneClass: row.actionClass };
     case "unread":
-      return { label: "刚完成", toneClass: row.actionClass };
+      return {
+        label: s.markedUnreadAt ? "标记未读" : "刚完成",
+        toneClass: row.actionClass,
+      };
     case "pending_decision":
       return { label: "待拍板", toneClass: row.actionClass };
     case "working": {

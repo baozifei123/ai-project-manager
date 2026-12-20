@@ -505,6 +505,11 @@ pub struct T3FloatingBallSession {
     pub state: String,
     pub is_live: bool,
     pub is_unread: bool,
+    /// ISO timestamp when the user explicitly marked this thread unread in T3 Code
+    /// (`orchestration_events` `thread.marked-unread`), if still active and newer than
+    /// local read/dismiss watermarks.
+    #[serde(default)]
+    pub marked_unread_at: Option<String>,
     /// True when an unresolved `rate_limited` or `failed` run is kept persistently visible
     /// in the floating ball even after being marked read, until retried/settled/archived/dismissed.
     #[serde(default)]
@@ -5788,6 +5793,230 @@ fn max_ts<'a>(a: &'a str, b: &'a str) -> &'a str {
     }
 }
 
+const T3_MANUAL_UNREAD_COLD_SCAN_LIMIT: i64 = 25_000;
+const T3_MANUAL_UNREAD_FG_GRACE_MS: i64 = 5_000;
+
+#[derive(Debug, Default, Clone)]
+struct T3ManualUnreadEventCache {
+    last_sequence: i64,
+    active_unread: HashMap<String, (i64, String)>,
+}
+
+static T3_MANUAL_UNREAD_CACHE: OnceLock<Mutex<HashMap<String, T3ManualUnreadEventCache>>> =
+    OnceLock::new();
+
+fn manual_unread_cache_map() -> &'static Mutex<HashMap<String, T3ManualUnreadEventCache>> {
+    T3_MANUAL_UNREAD_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn scan_t3_manual_unread_cold(conn: &Connection) -> HashMap<String, (i64, String)> {
+    let mut active: HashMap<String, (i64, String)> = HashMap::new();
+    let mut seen_threads: HashSet<String> = HashSet::new();
+    let sql = "SELECT sequence, event_type, occurred_at, stream_id
+               FROM (
+                   SELECT sequence, event_type, occurred_at, stream_id
+                   FROM orchestration_events
+                   ORDER BY sequence DESC
+                   LIMIT ?1
+               )
+               WHERE event_type IN (
+                   'thread.marked-unread',
+                   'thread.visit-recorded',
+                   'thread.archived',
+                   'thread.deleted',
+                   'thread.settled',
+                   'run.created'
+               )
+               ORDER BY sequence DESC";
+    if let Ok(mut stmt) = conn.prepare(sql) {
+        if let Ok(rows) = stmt.query_map([T3_MANUAL_UNREAD_COLD_SCAN_LIMIT], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for (seq, event_type, occurred_at, stream_id) in rows.flatten() {
+                if seen_threads.insert(stream_id.clone()) && event_type == "thread.marked-unread" {
+                    active.insert(stream_id, (seq, occurred_at));
+                }
+            }
+        }
+    }
+    active
+}
+
+fn fetch_t3_manual_unread_delta(
+    conn: &Connection,
+    after_seq: i64,
+) -> Vec<(i64, String, String, String)> {
+    let mut events = Vec::new();
+    let sql = "SELECT sequence, event_type, occurred_at, stream_id
+               FROM orchestration_events
+               WHERE sequence > ?1
+                 AND event_type IN (
+                     'thread.marked-unread',
+                     'thread.visit-recorded',
+                     'thread.archived',
+                     'thread.deleted',
+                     'thread.settled',
+                     'run.created'
+                 )
+               ORDER BY sequence ASC";
+    if let Ok(mut stmt) = conn.prepare(sql) {
+        if let Ok(rows) = stmt.query_map([after_seq], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for item in rows.flatten() {
+                events.push(item);
+            }
+        }
+    }
+    events
+}
+
+fn apply_t3_manual_unread_delta(
+    active: &mut HashMap<String, (i64, String)>,
+    events: &[(i64, String, String, String)],
+) {
+    for (seq, event_type, occurred_at, stream_id) in events {
+        if event_type == "thread.marked-unread" {
+            active.insert(stream_id.clone(), (*seq, occurred_at.clone()));
+        } else {
+            active.remove(stream_id);
+        }
+    }
+}
+
+/// Incrementally reads active `thread.marked-unread` markers from T3's `orchestration_events`
+/// using primary-key `sequence` tail scanning. Never trusts `lastVisitedAt` (which T3 auto-bumps
+/// on background runs); only explicit `thread.marked-unread` events activate an entry, and any
+/// higher-sequence `thread.visit-recorded` / `run.created` / `thread.settled` / `thread.archived`
+/// / `thread.deleted` event clears it.
+fn load_t3_manual_unread_events(conn: &Connection, cutoff_iso: &str) -> HashMap<String, String> {
+    if !table_exists(conn, "orchestration_events")
+        || !table_has_column(conn, "orchestration_events", "sequence")
+        || !table_has_column(conn, "orchestration_events", "event_type")
+        || !table_has_column(conn, "orchestration_events", "occurred_at")
+        || !table_has_column(conn, "orchestration_events", "stream_id")
+    {
+        return HashMap::new();
+    }
+
+    let max_seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let cache_key = conn
+        .path()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(path_key);
+
+    if max_seq <= 0 {
+        if let Some(key) = cache_key {
+            if let Ok(mut guard) = manual_unread_cache_map().lock() {
+                guard.insert(key, T3ManualUnreadEventCache::default());
+            }
+        }
+        return HashMap::new();
+    }
+
+    let Some(key) = cache_key else {
+        // In-memory / unnamed connection (e.g. unit tests): scan directly without polluting cache.
+        return scan_t3_manual_unread_cold(conn)
+            .into_iter()
+            .filter(|(_, (_, ts))| ts_gte(ts, cutoff_iso))
+            .map(|(tid, (_, ts))| (tid, ts))
+            .collect();
+    };
+
+    let cached_prev_seq = {
+        let mut guard = match manual_unread_cache_map().lock() {
+            Ok(g) => g,
+            Err(_) => return HashMap::new(),
+        };
+        if let Some(entry) = guard.get_mut(&key) {
+            if entry.last_sequence == max_seq {
+                entry.active_unread.retain(|_, (_, ts)| ts_gte(ts, cutoff_iso));
+                return entry
+                    .active_unread
+                    .iter()
+                    .map(|(tid, (_, ts))| (tid.clone(), ts.clone()))
+                    .collect();
+            }
+            if entry.last_sequence > 0 && entry.last_sequence < max_seq {
+                Some(entry.last_sequence)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(prev_seq) = cached_prev_seq {
+        let delta = fetch_t3_manual_unread_delta(conn, prev_seq);
+        if let Ok(mut guard) = manual_unread_cache_map().lock() {
+            if let Some(entry) = guard.get_mut(&key) {
+                if entry.last_sequence == prev_seq {
+                    apply_t3_manual_unread_delta(&mut entry.active_unread, &delta);
+                    let delta_max = delta.last().map(|e| e.0).unwrap_or(0);
+                    entry.last_sequence = max_seq.max(delta_max);
+                    entry.active_unread.retain(|_, (_, ts)| ts_gte(ts, cutoff_iso));
+                    return entry
+                        .active_unread
+                        .iter()
+                        .map(|(tid, (_, ts))| (tid.clone(), ts.clone()))
+                        .collect();
+                }
+            }
+        }
+    }
+
+    // Cold start or DB reset/compaction (`max_seq < last_sequence`): run bounded tail scan once.
+    let mut fresh = scan_t3_manual_unread_cold(conn);
+    fresh.retain(|_, (_, ts)| ts_gte(ts, cutoff_iso));
+    let result: HashMap<String, String> = fresh
+        .iter()
+        .map(|(tid, (_, ts))| (tid.clone(), ts.clone()))
+        .collect();
+    if let Ok(mut guard) = manual_unread_cache_map().lock() {
+        guard.insert(
+            key,
+            T3ManualUnreadEventCache {
+                last_sequence: max_seq,
+                active_unread: fresh,
+            },
+        );
+    }
+    result
+}
+
+/// Returns `true` when a thread was manually marked unread in T3 Code within the last 5 seconds,
+/// giving the user a brief grace window to switch away before the foreground title watcher stamps
+/// an automatic read watermark.
+pub fn is_within_manual_unread_grace(marked_unread_at: Option<&str>, now_ms: i64) -> bool {
+    let Some(ts) = marked_unread_at else {
+        return false;
+    };
+    let Some(mark_ms) = parse_rfc3339_epoch_ms(ts) else {
+        return false;
+    };
+    let age_ms = now_ms - mark_ms;
+    (-60_000..T3_MANUAL_UNREAD_FG_GRACE_MS).contains(&age_ms)
+}
+
 /// Strip markdown link targets `](http...)` / `](file...)` so URL query `?` never fools
 /// end-of-sentence question detection.
 fn strip_markdown_link_urls(s: &str) -> String {
@@ -6206,6 +6435,9 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
+    // 3b. Incrementally load active T3 manual `thread.marked-unread` events (72h window)
+    let manual_unread_by_thread = load_t3_manual_unread_events(conn, &cutoff_72h);
+
     // 4. Query non-deleted, non-archived candidate threads (either recent 72h or live)
     let mut stmt = conn
         .prepare(
@@ -6232,20 +6464,65 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         )
         .map_err(|e| format!("查询 T3 悬浮窗会话失败: {e}"))?;
 
-    let rows = stmt
-        .query_map([&cutoff_72h], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, String>(7).unwrap_or_default(),
-            ))
+    struct CandidateThreadRow {
+        thread_id: String,
+        project_id: String,
+        project_title: String,
+        workspace_root_raw: String,
+        title: String,
+        default_provider: String,
+        updated_at: String,
+        payload_json: String,
+    }
+    let map_candidate_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<CandidateThreadRow> {
+        Ok(CandidateThreadRow {
+            thread_id: r.get::<_, String>(0)?,
+            project_id: r.get::<_, String>(1)?,
+            project_title: r.get::<_, String>(2)?,
+            workspace_root_raw: r.get::<_, String>(3)?,
+            title: r.get::<_, String>(4)?,
+            default_provider: r.get::<_, String>(5)?,
+            updated_at: r.get::<_, String>(6)?,
+            payload_json: r.get::<_, String>(7).unwrap_or_default(),
         })
-        .map_err(|e| format!("读取 T3 悬浮窗会话失败: {e}"))?;
+    };
+
+    let mut candidate_rows: Vec<CandidateThreadRow> = Vec::new();
+    let mut seen_candidate_ids: HashSet<String> = HashSet::new();
+    {
+        let rows = stmt
+            .query_map([&cutoff_72h], map_candidate_row)
+            .map_err(|e| format!("读取 T3 悬浮窗会话失败: {e}"))?;
+        for row in rows.flatten() {
+            seen_candidate_ids.insert(row.thread_id.clone());
+            candidate_rows.push(row);
+        }
+    }
+
+    // Also pull older (>72h or beyond top-120) threads that the user explicitly marked unread in T3
+    if !manual_unread_by_thread.is_empty() {
+        if let Ok(mut single_stmt) = conn.prepare(
+            "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
+                    COALESCE(p.workspace_root, ''), t.title, t.default_provider,
+                    t.updated_at, t.payload_json
+             FROM orchestration_v2_projection_threads t
+             LEFT JOIN projection_projects p ON p.project_id = t.project_id
+             WHERE t.thread_id = ?1
+               AND t.deleted_at IS NULL
+               AND t.archived_at IS NULL
+               AND p.archived_at IS NULL",
+        ) {
+            for tid in manual_unread_by_thread.keys() {
+                if seen_candidate_ids.contains(tid) {
+                    continue;
+                }
+                if let Ok(row) = single_stmt.query_row([tid], map_candidate_row) {
+                    seen_candidate_ids.insert(row.thread_id.clone());
+                    candidate_rows.push(row);
+                }
+            }
+        }
+    }
 
     let mut subagent_thread_ids: HashSet<String> = HashSet::new();
     if table_exists(conn, "orchestration_v2_projection_subagents") {
@@ -6266,8 +6543,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     let mut blocked_count = 0usize;
     let mut unread_count = 0usize;
 
-    for row in rows.flatten() {
-        let (
+    for row in candidate_rows {
+        let CandidateThreadRow {
             thread_id,
             project_id,
             project_title,
@@ -6276,7 +6553,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             default_provider,
             updated_at,
             payload_json,
-        ) = row;
+        } = row;
 
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
         let settled_at = payload.get("settledAt").and_then(|v| v.as_str()).unwrap_or("");
@@ -6337,13 +6614,27 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         // (keep user-initiated `cancelled` / `rolled_back` quiet). Metadata-only updates
         // (`thread.unarchive`, `pin`, `rename`, imported cards with no run) never false-trigger.
         let is_notable_terminal = matches!(run_st, "completed" | "failed" | "interrupted");
-        let is_unread = !is_blocked
+        let is_run_unread = !is_blocked
             && !is_running
             && !is_dismissed
             && is_notable_terminal
             && !run_completed_at.is_empty()
             && ts_gte(run_completed_at, &cutoff_24h)
             && ts_gt(run_completed_at, effective_seen);
+
+        // Explicit manual unread signal from T3 (`orchestration_events` `thread.marked-unread`),
+        // cleared by a higher-sequence visit/run/settle/archive event or AI-PM read/dismiss watermark.
+        let manual_unread_at = manual_unread_by_thread
+            .get(&thread_id)
+            .map(|s| s.as_str())
+            .filter(|m_at| {
+                !is_blocked
+                    && !is_running
+                    && ts_gte(m_at, &cutoff_72h)
+                    && ts_gt(m_at, effective_seen)
+                    && (dismissed_at.is_empty() || ts_gt(m_at, dismissed_at))
+            });
+        let is_unread = is_run_unread || manual_unread_at.is_some();
 
         // Unresolved `failed` / `usage_limit` runs stay persistently visible in the floating ball
         // (up to 72h) even after the user peeks at T3 or clicks "mark all read", clearing only when
@@ -6415,7 +6706,13 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             all_hosted_native_ids.insert(nid.to_lowercase());
         }
 
-        let display_updated_at = if (is_unread || is_sticky_issue) && !run_completed_at.is_empty() {
+        let display_updated_at = if let Some(m_at) = manual_unread_at {
+            if !run_completed_at.is_empty() {
+                max_ts(run_completed_at, m_at).to_string()
+            } else {
+                m_at.to_string()
+            }
+        } else if (is_unread || is_sticky_issue) && !run_completed_at.is_empty() {
             run_completed_at.to_string()
         } else {
             updated_at
@@ -6444,6 +6741,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             state,
             is_live,
             is_unread,
+            marked_unread_at: manual_unread_at.map(|s| s.to_string()),
             is_sticky_issue,
             needs_reply,
             updated_at: display_updated_at,
@@ -7141,6 +7439,12 @@ pub fn start_t3_foreground_read_watcher(app: tauri::AppHandle, db: crate::db::Da
                 else {
                     continue;
                 };
+                if is_within_manual_unread_grace(
+                    matched.marked_unread_at.as_deref(),
+                    Utc::now().timestamp_millis(),
+                ) {
+                    continue;
+                }
                 if !tracker.should_mark(&matched.thread_id, &matched.updated_at) {
                     continue;
                 }
@@ -9118,6 +9422,7 @@ mod tests {
             state: "completed".to_string(),
             is_live: false,
             is_unread,
+            marked_unread_at: None,
             is_sticky_issue: false,
             needs_reply: false,
             updated_at: updated_at.to_string(),
@@ -9307,5 +9612,169 @@ mod tests {
         tracker.record_marked("th_b", "2026-12-19T04:00:00Z");
         assert!(!tracker.should_mark("th_b", "2026-12-19T04:00:00Z"));
         assert!(tracker.should_mark("th_b", "2026-12-19T04:05:00Z"));
+    }
+
+    #[test]
+    fn test_manual_marked_unread_event_surfaces_read_and_older_threads_and_clears_properly() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("statev2.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projection_projects (project_id TEXT, title TEXT, workspace_root TEXT, archived_at TEXT);
+             CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, ordinal INTEGER, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT);
+             CREATE TABLE orchestration_events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, occurred_at TEXT NOT NULL, stream_id TEXT NOT NULL);",
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let iso_ago = |mins: i64| (now - chrono::Duration::minutes(mins)).to_rfc3339();
+        let baseline = iso_ago(60);
+
+        conn.execute(
+            "INSERT INTO projection_projects VALUES ('p1', 'Proj', 'E:\\code\\proj', NULL)",
+            [],
+        )
+        .unwrap();
+
+        // Thread 1: recently completed & already read locally, then manually marked unread in T3
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_recent_read', 'p1', '已读再标未读', 'antigravity', ?1, NULL, NULL, '{}')",
+            [iso_ago(20)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 'th_recent_read', 1, 'completed', ?1, ?2, '{}')",
+            [iso_ago(25), iso_ago(20)],
+        )
+        .unwrap();
+
+        // Thread 2: 5 days old (outside 72h updated_at window), manually marked unread in T3
+        let old_5d = (now - chrono::Duration::days(5)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_old_5d', 'p1', '五天前老会话标未读', 'codex', ?1, NULL, NULL, '{}')",
+            [&old_5d],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r2', 'th_old_5d', 1, 'completed', ?1, ?1, '{}')",
+            [&old_5d],
+        )
+        .unwrap();
+
+        // Thread 3: marked unread in T3, then visited in T3 -> must NOT remain unread
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_visited', 'p1', '标未读后已点开', 'antigravity', ?1, NULL, NULL, '{}')",
+            [iso_ago(30)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r3', 'th_visited', 1, 'completed', ?1, ?2, '{}')",
+            [iso_ago(35), iso_ago(30)],
+        )
+        .unwrap();
+
+        let t_mark_1 = iso_ago(3);
+        let t_mark_2 = iso_ago(2);
+        conn.execute(
+            "INSERT INTO orchestration_events (sequence, event_type, occurred_at, stream_id) VALUES
+             (10, 'thread.marked-unread', ?1, 'th_recent_read'),
+             (11, 'thread.marked-unread', ?2, 'th_old_5d'),
+             (12, 'thread.marked-unread', ?3, 'th_visited'),
+             (13, 'thread.visit-recorded', ?4, 'th_visited')",
+            rusqlite::params![&t_mark_1, &t_mark_2, iso_ago(5), iso_ago(4)],
+        )
+        .unwrap();
+
+        let mut wms: HashMap<String, String> = HashMap::new();
+        wms.insert("t3:th_recent_read".to_string(), iso_ago(10));
+        wms.insert("t3:th_visited".to_string(), iso_ago(10));
+
+        // 1. Cold scan picks up both th_recent_read and th_old_5d, excludes th_visited
+        let snap1 =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wms).unwrap();
+        assert_eq!(snap1.unread_count, 2);
+        let s1 = snap1
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_recent_read")
+            .expect("th_recent_read should appear");
+        assert!(s1.is_unread);
+        assert_eq!(s1.marked_unread_at.as_deref(), Some(t_mark_1.as_str()));
+        assert_eq!(s1.updated_at, t_mark_1);
+
+        let s2 = snap1
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_old_5d")
+            .expect("old thread manually marked unread should still appear");
+        assert!(s2.is_unread);
+        assert_eq!(s2.marked_unread_at.as_deref(), Some(t_mark_2.as_str()));
+        assert!(snap1.sessions.iter().all(|s| s.thread_id != "th_visited"));
+
+        // 2. Incremental delta: user opens th_recent_read in T3 -> clears immediately on next query
+        conn.execute(
+            "INSERT INTO orchestration_events (sequence, event_type, occurred_at, stream_id) VALUES
+             (14, 'thread.visit-recorded', ?1, 'th_recent_read')",
+            [iso_ago(1)],
+        )
+        .unwrap();
+        let snap2 =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wms).unwrap();
+        assert_eq!(snap2.unread_count, 1);
+        assert_eq!(snap2.sessions[0].thread_id, "th_old_5d");
+
+        // 3. Marking read in AI-PM clears th_old_5d; marking unread again in T3 re-surfaces it
+        let read_ts = (now - chrono::Duration::seconds(30)).to_rfc3339();
+        wms.insert("t3:th_old_5d".to_string(), read_ts);
+        let snap3 =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wms).unwrap();
+        assert_eq!(snap3.unread_count, 0);
+
+        let remark_ts = (now - chrono::Duration::seconds(10)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO orchestration_events (sequence, event_type, occurred_at, stream_id) VALUES
+             (15, 'thread.marked-unread', ?1, 'th_old_5d')",
+            [&remark_ts],
+        )
+        .unwrap();
+        let snap4 =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &wms).unwrap();
+        assert_eq!(snap4.unread_count, 1);
+        assert_eq!(
+            snap4.sessions[0].marked_unread_at.as_deref(),
+            Some(remark_ts.as_str())
+        );
+
+        // 4. "Mark all read" (advancing baseline_at past remark_ts) clears it cleanly
+        let after_all_read = now.to_rfc3339();
+        let snap5 =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &after_all_read, &wms).unwrap();
+        assert_eq!(snap5.unread_count, 0);
+    }
+
+    #[test]
+    fn test_manual_unread_foreground_grace_window() {
+        let now_ms = parse_rfc3339_epoch_ms("2026-12-20T08:30:10.000Z").unwrap();
+        assert!(!is_within_manual_unread_grace(None, now_ms));
+        // 2s ago -> inside 5s grace window
+        assert!(is_within_manual_unread_grace(
+            Some("2026-12-20T08:30:08.000Z"),
+            now_ms
+        ));
+        // 6s ago -> outside grace window, foreground watcher may mark read
+        assert!(!is_within_manual_unread_grace(
+            Some("2026-12-20T08:30:04.000Z"),
+            now_ms
+        ));
+        // Small clock skew (+2s in future) still respected; huge future skew ignored
+        assert!(is_within_manual_unread_grace(
+            Some("2026-12-20T08:30:12.000Z"),
+            now_ms
+        ));
+        assert!(!is_within_manual_unread_grace(
+            Some("2026-12-20T08:35:00.000Z"),
+            now_ms
+        ));
     }
 }

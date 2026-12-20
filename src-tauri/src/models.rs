@@ -1829,6 +1829,10 @@ pub struct FloatingBallPosition {
     pub y: i32,
     #[serde(default = "default_edge_right")]
     pub edge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_bounds: Option<(i32, i32, u32, u32)>,
 }
 
 fn default_edge_right() -> String {

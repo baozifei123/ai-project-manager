@@ -2419,4 +2419,131 @@ trust_level = "trusted"
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_t3_thread_action_delete_dry_run_respects_safety_guards() {
+        use crate::cmd_t3::handle_t3;
+        use crate::common::ParsedArgs;
+        use ai_project_manager_lib::t3code::{self, T3ThreadBatchRequest};
+        use rusqlite::Connection;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!(
+            "aipm_t3_delete_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let userdata = dir.join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let proj_dir = dir.join("demo_repo");
+        fs::create_dir_all(&proj_dir).unwrap();
+
+        let state_db = userdata.join("statev2.sqlite");
+        {
+            let conn = Connection::open(&state_db).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE projection_projects (
+                    project_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    workspace_root TEXT NOT NULL,
+                    scripts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deleted_at TEXT,
+                    default_model_selection_json TEXT,
+                    default_thread_env_mode TEXT,
+                    auto_pull INTEGER NOT NULL DEFAULT 0,
+                    pinned_at TEXT,
+                    archived_at TEXT,
+                    tracked_folders_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE TABLE orchestration_v2_projection_threads (
+                    thread_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    default_provider TEXT NOT NULL,
+                    runtime_mode TEXT NOT NULL DEFAULT 'full-access',
+                    interaction_mode TEXT NOT NULL DEFAULT 'default',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived_at TEXT,
+                    deleted_at TEXT,
+                    payload_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE TABLE orchestration_v2_projection_runs (
+                    run_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    status TEXT NOT NULL
+                );
+                CREATE TABLE orchestration_v2_projection_thread_item_counts (
+                    thread_id TEXT PRIMARY KEY,
+                    item_count INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projection_projects (project_id, title, workspace_root, created_at, updated_at)
+                 VALUES ('p1', 'Demo', ?1, '2026-12-01T00:00:00Z', '2026-12-20T00:00:00Z')",
+                [proj_dir.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_threads
+                 (thread_id, project_id, title, default_provider, created_at, updated_at, payload_json)
+                 VALUES
+                 ('th-normal', 'p1', '一次性杂问', 'antigravity', '2026-12-19T00:00:00Z', '2026-12-19T01:00:00Z', '{}'),
+                 ('th-running', 'p1', '正在运行', 'antigravity', '2026-12-20T00:00:00Z', '2026-12-20T01:00:00Z', '{}'),
+                 ('th-pinned', 'p1', '已置顶', 'antigravity', '2026-12-18T00:00:00Z', '2026-12-18T01:00:00Z', '{\"pinnedAt\":\"2026-12-18T02:00:00Z\"}')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, status)
+                 VALUES ('r1', 'th-normal', 1, 'completed'), ('r2', 'th-running', 1, 'running')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open_in_memory().unwrap();
+        let projects = db.list_projects().unwrap();
+        let home_str = dir.to_string_lossy().to_string();
+
+        // 1. CLI handler accepts `delete --dry-run` without error
+        let raw_args: Vec<String> = vec![
+            "delete".into(),
+            "--ids".into(),
+            "th-normal,th-running,th-pinned".into(),
+            "--dry-run".into(),
+            "--t3-home".into(),
+            home_str.clone(),
+        ];
+        let parsed = ParsedArgs::parse(&raw_args);
+        handle_t3(&db, "thread-action", &parsed, true).expect("CLI must accept thread-action delete");
+
+        // 2. Direct batch report asserts running & pinned are skipped and normal is planned
+        let req = T3ThreadBatchRequest {
+            home_override: Some(home_str),
+            thread_ids: vec![
+                "th-normal".into(),
+                "th-running".into(),
+                "th-pinned".into(),
+            ],
+            action: "delete".into(),
+            skip_running: true,
+            skip_pinned: true,
+            dry_run: true,
+            text_arg: None,
+            replace_with: None,
+        };
+        let rep = t3code::run_t3_thread_batch(None, &req, &projects).unwrap();
+        assert_eq!(rep.succeeded, 1);
+        assert_eq!(rep.skipped, 2);
+        assert_eq!(rep.failed, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

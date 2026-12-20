@@ -56,6 +56,7 @@ interface NotableBallSession {
   state: string;
   isLive: boolean;
   isUnread?: boolean;
+  markedUnreadAt?: string | null;
   isStickyIssue?: boolean;
   needsReply?: boolean;
   updatedAt: string | null;
@@ -508,6 +509,7 @@ export function FloatingBallPage() {
               state: t.state,
               isLive: t.isLive,
               isUnread: t.isUnread,
+              markedUnreadAt: t.markedUnreadAt ?? null,
               isStickyIssue: Boolean(t.isStickyIssue),
               needsReply: Boolean(t.needsReply),
               updatedAt: t.updatedAt,
@@ -599,9 +601,11 @@ export function FloatingBallPage() {
             const updatedMs = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
             // Short-run / instant-failure fallback: if a fresh terminal unread event arrived
             // after this floating ball mounted, notify even if we never caught its `working` poll.
+            // Never fire a fake "任务已完成" desktop toast when the user manually marked unread in T3.
             const isFreshUnseenTerminal =
               prev === undefined &&
               t.isUnread &&
+              !t.markedUnreadAt &&
               Number.isFinite(updatedMs) &&
               updatedMs >= mountedAtMsRef.current - 5_000;
             const terminalNotifyKey = `${key}:${t.latestRunId || t.updatedAt}:${eff}`;
@@ -804,7 +808,9 @@ export function FloatingBallPage() {
     setNotableSessions((prev) =>
       prev
         .map((s) =>
-          idSet.has(s.markReadId.toLowerCase()) ? { ...s, isUnread: false } : s
+          idSet.has(s.markReadId.toLowerCase())
+            ? { ...s, isUnread: false, markedUnreadAt: null }
+            : s
         )
         .filter(
           (s) =>
@@ -820,7 +826,7 @@ export function FloatingBallPage() {
     pollReqIdRef.current += 1;
     setNotableSessions((prev) =>
       prev
-        .map((s) => ({ ...s, isUnread: false }))
+        .map((s) => ({ ...s, isUnread: false, markedUnreadAt: null }))
         .filter(
           (s) =>
             Boolean(s.isStickyIssue) ||

@@ -204,7 +204,7 @@ pub fn module_help(module: &str) -> &'static str {
   projects        [--archived] [--unmanaged]     列出 T3 项目或未纳管候选目录
   threads         [--project <target>] [--status active|running|settled|archived|all]
                   [--bloated] [--query <q>] [--limit 30]
-  thread-action   <archive|unarchive|settle|unsettle|pin|unpin>
+  thread-action   <archive|unarchive|settle|unsettle|pin|unpin|delete>
                   --ids id1,id2 [--include-running] [--include-pinned] [--dry-run]
   project-action  <archive|unarchive|pin|unpin> --ids id1,id2 [--dry-run]
   summary         <thread-id>                    提取单条 T3 线程摘要

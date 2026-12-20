@@ -256,11 +256,12 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                 .first()
                 .map(|s| s.as_str())
                 .ok_or_else(|| {
-                    "请提供操作：archive | unarchive | settle | unsettle | pin | unpin".to_string()
+                    "请提供操作：archive | unarchive | settle | unsettle | pin | unpin | delete"
+                        .to_string()
                 })?;
             if !matches!(
                 action,
-                "archive" | "unarchive" | "settle" | "unsettle" | "pin" | "unpin"
+                "archive" | "unarchive" | "settle" | "unsettle" | "pin" | "unpin" | "delete"
             ) {
                 return Err(format!("不支持的线程操作：{action}"));
             }
