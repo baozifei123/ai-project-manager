@@ -173,6 +173,22 @@ export function RemediationPromptModal({
     }
   }, [generatedPrompt, isDirty]);
 
+  const singleGroupedIssues = useMemo(() => {
+    if (!singlePlan) return [];
+    const order: RemediationCategory[] = [
+      "git_review",
+      "infra",
+      "retro_resume",
+    ];
+    return order
+      .map((cat) => ({
+        category: cat,
+        label: REMEDIATION_CATEGORY_LABELS[cat],
+        items: singlePlan.issues.filter((i) => i.category === cat),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [singlePlan]);
+
   if (!open) return null;
 
   const toggleIssueKind = (projectId: string, kind: RemediationIssueKind) => {
@@ -293,22 +309,6 @@ export function RemediationPromptModal({
     );
     if (okCount > 0) onClose();
   };
-
-  const singleGroupedIssues = useMemo(() => {
-    if (!singlePlan) return [];
-    const order: RemediationCategory[] = [
-      "git_review",
-      "infra",
-      "retro_resume",
-    ];
-    return order
-      .map((cat) => ({
-        category: cat,
-        label: REMEDIATION_CATEGORY_LABELS[cat],
-        items: singlePlan.issues.filter((i) => i.category === cat),
-      }))
-      .filter((g) => g.items.length > 0);
-  }, [singlePlan]);
 
   const runnableCount =
     mode === "single"
