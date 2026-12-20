@@ -117,6 +117,8 @@ import type {
   ProjectValueTier,
   RankingsRequest,
   RankingsSnapshot,
+  RetroArchiveRecord,
+  SaveRetroArchiveInput,
   TelemetryStatus,
 } from "./types";
 
@@ -1550,6 +1552,20 @@ export const api = {
       t3HomeOverride: t3HomeOverride ?? null,
       forceFull: forceFull ?? false,
     }),
+  listRetroArchives: (limit?: number) =>
+    invoke<RetroArchiveRecord[]>("list_retro_archives", {
+      limit: limit ?? 50,
+    }),
+  saveRetroArchive: (input: SaveRetroArchiveInput) =>
+    invoke<RetroArchiveRecord>("save_retro_archive", { input }),
+  toggleRetroFlag: (archiveId: string, flagId: string, done: boolean) =>
+    invoke<RetroArchiveRecord>("toggle_retro_flag", {
+      archiveId,
+      flagId,
+      done,
+    }),
+  deleteRetroArchive: (id: string) =>
+    invoke<void>("delete_retro_archive", { id }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

@@ -4405,3 +4405,42 @@ pub async fn ensure_telemetry_fresh(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn list_retro_archives(
+    db: State<'_, Database>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::models::RetroArchiveRecord>, String> {
+    let db = db.inner().clone();
+    let cap = limit.unwrap_or(50);
+    run_blocking(move || db.list_retro_archives(cap)).await
+}
+
+#[tauri::command]
+pub async fn save_retro_archive(
+    db: State<'_, Database>,
+    input: crate::models::SaveRetroArchiveInput,
+) -> Result<crate::models::RetroArchiveRecord, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.save_retro_archive(input)).await
+}
+
+#[tauri::command]
+pub async fn toggle_retro_flag(
+    db: State<'_, Database>,
+    archive_id: String,
+    flag_id: String,
+    done: bool,
+) -> Result<crate::models::RetroArchiveRecord, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.toggle_retro_flag(&archive_id, &flag_id, done)).await
+}
+
+#[tauri::command]
+pub async fn delete_retro_archive(
+    db: State<'_, Database>,
+    id: String,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.delete_retro_archive(&id)).await
+}

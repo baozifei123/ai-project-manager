@@ -1835,6 +1835,50 @@ fn default_edge_right() -> String {
     "right".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RetroFlagItem {
+    pub id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub done_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetroArchiveRecord {
+    pub id: String,
+    pub title: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub mode: String,
+    pub markdown: String,
+    #[serde(default)]
+    pub flags: Vec<RetroFlagItem>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRetroArchiveInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub title: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub mode: String,
+    pub markdown: String,
+    #[serde(default)]
+    pub flags: Vec<RetroFlagItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupPayload {
@@ -1852,6 +1896,8 @@ pub struct BackupPayload {
     pub ai_config_presets: Vec<AiConfigPreset>,
     #[serde(default)]
     pub project_skill_provenance: Vec<ProjectSkillProvenance>,
+    #[serde(default)]
+    pub retro_archives: Vec<RetroArchiveRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,8 +3,9 @@ use crate::models::{
     ChangeItem, ChangeKind, ChangeStatus, CompanionCliConfig, CreateChangeItemInput,
     FloatingBallPosition,
     GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
-    ProjectKind, ProjectRecord, ProjectSkillProvenance, RunbookCommand,
-    SaveAiPresetInput, ScanRoot, UpdateChangeItemInput, UpdateProjectInput, WindowGeometry,
+    ProjectKind, ProjectRecord, ProjectSkillProvenance, RetroArchiveRecord, RetroFlagItem,
+    RunbookCommand, SaveAiPresetInput, SaveRetroArchiveInput, ScanRoot, UpdateChangeItemInput,
+    UpdateProjectInput, WindowGeometry,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -273,6 +274,21 @@ impl Database {
                 project_id TEXT PRIMARY KEY,
                 payload_json TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS retro_archives (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                start_date TEXT NOT NULL,
+                end_date TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'workload',
+                markdown TEXT NOT NULL DEFAULT '',
+                flags_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_retro_archives_created
+                ON retro_archives(created_at DESC);
             "#,
         )
         .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
@@ -3876,6 +3892,179 @@ impl Database {
         Ok(())
     }
 
+    // --- Retro Archives & Next-Period Flags ---
+
+    fn row_to_retro_archive(r: &rusqlite::Row<'_>) -> rusqlite::Result<RetroArchiveRecord> {
+        let flags_raw: String = r.get(6)?;
+        let flags: Vec<RetroFlagItem> =
+            serde_json::from_str(&flags_raw).unwrap_or_default();
+        Ok(RetroArchiveRecord {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            start_date: r.get(2)?,
+            end_date: r.get(3)?,
+            mode: r.get(4)?,
+            markdown: r.get(5)?,
+            flags,
+            created_at: r.get(7)?,
+            updated_at: r.get(8)?,
+        })
+    }
+
+    pub fn list_retro_archives(&self, limit: usize) -> Result<Vec<RetroArchiveRecord>, String> {
+        let conn = self.lock_read()?;
+        let cap = limit.clamp(1, 200) as i64;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, start_date, end_date, mode, markdown, flags_json, created_at, updated_at
+                 FROM retro_archives
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![cap], Self::row_to_retro_archive)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn save_retro_archive(
+        &self,
+        input: SaveRetroArchiveInput,
+    ) -> Result<RetroArchiveRecord, String> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err("复盘标题不能为空".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        let id = input
+            .id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let clean_flags: Vec<RetroFlagItem> = input
+            .flags
+            .into_iter()
+            .filter_map(|mut f| {
+                let txt = f.text.trim().to_string();
+                if txt.is_empty() {
+                    return None;
+                }
+                if f.id.trim().is_empty() {
+                    f.id = Uuid::new_v4().to_string();
+                }
+                f.text = txt;
+                Some(f)
+            })
+            .collect();
+        let flags_json =
+            serde_json::to_string(&clean_flags).map_err(|e| format!("序列化 Flag 失败: {e}"))?;
+        let mode = match input.mode.trim() {
+            "briefing" => "briefing".to_string(),
+            "audit" => "audit".to_string(),
+            _ => "workload".to_string(),
+        };
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing_created: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM retro_archives WHERE id = ?1",
+                params![&id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let created_at = existing_created.unwrap_or_else(|| now.clone());
+
+        conn.execute(
+            "INSERT INTO retro_archives (id, title, start_date, end_date, mode, markdown, flags_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               start_date = excluded.start_date,
+               end_date = excluded.end_date,
+               mode = excluded.mode,
+               markdown = excluded.markdown,
+               flags_json = excluded.flags_json,
+               updated_at = excluded.updated_at",
+            params![
+                id,
+                title,
+                input.start_date.trim(),
+                input.end_date.trim(),
+                mode,
+                input.markdown,
+                flags_json,
+                created_at,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(RetroArchiveRecord {
+            id,
+            title,
+            start_date: input.start_date.trim().to_string(),
+            end_date: input.end_date.trim().to_string(),
+            mode,
+            markdown: input.markdown,
+            flags: clean_flags,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn toggle_retro_flag(
+        &self,
+        archive_id: &str,
+        flag_id: &str,
+        done: bool,
+    ) -> Result<RetroArchiveRecord, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut record: RetroArchiveRecord = conn
+            .query_row(
+                "SELECT id, title, start_date, end_date, mode, markdown, flags_json, created_at, updated_at
+                 FROM retro_archives WHERE id = ?1",
+                params![archive_id],
+                Self::row_to_retro_archive,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到指定的复盘归档".to_string())?;
+
+        let now = Utc::now().to_rfc3339();
+        let mut found = false;
+        for f in &mut record.flags {
+            if f.id == flag_id {
+                f.done = done;
+                f.done_at = if done { Some(now.clone()) } else { None };
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("未找到指定的待接续 Flag".to_string());
+        }
+        let flags_json =
+            serde_json::to_string(&record.flags).map_err(|e| format!("序列化 Flag 失败: {e}"))?;
+        record.updated_at = now.clone();
+        conn.execute(
+            "UPDATE retro_archives SET flags_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![flags_json, now, archive_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(record)
+    }
+
+    pub fn delete_retro_archive(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM retro_archives WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     // --- Backup Export / Import ---
 
     pub fn export_backup(&self) -> Result<BackupPayload, String> {
@@ -3886,6 +4075,7 @@ impl Database {
         let skill_custom_tags = self.list_skill_custom_tags()?;
         let ai_config_presets = self.list_ai_presets()?;
         let project_skill_provenance = self.list_all_project_skill_provenance()?;
+        let retro_archives = self.list_retro_archives(200)?;
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let progress_entries = {
@@ -3930,6 +4120,7 @@ impl Database {
             skill_custom_tags,
             ai_config_presets,
             project_skill_provenance,
+            retro_archives,
         })
     }
 
@@ -3938,7 +4129,7 @@ impl Database {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         tx.execute_batch(
-            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings; DELETE FROM skill_custom_tags; DELETE FROM ai_config_presets; DELETE FROM project_skill_provenance;",
+            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings; DELETE FROM skill_custom_tags; DELETE FROM ai_config_presets; DELETE FROM project_skill_provenance; DELETE FROM retro_archives;",
         )
         .map_err(|e| e.to_string())?;
 
@@ -4229,6 +4420,27 @@ impl Database {
                     prov.write_scope,
                     prov.source_mtime,
                     prov.installed_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for arch in payload.retro_archives {
+            let flags_json =
+                serde_json::to_string(&arch.flags).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO retro_archives (id, title, start_date, end_date, mode, markdown, flags_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    arch.id,
+                    arch.title,
+                    arch.start_date,
+                    arch.end_date,
+                    arch.mode,
+                    arch.markdown,
+                    flags_json,
+                    arch.created_at,
+                    arch.updated_at
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -4527,5 +4739,58 @@ mod tests {
         db3.import_backup(bak).unwrap();
         assert_eq!(db3.get_project(&p3.id).unwrap().unwrap().sort_order, Some(0));
         assert_eq!(db3.get_project(&p2.id).unwrap().unwrap().sort_order, Some(2));
+    }
+
+    #[test]
+    fn test_retro_archive_crud_and_backup_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let saved = db
+            .save_retro_archive(SaveRetroArchiveInput {
+                id: None,
+                title: "第 51 周复盘".to_string(),
+                start_date: "2026-12-14".to_string(),
+                end_date: "2026-12-20".to_string(),
+                mode: "workload".to_string(),
+                markdown: "# 本周复盘\n- 完成核心重构".to_string(),
+                flags: vec![
+                    RetroFlagItem {
+                        id: "f1".to_string(),
+                        project_id: Some("p1".to_string()),
+                        project_name: Some("AI 项目管理器".to_string()),
+                        text: "继续完成复盘闭环".to_string(),
+                        done: false,
+                        done_at: None,
+                    },
+                    RetroFlagItem {
+                        id: "f2".to_string(),
+                        project_id: None,
+                        project_name: None,
+                        text: "清理闲置分支".to_string(),
+                        done: false,
+                        done_at: None,
+                    },
+                ],
+            })
+            .unwrap();
+        assert_eq!(saved.flags.len(), 2);
+        assert_eq!(db.list_retro_archives(20).unwrap().len(), 1);
+
+        let toggled = db.toggle_retro_flag(&saved.id, "f1", true).unwrap();
+        assert!(toggled.flags[0].done);
+        assert!(toggled.flags[0].done_at.is_some());
+        assert!(!toggled.flags[1].done);
+
+        // Backup roundtrip preserves retro_archives and flag states
+        let bak = db.export_backup().unwrap();
+        assert_eq!(bak.retro_archives.len(), 1);
+        let db2 = Database::open_in_memory().unwrap();
+        db2.import_backup(bak).unwrap();
+        let restored = db2.list_retro_archives(20).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].title, "第 51 周复盘");
+        assert!(restored[0].flags[0].done);
+
+        db2.delete_retro_archive(&saved.id).unwrap();
+        assert!(db2.list_retro_archives(20).unwrap().is_empty());
     }
 }

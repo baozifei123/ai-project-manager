@@ -1929,6 +1929,10 @@ pub fn run() {
             commands::get_telemetry_status,
             commands::rebuild_telemetry,
             commands::ensure_telemetry_fresh,
+            commands::list_retro_archives,
+            commands::save_retro_archive,
+            commands::toggle_retro_flag,
+            commands::delete_retro_archive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

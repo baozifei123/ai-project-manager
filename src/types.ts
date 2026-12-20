@@ -2251,6 +2251,7 @@ export interface T3FloatingBallSession {
     | string;
   isLive: boolean;
   isUnread: boolean;
+  markedUnreadAt?: string | null;
   isStickyIssue?: boolean;
   needsReply?: boolean;
   updatedAt: string;
@@ -2737,4 +2738,35 @@ export interface TelemetryStatus {
   agySessionsIndexed: number;
   ccSwitchHourlyRows: number;
   estimatedBytes: number;
+}
+
+export interface RetroFlagItem {
+  id: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  text: string;
+  done: boolean;
+  doneAt?: string | null;
+}
+
+export interface RetroArchiveRecord {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  mode: "workload" | "briefing" | "audit" | string;
+  markdown: string;
+  flags: RetroFlagItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveRetroArchiveInput {
+  id?: string | null;
+  title: string;
+  startDate: string;
+  endDate: string;
+  mode: string;
+  markdown: string;
+  flags: RetroFlagItem[];
 }
