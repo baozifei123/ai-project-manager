@@ -5,6 +5,7 @@ import {
   Pin,
   Play,
   Send,
+  Sparkles,
   Wrench,
   X,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import {
   VALUE_TIER_OPTIONS,
   valueTierLabel,
 } from "../../lib/rankingMarkdown";
+import { detectProjectRemediationIssues } from "../../lib/remediationPrompt";
 import { formatTokenCount } from "../../lib/tokenHeatmap";
 import type {
   AiEngine,
@@ -52,6 +54,7 @@ interface InspectorDrawerProps {
   onInspectProject?: (projectId: string) => void;
   onOpenProjectTab?: (projectId: string, tab: DetailTab) => void;
   onOpenT3Thread?: (threadId: string) => void;
+  onOpenRemediation?: (projectId: string) => void;
   onMutated: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }
@@ -146,6 +149,7 @@ export function InspectorDrawer({
   onInspectProject,
   onOpenProjectTab,
   onOpenT3Thread,
+  onOpenRemediation,
   onMutated,
   onToast,
 }: InspectorDrawerProps) {
@@ -390,6 +394,14 @@ export function InspectorDrawer({
     riskKeys.has("ai_init_missing") ||
     riskKeys.has("ai_init_stale");
 
+  const remediationIssueCount = pv
+    ? detectProjectRemediationIssues({
+        project: pv,
+        rank: p,
+        reportItem: rep,
+      }).issues.length
+    : 0;
+
   const nextChange = pv?.nextChange ?? null;
   const dirtyCount = pv?.health?.git?.dirtyCount ?? 0;
   const aheadCount = pv?.delivery?.aheadCount ?? 0;
@@ -622,16 +634,31 @@ export function InspectorDrawer({
               </div>
             </div>
 
-            {hasFixableRisk && (
-              <div className="flex justify-end border-t border-[var(--border-hairline)] pt-2">
-                <button
-                  type="button"
-                  onClick={handleFixRisk}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:underline dark:text-amber-400"
-                >
-                  <Wrench className="h-3 w-3" />
-                  跳转处理风险项
-                </button>
+            {(hasFixableRisk || (remediationIssueCount > 0 && onOpenRemediation)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2">
+                {remediationIssueCount > 0 && onOpenRemediation ? (
+                  <button
+                    type="button"
+                    data-testid="inspector-remediation-btn"
+                    onClick={() => onOpenRemediation(p.projectId)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:brightness-95"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    AI 整改提示词 ({remediationIssueCount})
+                  </button>
+                ) : (
+                  <span />
+                )}
+                {hasFixableRisk && (
+                  <button
+                    type="button"
+                    onClick={handleFixRisk}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:underline dark:text-amber-400"
+                  >
+                    <Wrench className="h-3 w-3" />
+                    跳转处理风险项
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -10,6 +10,7 @@ import {
   Play,
   Search,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -55,6 +56,7 @@ interface OverviewViewProps {
   loading: boolean;
   t3HomeOverride: string | null;
   triageCount?: number;
+  batchRemediationCount?: number;
   onSelectDate: (date: string) => void;
   onInspect: (target: InspectorTarget) => void;
   onOpenProjectDetail?: (projectId: string) => void;
@@ -62,6 +64,7 @@ interface OverviewViewProps {
   onOpenT3Thread?: (threadId: string) => void;
   onJumpToRankings?: () => void;
   onStartTriage?: () => void;
+  onOpenBatchRemediation?: () => void;
   onToggleRetroFlag?: (
     archiveId: string,
     flagId: string,
@@ -94,6 +97,7 @@ export function OverviewView({
   loading,
   t3HomeOverride,
   triageCount = 0,
+  batchRemediationCount = 0,
   onSelectDate,
   onInspect,
   onOpenProjectDetail,
@@ -101,6 +105,7 @@ export function OverviewView({
   onOpenT3Thread,
   onJumpToRankings,
   onStartTriage,
+  onOpenBatchRemediation,
   onToggleRetroFlag,
   onAdoptedDirectory,
   onToast,
@@ -658,6 +663,19 @@ export function OverviewView({
                   清除温层筛选
                 </button>
               )}
+              {antiAmnesia.totalCount === 0 &&
+                batchRemediationCount > 0 &&
+                onOpenBatchRemediation && (
+                  <button
+                    type="button"
+                    data-testid="overview-batch-remediation-btn"
+                    onClick={onOpenBatchRemediation}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    批量整改提示词 ({batchRemediationCount})
+                  </button>
+                )}
               {antiAmnesia.totalCount === 0 && triageCount > 0 && onStartTriage && (
                 <button
                   type="button"
@@ -799,10 +817,18 @@ export function OverviewView({
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-2.5">
-              <span className="hidden text-[11px] text-[var(--text-muted)] lg:inline">
-                点击项目在右侧抽屉拍板，或一键进入 3 分钟过筛清零
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {batchRemediationCount > 0 && onOpenBatchRemediation && (
+                <button
+                  type="button"
+                  data-testid="overview-batch-remediation-btn"
+                  onClick={onOpenBatchRemediation}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  批量整改提示词 ({batchRemediationCount})
+                </button>
+              )}
               {triageCount > 0 && onStartTriage && (
                 <button
                   type="button"

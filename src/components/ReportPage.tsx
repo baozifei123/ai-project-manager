@@ -30,6 +30,11 @@ import {
   saveTriageSnoozes,
   type TriageSnoozeMap,
 } from "../lib/reportInsights";
+import {
+  detectBatchRemediationPlans,
+  detectProjectRemediationIssues,
+  type ProjectRemediationPlan,
+} from "../lib/remediationPrompt";
 import type { InsightsDateRange } from "../lib/tokenDiagnostics";
 import {
   addDaysIso,
@@ -58,6 +63,7 @@ import {
 } from "./report/InspectorDrawer";
 import { OverviewView } from "./report/OverviewView";
 import { RankingsView, type RankingsDeepLink } from "./report/RankingsView";
+import { RemediationPromptModal } from "./report/RemediationPromptModal";
 import { RetroModal } from "./report/RetroModal";
 import { RetroTriageModal } from "./report/RetroTriageModal";
 import { UsageBillingView } from "./report/UsageBillingView";
@@ -161,6 +167,11 @@ export function ReportPage({
   const [triageSnoozes, setTriageSnoozes] = useState<TriageSnoozeMap>(() =>
     loadTriageSnoozes()
   );
+  const [remediationState, setRemediationState] = useState<{
+    open: boolean;
+    mode: "single" | "batch";
+    plans: ProjectRemediationPlan[];
+  }>({ open: false, mode: "single", plans: [] });
   const [inspectorTarget, setInspectorTarget] =
     useState<InspectorTarget | null>(null);
   const [rankingsDeepLink, setRankingsDeepLink] =
@@ -570,6 +581,49 @@ export function ReportPage({
     [report, rankings, projects, triageSnoozes]
   );
 
+  const batchRemediationPlans = useMemo(
+    () =>
+      detectBatchRemediationPlans({
+        projects,
+        rankings,
+        report,
+      }),
+    [projects, rankings, report]
+  );
+
+  const openSingleRemediation = useCallback(
+    (projectId: string) => {
+      const pv = projects.find((p) => p.id === projectId);
+      if (!pv) {
+        onToast("未找到该项目详情，无法生成整改提示词", "info");
+        return;
+      }
+      const rank =
+        rankings?.projects.find((p) => p.projectId === projectId) ?? null;
+      const reportItem =
+        report?.projects.find((p) => p.projectId === projectId) ?? null;
+      const plan = detectProjectRemediationIssues({
+        project: pv,
+        rank,
+        reportItem,
+      });
+      setRemediationState({ open: true, mode: "single", plans: [plan] });
+    },
+    [projects, rankings, report, onToast]
+  );
+
+  const openBatchRemediation = useCallback(() => {
+    if (batchRemediationPlans.length === 0) {
+      onToast("当前没有待整改的工程或收尾异常项目", "info");
+      return;
+    }
+    setRemediationState({
+      open: true,
+      mode: "batch",
+      plans: batchRemediationPlans,
+    });
+  }, [batchRemediationPlans, onToast]);
+
   const inspectProject = onInspectProject ?? onOpenProject;
 
   return (
@@ -864,6 +918,7 @@ export function ReportPage({
             loading={loading}
             t3HomeOverride={t3HomeOverride}
             triageCount={triageQueue.length}
+            batchRemediationCount={batchRemediationPlans.length}
             onSelectDate={handleSelectDate}
             onInspect={setInspectorTarget}
             onOpenProjectDetail={inspectProject}
@@ -871,6 +926,7 @@ export function ReportPage({
             onOpenT3Thread={onOpenT3Thread}
             onJumpToRankings={() => setActiveTab("rankings")}
             onStartTriage={() => setTriageOpen(true)}
+            onOpenBatchRemediation={openBatchRemediation}
             onToggleRetroFlag={handleToggleRetroFlag}
             onAdoptedDirectory={() => {
               onProjectUpdated?.();
@@ -941,6 +997,7 @@ export function ReportPage({
         onInspectProject={inspectProject}
         onOpenProjectTab={onOpenProjectTab}
         onOpenT3Thread={onOpenT3Thread}
+        onOpenRemediation={openSingleRemediation}
         onMutated={() => {
           onProjectUpdated?.();
           handleGlobalRefresh();
@@ -967,6 +1024,22 @@ export function ReportPage({
         }}
         onOpenProjectDetail={inspectProject}
         onOpenProjectTab={onOpenProjectTab}
+        onOpenT3Thread={onOpenT3Thread}
+        onOpenRemediation={openSingleRemediation}
+        onToast={onToast}
+      />
+
+      {/* AI Remediation Prompt Modal (Single & Batch) */}
+      <RemediationPromptModal
+        open={remediationState.open}
+        mode={remediationState.mode}
+        plans={remediationState.plans}
+        projects={projects}
+        settings={settings}
+        enabledAiEngines={enabledAiEngines}
+        onClose={() =>
+          setRemediationState((prev) => ({ ...prev, open: false }))
+        }
         onOpenT3Thread={onOpenT3Thread}
         onToast={onToast}
       />

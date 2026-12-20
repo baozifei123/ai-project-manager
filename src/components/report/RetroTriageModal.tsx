@@ -9,6 +9,7 @@ import {
   PauseCircle,
   Play,
   RotateCcw,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -44,6 +45,7 @@ interface RetroTriageModalProps {
   onOpenProjectDetail?: (projectId: string) => void;
   onOpenProjectTab?: (projectId: string, tab: DetailTab) => void;
   onOpenT3Thread?: (threadId: string) => void;
+  onOpenRemediation?: (projectId: string) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }
 
@@ -91,6 +93,7 @@ export function RetroTriageModal({
   onOpenProjectDetail,
   onOpenProjectTab,
   onOpenT3Thread,
+  onOpenRemediation,
   onToast,
 }: RetroTriageModalProps) {
   const [snapshotQueue, setSnapshotQueue] = useState<TriageQueueItem[]>([]);
@@ -567,8 +570,20 @@ export function RetroTriageModal({
 
                 {(currentItem.dirtyCount > 0 ||
                   currentItem.aheadCount > 0 ||
-                  currentItem.topSession) && (
+                  currentItem.topSession ||
+                  onOpenRemediation) && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-2.5">
+                    {onOpenRemediation && (
+                      <button
+                        type="button"
+                        data-testid="triage-remediation-btn"
+                        onClick={() => onOpenRemediation(currentItem.projectId)}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:brightness-95"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        生成 AI 整改提示词
+                      </button>
+                    )}
                     {(currentItem.dirtyCount > 0 ||
                       currentItem.aheadCount > 0 ||
                       currentItem.needsReview) &&
