@@ -409,6 +409,7 @@ fn make_cli_command(program: &str, args: &[&str]) -> Command {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_job_line(
     app: &AppHandle,
     job_id: &str,

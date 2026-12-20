@@ -567,17 +567,19 @@ pub fn prune_orphan_agent_pins() -> Result<usize, String> {
     prune_orphan_agent_pins_at(&StealthPaths::default_user()?)
 }
 
+type UnifiedLiveSessions = (
+    HashMap<String, Vec<u32>>,
+    HashMap<String, Vec<u32>>,
+    HashMap<String, String>,
+    HashMap<String, String>,
+);
+type JobStateCache = HashMap<PathBuf, (u128, u64, RawJobState)>;
+type TimelineDoneCache = HashMap<PathBuf, (u128, u64, Option<String>)>;
+
 /// Single-pass scan of `roster.json` and `~/.claude/sessions/<pid>.json` returning both
 /// alive PID maps AND alive session status (`"busy"` / `"idle"`). Eliminates the duplicate
 /// `read_dir` + JSON parse + Win32 `OpenProcess` pass on every overview refresh.
-fn collect_live_sessions_unified(
-    paths: &StealthPaths,
-) -> (
-    HashMap<String, Vec<u32>>,
-    HashMap<String, Vec<u32>>,
-    HashMap<String, String>,
-    HashMap<String, String>,
-) {
+fn collect_live_sessions_unified(paths: &StealthPaths) -> UnifiedLiveSessions {
     let mut by_job_id: HashMap<String, Vec<u32>> = HashMap::new();
     let mut by_session_id: HashMap<String, Vec<u32>> = HashMap::new();
     let mut status_by_job: HashMap<String, String> = HashMap::new();
@@ -717,9 +719,8 @@ struct RawJobState {
 }
 
 fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
-    static JOB_STATE_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<PathBuf, (u128, u64, RawJobState)>>,
-    > = std::sync::OnceLock::new();
+    static JOB_STATE_CACHE: std::sync::OnceLock<std::sync::Mutex<JobStateCache>> =
+        std::sync::OnceLock::new();
 
     let state_file = job_dir.join("state.json");
     let meta = fs::metadata(&state_file).ok()?;
@@ -811,9 +812,8 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
 /// and avoids false unread re-triggers caused by housekeeping `state.json.updatedAt` drift on detach.
 fn read_timeline_done_entered_at(job_dir: &Path) -> Option<String> {
     use std::io::{Read, Seek, SeekFrom};
-    static TIMELINE_DONE_CACHE: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<PathBuf, (u128, u64, Option<String>)>>,
-    > = std::sync::OnceLock::new();
+    static TIMELINE_DONE_CACHE: std::sync::OnceLock<std::sync::Mutex<TimelineDoneCache>> =
+        std::sync::OnceLock::new();
 
     let tl_path = job_dir.join("timeline.jsonl");
     let meta = fs::metadata(&tl_path).ok()?;
@@ -1794,11 +1794,11 @@ pub fn is_hibernate_eligible_entry(entry: &AgentSessionEntry) -> bool {
 }
 
 /// Select live idle sessions eligible for hibernation given `min_idle_minutes` (0 = immediate).
-pub fn select_idle_hibernate_candidates<'a>(
-    agents: &'a [AgentSessionEntry],
+pub fn select_idle_hibernate_candidates(
+    agents: &[AgentSessionEntry],
     min_idle_minutes: u32,
     now_ms: i64,
-) -> Vec<&'a AgentSessionEntry> {
+) -> Vec<&AgentSessionEntry> {
     let min_age_ms = (min_idle_minutes as i64) * 60_000;
     agents
         .iter()
@@ -2633,10 +2633,12 @@ fn resolve_cwd_stage<'a>(
     // Longest-prefix match for subdirectories / linked worktrees inside a managed project
     let mut best: Option<(usize, &'a str)> = None;
     for (pk, st) in stage_by_path {
-        if key.len() > pk.len() && key.starts_with(pk) && key.as_bytes()[pk.len()] == b'/' {
-            if best.map(|(l, _)| pk.len() > l).unwrap_or(true) {
-                best = Some((pk.len(), st.as_str()));
-            }
+        if key.len() > pk.len()
+            && key.starts_with(pk)
+            && key.as_bytes()[pk.len()] == b'/'
+            && best.map(|(l, _)| pk.len() > l).unwrap_or(true)
+        {
+            best = Some((pk.len(), st.as_str()));
         }
     }
     best.map(|(_, st)| st)
@@ -2649,6 +2651,7 @@ fn resolve_cwd_stage<'a>(
 /// - `stage_policy == "keep_recent"` (default): protected stages keep at least `keep_per_project.max(1)`
 ///   newest sessions so active/idea/maintained projects never vanish while older excess still hides;
 ///   non-protected stages (e.g. paused/archived/inbox) & unmanaged dirs get 0 keep quota.
+#[allow(clippy::too_many_arguments)]
 fn select_smart_hide_candidates_with_stages(
     paths: &StealthPaths,
     visible_agents: &[AgentSessionEntry],
@@ -3495,17 +3498,15 @@ fn parse_transcript_head_tail(path: &Path) -> Option<ParsedTranscriptMeta> {
                     }
                 }
             }
-            "system" => {
-                if val.get("subtype").and_then(|v| v.as_str()) == Some("away_summary") {
-                    if let Some(s) = val
-                        .get("summary")
-                        .or_else(|| val.get("content"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                    {
-                        if !s.is_empty() {
-                            last_summary = Some(clean_snippet(s, 160));
-                        }
+            "system" if val.get("subtype").and_then(|v| v.as_str()) == Some("away_summary") => {
+                if let Some(s) = val
+                    .get("summary")
+                    .or_else(|| val.get("content"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                {
+                    if !s.is_empty() {
+                        last_summary = Some(clean_snippet(s, 160));
                     }
                 }
             }

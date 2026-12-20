@@ -1220,11 +1220,10 @@ fn table_has_column(conn: &Connection, table_name: &str, col_name: &str) -> bool
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return false;
     };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+    let Ok(mut rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
         return false;
     };
-    let found = rows.flatten().any(|c| c.eq_ignore_ascii_case(col_name));
-    found
+    rows.any(|r| r.is_ok_and(|c| c.eq_ignore_ascii_case(col_name)))
 }
 
 fn parse_iso_days_ago(iso: &str, now: DateTime<Utc>) -> i64 {

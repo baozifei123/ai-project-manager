@@ -576,9 +576,10 @@ fn read_bg_isolation_from_file(path: &Path) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+type BgIsolationCacheMap = HashMap<PathBuf, (u128, u64, Option<String>)>;
+
 fn read_bg_isolation_cached(path: &Path) -> Option<String> {
-    static BG_ISOLATION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Option<String>)>>> =
-        OnceLock::new();
+    static BG_ISOLATION_CACHE: OnceLock<Mutex<BgIsolationCacheMap>> = OnceLock::new();
     let meta = fs::metadata(path).ok()?;
     let mtime_ns = meta
         .modified()

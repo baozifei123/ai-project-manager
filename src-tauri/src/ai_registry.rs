@@ -251,7 +251,7 @@ pub fn scan_skills_dir_cached(skills_root: &Path) -> Arc<Vec<CachedSkillMeta>> {
         }
     }
 
-    hits.sort_by(|a, b| a.dir_name.to_lowercase().cmp(&b.dir_name.to_lowercase()));
+    hits.sort_by_key(|a| a.dir_name.to_lowercase());
     let arc = Arc::new(hits);
     if let Ok(mut dcache) = skill_dir_cache().write() {
         dcache.insert(
@@ -278,10 +278,10 @@ pub fn list_skill_dir_names(skills_root: &Path) -> Vec<String> {
 // 2. Cached `~/.claude.json` DOM (validated by FileStamp)
 // ============================================================================
 
-static CLAUDE_JSON_CACHE: OnceLock<RwLock<HashMap<PathBuf, (FileStamp, Arc<Value>)>>> =
-    OnceLock::new();
+type ClaudeJsonCacheMap = HashMap<PathBuf, (FileStamp, Arc<Value>)>;
+static CLAUDE_JSON_CACHE: OnceLock<RwLock<ClaudeJsonCacheMap>> = OnceLock::new();
 
-fn claude_json_cache() -> &'static RwLock<HashMap<PathBuf, (FileStamp, Arc<Value>)>> {
+fn claude_json_cache() -> &'static RwLock<ClaudeJsonCacheMap> {
     CLAUDE_JSON_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -313,11 +313,11 @@ pub fn invalidate_claude_json_cache() {
 // ============================================================================
 
 type PluginCatalogMap = HashMap<String, PluginCatalogEntryStats>;
+type PluginCatalogCacheMap = HashMap<PathBuf, (FileStamp, Arc<PluginCatalogMap>)>;
 
-static PLUGIN_CATALOG_CACHE: OnceLock<RwLock<HashMap<PathBuf, (FileStamp, Arc<PluginCatalogMap>)>>> =
-    OnceLock::new();
+static PLUGIN_CATALOG_CACHE: OnceLock<RwLock<PluginCatalogCacheMap>> = OnceLock::new();
 
-fn plugin_catalog_cache() -> &'static RwLock<HashMap<PathBuf, (FileStamp, Arc<PluginCatalogMap>)>> {
+fn plugin_catalog_cache() -> &'static RwLock<PluginCatalogCacheMap> {
     PLUGIN_CATALOG_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -392,11 +392,11 @@ pub(crate) fn get_plugin_catalog_stats_cached(home_claude: &Path) -> Arc<PluginC
 
 type CcSwitchMcpMap = HashMap<String, Value>;
 type DbStampPair = (FileStamp, Option<FileStamp>);
+type CcSwitchMcpCacheMap = HashMap<PathBuf, (DbStampPair, Arc<CcSwitchMcpMap>)>;
 
-static CC_SWITCH_MCP_CACHE: OnceLock<RwLock<HashMap<PathBuf, (DbStampPair, Arc<CcSwitchMcpMap>)>>> =
-    OnceLock::new();
+static CC_SWITCH_MCP_CACHE: OnceLock<RwLock<CcSwitchMcpCacheMap>> = OnceLock::new();
 
-fn cc_switch_mcp_cache() -> &'static RwLock<HashMap<PathBuf, (DbStampPair, Arc<CcSwitchMcpMap>)>> {
+fn cc_switch_mcp_cache() -> &'static RwLock<CcSwitchMcpCacheMap> {
     CC_SWITCH_MCP_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -475,12 +475,10 @@ pub struct CuratedSkillItem {
     pub auto_category: String,
 }
 
-static CURATED_SKILLS_CACHE: OnceLock<
-    RwLock<HashMap<PathBuf, (FileStamp, Arc<Vec<CuratedSkillItem>>)>>,
-> = OnceLock::new();
+type CuratedSkillsCacheMap = HashMap<PathBuf, (FileStamp, Arc<Vec<CuratedSkillItem>>)>;
+static CURATED_SKILLS_CACHE: OnceLock<RwLock<CuratedSkillsCacheMap>> = OnceLock::new();
 
-fn curated_skills_cache(
-) -> &'static RwLock<HashMap<PathBuf, (FileStamp, Arc<Vec<CuratedSkillItem>>)>> {
+fn curated_skills_cache() -> &'static RwLock<CuratedSkillsCacheMap> {
     CURATED_SKILLS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -582,7 +580,7 @@ pub fn get_cc_switch_curated_skills_cached(home: &Path) -> Arc<Vec<CuratedSkillI
             }
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     let arc = Arc::new(out);
     if let Ok(mut guard) = curated_skills_cache().write() {
         guard.insert(path, (st, Arc::clone(&arc)));

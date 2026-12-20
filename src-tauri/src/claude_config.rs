@@ -45,7 +45,7 @@ pub(crate) fn estimate_text_tokens(text: &str) -> u64 {
         }
     }
     // Approximate tokenizer density: ~0.75 tokens per CJK char, ~0.27 tokens per ASCII/Latin char.
-    ((cjk * 75 + other * 27) + 99) / 100
+    (cjk * 75 + other * 27).div_ceil(100)
 }
 
 pub(crate) fn estimate_skill_tokens_for_mode(name: &str, description: &str, mode: &str) -> u64 {
@@ -2094,15 +2094,14 @@ pub fn write_json_atomically_with_backup(
     fs::write(&tmp_path, &pretty).map_err(|e| format!("写入临时文件失败: {e}"))?;
 
     let res = atomic_replace_file(&tmp_path, path);
-    if res.is_ok() {
-        if path
+    if res.is_ok()
+        && path
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| n.eq_ignore_ascii_case(".claude.json"))
             .unwrap_or(false)
-        {
-            crate::ai_registry::invalidate_claude_json_cache();
-        }
+    {
+        crate::ai_registry::invalidate_claude_json_cache();
     }
     res
 }

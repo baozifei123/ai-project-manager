@@ -1427,7 +1427,7 @@ fn scan_skills_in_dir(
         .iter()
         .map(|m| m.to_skill_item_info(scope, effective_source, provenance))
         .collect();
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by_key(|a| a.name.to_lowercase());
     items
 }
 
@@ -1681,7 +1681,7 @@ fn read_mcp_details_from_file(
             plugin_name: plugin_name.map(ToString::to_string),
         });
     }
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by_key(|a| a.name.to_lowercase());
     items
 }
 
@@ -1752,7 +1752,7 @@ fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
                     .then(|| (e.file_name().to_string_lossy().to_string(), p))
             })
             .collect();
-        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        names.sort_by_key(|a| a.0.to_lowercase());
         for (fname, p) in names {
             push_file(
                 &mut rules,
@@ -1786,7 +1786,7 @@ fn collect_rule_files(project_dir: &Path, home: &Path) -> Vec<AgyRuleFileInfo> {
                     .then(|| (e.file_name().to_string_lossy().to_string(), p))
             })
             .collect();
-        names.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        names.sort_by_key(|a| a.0.to_lowercase());
         for (fname, p) in names {
             push_file(
                 &mut rules,
@@ -2140,7 +2140,7 @@ fn read_hooks_from_file(path: &Path, scope: &str) -> Vec<AgyHookEntry> {
             summary,
         });
     }
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by_key(|a| a.name.to_lowercase());
     entries
 }
 
@@ -2316,7 +2316,7 @@ pub fn inspect_project_agy_profile_with_settings_at(
             project_skills.push(s);
         }
     }
-    project_skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    project_skills.sort_by_key(|a| a.name.to_lowercase());
 
     let mut global_skills = Vec::new();
     let mut seen_global = HashSet::new();
@@ -2364,7 +2364,7 @@ pub fn inspect_project_agy_profile_with_settings_at(
             }
         }
     }
-    global_skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    global_skills.sort_by_key(|a| a.name.to_lowercase());
 
     // --- MCPs (Effective project plugin bundle + Global + Legacy detection + Other plugins) ---
     let plugin_overrides = read_config_json_plugin_overrides(home);

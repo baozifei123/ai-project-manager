@@ -2,21 +2,15 @@ import {
   ArrowUpCircle,
   Copy,
   Database,
-  Download,
   FolderOpen,
-  FolderPlus,
   Monitor,
   Moon,
-  Package,
   Pin,
   RefreshCw,
-  RotateCcw,
   Save,
   Sparkles,
   Sun,
   Terminal,
-  Trash2,
-  Upload,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
@@ -38,8 +32,9 @@ import type {
   TokenCacheStats,
 } from "../types";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
-import { ProjectResidues } from "./ProjectResidues";
 import type { ConfirmState } from "./ConfirmModal";
+import { DataBackupTab } from "./settings/DataBackupTab";
+import { WorkspaceSettingsTab } from "./settings/WorkspaceSettingsTab";
 
 export type SettingsTabId = "engines" | "workspace" | "desktop" | "data";
 
@@ -1066,266 +1061,18 @@ export function SettingsPage({
 
         {/* TAB 2: Workspace & Scan */}
         {settingsTab === "workspace" && (
-        <>
-        {/* Scan Roots */}
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                扫描根目录 (Scan Roots)
-              </h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                仅发现一级子目录，自动跳过关联工作树和仅含依赖缓存的目录。
-              </p>
-            </div>
-            <button
-              onClick={handleAddRoot}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-              添加根目录
-            </button>
-          </div>
-
-          {roots.length === 0 ? (
-            <p className="py-4 text-xs text-[var(--text-muted)]">
-              暂无扫描根目录，点击右上角添加（例如 E:\code）。
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
-              {roots.map((root) => (
-                <div
-                  key={root.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                >
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={root.enabled}
-                      onChange={async (e) => {
-                        await api.toggleScanRoot(root.id, e.target.checked);
-                        await loadMeta();
-                        onRescanRequired();
-                      }}
-                      className="rounded accent-[var(--accent-solid)]"
-                    />
-                    <span className="truncate font-mono text-[var(--text-primary)]">
-                      {root.path}
-                    </span>
-                  </label>
-                  <button
-                    onClick={async () => {
-                      await api.deleteScanRoot(root.id);
-                      await loadMeta();
-                      onRescanRequired();
-                    }}
-                    title="移除扫描目录"
-                    className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <ProjectResidues
-          key={JSON.stringify(roots)}
-          onConfirm={onConfirm}
-          onToast={onToast}
-          onChanged={async () => {
-            clearAllPageCaches();
-            invalidateT3OverviewCache();
-            await loadMeta();
-            onRescanRequired();
-          }}
-        />
-
-        {/* Local Extra Skill Vaults */}
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                本地技能冷库目录 (Extra Skill Vaults)
-              </h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                用于存放未全局部署到 Claude 的 Skill 目录（每个子文件夹含 SKILL.md），可在单个项目的「AI 配置 → Skills 与能力 → 发现未全局部署的 Skill」中按需开启；本机 <code className="font-mono">~/.agents/skills</code> 已默认自动扫描。
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                const picked = await api.pickDirectory("选择本地技能冷库目录");
-                if (!picked) return;
-                const cur = draft.extraSkillDirs ?? [];
-                if (cur.some((d) => d.toLowerCase() === picked.toLowerCase())) {
-                  onToast("该冷库目录已在列表中", "info");
-                  return;
-                }
-                const next: AppSettings = {
-                  ...draft,
-                  extraSkillDirs: [...cur, picked],
-                };
-                setDraft(next);
-                await handleSaveSettings(next);
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-              添加冷库目录
-            </button>
-          </div>
-
-          {(draft.extraSkillDirs ?? []).length === 0 ? (
-            <p className="py-2 text-xs text-[var(--text-muted)]">
-              尚未添加额外冷库目录（默认仍会自动发现 ~/.agents/skills 中未部署到 Claude 全局的技能）。
-            </p>
-          ) : (
-            <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
-              {(draft.extraSkillDirs ?? []).map((dir) => (
-                <div
-                  key={dir}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
-                >
-                  <span className="truncate font-mono text-[var(--text-primary)]">
-                    {dir}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const next: AppSettings = {
-                        ...draft,
-                        extraSkillDirs: (draft.extraSkillDirs ?? []).filter(
-                          (d) => d !== dir
-                        ),
-                      };
-                      setDraft(next);
-                      await handleSaveSettings(next);
-                    }}
-                    title="移除该冷库目录"
-                    className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Ignored Directories */}
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            忽略目录名单 ({ignored.length})
-          </h2>
-          <p className="mt-0.5 mb-3 text-xs text-[var(--text-muted)]">
-            这些文件夹在自动扫描时会被跳过；可随时点击「恢复」重新纳入项目总览
-          </p>
-
-          {ignored.length === 0 ? (
-            <p className="py-2 text-xs text-[var(--text-muted)]">
-              当前没有被忽略的目录
-            </p>
-          ) : (
-            <div className="max-h-56 divide-y divide-[var(--border-hairline)] overflow-y-auto rounded-lg border border-[var(--border-hairline)]">
-              {ignored.map((ig) => (
-                <div
-                  key={ig.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
-                >
-                  <span className="truncate font-mono text-[var(--text-secondary)]">
-                    {ig.path}
-                  </span>
-                  <button
-                    onClick={async () => {
-                      await api.unignoreDirectory(ig.id);
-                      await loadMeta();
-                      onRescanRequired();
-                      onToast("已移出忽略名单并重新扫描", "success");
-                    }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    恢复扫描
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-        </>
-        )}
-
-        {/* Release Policy Standard (Tab 2: Workspace) */}
-        {settingsTab === "workspace" && (
-        <section className="max-w-3xl space-y-4 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div>
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-              <Package className="h-4 w-4 text-violet-500" />
-              版本与发布规范标准（全机唯一基准）
-            </h2>
-            <p className="mt-1 text-xs text-[var(--text-muted)]">
-              管理器依据此标准对项目进行三源版本体检与旧包清理，并通过本地 MCP
-              按需透传给各 AI CLI；需要发版的项目可在各自详情页一键写入项目级{" "}
-              <code className="font-mono">AGENTS.md</code>（自动保留{" "}
-              <code className="font-mono">CLAUDE.md</code> 兼容指针），不污染非软件会话的全局上下文。
-            </p>
-          </div>
-
-          <div className="space-y-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3 text-xs text-[var(--text-secondary)]">
-            <div>
-              • 统一归档目录：<code className="font-mono text-[var(--text-primary)]">release/</code>
-            </div>
-            <div>
-              • 规范命名模板：
-              <code className="font-mono text-[var(--text-primary)]">
-                {"<工具名>-v<X.Y.Z>[-形态].<扩展名>"}
-              </code>
-            </div>
-            <div>
-              • 二进制忽略约定：
-              <code className="font-mono text-[var(--text-primary)]">
-                release/*.exe, *.msi, *.zip, *.7z
-              </code>{" "}
-              写入项目 <code className="font-mono">.gitignore</code>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              release/ 历史版本保留数（超出部分在详情页可一键移入回收站）
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={draft.releaseKeepVersions}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    releaseKeepVersions: Math.min(
-                      20,
-                      Math.max(1, Number(e.target.value) || 3)
-                    ),
-                  })
-                }
-                className="w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
-              />
-              <button
-                onClick={async () => {
-                  await handleSaveSettings(draft);
-                  onRescanRequired();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
-              >
-                <Save className="h-3.5 w-3.5" />
-                保存保留策略
-              </button>
-            </div>
-          </div>
-        </section>
+          <WorkspaceSettingsTab
+            roots={roots}
+            ignored={ignored}
+            draft={draft}
+            setDraft={setDraft}
+            handleAddRoot={handleAddRoot}
+            handleSaveSettings={handleSaveSettings}
+            loadMeta={loadMeta}
+            onRescanRequired={onRescanRequired}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
         )}
 
         {/* TAB 3: Desktop & Appearance */}
@@ -2024,194 +1771,20 @@ export function SettingsPage({
 
         {/* Backup & ULTE Telemetry Control Card (Tab 4: Data) */}
         {settingsTab === "data" && (
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
-            <Database className="h-4 w-4 text-[var(--accent)]" />
-            数据存放、ULTE 本地遥测索引与 JSON 备份
-          </h2>
-          <p className="mt-1 mb-3 text-xs leading-relaxed text-[var(--text-muted)]">
-            所有项目别名、阶段、进度日志、待改项与 ULTE 统计索引均集中保存在本机应用数据目录的
-            SQLite 数据库中，不会向任何被管理代码仓库写入额外文件。
-          </p>
-
-          {/* ULTE Local Telemetry Control Panel (Q5B) */}
-          {telemetryStatus && (
-            <div
-              data-testid="settings-ulte-telemetry-card"
-              className="mb-4 space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    ULTE 统一本地遥测引擎
-                  </span>
-                  <span className="rounded-full bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] ring-1 ring-[var(--border-hairline)]">
-                    {telemetryStatus.schemaVersion} · epoch #{telemetryStatus.epoch}
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                      telemetryStatus.watcherActive
-                        ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                        : "bg-[var(--surface-panel)] text-[var(--text-muted)]"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        telemetryStatus.watcherActive ? "bg-emerald-500" : "bg-zinc-400"
-                      }`}
-                    />
-                    {telemetryStatus.watcherActive ? "实时监听运行中" : "按需增量扫描"}
-                  </span>
-                </div>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  索引估算 {(telemetryStatus.estimatedBytes / 1024).toFixed(1)} KB
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-3">
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">Git 提交事实</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.gitReposIndexed} 仓 / {telemetryStatus.gitCommitsIndexed} 提交
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">Claude JSONL</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.claudeFilesIndexed} 文件 / {telemetryStatus.claudeDailyRows} 日桶
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">T3 Code</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.t3ThreadsIndexed} 线程
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">Codex CLI</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.codexSessionsIndexed} 会话
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">Antigravity</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.agySessionsIndexed} 会话
-                  </div>
-                </div>
-                <div className="rounded-lg border border-[var(--border-hairline)]/80 bg-[var(--surface-panel)] px-2.5 py-1.5">
-                  <div className="text-[10px] text-[var(--text-muted)]">cc-switch 网关</div>
-                  <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
-                    {telemetryStatus.ccSwitchHourlyRows} 小时桶
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] text-[var(--text-muted)]">
-                <span>
-                  {cacheStats
-                    ? `总缓存条目 ${cacheStats.rangeEntryCount + cacheStats.legacyEntryCount} 条 · 仅保存聚合摘要，重建或清空绝不影响原始日志与仓库`
-                    : "仅保存聚合摘要，重建或清空绝不影响原始日志与仓库"}
-                </span>
-                <button
-                  type="button"
-                  data-testid="settings-rebuild-telemetry-btn"
-                  disabled={rebuildingTelemetry || clearingCache}
-                  onClick={async () => {
-                    setRebuildingTelemetry(true);
-                    const t0 = performance.now();
-                    try {
-                      const nextTele = await api.rebuildTelemetry(
-                        draft.t3codeHomePath?.trim() || null
-                      );
-                      clearAllPageCaches();
-                      setTelemetryStatus(nextTele);
-                      const nextStats = await api.getTokenCacheStats().catch(() => null);
-                      setCacheStats(nextStats);
-                      const ms = Math.round(performance.now() - t0);
-                      onToast(
-                        `ULTE 遥测索引已重建（${ms} ms · ${nextTele.gitCommitsIndexed} 提交 / ${nextTele.claudeFilesIndexed} Claude / ${nextTele.t3ThreadsIndexed} T3）`,
-                        "success"
-                      );
-                    } catch (err) {
-                      onToast(`重建遥测索引失败: ${String(err)}`, "error");
-                    } finally {
-                      setRebuildingTelemetry(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:brightness-105 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${rebuildingTelemetry ? "animate-spin" : ""}`} />
-                  {rebuildingTelemetry ? "重建中..." : "重建遥测索引"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleExportBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-              导出 JSON 备份
-            </button>
-            <button
-              type="button"
-              onClick={handleImportBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <Upload className="h-3.5 w-3.5 text-amber-500" />
-              从 JSON 恢复备份
-            </button>
-            <button
-              type="button"
-              data-testid="settings-open-data-dir-btn"
-              onClick={() =>
-                api
-                  .openAppDataDir()
-                  .catch((err) => onToast(`打开目录失败: ${String(err)}`, "error"))
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <FolderOpen className="h-3.5 w-3.5 text-emerald-500" />
-              打开数据目录
-            </button>
-            <button
-              type="button"
-              data-testid="settings-clear-token-cache-btn"
-              disabled={clearingCache || rebuildingTelemetry}
-              onClick={async () => {
-                setClearingCache(true);
-                try {
-                  const removed = await api.clearTokenUsageCache();
-                  clearAllPageCaches();
-                  const [nextStats, nextTele] = await Promise.all([
-                    api.getTokenCacheStats().catch(() => null),
-                    api.getTelemetryStatus().catch(() => null),
-                  ]);
-                  setCacheStats(nextStats);
-                  setTelemetryStatus(nextTele);
-                  onToast(
-                    removed > 0
-                      ? `已清空 ${removed} 条本地遥测与 Token 缓存，下次访问复盘/热力图将自动重建`
-                      : "本地遥测与 Token 缓存已是空的",
-                    "success"
-                  );
-                } catch (err) {
-                  onToast(`清空缓存失败: ${String(err)}`, "error");
-                } finally {
-                  setClearingCache(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-500/35 hover:text-rose-600 disabled:opacity-50 dark:hover:text-rose-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {clearingCache ? "清空中..." : "清空遥测与缓存"}
-            </button>
-          </div>
-        </section>
+          <DataBackupTab
+            draft={draft}
+            telemetryStatus={telemetryStatus}
+            setTelemetryStatus={setTelemetryStatus}
+            cacheStats={cacheStats}
+            setCacheStats={setCacheStats}
+            clearingCache={clearingCache}
+            setClearingCache={setClearingCache}
+            rebuildingTelemetry={rebuildingTelemetry}
+            setRebuildingTelemetry={setRebuildingTelemetry}
+            handleExportBackup={handleExportBackup}
+            handleImportBackup={handleImportBackup}
+            onToast={onToast}
+          />
         )}
       </div>
     </div>

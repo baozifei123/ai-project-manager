@@ -1083,10 +1083,7 @@ fn strip_xml_blocks(input: &str, tag: &str) -> String {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut out = input.to_string();
-    loop {
-        let Some(start) = out.find(&open) else {
-            break;
-        };
+    while let Some(start) = out.find(&open) {
         if let Some(end_rel) = out[start..].find(&close) {
             let end = start + end_rel + close.len();
             out.replace_range(start..end, "");
@@ -1169,7 +1166,7 @@ fn derive_suggested_focus(summary: &str, session_name: Option<&str>) -> String {
     for line in summary.lines() {
         let clean = line
             .trim()
-            .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '•' | '>' | ' '))
+            .trim_start_matches(['#', '-', '*', '•', '>', ' '])
             .replace("**", "")
             .replace('`', "");
         let clean = clean.trim();
@@ -1193,11 +1190,13 @@ fn derive_suggested_focus(summary: &str, session_name: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
+type TranscriptMatch = (PathBuf, Option<String>, Option<String>, Option<String>);
+
 fn find_transcript_for_session(
     paths: &StealthPaths,
     session_id: Option<&str>,
     job_id: Option<&str>,
-) -> Option<(PathBuf, Option<String>, Option<String>, Option<String>)> {
+) -> Option<TranscriptMatch> {
     let mut resolved_sid = session_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1289,7 +1288,7 @@ fn find_transcript_for_session(
             }
         }
     }
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
     let best = candidates.into_iter().next()?.0;
     if resolved_sid.is_none() {
         resolved_sid = best

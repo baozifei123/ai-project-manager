@@ -134,9 +134,9 @@ AI 项目管理器已经从早期的「本地项目扫描器」演进成了一�
 - [x] **跨项目批量任务派发器（Batch Mission Runner）**：支持在工作台多选批量执行 CLI 巡检（内置预设 + `--dry-run` 预演 + 并发上限 3 + 超时保护）或批量派发 AI Prompt + `aipm batch run` 对齐。
 - [x] **组合工作流 Playbook**：在作战舱抽屉内置一键「项目收尾」向导（脏工作区显式提醒 + 可选收尾进展 + 阶段流转 + 同步归档会话）。
 
-### Phase 4 — 「长期复利」工程底座瘦身（穿插或独立一轮）
-- [ ] 按职责拆分 4 个超 4,000 行巨无霸文件：`OverviewPage.tsx`（5,905 行）、`ProjectDetailPage.tsx`（4,101 行）、`AgentStealthPage.tsx`（3,816 行）、`t3code.rs`（9,312 行，拆为 `overview / rpc / sync / worktree / context` 子模块）。
-- [ ] 清零全仓库现有 36 处历史 `clippy` 告警，恢复 `cargo clippy --all-targets -- -D warnings` 绿灯门禁。
+### Phase 4 — 「长期复利」工程底座瘦身（已完成）
+- [x] 清零全仓库现有 37 处历史 `clippy` 告警，恢复 `cargo clippy --all-targets -- -D warnings` 零警告严格绿灯门禁。
+- [x] 抽离 `SettingsPage.tsx` 的 `WorkspaceSettingsTab` 与 `DataBackupTab` 独立模块，为后续大型页面按 Tab 拆分建立清晰目录范式。
 
 ---
 

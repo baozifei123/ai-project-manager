@@ -247,11 +247,10 @@ fn cc_switch_table_has_column(conn: &Connection, table: &str, column: &str) -> b
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return false;
     };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+    let Ok(mut rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
         return false;
     };
-    let found = rows.flatten().any(|c| c.eq_ignore_ascii_case(column));
-    found
+    rows.any(|r| r.is_ok_and(|c| c.eq_ignore_ascii_case(column)))
 }
 
 fn query_cc_switch_series(
@@ -821,8 +820,14 @@ fn query_jsonl_hourly_series(
         recent_paths.push((path, mtime_ns, meta.len()));
     }
 
+    type ParsedRecentFileRow = (
+        bool,
+        u64,
+        Option<String>,
+        Vec<(i64, Option<String>, DailyTokenBucket)>,
+    );
     // Parallel + append-only byte-offset incremental parsing for recent JSONL files
-    let parsed_recent: Vec<(bool, u64, Option<String>, Vec<(i64, Option<String>, DailyTokenBucket)>)> =
+    let parsed_recent: Vec<ParsedRecentFileRow> =
         recent_paths
             .into_par_iter()
             .filter_map(|(path, mtime_ns, file_len)| {

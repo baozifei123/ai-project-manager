@@ -1103,7 +1103,7 @@ fn probe_single_mcp(
                 text.lines().find_map(|line| {
                     line.trim()
                         .strip_prefix("Version:")
-                        .map(|v| normalize_version_str(v))
+                        .map(normalize_version_str)
                         .filter(|v| !v.is_empty())
                 })
             });

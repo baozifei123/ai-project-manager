@@ -1552,11 +1552,11 @@ pub fn run() {
                     WindowEvent::Focused(false) => {
                         let _ = window.hide();
                     }
-                    WindowEvent::CloseRequested { api, .. } => {
-                        if !ALLOW_EXIT.load(Ordering::SeqCst) {
-                            api.prevent_close();
-                            let _ = window.hide();
-                        }
+                    WindowEvent::CloseRequested { api, .. }
+                        if !ALLOW_EXIT.load(Ordering::SeqCst) =>
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
                     }
                     _ => {}
                 }

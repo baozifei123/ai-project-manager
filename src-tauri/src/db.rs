@@ -40,6 +40,9 @@ pub struct ProjectCounts {
     pub progress_entries: u32,
 }
 
+pub type ProjectStringListMap = HashMap<String, Vec<String>>;
+pub type PeriodDoneAndProgressMaps = (ProjectStringListMap, ProjectStringListMap);
+
 pub type LegacyTokenCacheRow = (i64, i64, Option<String>, String);
 
 #[derive(Debug, Clone)]
@@ -1753,7 +1756,7 @@ impl Database {
     pub fn list_period_done_changes_and_progress(
         &self,
         cutoff_iso: &str,
-    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), String> {
+    ) -> Result<PeriodDoneAndProgressMaps, String> {
         self.list_period_done_changes_and_progress_range(cutoff_iso, None)
     }
 
@@ -1761,7 +1764,7 @@ impl Database {
         &self,
         cutoff_iso: &str,
         until_exclusive_iso: Option<&str>,
-    ) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Vec<String>>), String> {
+    ) -> Result<PeriodDoneAndProgressMaps, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut done_by_proj: HashMap<String, Vec<String>> = HashMap::new();
         {

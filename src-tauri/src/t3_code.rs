@@ -623,9 +623,11 @@ set "ELECTRON_RUN_AS_NODE=1"
 
     #[test]
     fn test_build_t3_thread_start_args_handles_provider_model_and_worktree() {
-        let mut settings = AppSettings::default();
-        settings.t3_default_provider = "antigravity".to_string();
-        settings.t3_default_model = "gemini-4-neon".to_string();
+        let settings = AppSettings {
+            t3_default_provider: "antigravity".to_string(),
+            t3_default_model: "gemini-4-neon".to_string(),
+            ..Default::default()
+        };
         let args = build_t3_thread_start_args(
             r"E:\code\AI项目管理器",
             Some("修复登录"),
