@@ -4,11 +4,13 @@ pub mod ai_discovery;
 pub mod ai_registry;
 pub mod ai_updates;
 pub mod antigravity;
+pub mod batch_ops;
 pub mod claude_config;
 pub mod cli_toolbox;
 pub mod codex;
 mod commands;
 pub mod db;
+pub mod digest;
 pub mod discovery;
 pub mod git_ops;
 pub mod mcp_health;
@@ -1536,6 +1538,10 @@ pub fn run() {
                     db_state.inner().clone(),
                     app.handle().clone(),
                 );
+                digest::start_daily_digest_scheduler(
+                    db_state.inner().clone(),
+                    app.handle().clone(),
+                );
             }
 
             Ok(())
@@ -1605,6 +1611,8 @@ pub fn run() {
             commands::list_unmanaged_agent_view_dirs,
             commands::list_unmanaged_session_dirs,
             commands::run_project_discovery,
+            commands::get_global_digest,
+            commands::run_batch_command_on_projects,
             commands::update_project,
             commands::relocate_project,
             commands::ignore_project,

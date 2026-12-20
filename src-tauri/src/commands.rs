@@ -305,6 +305,42 @@ pub async fn run_project_discovery(
 }
 
 #[tauri::command]
+pub async fn get_global_digest(
+    db: State<'_, Database>,
+    refresh_updates: Option<bool>,
+) -> Result<crate::digest::GlobalDigestReport, String> {
+    let db = db.inner().clone();
+    let refresh = refresh_updates.unwrap_or(false);
+    run_blocking(move || crate::digest::build_global_digest(&db, refresh)).await
+}
+
+#[tauri::command]
+pub async fn run_batch_command_on_projects(
+    db: State<'_, Database>,
+    project_ids: Vec<String>,
+    command: String,
+    dry_run: Option<bool>,
+    max_concurrency: Option<usize>,
+    timeout_secs: Option<u64>,
+) -> Result<crate::batch_ops::BatchCommandReport, String> {
+    let db = db.inner().clone();
+    let dry = dry_run.unwrap_or(false);
+    let conc = max_concurrency.unwrap_or(3);
+    let timeout = timeout_secs.unwrap_or(30);
+    run_blocking(move || {
+        crate::batch_ops::run_batch_command_on_projects(
+            &db,
+            &project_ids,
+            &command,
+            dry,
+            conc,
+            timeout,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn update_project(
     db: State<'_, Database>,
     input: UpdateProjectInput,

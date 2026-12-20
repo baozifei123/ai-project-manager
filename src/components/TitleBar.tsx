@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
-import type { UnmanagedT3ProjectCandidate } from "../types";
+import type { GlobalDigestReport, UnmanagedT3ProjectCandidate } from "../types";
 import type { JobRecord } from "./ActionJobDrawer";
 import { BrandLogo } from "./BrandLogo";
 import type { NavTab } from "./Sidebar";
@@ -73,6 +73,9 @@ export interface TitleBarProps {
   onOpenCliToolbox: () => void;
   spotlightConflictMessage?: string | null;
   onOpenDesktopSettings?: () => void;
+  globalDigest?: GlobalDigestReport | null;
+  onRefreshDigest?: () => void;
+  onOpenProjectFromDigest?: (projectId: string) => void;
 }
 
 export function TitleBar({
@@ -105,6 +108,9 @@ export function TitleBar({
   onOpenCliToolbox,
   spotlightConflictMessage = null,
   onOpenDesktopSettings,
+  globalDigest = null,
+  onRefreshDigest,
+  onOpenProjectFromDigest,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -228,12 +234,17 @@ export function TitleBar({
   const failedJobsCount = jobs.filter((j) => j.status === "failed").length;
 
   const showT3Notice = t3Enabled && unmanagedT3Projects.length > 0;
+  const hasDigestExtras = Boolean(
+    globalDigest &&
+      (globalDigest.deliveryAlerts.length > 0 || globalDigest.cleanableWorktrees > 0)
+  );
   const notificationCount =
     (showT3Notice ? 1 : 0) +
     (tmpWarnStats ? 1 : 0) +
     (spotlightConflictMessage ? 1 : 0) +
     (updateRadarOutdatedCount > 0 ? 1 : 0) +
-    (cliAlertCount > 0 ? 1 : 0);
+    (cliAlertCount > 0 ? 1 : 0) +
+    (hasDigestExtras ? 1 : 0);
 
   const tabLabel = TAB_LABELS[activeTab];
 
@@ -520,13 +531,25 @@ export function TitleBar({
                     </span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setNotifOpen(false)}
-                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {onRefreshDigest && (
+                    <button
+                      type="button"
+                      onClick={() => onRefreshDigest()}
+                      title="立即刷新四维全局巡检摘要"
+                      className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      立即巡检
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen(false)}
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
               {notificationCount === 0 ? (
@@ -535,6 +558,73 @@ export function TitleBar({
                 </div>
               ) : (
                 <div className="max-h-[65vh] divide-y divide-[var(--border-hairline)] overflow-y-auto">
+                  {hasDigestExtras && globalDigest && (
+                    <div
+                      data-testid="notif-global-digest"
+                      className="space-y-2 p-3.5 text-xs"
+                    >
+                      <div className="font-medium text-[var(--text-primary)]">
+                        每日全局巡检摘要
+                      </div>
+                      {globalDigest.deliveryAlerts.length > 0 && (
+                        <div className="space-y-1">
+                          {globalDigest.deliveryAlerts.slice(0, 3).map((d) => (
+                            <div
+                              key={d.projectId}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="truncate text-[var(--text-secondary)]">
+                                <strong className="text-[var(--text-primary)]">
+                                  {d.projectName}
+                                </strong>
+                                ：{d.reasons.join("、")}
+                              </span>
+                              {onOpenProjectFromDigest && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNotifOpen(false);
+                                    onOpenProjectFromDigest(d.projectId);
+                                  }}
+                                  className="shrink-0 text-[var(--accent)] hover:underline"
+                                >
+                                  查看
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                          {globalDigest.deliveryAlerts.length > 3 && (
+                            <p className="text-[10.5px] text-[var(--text-muted)]">
+                              其余 {globalDigest.deliveryAlerts.length - 3} 个项目有交付提醒
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {globalDigest.cleanableWorktrees > 0 && (
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                          <span>
+                            {globalDigest.cleanableWorktrees} 个空闲 Worktree 可安全回收（约{" "}
+                            {(
+                              globalDigest.cleanableWorktreeBytes /
+                              1024 /
+                              1024
+                            ).toFixed(1)}{" "}
+                            MB）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              onOpenSessionsRadar();
+                            }}
+                            className="shrink-0 text-[var(--accent)] hover:underline"
+                          >
+                            清理
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {showT3Notice && (
                     <div
                       data-testid="notif-unmanaged-t3"

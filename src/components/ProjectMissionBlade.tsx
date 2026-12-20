@@ -1,4 +1,6 @@
 import {
+  AlertTriangle,
+  Archive,
   ArrowLeftRight,
   BookOpen,
   CheckCircle2,
@@ -128,6 +130,11 @@ export function ProjectMissionBlade({
   const [newTodoPriority, setNewTodoPriority] = useState<Priority>("medium");
   const [newLogText, setNewLogText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [closeoutOpen, setCloseoutOpen] = useState(false);
+  const [closeoutNote, setCloseoutNote] = useState("");
+  const [closeoutStage, setCloseoutStage] = useState<LifecycleStage>("maintained");
+  const [closeoutSync, setCloseoutSync] = useState(true);
+  const [closeoutBusy, setCloseoutBusy] = useState(false);
   const [detailTick, setDetailTick] = useState(0);
 
   const todoInputRef = useRef<HTMLInputElement | null>(null);
@@ -419,6 +426,28 @@ export function ProjectMissionBlade({
             >
               <Pin className="h-3.5 w-3.5" />
             </button>
+            {(project.stage === "active" || project.stage === "maintained") && (
+              <button
+                type="button"
+                data-testid="mission-blade-closeout-btn"
+                onClick={() => {
+                  setCloseoutNote("");
+                  setCloseoutStage(
+                    project.stage === "active" ? "maintained" : "paused"
+                  );
+                  setCloseoutOpen((v) => !v);
+                }}
+                title="项目收尾向导：检查脏工作区、记收尾进展并流转阶段/归档会话"
+                className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
+                  closeoutOpen
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Archive className="h-3 w-3" />
+                <span>收尾</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="mission-blade-deep-dive"
@@ -442,6 +471,101 @@ export function ProjectMissionBlade({
         </div>
 
         {/* Clickable 5-Stage Stepper */}
+        {closeoutOpen && (
+          <div
+            data-testid="mission-blade-closeout-panel"
+            className="mt-2.5 space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--text-primary)]">
+                一键项目收尾（Playbook）
+              </span>
+              <button
+                type="button"
+                onClick={() => setCloseoutOpen(false)}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                收起
+              </button>
+            </div>
+            {project.health.git.state === "dirty" && (
+              <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/12 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  检测到 {project.health.git.dirtyCount} 处未提交 Git 改动（不会静默提交或 stash，建议先在 Git 页手工收尾）。
+                </span>
+              </div>
+            )}
+            <input
+              type="text"
+              value={closeoutNote}
+              onChange={(e) => setCloseoutNote(e.target.value)}
+              placeholder="可选：记一条收尾总结进展..."
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                {(["maintained", "paused", "archived"] as LifecycleStage[]).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setCloseoutStage(st)}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                      closeoutStage === st
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {STAGE_META[st].label}
+                  </button>
+                ))}
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={closeoutSync}
+                  onChange={(e) => setCloseoutSync(e.target.checked)}
+                  className="rounded accent-[var(--accent-solid)]"
+                />
+                同步归档会话
+              </label>
+            </div>
+            <button
+              type="button"
+              disabled={closeoutBusy}
+              onClick={async () => {
+                setCloseoutBusy(true);
+                try {
+                  const note = closeoutNote.trim();
+                  if (note) {
+                    await api.addProgressEntry(project.id, note);
+                  }
+                  await onQuickChangeStage(project.id, closeoutStage);
+                  if (
+                    closeoutSync &&
+                    (closeoutStage === "paused" || closeoutStage === "archived")
+                  ) {
+                    await api.syncProjectToSessions(project.id, null, false);
+                  }
+                  setCloseoutOpen(false);
+                  onProjectMutated(project.id);
+                  onToast(
+                    `已完成「${projectTitle(project)}」收尾（阶段 → ${STAGE_META[closeoutStage].label}）`,
+                    "success"
+                  );
+                } catch (err) {
+                  onToast(`项目收尾失败: ${String(err)}`, "error");
+                } finally {
+                  setCloseoutBusy(false);
+                }
+              }}
+              className="pm-btn-primary w-full rounded-lg py-1.5 text-xs font-medium disabled:opacity-40"
+            >
+              {closeoutBusy ? "收尾执行中..." : `确认收尾（切至${STAGE_META[closeoutStage].label}）`}
+            </button>
+          </div>
+        )}
+
         <div className="mt-2.5 grid grid-cols-5 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
           {BLADE_STAGES.map((st) => {
             const active = project.stage === st;

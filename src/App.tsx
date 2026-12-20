@@ -112,6 +112,7 @@ import {
   type AutoDiscoveredProject,
   type AutoHideRunInfo,
   type ChangeKind,
+  type GlobalDigestReport,
   type LifecycleStage,
   type Priority,
   type ProjectKind,
@@ -182,6 +183,7 @@ export function App() {
   }>({ boundCount: 0, alertCount: 0 });
   const [cachedUpdateRadar, setCachedUpdateRadar] =
     useState<AiUpdateRadarReport | null>(null);
+  const [globalDigest, setGlobalDigest] = useState<GlobalDigestReport | null>(null);
   const [spotlightStatus, setSpotlightStatus] =
     useState<SpotlightShortcutStatus | null>(null);
 
@@ -1097,6 +1099,15 @@ export function App() {
       if (disposed) fn();
       else unlistenAutoDiscovered = fn;
     });
+    let unlistenDigest: (() => void) | null = null;
+    listen<GlobalDigestReport>("global-digest-ready", (ev) => {
+      if (ev.payload) {
+        setGlobalDigest(ev.payload);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenDigest = fn;
+    });
     return () => {
       disposed = true;
       if (t3Timer !== null) window.clearTimeout(t3Timer);
@@ -1106,6 +1117,7 @@ export function App() {
       if (unlistenT3) unlistenT3();
       if (unlistenDb) unlistenDb();
       if (unlistenAutoDiscovered) unlistenAutoDiscovered();
+      if (unlistenDigest) unlistenDigest();
     };
   }, [pushToast, loadStealthOverview, refreshT3LinkageState, syncFastSnapshot]);
 
@@ -1995,6 +2007,19 @@ export function App() {
             window.localStorage.setItem("ai-pm-settings-tab-v1", "desktop");
           } catch {}
           handleSelectTab("settings");
+        }}
+        globalDigest={globalDigest}
+        onRefreshDigest={() => {
+          api
+            .getGlobalDigest(false)
+            .then((rep) => {
+              setGlobalDigest(rep);
+              pushToast(rep.summary, rep.totalIssues > 0 ? "info" : "success");
+            })
+            .catch((e) => pushToast(`全局巡检失败: ${String(e)}`, "error"));
+        }}
+        onOpenProjectFromDigest={(projectId) => {
+          setSelectedProjectId(projectId);
         }}
       />
 

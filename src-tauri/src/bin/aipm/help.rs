@@ -22,6 +22,8 @@ pub fn root_help() -> &'static str {
   cli       本机项目伴生 CLI 台账巡检、绑定/解绑与 --help 探测
   backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥）
   report    生成指定天数的阶段工作复盘报告（Markdown / 文本 / JSON）
+  digest    四维只读全局每日巡检摘要（资产更新 / CLI / 交付提醒 / 空闲 Worktree）
+  batch     跨项目受控批量命令执行（支持 --stage / --group / --dry-run 预演）
   sync      按项目阶段/隐藏/置顶同步 T3 Code 与 Claude 隐身
   restore   恢复项目的 T3 归档与 Claude 会话快照（自动置顶防复隐）
   stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
@@ -208,6 +210,28 @@ pub fn module_help(module: &str) -> &'static str {
   summary         <thread-id>                    提取单条 T3 线程摘要
   worktrees scan                                 扫描孤立/陈旧 Worktree 目录
   worktrees clean --paths p1,p2 [--force-dirty] [--dry-run]"#
+        }
+        "digest" => {
+            r#"aipm digest - 全局四维只读巡检摘要
+
+用法:
+  aipm digest [--refresh] [--json]
+
+说明:
+  汇总 AI 资产更新雷达（默认读 24h 缓存，--refresh 实时检测）、伴生 CLI 过时/缺失、
+  Active/Maintained 项目交付就绪度提醒与可安全回收的空闲 T3 Worktree。"#
+        }
+        "batch" => {
+            r#"aipm batch - 跨项目受控批量命令执行器
+
+用法:
+  aipm batch run --cmd "<命令>" [--stage active,maintained] [--group <赛道>]
+                 [--projects id1,name2] [--concurrency 3] [--timeout 30]
+                 [--dry-run] [--json]
+
+说明:
+  - 默认作用于 active 阶段未隐藏项目，并发上限 1~4（默认 3），单项目超时自动中止。
+  - 强烈建议先带 --dry-run 预演目标项目列表。"#
         }
         _ => root_help(),
     }

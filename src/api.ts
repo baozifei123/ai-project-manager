@@ -16,6 +16,7 @@ import type {
   AppSettings,
   AutostartStatus,
   BatchActionReport,
+  BatchCommandReport,
   ChangeItem,
   ChangeKind,
   ChangeStatus,
@@ -40,6 +41,7 @@ import type {
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
   GlobalChangeItem,
+  GlobalDigestReport,
   HibernateReport,
   IgnoredDirectory,
   JobsTmpStats,
@@ -137,6 +139,20 @@ export const api = {
     invoke<DiscoveryCandidateItem[]>("list_unmanaged_session_dirs"),
   runProjectDiscovery: (dryRun = false) =>
     invoke<ProjectDiscoveryReport>("run_project_discovery", { dryRun }),
+  getGlobalDigest: (refreshUpdates = false) =>
+    invoke<GlobalDigestReport>("get_global_digest", { refreshUpdates }),
+  runBatchCommandOnProjects: (
+    projectIds: string[],
+    command: string,
+    opts?: { dryRun?: boolean; maxConcurrency?: number; timeoutSecs?: number }
+  ) =>
+    invoke<BatchCommandReport>("run_batch_command_on_projects", {
+      projectIds,
+      command,
+      dryRun: opts?.dryRun ?? false,
+      maxConcurrency: opts?.maxConcurrency ?? 3,
+      timeoutSecs: opts?.timeoutSecs ?? 30,
+    }),
   createProjectScaffold: (input: {
     parentDir: string;
     folderName: string;

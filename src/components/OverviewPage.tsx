@@ -61,6 +61,11 @@ const BatchApplyPresetModal = lazy(() =>
     default: m.BatchApplyPresetModal,
   }))
 );
+const BatchMissionModal = lazy(() =>
+  import("./BatchMissionModal").then((m) => ({
+    default: m.BatchMissionModal,
+  }))
+);
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
@@ -645,6 +650,7 @@ export function OverviewPage({
   const [batchPriority, setBatchPriority] = useState<Priority>("high");
   const [batchGroupInput, setBatchGroupInput] = useState("");
   const [batchPresetOpen, setBatchPresetOpen] = useState(false);
+  const [batchMissionOpen, setBatchMissionOpen] = useState(false);
   const [visibleCols, setVisibleCols] = useState<
     Record<ToggleableColKey, boolean>
   >(loadSavedVisibleCols);
@@ -4337,6 +4343,16 @@ export function OverviewPage({
               </div>
 
               <button
+                type="button"
+                data-testid="overview-batch-mission-btn"
+                onClick={() => setBatchMissionOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                批量派发
+              </button>
+
+              <button
                 onClick={async () => {
                   try {
                     const rep = await api.batchHideProjectAgentSessions(
@@ -4482,6 +4498,20 @@ export function OverviewPage({
               setSelectedIds(new Set());
               onBatchDone();
             }}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Cross-Project Batch Mission Runner Modal */}
+      {batchMissionOpen && (
+        <Suspense fallback={null}>
+          <BatchMissionModal
+            open={batchMissionOpen}
+            projects={selectedList}
+            defaultAiEngine={defaultAiEngine}
+            enabledAiEngines={enabledAiEngines}
+            onClose={() => setBatchMissionOpen(false)}
             onToast={onToast}
           />
         </Suspense>

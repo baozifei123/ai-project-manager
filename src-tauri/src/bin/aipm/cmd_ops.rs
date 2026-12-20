@@ -202,3 +202,169 @@ pub fn handle_report(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<
     print_output(as_json, &val, &human);
     Ok(())
 }
+
+pub fn handle_digest(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
+    let refresh = args.has("refresh");
+    let rep = ai_project_manager_lib::digest::build_global_digest(db, refresh)?;
+    let val = json!({
+        "ok": true,
+        "digest": rep,
+    });
+    let mut lines: Vec<String> = vec![rep.summary.clone()];
+    if rep.ai_updates_outdated > 0 {
+        lines.push(format!("• AI 资产更新雷达：{} 项可更新", rep.ai_updates_outdated));
+    }
+    for cli in &rep.cli_alerts {
+        lines.push(format!(
+            "• 伴生 CLI [{}] {} ({})",
+            cli.status, cli.command, cli.project_name
+        ));
+    }
+    for del in &rep.delivery_alerts {
+        lines.push(format!(
+            "• 交付提醒 {}：{}",
+            del.project_name,
+            del.reasons.join("；")
+        ));
+    }
+    if rep.cleanable_worktrees > 0 {
+        let mb = (rep.cleanable_worktree_bytes as f64) / (1024.0 * 1024.0);
+        lines.push(format!(
+            "• Worktree 清理：{} 个可安全回收（约 {:.1} MB）",
+            rep.cleanable_worktrees, mb
+        ));
+    }
+    print_output(as_json, &val, &lines.join("\n"));
+    Ok(())
+}
+
+pub fn handle_batch(
+    db: &Database,
+    sub: &str,
+    args: &ParsedArgs,
+    as_json: bool,
+) -> Result<(), String> {
+    if sub != "run" {
+        return Err(format!(
+            "未知 batch 子命令：{sub}\n\n{}",
+            module_help("batch")
+        ));
+    }
+    let command = args
+        .get("cmd")
+        .or_else(|| args.get("command"))
+        .or_else(|| args.positionals.first().map(String::as_str))
+        .ok_or_else(|| "请通过 --cmd \"<命令>\" 指定要跨项目执行的命令".to_string())?;
+
+    let all_projects = db.list_projects()?;
+    let explicit_ids: std::collections::HashSet<String> = args
+        .csv("projects")
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+    let stage_filters: std::collections::HashSet<String> = args
+        .csv("stage")
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect();
+    let group_filter = args.get("group").map(|s| s.to_lowercase());
+
+    let selected_ids: Vec<String> = all_projects
+        .iter()
+        .filter(|p| {
+            if p.is_hidden {
+                return false;
+            }
+            if !explicit_ids.is_empty() {
+                let hit = explicit_ids.contains(&p.id.to_lowercase())
+                    || explicit_ids.contains(&p.folder_name.to_lowercase())
+                    || p.display_name
+                        .as_deref()
+                        .is_some_and(|n| explicit_ids.contains(&n.to_lowercase()));
+                if !hit {
+                    return false;
+                }
+            } else if stage_filters.is_empty() && group_filter.is_none() {
+                // Default scope when no filter is passed: Active projects only
+                if p.stage.as_str() != "active" {
+                    return false;
+                }
+            }
+            if !stage_filters.is_empty() && !stage_filters.contains(p.stage.as_str()) {
+                return false;
+            }
+            if let Some(ref g) = group_filter {
+                if p.group_name.as_deref().unwrap_or("").to_lowercase() != *g {
+                    return false;
+                }
+            }
+            true
+        })
+        .map(|p| p.id.clone())
+        .collect();
+
+    if selected_ids.is_empty() {
+        return Err("没有匹配的项目可执行批量命令（默认筛选 active 阶段，可通过 --stage / --group / --projects 指定）".to_string());
+    }
+
+    let dry_run = args.has("dry-run");
+    let concurrency = args
+        .get("concurrency")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(3);
+    let timeout = args
+        .get("timeout")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(30);
+
+    let report = ai_project_manager_lib::batch_ops::run_batch_command_on_projects(
+        db,
+        &selected_ids,
+        command,
+        dry_run,
+        concurrency,
+        timeout,
+    )?;
+
+    let val = json!({
+        "ok": report.failed == 0,
+        "report": report,
+    });
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!(
+        "{}批量命令 `{}` · 目标 {} 个 · 成功 {} · 失败 {} · 跳过 {}",
+        if report.dry_run { "[预演] " } else { "" },
+        report.command,
+        report.total,
+        report.succeeded,
+        report.failed,
+        report.skipped
+    ));
+    for r in &report.results {
+        if let Some(ref reason) = r.skipped_reason {
+            lines.push(format!("  - [跳过] {} ({reason})", r.project_name));
+        } else if report.dry_run {
+            lines.push(format!("  + [待执行] {} -> {}", r.project_name, r.path));
+        } else {
+            let status = if r.ok { "OK" } else { "FAIL" };
+            let first_line = r
+                .stdout
+                .lines()
+                .next()
+                .or_else(|| r.stderr.lines().next())
+                .unwrap_or("");
+            lines.push(format!(
+                "  - [{status}] {} ({}ms){}",
+                r.project_name,
+                r.duration_ms,
+                if first_line.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {first_line}")
+                }
+            ));
+        }
+    }
+    print_output(as_json, &val, &lines.join("\n"));
+    Ok(())
+}

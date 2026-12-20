@@ -55,8 +55,9 @@ fn run() -> Result<(), (String, bool)> {
         "restore" => cmd_sync_stealth::handle_restore(&db, &parsed_all, as_json),
         "search" => cmd_search::handle_search(&db, &parsed_all, as_json),
         "doctor" => cmd_doctor::handle_doctor(&db, &db_path, &parsed_all, as_json),
+        "digest" => cmd_ops::handle_digest(&db, &parsed_all, as_json),
         "report" => cmd_ops::handle_report(&db, &parsed_all, as_json),
-        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" | "ai" | "backup" => {
+        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" | "ai" | "backup" | "batch" => {
             if rest.is_empty() {
                 println!("{}", module_help(module));
                 return Ok(());
@@ -77,6 +78,7 @@ fn run() -> Result<(), (String, bool)> {
                 "cli" => cmd_cli::handle_cli(&db, sub, &sub_args, as_json),
                 "ai" => cmd_ai::handle_ai(&db, sub, &sub_args, as_json),
                 "backup" => cmd_ops::handle_backup(&db, sub, &sub_args, as_json),
+                "batch" => cmd_ops::handle_batch(&db, sub, &sub_args, as_json),
                 _ => unreachable!(),
             }
         }

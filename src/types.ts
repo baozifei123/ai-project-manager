@@ -1112,6 +1112,54 @@ export interface ProjectDiscoveryReport {
   message: string;
 }
 
+export interface DigestDeliveryAlert {
+  projectId: string;
+  projectName: string;
+  path: string;
+  reasons: string[];
+}
+
+export interface DigestCliAlert {
+  projectId: string;
+  projectName: string;
+  command: string;
+  status: string;
+}
+
+export interface GlobalDigestReport {
+  generatedAt: string;
+  totalIssues: number;
+  aiUpdatesOutdated: number;
+  aiUpdatesCheckedAt: string | null;
+  cliAlerts: DigestCliAlert[];
+  deliveryAlerts: DigestDeliveryAlert[];
+  cleanableWorktrees: number;
+  cleanableWorktreeBytes: number;
+  summary: string;
+}
+
+export interface BatchCommandItemResult {
+  projectId: string;
+  projectName: string;
+  path: string;
+  ok: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  skippedReason?: string | null;
+}
+
+export interface BatchCommandReport {
+  command: string;
+  dryRun: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  results: BatchCommandItemResult[];
+}
+
 export interface UnmanagedT3ProjectCandidate {
   path: string;
   folderName: string;
