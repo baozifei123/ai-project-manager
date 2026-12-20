@@ -1847,14 +1847,15 @@ export function OverviewPage({
               )}
             </div>
 
-            {/* Batch Import */}
+            {/* Fallback manual import (auto-discovery handles everyday projects) */}
             <button
               type="button"
               onClick={onAddManualProject}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
+              title="手动导入目录（兜底入口：四引擎近期会话与扫描根目录会自动发现）"
+              aria-label="手动导入目录"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
-              <FolderPlus className="h-3.5 w-3.5 text-[var(--accent)]" />
-              导入
+              <FolderPlus className="h-3.5 w-3.5" />
             </button>
 
             {/* New Project */}

@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "ai-project-manager"
-version = "2.22.1"
+version = "2.25.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -53,6 +53,8 @@ dependencies = [
  "tungstenite",
  "url",
  "uuid",
+ "windows",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -4730,6 +4732,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
 dependencies = [
  "indexmap 2.14.2",
+ "serde",
+ "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
  "toml_write",
  "winnow 0.7.15",

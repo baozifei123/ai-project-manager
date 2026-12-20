@@ -1413,6 +1413,21 @@ export function ProjectDetailPage({
                         <span className="truncate">{view.path}</span>
                         <Copy className="h-3 w-3 shrink-0 opacity-60" />
                       </button>
+                      {!!detail.worktrees?.length && (
+                        <details className="mt-2 text-[var(--text-secondary)]">
+                          <summary className="cursor-pointer">关联工作树 · {detail.worktrees.length}</summary>
+                          <div className="mt-1 max-h-36 overflow-auto">
+                            {detail.worktrees.map((wt) => (
+                              <button key={wt.path} title={wt.path} type="button"
+                                className="block w-full rounded px-2 py-1 text-left hover:bg-[var(--surface-base)]"
+                                onClick={() => api.openInExplorer(wt.path).catch((err) => onToast(String(err), "error"))}>
+                                <span className="block truncate">{wt.branch}</span>
+                                <span className="block truncate font-mono text-[10px] text-[var(--text-muted)]">{wt.path}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </details>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">

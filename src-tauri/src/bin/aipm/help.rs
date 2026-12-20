@@ -43,7 +43,8 @@ pub fn module_help(module: &str) -> &'static str {
                            [--focus ...] [--pin|--unpin] [--hide|--unhide] [--sync]
   add     <dir-path> [--stage active|...]        手动纳管本地目录
   remove  <id|name|path> [--dry-run]             从管理器移除并加入忽略名单（绝不删磁盘文件）
-  scan                                           运行扫描根目录发现新项目"#
+  residues                                       只读检测缓存残留和关联工作树
+  scan    [--dry-run]                            统一扫描根目录与四引擎近期会话并自动纳管新项目"#
         }
         "todo" => {
             r#"aipm todo - 待改项管理
@@ -114,14 +115,20 @@ pub fn module_help(module: &str) -> &'static str {
 用法:
   aipm doctor [--json]
   aipm doctor --clean-legacy-mcp [--dry-run] [--json]
+  aipm doctor --mcp-health [--json]
+  aipm doctor --probe-mcp [--dry-run] [--json]
+  aipm doctor --repair-codex-paths [--dry-run] [--json]
   aipm doctor --rebuild-telemetry [--dry-run] [--json]
 
 说明:
   - 默认只读体检数据库状态、扫描根目录、四引擎 CLI 可用性与信任覆盖率、
     项目伴生 CLI 陈旧/缺失计数、ULTE 本地遥测索引健康度，以及旧版 ai-project-manager MCP 残留状态。
   - --clean-legacy-mcp：从 ~/.claude.json、~/.gemini/config/mcp_config.json、
-    ~/.codex/config.toml 安全移除旧版 ai-project-manager MCP 条目
+    ~/.codex/config.toml 和 T3 环境（需在线，通过 RPC）移除旧版 ai-project-manager MCP 条目
     （原子写回 / toml_edit 无损保留注释，并自动备份 .ai-pm.bak；建议先 --dry-run）。
+  - --mcp-health：只读核对 Codex、插件、T3 环境和 CC Switch，不启动服务。
+  - --probe-mcp：用普通用户权限初始化已启用的 MCP（会启动程序或连接远程服务，不调用工具）。--dry-run 仅列配置。
+  - --repair-codex-paths：修复 Windows 商店版 Codex 更新后的失效路径（先用 --dry-run 预览）。
   - --rebuild-telemetry：清空并全量重建 ULTE 本地遥测索引库（支持 --dry-run 预演）。"#
         }
         "cli" => {

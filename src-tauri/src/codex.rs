@@ -644,7 +644,7 @@ pub fn open_codex_app(project_path: Option<&str>) -> Result<String, String> {
 
 static CODEX_CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-fn config_lock() -> &'static Mutex<()> {
+pub(crate) fn config_lock() -> &'static Mutex<()> {
     CODEX_CONFIG_LOCK.get_or_init(|| Mutex::new(()))
 }
 
@@ -659,7 +659,7 @@ fn load_config_doc(path: &Path) -> Result<DocumentMut, String> {
         .map_err(|e| format!("解析 ~/.codex/config.toml 失败（已中止写入保护原文件）: {e}"))
 }
 
-fn write_config_doc_safely(path: &Path, doc: &DocumentMut) -> Result<(), String> {
+pub(crate) fn write_config_doc_safely(path: &Path, doc: &DocumentMut) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建 ~/.codex 目录失败: {e}"))?;
     }
@@ -674,12 +674,7 @@ fn write_config_doc_safely(path: &Path, doc: &DocumentMut) -> Result<(), String>
         next_launcher_nonce()
     ));
     fs::write(&tmp, content.as_bytes()).map_err(|e| format!("写入临时 config.toml 失败: {e}"))?;
-    fs::rename(&tmp, path).or_else(|_| {
-        fs::write(path, content.as_bytes())
-            .map_err(|e| format!("更新 config.toml 失败: {e}"))?;
-        let _ = fs::remove_file(&tmp);
-        Ok(())
-    })
+    crate::claude_config::atomic_replace_file(&tmp, path)
 }
 
 fn is_path_trusted_in_doc(doc: &DocumentMut, project_path: &str) -> (bool, usize) {

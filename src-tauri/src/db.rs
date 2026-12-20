@@ -28,6 +28,8 @@ pub struct Database {
     /// Dedicated concurrent read-only WAL connection for file-backed DBs so UI reads
     /// never block behind background index/token/cache write transactions.
     read_conn: Option<Arc<Mutex<Connection>>>,
+    /// True only for `open_in_memory()` test databases so host-OS session discovery stays isolated.
+    is_in_memory: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -67,6 +69,7 @@ impl Database {
         let mut db = Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
+            is_in_memory: false,
         };
         db.init_schema()?;
         // Open concurrent read-only WAL connection after schema + WAL mode are initialized
@@ -115,9 +118,14 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
+            is_in_memory: true,
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.is_in_memory
     }
 
     fn init_schema(&self) -> Result<(), String> {
@@ -457,7 +465,29 @@ impl Database {
     }
 
     pub fn ignore_project(&self, project_id: &str, reason: Option<String>) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        self.ignore_checked(project_id, reason, None)
+    }
+
+    pub(crate) fn ignore_checked(
+        &self,
+        project_id: &str,
+        reason: Option<String>,
+        expected: Option<&ProjectRecord>,
+    ) -> Result<(), String> {
+        let mut writer = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        if let Some(project) = expected {
+            let safe: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1 AND path = ?2 AND updated_at = ?3
+                 AND NOT EXISTS(SELECT 1 FROM change_items WHERE project_id = ?1)
+                 AND NOT EXISTS(SELECT 1 FROM progress_entries WHERE project_id = ?1))",
+                params![project_id, project.path, project.updated_at], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !safe {
+                return Err("项目记录已变化，请重新检测".into());
+            }
+        }
         let proj_path: Option<String> = conn
             .query_row(
                 "SELECT path FROM projects WHERE id = ?1",
@@ -482,6 +512,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let _ = conn.execute("DELETE FROM telemetry_git_commits WHERE project_id = ?1", params![project_id]);
         let _ = conn.execute("DELETE FROM telemetry_git_heads WHERE project_id = ?1", params![project_id]);
+        conn.commit().map_err(|e| e.to_string())?;
         crate::telemetry::bump_telemetry_epoch();
         Ok(())
     }
@@ -672,12 +703,27 @@ impl Database {
 
     /// Batch upsert discovered directories inside a single SQLite transaction (eliminates O(D) autocommit overhead).
     pub fn upsert_discovered_projects_batch(&self, raw_paths: &[String]) -> Result<(), String> {
-        if raw_paths.is_empty() {
-            return Ok(());
+        let items: Vec<(String, LifecycleStage)> = raw_paths
+            .iter()
+            .map(|p| (p.clone(), LifecycleStage::Inbox))
+            .collect();
+        self.upsert_discovered_projects_with_stage(&items).map(|_| ())
+    }
+
+    /// Upsert discovered projects with explicit initial stage for newly inserted records.
+    /// Existing projects keep their current stage; only missing/path-case drift is refreshed.
+    /// Returns only the newly inserted `ProjectRecord`s so callers can surface undoable toasts.
+    pub fn upsert_discovered_projects_with_stage(
+        &self,
+        items: &[(String, LifecycleStage)],
+    ) -> Result<Vec<ProjectRecord>, String> {
+        if items.is_empty() {
+            return Ok(Vec::new());
         }
         let now = Utc::now().to_rfc3339();
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut newly_inserted: Vec<ProjectRecord> = Vec::new();
         {
             let mut select_stmt = tx
                 .prepare("SELECT id, path, is_missing FROM projects WHERE path_key = ?1")
@@ -688,11 +734,11 @@ impl Database {
             let mut insert_stmt = tx
                 .prepare(
                     "INSERT INTO projects (id, path, path_key, folder_name, display_name, stage, current_focus, tags_json, is_manual, is_missing, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, NULL, 'inbox', '', '[]', 0, 0, ?5, ?5)",
+                     VALUES (?1, ?2, ?3, ?4, NULL, ?5, '', '[]', 0, 0, ?6, ?6)",
                 )
                 .map_err(|e| e.to_string())?;
 
-            for raw_path in raw_paths {
+            for (raw_path, initial_stage) in items {
                 let norm = normalize_display_path(raw_path);
                 let key = path_key(&norm);
                 let folder_name = Path::new(&norm)
@@ -713,13 +759,50 @@ impl Database {
                 } else {
                     let id = Uuid::new_v4().to_string();
                     insert_stmt
-                        .execute(params![id, norm, key, folder_name, now])
+                        .execute(params![
+                            &id,
+                            &norm,
+                            &key,
+                            &folder_name,
+                            initial_stage.as_str(),
+                            &now
+                        ])
                         .map_err(|e| format!("保存项目失败: {e}"))?;
+                    newly_inserted.push(ProjectRecord {
+                        id,
+                        path: norm,
+                        folder_name,
+                        display_name: None,
+                        stage: initial_stage.clone(),
+                        project_kind: None,
+                        priority: Priority::Medium,
+                        group_name: None,
+                        current_focus: String::new(),
+                        tags: Vec::new(),
+                        is_manual: false,
+                        is_missing: false,
+                        is_pinned: false,
+                        is_hidden: false,
+                        sort_order: None,
+                        last_reviewed_commit: None,
+                        last_reviewed_at: None,
+                        last_init_checked_commit: None,
+                        last_init_checked_at: None,
+                        skip_github_check: false,
+                        skip_version_check: false,
+                        skip_review_check: false,
+                        custom_commands: Vec::new(),
+                        preferred_ai_engine: None,
+                        companion_cli: None,
+                        value_tier: None,
+                        created_at: now.clone(),
+                        updated_at: now.clone(),
+                    });
                 }
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(newly_inserted)
     }
 
     pub fn set_project_missing(&self, id: &str, is_missing: bool) -> Result<(), String> {
@@ -2606,6 +2689,9 @@ impl Database {
                 "auto_sync_stage_to_sessions" => {
                     settings.auto_sync_stage_to_sessions = v == "true" || v == "1";
                 }
+                "auto_discover_projects" => {
+                    settings.auto_discover_projects = v != "false" && v != "0";
+                }
                 "auto_import_t3_projects" => {
                     settings.auto_import_t3_projects = v == "true" || v == "1";
                 }
@@ -2847,6 +2933,10 @@ impl Database {
             (
                 "auto_sync_stage_to_sessions",
                 settings.auto_sync_stage_to_sessions.to_string(),
+            ),
+            (
+                "auto_discover_projects",
+                settings.auto_discover_projects.to_string(),
             ),
             (
                 "auto_import_t3_projects",
@@ -3969,6 +4059,10 @@ impl Database {
             (
                 "auto_sync_stage_to_sessions",
                 payload.settings.auto_sync_stage_to_sessions.to_string(),
+            ),
+            (
+                "auto_discover_projects",
+                payload.settings.auto_discover_projects.to_string(),
             ),
             (
                 "auto_import_t3_projects",

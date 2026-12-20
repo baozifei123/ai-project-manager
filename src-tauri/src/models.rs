@@ -1387,6 +1387,8 @@ pub struct GlobalChangeItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectDetail {
+    #[serde(default)]
+    pub worktrees: Vec<crate::project_dirs::Worktree>,
     pub view: ProjectView,
     pub progress_entries: Vec<ProgressEntry>,
     pub change_items: Vec<ChangeItem>,
@@ -1475,7 +1477,10 @@ pub struct AppSettings {
     /// Auto-sync workbench project stage/hide/pin changes to T3 Code & Claude Agent Stealth.
     #[serde(default)]
     pub auto_sync_stage_to_sessions: bool,
-    /// Auto-adopt newly discovered T3 Code session projects into workbench (`active` stage).
+    /// Auto-discover and ingest projects from enabled AI engines & scan roots (default: true).
+    #[serde(default = "default_true")]
+    pub auto_discover_projects: bool,
+    /// Legacy alias kept for backup/schema compatibility; unified under `auto_discover_projects`.
     #[serde(default)]
     pub auto_import_t3_projects: bool,
     /// Offer a Toast quick action to record project progress when settling/archiving/hiding a session.
@@ -1617,6 +1622,7 @@ impl Default for AppSettings {
             codex_default_approval: String::new(),
             enabled_ai_engines: default_enabled_ai_engines(),
             auto_sync_stage_to_sessions: false,
+            auto_discover_projects: true,
             auto_import_t3_projects: false,
             prompt_progress_on_session_close: true,
             ignored_cli_commands: Vec::new(),
@@ -1640,6 +1646,54 @@ pub struct T3ProjectActivitySummary {
     pub last_active_ts: Option<i64>,
     #[serde(default)]
     pub is_archived: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoDiscoveredProject {
+    pub id: String,
+    pub path: String,
+    pub folder_name: String,
+    pub stage: LifecycleStage,
+    pub sources: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryCandidateItem {
+    pub path: String,
+    pub folder_name: String,
+    pub sources: Vec<String>,
+    pub initial_stage: LifecycleStage,
+    pub last_active_ts: Option<i64>,
+    pub session_count: usize,
+    pub live_count: usize,
+    #[serde(default)]
+    pub rolled_up_from: Option<String>,
+    #[serde(default)]
+    pub managed_parent: Option<String>,
+    #[serde(default)]
+    pub is_user_home: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverySkipItem {
+    pub path: String,
+    pub sources: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDiscoveryReport {
+    pub auto_discover_enabled: bool,
+    pub dry_run: bool,
+    pub lookback_days: u32,
+    pub ingested: Vec<AutoDiscoveredProject>,
+    pub would_ingest: Vec<DiscoveryCandidateItem>,
+    pub skipped: Vec<DiscoverySkipItem>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

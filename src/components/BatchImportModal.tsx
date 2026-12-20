@@ -24,6 +24,9 @@ import type {
 type ImportTab = "agent_view" | "local";
 
 interface DiscoveredDirRow extends DiscoveredAgentDir {
+  sources: string[];
+  sessionCount?: number;
+  lastActiveTs?: number | null;
   fromT3?: boolean;
   t3ActiveThreads?: number;
   t3RunningThreads?: number;
@@ -80,13 +83,43 @@ export function BatchImportModal({
   const loadAgentDirs = async () => {
     setLoadingAgentDirs(true);
     try {
-      const [claudeList, t3List] = await Promise.all([
+      const [sessionList, claudeList, t3List] = await Promise.all([
+        api.listUnmanagedSessionDirs().catch(() => []),
         api.listUnmanagedAgentViewDirs().catch(() => []),
         api.listUnmanagedT3Projects().catch(() => []),
       ]);
       const byKey = new Map<string, DiscoveredDirRow>();
+      for (const s of sessionList) {
+        const key = normalizeWinPathKey(s.path);
+        byKey.set(key, {
+          path: s.path,
+          folderName: s.folderName,
+          visibleCount: 0,
+          liveCount: s.liveCount,
+          activeInViewCount: 0,
+          hiddenCount: 0,
+          isUserHome: Boolean(s.isUserHome),
+          managedParent: s.managedParent ?? null,
+          sources: [...s.sources],
+          sessionCount: s.sessionCount,
+          lastActiveTs: s.lastActiveTs,
+          fromT3: s.sources.includes("t3"),
+        });
+      }
       for (const d of claudeList) {
-        byKey.set(normalizeWinPathKey(d.path), { ...d });
+        const key = normalizeWinPathKey(d.path);
+        const existing = byKey.get(key);
+        if (existing) {
+          existing.visibleCount = d.visibleCount;
+          existing.liveCount = Math.max(existing.liveCount, d.liveCount);
+          existing.activeInViewCount = d.activeInViewCount;
+          existing.hiddenCount = d.hiddenCount;
+          if (!existing.sources.includes("claude")) {
+            existing.sources.push("claude");
+          }
+        } else {
+          byKey.set(key, { ...d, sources: ["claude"] });
+        }
       }
       for (const t of t3List) {
         const key = normalizeWinPathKey(t.path);
@@ -96,6 +129,9 @@ export function BatchImportModal({
           existing.t3ActiveThreads = t.activeThreads;
           existing.t3RunningThreads = t.runningThreads;
           existing.t3TotalThreads = t.totalThreads;
+          if (!existing.sources.includes("t3")) {
+            existing.sources.push("t3");
+          }
         } else {
           byKey.set(key, {
             path: t.path,
@@ -106,6 +142,7 @@ export function BatchImportModal({
             hiddenCount: 0,
             isUserHome: t.isUserHome,
             managedParent: t.managedParent,
+            sources: ["t3"],
             fromT3: true,
             t3ActiveThreads: t.activeThreads,
             t3RunningThreads: t.runningThreads,
@@ -406,13 +443,28 @@ export function BatchImportModal({
             className="h-4 w-4 rounded accent-[var(--accent-solid)]"
           />
           <div className="min-w-0">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {d.folderName}
               </span>
+              {d.sources.includes("claude") && (
+                <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  Claude
+                </span>
+              )}
               {d.fromT3 && (
                 <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
-                  T3 Code · {d.t3TotalThreads ?? d.t3ActiveThreads ?? 0} 线程
+                  T3{d.t3TotalThreads != null ? ` · ${d.t3TotalThreads} 线程` : ""}
+                </span>
+              )}
+              {d.sources.includes("codex") && (
+                <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                  Codex
+                </span>
+              )}
+              {d.sources.includes("agy") && (
+                <span className="shrink-0 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                  AGY
                 </span>
               )}
               {parentName && (
@@ -432,7 +484,11 @@ export function BatchImportModal({
         <div className="shrink-0">
           {d.fromT3 && d.visibleCount === 0 && d.hiddenCount === 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/12 px-2 py-0.5 text-[10.5px] font-medium text-cyan-700 dark:text-cyan-300">
-              T3 {d.t3ActiveThreads ?? 0} 活跃
+              T3 {d.t3ActiveThreads ?? d.sessionCount ?? 0} 活跃
+            </span>
+          ) : d.visibleCount === 0 && d.hiddenCount === 0 && (d.sessionCount ?? 0) > 0 ? (
+            <span className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+              会话 {d.sessionCount}
             </span>
           ) : (
             renderPresencePill(
@@ -461,10 +517,10 @@ export function BatchImportModal({
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--text-primary)]">
               <FolderPlus className="h-4 w-4 text-[var(--accent)]" />
-              批量导入项目目录
+              手动导入目录（兜底入口）
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              实时标注每个目录是否在 Claude Agent View 中露面，方便导入后判断是否需要隐身
+              近 14 天活跃的四引擎会话与扫描根目录会自动发现并纳管；此处用于捞回更早的历史会话或手动添加冷门零会话目录
             </p>
           </div>
           <button
@@ -487,7 +543,7 @@ export function BatchImportModal({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              从会话发现 · Claude / T3 ({agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})
+              四引擎历史会话 ({agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})
               {agentDirs.some((d) => !d.isUserHome && d.managedParent) && (
                 <span className="ml-1 text-[10px] opacity-65">
                   + {agentDirs.filter((d) => !d.isUserHome && d.managedParent).length} 内含

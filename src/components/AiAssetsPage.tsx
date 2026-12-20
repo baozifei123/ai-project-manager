@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
+import { McpHealthPanel } from "./ai-config/McpHealthPanel";
 import { clearAllAiConfigCaches } from "../lib/aiConfigCache";
 import {
   getCachedAiAssetsInventory,
@@ -51,6 +52,8 @@ function loadSavedAssetsTab(): AssetsTab {
 
 interface Props {
   autoCheckNonce?: number;
+  openMcp?: boolean;
+  onMcpOpened?: () => void;
   onRadarUpdated?: (report: AiUpdateRadarReport) => void;
   onToast: (msg: string, tone?: "success" | "error" | "info") => void;
 }
@@ -89,6 +92,8 @@ function mcpSourceLabel(kind: McpUpdateItem["sourceKind"]): string {
 
 export function AiAssetsPage({
   autoCheckNonce = 0,
+  openMcp,
+  onMcpOpened,
   onRadarUpdated,
   onToast,
 }: Props) {
@@ -104,6 +109,13 @@ export function AiAssetsPage({
   const [mcpFilter, setMcpFilter] = useState<McpFilter>("all");
   const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
   const handledAutoCheckRef = useRef(0);
+  const [mcpScan, setMcpScan] = useState(0);
+  useEffect(() => {
+    if (!openMcp) return;
+    setTab("mcps");
+    setMcpScan(n => n + 1);
+    onMcpOpened?.();
+  }, [openMcp, onMcpOpened]);
 
   useEffect(() => {
     try {
@@ -990,6 +1002,7 @@ export function AiAssetsPage({
           )}
 
           {/* VIEW 3: Global MCP Matrix */}
+          {tab === "mcps" && <McpHealthPanel scanRequest={mcpScan} onRefresh={loadInventory} />}
           {inventory && tab === "mcps" && (
             <div className="pm-card overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
               <table className="w-full min-w-[680px] text-left text-xs">

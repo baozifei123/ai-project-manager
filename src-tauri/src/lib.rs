@@ -9,9 +9,12 @@ pub mod cli_toolbox;
 pub mod codex;
 mod commands;
 pub mod db;
+pub mod discovery;
 pub mod git_ops;
+pub mod mcp_health;
 pub mod models;
 pub mod rankings;
+pub mod project_dirs;
 pub mod scanner;
 pub mod session_search;
 pub mod skill_security;
@@ -1518,11 +1521,20 @@ pub fn run() {
                     app.handle().clone(),
                     db_state.inner().clone(),
                 );
+                t3code::start_t3_foreground_read_watcher(
+                    app.handle().clone(),
+                    db_state.inner().clone(),
+                );
+                mcp_health::start_monitor(app.handle().clone(), db_state.inner().clone());
                 agent_stealth::start_stealth_fs_watcher(app.handle().clone());
                 agent_stealth::start_auto_hibernate_scheduler(app.handle().clone());
                 telemetry::start_telemetry_watcher_and_prewarm(
                     db_state.inner().clone(),
                     Some(app.handle().clone()),
+                );
+                discovery::start_project_discovery_watcher(
+                    db_state.inner().clone(),
+                    app.handle().clone(),
                 );
             }
 
@@ -1591,11 +1603,15 @@ pub fn run() {
             commands::batch_add_manual_projects,
             commands::list_child_directories,
             commands::list_unmanaged_agent_view_dirs,
+            commands::list_unmanaged_session_dirs,
+            commands::run_project_discovery,
             commands::update_project,
             commands::relocate_project,
             commands::ignore_project,
             commands::delete_project,
             commands::remove_project_from_manager,
+            commands::inspect_project_dirs,
+            commands::clean_project_residue,
             commands::list_scan_roots,
             commands::add_scan_root,
             commands::toggle_scan_root,
@@ -1881,6 +1897,9 @@ pub fn run() {
             commands::get_codex_trust_overview,
             commands::trust_all_managed_codex_directories,
             commands::update_codex_behavior,
+            commands::codex_mcp_health,
+            commands::mcp_monitor_status,
+            commands::probe_codex_mcps,
             commands::toggle_codex_mcp_server,
             commands::remove_codex_mcp_server,
             commands::sync_selected_claude_mcps_to_codex,

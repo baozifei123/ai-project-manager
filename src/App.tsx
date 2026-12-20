@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { McpMonitorBanner } from "./components/ai-config/McpMonitorBanner";
 import { type JobRecord } from "./components/ActionJobDrawer";
 import { PageViewSkeleton } from "./components/Skeletons";
 import { TitleBar } from "./components/TitleBar";
@@ -113,6 +114,7 @@ import {
   type AiEngine,
   type AiUpdateRadarReport,
   type AppSettings,
+  type AutoDiscoveredProject,
   type AutoHideRunInfo,
   type ChangeKind,
   type LifecycleStage,
@@ -151,6 +153,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   stealthShortcutEnabled: true,
   visualPreset: "neutral",
   autoSyncStageToSessions: false,
+  autoDiscoverProjects: true,
   autoImportT3Projects: false,
   promptProgressOnSessionClose: true,
   codexDefaultModel: "",
@@ -176,6 +179,7 @@ export function App() {
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
   const [assetsAutoCheckNonce, setAssetsAutoCheckNonce] = useState(0);
+  const [openMcp, setOpenMcp] = useState(false);
   const [cliBadgeStats, setCliBadgeStats] = useState<{
     boundCount: number;
     alertCount: number;
@@ -321,7 +325,6 @@ export function App() {
   }, [dismissedT3Keys]);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
-  const autoImportingT3Ref = useRef(false);
   const pullingT3StateRef = useRef(false);
   const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
     () => {
@@ -553,33 +556,17 @@ export function App() {
       ]);
       setT3ActivityMap(actMap);
       setT3Overview(t3Ov);
+      const autoDiscoverOn = curSettings.autoDiscoverProjects ?? true;
       const cleanCandidates = unmanaged.filter(
         (c) => !c.isUserHome && !c.managedParent
       );
-      if (
-        curSettings.autoImportT3Projects &&
-        cleanCandidates.length > 0 &&
-        !autoImportingT3Ref.current
-      ) {
-        autoImportingT3Ref.current = true;
-        try {
-          const rep = await api.adoptT3ProjectsAsActive(
-            cleanCandidates.map((c) => c.path)
-          );
-          if (rep.succeeded > 0) {
-            await syncFastSnapshot();
-            pushToast(
-              `已自动纳管 ${rep.succeeded} 个 T3 Code 新会话项目到工作台`,
-              "success"
-            );
-            setUnmanagedT3Projects([]);
-            return;
-          }
-        } finally {
-          autoImportingT3Ref.current = false;
-        }
+      if (autoDiscoverOn) {
+        // Unified auto-discovery handles recent 4-engine sessions automatically;
+        // suppress the persistent TitleBar T3 banner to keep the workspace clean.
+        setUnmanagedT3Projects([]);
+      } else {
+        setUnmanagedT3Projects(cleanCandidates);
       }
-      setUnmanagedT3Projects(cleanCandidates);
     } catch {
       // ignore transient T3 SQLite errors
     }
@@ -1067,6 +1054,50 @@ export function App() {
       if (disposed) fn();
       else unlistenDb = fn;
     });
+    let unlistenAutoDiscovered: (() => void) | null = null;
+    listen<AutoDiscoveredProject[]>("projects-auto-discovered", (ev) => {
+      const items = Array.isArray(ev.payload) ? ev.payload : [];
+      if (items.length === 0) return;
+      void syncFastSnapshot();
+      setRefreshNonce((n) => n + 1);
+      const preview = items
+        .slice(0, 2)
+        .map((p) => p.folderName)
+        .join("、");
+      const suffix = items.length > 2 ? ` 等 ${items.length} 个` : "";
+      const idsToUndo = items.map((p) => p.id);
+      pushToast(
+        `已自动纳管 ${items.length} 个新项目（${preview}${suffix}）`,
+        "success",
+        {
+          label: "撤销并忽略",
+          onClick: () => {
+            void (async () => {
+              let removed = 0;
+              for (const id of idsToUndo) {
+                try {
+                  await api.removeProjectFromManager(id);
+                  removed += 1;
+                } catch {
+                  // ignore individual failure
+                }
+              }
+              await syncFastSnapshot();
+              setRefreshNonce((n) => n + 1);
+              if (removed > 0) {
+                pushToast(
+                  `已撤销并永久忽略 ${removed} 个项目（可在设置 → 已忽略目录中恢复）`,
+                  "info"
+                );
+              }
+            })();
+          },
+        }
+      );
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenAutoDiscovered = fn;
+    });
     return () => {
       disposed = true;
       if (t3Timer !== null) window.clearTimeout(t3Timer);
@@ -1075,6 +1106,7 @@ export function App() {
       if (unlistenErr) unlistenErr();
       if (unlistenT3) unlistenT3();
       if (unlistenDb) unlistenDb();
+      if (unlistenAutoDiscovered) unlistenAutoDiscovered();
     };
   }, [pushToast, loadStealthOverview, refreshT3LinkageState, syncFastSnapshot]);
 
@@ -1996,6 +2028,11 @@ export function App() {
         />
 
         <main className="pm-workspace-bg flex min-w-0 flex-1 flex-col overflow-hidden">
+        <McpMonitorBanner onOpen={() => {
+          setAssetsAutoCheckNonce(0);
+          setOpenMcp(true);
+          handleSelectTab("assets");
+        }} />
         <div className="min-h-0 flex-1 overflow-hidden">
         <PageErrorBoundary
           resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
@@ -2306,6 +2343,8 @@ export function App() {
             ) : activeTab === "assets" ? (
               <AiAssetsPage
                 autoCheckNonce={assetsAutoCheckNonce}
+                openMcp={openMcp}
+                onMcpOpened={() => setOpenMcp(false)}
                 onRadarUpdated={setCachedUpdateRadar}
                 onToast={pushToast}
               />

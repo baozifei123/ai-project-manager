@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
+import { McpHealthPanel } from "./McpHealthPanel";
 import type {
   AgyMcpSyncSelection,
   ProjectCodexProfile,
@@ -416,6 +417,8 @@ export function CodexConfigWorkspace({
             </button>
           )}
         </div>
+
+        <McpHealthPanel onRefresh={() => loadProfile(true)} />
 
         {syncOpen && (
           <div className="mb-3 space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-3 text-xs">

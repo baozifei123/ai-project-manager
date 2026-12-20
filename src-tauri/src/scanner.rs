@@ -54,7 +54,7 @@ fn file_mtime_and_len(path: &Path) -> Option<(i64, u64)> {
 }
 
 /// Resolve `(git_dir, common_dir)` for standard `.git` folders and linked worktrees.
-fn resolve_git_dirs(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_git_dirs(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot_git = project_dir.join(".git");
     if dot_git.is_dir() {
         return Some((dot_git.clone(), dot_git));
@@ -1823,40 +1823,19 @@ pub fn infer_project_kind(project_dir: &Path) -> ProjectKind {
     ProjectKind::General
 }
 
-pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {    let settings = db.get_settings()?;
-    let roots = db.list_scan_roots()?;
-    let ignored = db.list_ignored_directories()?;
-    let ignored_keys: HashSet<String> = ignored.iter().map(|i| path_key(&i.path)).collect();
+pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
+    sync_and_scan_all_with_discovery(db).map(|(views, _)| views)
+}
 
-    // 1. Discover immediate subdirectories of enabled scan roots (single batched SQLite transaction)
-    let mut discovered_paths: Vec<String> = Vec::new();
-    for root in roots.iter().filter(|r| r.enabled) {
-        let root_path = Path::new(&root.path);
-        if !root_path.is_dir() {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(root_path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_dir() {
-                continue;
-            }
-            let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if name.starts_with('.') {
-                continue;
-            }
-            let p_str = p.to_string_lossy().to_string();
-            if ignored_keys.contains(&path_key(&p_str)) {
-                continue;
-            }
-            discovered_paths.push(p_str);
-        }
-    }
-    let _ = db.upsert_discovered_projects_batch(&discovered_paths);
+pub fn sync_and_scan_all_with_discovery(
+    db: &Database,
+) -> Result<(Vec<ProjectView>, Vec<crate::models::AutoDiscoveredProject>), String> {
+    let settings = db.get_settings()?;
+
+    // 1. Unified discovery across enabled scan roots and all enabled AI engines
+    let discovered = crate::discovery::discover_and_ingest_projects(db, false, None)
+        .map(|rep| rep.ingested)
+        .unwrap_or_default();
 
     // 2. Load all projects and check directory existence (never auto-delete!)
     let mut projects = db.list_projects()?;
@@ -1975,7 +1954,7 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {   
     let _ = db.upsert_project_probe_snapshots(&snapshot_rows);
 
     views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
-    Ok(views)
+    Ok((views, discovered))
 }
 
 /// Fast SQLite-only snapshot for instant first paint; hydrates persisted probe snapshots on cold start.

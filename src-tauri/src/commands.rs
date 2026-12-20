@@ -46,9 +46,35 @@ pub async fn list_projects_fast(db: State<'_, Database>) -> Result<Vec<ProjectVi
 }
 
 #[tauri::command]
-pub async fn scan_all_projects(db: State<'_, Database>) -> Result<Vec<ProjectView>, String> {
+pub async fn inspect_project_dirs(
+    db: State<'_, Database>,
+) -> Result<crate::project_dirs::DirectoryReport, String> {
     let db = db.inner().clone();
-    run_blocking(move || scanner::sync_and_scan_all(&db)).await
+    run_blocking(move || crate::project_dirs::inspect(&db)).await
+}
+
+#[tauri::command]
+pub async fn clean_project_residue(
+    db: State<'_, Database>,
+    preview: crate::project_dirs::Residue,
+    recycle: bool,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::project_dirs::clean(&db, preview, recycle)).await
+}
+
+#[tauri::command]
+pub async fn scan_all_projects(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<Vec<ProjectView>, String> {
+    let db = db.inner().clone();
+    let (views, discovered) =
+        run_blocking(move || scanner::sync_and_scan_all_with_discovery(&db)).await?;
+    if !discovered.is_empty() {
+        let _ = app.emit("projects-auto-discovered", &discovered);
+    }
+    Ok(views)
 }
 
 #[tauri::command]
@@ -76,6 +102,7 @@ pub async fn get_project_detail(
             scanner::detect_runbook_commands(Path::new(&view.project.path))
         };
         Ok(ProjectDetail {
+            worktrees: crate::project_dirs::linked_to(Path::new(&view.project.path)),
             view,
             progress_entries,
             change_items,
@@ -254,6 +281,30 @@ pub async fn list_unmanaged_agent_view_dirs(
 }
 
 #[tauri::command]
+pub async fn list_unmanaged_session_dirs(
+    db: State<'_, Database>,
+) -> Result<Vec<crate::models::DiscoveryCandidateItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::discovery::list_unmanaged_session_dirs(&db)).await
+}
+
+#[tauri::command]
+pub async fn run_project_discovery(
+    app: AppHandle,
+    db: State<'_, Database>,
+    dry_run: Option<bool>,
+) -> Result<crate::models::ProjectDiscoveryReport, String> {
+    let db = db.inner().clone();
+    let dry = dry_run.unwrap_or(false);
+    let rep =
+        run_blocking(move || crate::discovery::discover_and_ingest_projects(&db, dry, None)).await?;
+    if !dry && !rep.ingested.is_empty() {
+        let _ = app.emit("projects-auto-discovered", &rep.ingested);
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
 pub async fn update_project(
     db: State<'_, Database>,
     input: UpdateProjectInput,
@@ -315,7 +366,9 @@ pub fn add_scan_root(db: State<'_, Database>, path: String) -> Result<ScanRoot, 
     if !Path::new(&path).is_dir() {
         return Err("扫描根目录不存在".to_string());
     }
-    db.add_scan_root(&path)
+    let root = db.add_scan_root(&path)?;
+    crate::discovery::notify_scan_roots_changed();
+    Ok(root)
 }
 
 #[tauri::command]
@@ -324,12 +377,16 @@ pub fn toggle_scan_root(
     id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    db.toggle_scan_root(&id, enabled)
+    db.toggle_scan_root(&id, enabled)?;
+    crate::discovery::notify_scan_roots_changed();
+    Ok(())
 }
 
 #[tauri::command]
 pub fn delete_scan_root(db: State<'_, Database>, id: String) -> Result<(), String> {
-    db.delete_scan_root(&id)
+    db.delete_scan_root(&id)?;
+    crate::discovery::notify_scan_roots_changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -4054,6 +4111,32 @@ pub async fn update_codex_behavior(
         )
     })
     .await
+}
+
+#[tauri::command]
+pub fn mcp_monitor_status() -> Option<crate::mcp_health::Notice> {
+    crate::mcp_health::latest()
+}
+
+#[tauri::command]
+pub async fn probe_codex_mcps(db: State<'_, Database>) -> Result<crate::mcp_health::probe::Results, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let home = resolve_effective_t3_home(&db, None);
+        crate::mcp_health::probe::desktop(home.as_deref())
+    }).await
+}
+
+#[tauri::command]
+pub async fn codex_mcp_health(
+    db: State<'_, Database>,
+    action: Option<crate::mcp_health::Action>,
+) -> Result<crate::mcp_health::Report, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let home = resolve_effective_t3_home(&db, None);
+        crate::mcp_health::check(home.as_deref(), action)
+    }).await
 }
 
 #[tauri::command]

@@ -38,6 +38,7 @@ import type {
   TokenCacheStats,
 } from "../types";
 import { ClaudeTrustCard } from "./ClaudeTrustCard";
+import { ProjectResidues } from "./ProjectResidues";
 import type { ConfirmState } from "./ConfirmModal";
 
 export type SettingsTabId = "engines" | "workspace" | "desktop" | "data";
@@ -901,7 +902,7 @@ export function SettingsPage({
                 扫描根目录 (Scan Roots)
               </h2>
               <p className="text-xs text-[var(--text-muted)]">
-                自动发现这些目录的直接一级子文件夹作为候选项目
+                仅发现一级子目录，自动跳过关联工作树和仅含依赖缓存的目录。
               </p>
             </div>
             <button
@@ -955,6 +956,18 @@ export function SettingsPage({
             </div>
           )}
         </section>
+
+        <ProjectResidues
+          key={JSON.stringify(roots)}
+          onConfirm={onConfirm}
+          onToast={onToast}
+          onChanged={async () => {
+            clearAllPageCaches();
+            invalidateT3OverviewCache();
+            await loadMeta();
+            onRescanRequired();
+          }}
+        />
 
         {/* Local Extra Skill Vaults */}
         <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
@@ -1857,11 +1870,11 @@ export function SettingsPage({
             <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
               <input
                 type="checkbox"
-                checked={Boolean(draft.autoImportT3Projects)}
+                checked={draft.autoDiscoverProjects ?? true}
                 onChange={(e) => {
                   const next: AppSettings = {
                     ...draft,
-                    autoImportT3Projects: e.target.checked,
+                    autoDiscoverProjects: e.target.checked,
                   };
                   setDraft(next);
                   handleSaveSettings(next);
@@ -1870,10 +1883,10 @@ export function SettingsPage({
               />
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
-                  自动静默导入 T3 Code 新会话项目（默认进入「进行中」）
+                  自动发现并纳管新项目（默认开启）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  关闭时在工作台顶部弹出轻量发现条一键确认；开启后自动纳管 T3 新开目录（自动跳过主目录、Temp 临时目录与已忽略目录）。
+                  自动扫描已启用 AI 引擎（Claude / T3 / Codex / AGY）近 14 天活跃会话目录并直接入库为「开发中」（扫描根目录下的纯本地仓库仍入「待整理」）。自动排除系统/容器根、Worktree 与已忽略目录，并将 Git 子目录自动归并至仓库根；误收项目可在提示条一键「撤销并忽略」。关闭后改为手动兜底导入。
                 </div>
               </div>
             </label>

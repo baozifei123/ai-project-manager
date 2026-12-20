@@ -5,14 +5,29 @@ use crate::common::{
 use crate::help::module_help;
 use ai_project_manager_lib::agent_stealth;
 use ai_project_manager_lib::db::Database;
+use ai_project_manager_lib::discovery;
 use ai_project_manager_lib::models::{path_key, ChangeStatus, LifecycleStage, UpdateProjectInput};
-use ai_project_manager_lib::scanner;
 use ai_project_manager_lib::t3code;
 use serde_json::json;
 use std::collections::HashSet;
 use std::path::Path;
 pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
     match sub {
+        "residues" => {
+            let report = ai_project_manager_lib::project_dirs::inspect(db)?;
+            let mut lines = vec![format!("只读检测 · {} 个候选目录 · {} 个关联工作树", report.residues.len(), report.worktrees.len())];
+            for r in &report.residues {
+                let detail = r.main_path.as_ref().map(|m| format!("工作树归属 {m}"))
+                    .unwrap_or_else(|| r.entries.join(", "));
+                let reason = r.protected_reason.as_ref().or(r.recycle_blocked.as_ref());
+                lines.push(format!("{} · {} · {}", r.path, detail, reason.map(String::as_str).unwrap_or("可在设置中清理")));
+            }
+            for root in &report.unavailable_roots {
+                lines.push(format!("根目录读取不完整 · {root}"));
+            }
+            print_output(as_json, &json!(report), &lines.join("\n"));
+            Ok(())
+        }
         "list" | "ls" => {
             let projects = db.list_projects()?;
             let counts = db.project_counts()?;
@@ -393,13 +408,74 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
         }
 
         "scan" => {
-            let views = scanner::sync_and_scan_all(db)?;
-            let val = json!({ "ok": true, "total": views.len() });
-            print_output(
-                as_json,
-                &val,
-                &format!("扫描完成，当前共管理 {} 个项目", views.len()),
-            );
+            let dry_run = args.has("dry-run");
+            let report = discovery::discover_and_ingest_projects(db, dry_run, None)?;
+            let total = db.list_projects()?.len();
+            let val = json!({
+                "ok": true,
+                "dryRun": report.dry_run,
+                "autoDiscoverEnabled": report.auto_discover_enabled,
+                "lookbackDays": report.lookback_days,
+                "total": total,
+                "ingested": report.ingested,
+                "wouldIngest": report.would_ingest,
+                "skipped": report.skipped,
+                "message": report.message,
+            });
+            let mut lines: Vec<String> = Vec::new();
+            if dry_run {
+                lines.push(format!(
+                    "[预演] 自动发现={} · 会话回溯 {} 天 · 待新增 {} 个 · 跳过 {} 个（当前在库 {} 个）",
+                    if report.auto_discover_enabled { "开启" } else { "关闭" },
+                    report.lookback_days,
+                    report.would_ingest.len(),
+                    report.skipped.len(),
+                    total
+                ));
+                for c in &report.would_ingest {
+                    let rollup = c
+                        .rolled_up_from
+                        .as_deref()
+                        .map(|r| format!(" (由 {r} 归并)"))
+                        .unwrap_or_default();
+                    lines.push(format!(
+                        "  + [{}] {} [{}] -> {}{}",
+                        c.initial_stage.as_str(),
+                        c.folder_name,
+                        c.sources.join("+"),
+                        c.path,
+                        rollup
+                    ));
+                }
+                for s in report.skipped.iter().take(20) {
+                    lines.push(format!(
+                        "  - [跳过:{}] [{}] {}",
+                        s.reason,
+                        s.sources.join("+"),
+                        s.path
+                    ));
+                }
+                if report.skipped.len() > 20 {
+                    lines.push(format!("  ... 其余 {} 个跳过项已省略（--json 可查看全量）", report.skipped.len() - 20));
+                }
+            } else {
+                lines.push(format!(
+                    "扫描完成：新增纳管 {} 个项目，跳过 {} 个候选目录，当前共管理 {} 个项目",
+                    report.ingested.len(),
+                    report.skipped.len(),
+                    total
+                ));
+                for p in &report.ingested {
+                    lines.push(format!(
+                        "  + [{}] {} [{}] -> {}",
+                        p.stage.as_str(),
+                        p.folder_name,
+                        p.sources.join("+"),
+                        p.path
+                    ));
+                }
+            }
+            print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
 

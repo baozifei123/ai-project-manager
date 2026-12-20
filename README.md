@@ -19,6 +19,8 @@
 ## 核心能力
 
 ### 1. 工作台与项目巡检
+- **工作树归属与缓存过滤**。扫描根目录和发现 T3 项目时，会将经 Git 双向登记确认的工作树归到主仓库，可在主项目的路径菜单中查看。仅含 `node_modules`、`.vite`、`.vite-temp`、`__pycache__` 或 `.pytest_cache` 子目录的文件夹默认跳过。空目录保持原有发现行为，手动添加仍可用。
+- **历史残留检查**。在「设置 → 项目与扫描 → 历史残留与 Git 工作树」点击「检测残留」，或运行 `aipm project residues --json` 只读查看。旧工作树条目只可移出管理器。可清理的缓存目录需要单独确认，操作会将整个目录及其内容移入 Windows 回收站。仅移出管理器会保留磁盘文件并忽略该路径，重新纳管时可手动添加。扫描不会自动移除已有或缺失的项目。
 - **多视图项目总览**：表格视图（表头冻结、自适应列宽、手动拖拽排序）、卡片视图、4 维度拖拽看板（阶段 / 优先级 / 自定义分组 / 类型），以及右侧停靠的 `ProjectMissionBlade` 快速检视面板。
 - **工程与交付健康度**：只读观测 Git 状态、AI Init（`CLAUDE.md` / `AGENTS.md`）滞后感知、CodeGraph 索引时效、三源版本一致性与交付产物就绪度。
 - **3 秒恢复与快捷动作**：按多引擎 + Git 统一活跃时间排序，支持一键续聊/直达线程、跨引擎上下文接力（Cross-Engine Relay）、会话沉淀进展日志（显式 Git 收尾，不静默提交）与快速打开编辑器/终端/目录。
@@ -42,6 +44,21 @@
 - **全局 AI 资产与更新雷达**：集中查看多引擎 MCP（凭据脱敏）、Skills / Plugins / Hooks 与资产更新状态；项目详情支持 3 层配置优先级视图与安全写入（写前校验 + `.ai-pm.bak` 备份；Codex TOML 使用 `toml_edit` 无损保留注释）。
 - **全局待改池（Change Pool）**：跨项目维护 `Feature / Bug / Polish / Chore` 待改项，支持一键打包 Prompt Bundle 交由任意引擎执行。
 - **伴生 CLI 工具箱**：纳管项目自研 CLI 的绑定关系、安装命令与 `--version` 巡检。
+
+在「全局 MCP 矩阵」或项目的 Codex 配置页点击「开始检查」，可核对 Codex 全局服务、插件缓存中的 MCP、T3 环境注册项和 CC Switch 的 Codex 开关。体检只读本地配置，提示同名启用、开关不一致及绝对路径失效，不会启动服务或验证远程登录。多个插件缓存版本无法确认时会提示跳过。
+
+```powershell
+aipm doctor --mcp-health --json
+aipm doctor --probe-mcp --json
+aipm doctor --repair-codex-paths --dry-run --json
+aipm doctor --clean-legacy-mcp --dry-run --json
+```
+
+桌面端启动后会在后台巡检，监听全局配置、插件和 T3 配置文件变动。每 30 秒核对一次 Windows 注册的 Codex 安装位置和 CC Switch 的启用标记，每 30 分钟复查一次完整配置。异常或修复结果在主窗口显示，同一轮运行中持续存在的相同问题只提醒一次。管理器退出后巡检停止。
+
+只有已失效的 Windows 商店版 Codex `node_repl`、`cua_repl` 和通知程序相关路径会自动修复，且要求唯一注册的安装包中存在对应目标。每个被修改的文件都会在旁边保留一份 `.ai-pm.bak`。后台不切换服务、不更新密钥、不清除注册。日常开关继续由 CC Switch 管理。手动修复和旧版清理可以先用 `--dry-run` 预览，确认后去掉该参数执行。旧版清理覆盖 Claude、AGY、Codex 和 T3 环境。T3 需在线且程序名与旧版匹配，写入通过官方 RPC 完成。
+
+「测试全部启用项」和 `doctor --probe-mcp` 仅在手动触发时启动已启用的 stdio 程序或访问 Streamable HTTP 服务，最多同时测试 4 项，单项限时 12 秒。请先确认信任配置的程序。握手成功表示服务响应初始化，不保证具体工具或账号权限可用。测试不会调用业务工具，也不会自动登录或调用凭据辅助程序。使用 OAuth 或托管凭据的服务可能需要在原客户端复核。Windows 管理员桌面进程会将测试交给普通用户权限的 `aipm.exe`，若系统不支持，请在普通终端运行同一测试命令。
 
 ### 6. 无头命令行（`aipm`）
 - 与桌面端共享 `ai_project_manager_lib` 与同一 WAL SQLite 数据库，NSIS 安装包会自动将 `aipm.exe` 部署至 `%USERPROFILE%\.local\bin` 并加入用户 `PATH`。

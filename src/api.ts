@@ -32,6 +32,7 @@ import type {
   CompanionCliConfig,
   CuratedSkillItem,
   DiscoveredAgentDir,
+  DiscoveryCandidateItem,
   ExternalLocalSkillItem,
   FloatingBallDisplayMode,
   FloatingBallThemeMode,
@@ -53,7 +54,14 @@ import type {
   ProjectAgyProfile,
   ProjectAiProfile,
   ProjectCodexProfile,
+  McpHealthAction,
+  McpHealthReport,
+  McpMonitorNotice,
+  McpProbeResult,
   ProjectDetail,
+  ProjectDiscoveryReport,
+  DirectoryReport,
+  ProjectResidue,
   ProjectDocsAndMemory,
   ProjectKind,
   ProjectView,
@@ -125,6 +133,10 @@ export const api = {
     invoke<string[]>("list_child_directories", { parentPath }),
   listUnmanagedAgentViewDirs: () =>
     invoke<DiscoveredAgentDir[]>("list_unmanaged_agent_view_dirs"),
+  listUnmanagedSessionDirs: () =>
+    invoke<DiscoveryCandidateItem[]>("list_unmanaged_session_dirs"),
+  runProjectDiscovery: (dryRun = false) =>
+    invoke<ProjectDiscoveryReport>("run_project_discovery", { dryRun }),
   createProjectScaffold: (input: {
     parentDir: string;
     folderName: string;
@@ -164,6 +176,9 @@ export const api = {
     invoke<boolean>("remove_project_from_manager", { projectId }),
 
   // Scan roots & ignored directories
+  inspectProjectDirs: () => invoke<DirectoryReport>("inspect_project_dirs"),
+  cleanProjectResidue: (preview: ProjectResidue, recycle: boolean) =>
+    invoke<void>("clean_project_residue", { preview, recycle }),
   listScanRoots: () => invoke<ScanRoot[]>("list_scan_roots"),
   addScanRoot: (path: string) => invoke<ScanRoot>("add_scan_root", { path }),
   toggleScanRoot: (id: string, enabled: boolean) =>
@@ -1393,6 +1408,11 @@ export const api = {
       sandboxMode: sandboxMode ?? null,
       approvalPolicy: approvalPolicy ?? null,
     }),
+  mcpMonitorStatus: () => invoke<McpMonitorNotice | null>("mcp_monitor_status"),
+  probeCodexMcps: () => invoke<McpProbeResult[]>("probe_codex_mcps"),
+  codexMcpHealth: (action: McpHealthAction | null = null) =>
+    invoke<McpHealthReport>("codex_mcp_health", { action }),
+
   toggleCodexMcpServer: (name: string, enabled: boolean) =>
     invoke<string>("toggle_codex_mcp_server", { name, enabled }),
   removeCodexMcpServer: (name: string) =>

@@ -4,6 +4,7 @@ use ai_project_manager_lib::claude_config;
 use ai_project_manager_lib::cli_toolbox;
 use ai_project_manager_lib::codex;
 use ai_project_manager_lib::db::Database;
+use ai_project_manager_lib::mcp_health::{self, Action};
 use ai_project_manager_lib::models::LifecycleStage;
 use ai_project_manager_lib::t3code;
 use ai_project_manager_lib::telemetry;
@@ -61,6 +62,7 @@ fn handle_clean_legacy_mcp(
     claude_json: Option<&Path>,
     agy_mcp_path: Option<&Path>,
     codex_toml_path: &Path,
+    t3_root: &Path,
     dry_run: bool,
     as_json: bool,
 ) -> Result<(), String> {
@@ -79,6 +81,9 @@ fn handle_clean_legacy_mcp(
         targets.push(("codex", codex_toml_path.to_path_buf()));
     }
 
+    if let Some(path) = mcp_health::t3_legacy_path(t3_root)? {
+        targets.push(("t3", path));
+    }
     if dry_run {
         let items: Vec<Value> = targets
             .iter()
@@ -123,6 +128,7 @@ fn handle_clean_legacy_mcp(
         let res: Result<bool, String> = match *engine {
             "claude" | "agy" => remove_legacy_json_mcp(path),
             "codex" => codex::remove_codex_mcp_server(LEGACY_MCP_SERVER_NAME).map(|_| true),
+            "t3" => t3code::remove_legacy_mcp(t3_root),
             _ => Ok(false),
         };
         match res {
@@ -191,12 +197,39 @@ pub fn handle_doctor(
         .map(PathBuf::from)
         .or_else(|| home.as_deref().map(antigravity::agy_global_mcp_config_path_at));
     let codex_toml_path = codex::codex_config_toml_path();
+    let t3_home = resolve_t3_home(db, args.get("t3-home"));
+    let t3_root = t3code::resolve_t3_home(t3_home.as_deref());
+
+    if args.has("probe-mcp") && !args.has("dry-run") {
+        let tests = mcp_health::probe::run(t3_home.as_deref())?;
+        if let Some(raw_id) = args.get("mcp-probe-id") {
+            let id = uuid::Uuid::parse_str(raw_id).map_err(|_| "测试任务编号无效")?;
+            let file = fs::File::create_new(mcp_health::probe::reply_file(id))
+                .map_err(|_| "无法创建测试结果文件")?;
+            return serde_json::to_writer(file, &tests).map_err(|_| "无法保存测试结果".into());
+        }
+        let lines = tests.iter().map(|r| format!("{} · {} · {:?} ({} ms)",
+            r.name, r.source, r.status, r.elapsed_ms)).collect::<Vec<_>>();
+        print_output(as_json, &json!({"ok":true,"tests":tests}), &lines.join("\n"));
+        return Ok(());
+    }
+
+    if args.has("mcp-health") || args.has("repair-codex-paths") || args.has("probe-mcp") {
+        let apply = args.has("repair-codex-paths") && !args.has("dry-run") && !args.has("mcp-health");
+        let report = mcp_health::check(t3_home.as_deref(), apply.then_some(Action::RepairPaths))?;
+        let mut lines = vec![format!("MCP 配置检查 · {} 项 · 可修复路径 {} 处 · 已更新 {} 处",
+            report.rows.len(), report.path_changes, report.applied)];
+        lines.extend(report.summary());
+        print_output(as_json, &json!({"ok":true,"dryRun":!apply,"mcpHealth":report}), &lines.join("\n"));
+        return Ok(());
+    }
 
     if args.has("clean-legacy-mcp") {
         return handle_clean_legacy_mcp(
             claude_json.as_deref(),
             agy_mcp_path.as_deref(),
             &codex_toml_path,
+            &t3_root,
             args.has("dry-run"),
             as_json,
         );
@@ -308,7 +341,7 @@ pub fn handle_doctor(
     let legacy_codex_mcp = detect_legacy_codex_mcp(&codex_toml_path);
 
     // 4. T3 Code environment
-    let t3_home = resolve_t3_home(db, args.get("t3-home"));
+    let legacy_t3 = mcp_health::t3_legacy_path(&t3_root);
     let t3_env = t3code::get_t3_environment_status(t3_home.as_deref());
 
     // 5. CLI Toolbox overview (0 subprocesses)
@@ -345,6 +378,13 @@ pub fn handle_doctor(
     }
     if legacy_codex_mcp {
         legacy_mcp_engines.push("codex");
+    }
+    if let Err(e) = &legacy_t3 {
+        warnings.push(e.clone());
+    }
+    let legacy_t3_mcp = matches!(legacy_t3, Ok(Some(_)));
+    if legacy_t3_mcp {
+        legacy_mcp_engines.push("t3");
     }
     if !legacy_mcp_engines.is_empty() {
         warnings.push(format!(
@@ -392,6 +432,7 @@ pub fn handle_doctor(
             },
             "t3": {
                 "t3Home": t3_env.t3_home,
+                "legacyMcpRegistered": legacy_t3_mcp,
                 "stateDbExists": t3_env.state_db_exists,
                 "cliAvailable": t3_env.cli_path.is_some(),
                 "desktopInstalled": t3_env.desktop_exe_path.is_some(),

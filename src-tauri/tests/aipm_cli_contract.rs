@@ -659,9 +659,18 @@ command = "ai-pm-mcp.exe"
     let claude_str = claude_json.to_string_lossy().to_string();
     let agy_str = agy_json.to_string_lossy().to_string();
     let codex_str = codex_home.to_string_lossy().to_string();
-    let envs = [("AI_PM_DB_PATH", db_str.as_str()), ("CODEX_HOME", codex_str.as_str())];
+    let t3_home = tmp.path().join("isolated-t3");
+    let t3_settings = t3_home.join("userdata/settings.json");
+    fs::create_dir_all(t3_settings.parent().unwrap()).unwrap();
+    let legacy = r#"{"mcpServers":{"ai-project-manager":{"transport":{"command":"ai-pm-mcp.exe"}}}}"#;
+    fs::write(&t3_settings, legacy).unwrap();
+    let envs = [
+        ("AI_PM_DB_PATH", db_str.as_str()),
+        ("CODEX_HOME", codex_str.as_str()),
+        ("T3CODE_HOME", t3_home.to_str().unwrap()),
+    ];
 
-    // 1. Dry-run reports all 3 engines without touching any file or creating .ai-pm.bak
+    // 1. Dry-run reports all four engines without contacting T3 or creating a backup.
     let dry_out = run_aipm(
         &[
             "doctor",
@@ -680,7 +689,12 @@ command = "ai-pm-mcp.exe"
     let dry_json = parse_stdout_json(&dry_out);
     assert_eq!(dry_json["ok"], Value::Bool(true));
     assert_eq!(dry_json["dryRun"], Value::Bool(true));
-    assert_eq!(dry_json["pendingCount"], Value::from(3));
+    assert_eq!(dry_json["pendingCount"], Value::from(4));
+    assert_eq!(fs::read_to_string(&t3_settings).unwrap(), legacy);
+    assert!(!t3_settings.with_file_name("settings.json.ai-pm.bak").exists());
+    // A custom server with the same name must survive the real cleanup.
+    let custom = r#"{"mcpServers":{"ai-project-manager":{"transport":{"command":"node"}}}}"#;
+    fs::write(&t3_settings, custom).unwrap();
     assert!(!tmp.path().join("claude.json.ai-pm.bak").exists());
     assert!(!tmp.path().join("mcp_config.json.ai-pm.bak").exists());
     assert!(!codex_home.join("config.toml.ai-pm.bak").exists());
@@ -703,6 +717,7 @@ command = "ai-pm-mcp.exe"
     let clean_json = parse_stdout_json(&clean_out);
     assert_eq!(clean_json["ok"], Value::Bool(true));
     assert_eq!(clean_json["cleanedCount"], Value::from(3));
+    assert_eq!(fs::read_to_string(&t3_settings).unwrap(), custom);
 
     assert!(tmp.path().join("claude.json.ai-pm.bak").is_file());
     assert!(tmp.path().join("mcp_config.json.ai-pm.bak").is_file());

@@ -2018,7 +2018,7 @@ pub fn inspect_project_ai_profile(project_path: &str) -> Result<ProjectAiProfile
 }
 
 #[cfg(windows)]
-fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
@@ -2060,7 +2060,7 @@ fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
     fs::rename(src, dst).map_err(|e| {
         let _ = fs::remove_file(src);
         format!("原子替换文件失败: {e}")
@@ -3042,8 +3042,16 @@ pub fn remove_project_rule(project_path: &str, relative_path: &str) -> Result<St
 struct ScannedProjectDir {
     dir_path: PathBuf,
     distinct_cwds: HashSet<String>,
+    raw_cwd_by_key: HashMap<String, String>,
     sessions_by_cwd: HashMap<String, Vec<ClaudeSessionInfo>>,
     memory_files: Vec<MemoryFileInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeSessionDirSummary {
+    pub raw_path: String,
+    pub last_active_ts: Option<i64>,
+    pub session_count: usize,
 }
 
 #[derive(Clone)]
@@ -3243,6 +3251,7 @@ fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
                 return None;
             };
             let mut distinct_cwds: HashSet<String> = HashSet::new();
+            let mut raw_cwd_by_key: HashMap<String, String> = HashMap::new();
             let mut sessions_by_cwd: HashMap<String, Vec<ClaudeSessionInfo>> = HashMap::new();
 
             for f in files.flatten() {
@@ -3263,6 +3272,7 @@ fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
                     if let Some(cwd_raw) = cwd_opt {
                         let key = path_key(&cwd_raw);
                         distinct_cwds.insert(key.clone());
+                        raw_cwd_by_key.entry(key.clone()).or_insert(cwd_raw);
                         sessions_by_cwd.entry(key).or_default().push(ClaudeSessionInfo {
                             session_id: sid,
                             session_name,
@@ -3318,11 +3328,78 @@ fn scan_claude_projects_store() -> Vec<ScannedProjectDir> {
             Some(ScannedProjectDir {
                 dir_path: dir,
                 distinct_cwds,
+                raw_cwd_by_key,
                 sessions_by_cwd,
                 memory_files,
             })
         })
         .collect()
+}
+
+pub fn list_claude_session_dir_summaries() -> Vec<ClaudeSessionDirSummary> {
+    let mut by_key: HashMap<String, ClaudeSessionDirSummary> = HashMap::new();
+
+    if let Some(cj_path) = claude_json_path() {
+        if let Ok(raw) = fs::read_to_string(&cj_path) {
+            if let Ok(root) = serde_json::from_str::<Value>(&raw) {
+                if let Some(projects_obj) = root.get("projects").and_then(|v| v.as_object()) {
+                    for (k, v) in projects_obj {
+                        let key = path_key(k);
+                        if key.is_empty() {
+                            continue;
+                        }
+                        let ts = v
+                            .get("lastSessionModified")
+                            .and_then(|x| x.as_i64())
+                            .map(|n| if n > 10_000_000_000 { n / 1000 } else { n })
+                            .or_else(|| {
+                                v.get("lastStartTime")
+                                    .and_then(|x| x.as_i64())
+                                    .map(|n| if n > 10_000_000_000 { n / 1000 } else { n })
+                            });
+                        let entry = by_key.entry(key).or_insert_with(|| ClaudeSessionDirSummary {
+                            raw_path: k.clone(),
+                            last_active_ts: None,
+                            session_count: 0,
+                        });
+                        if let Some(t) = ts {
+                            if entry.last_active_ts.is_none_or(|cur| t > cur) {
+                                entry.last_active_ts = Some(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for dir_info in scan_claude_projects_store() {
+        for (cwd_key, sessions) in dir_info.sessions_by_cwd {
+            let Some(raw_path) = dir_info.raw_cwd_by_key.get(&cwd_key) else {
+                continue;
+            };
+            let max_ts = sessions
+                .iter()
+                .map(|s| s.modified_ts)
+                .filter(|t| *t > 0)
+                .max();
+            let entry = by_key
+                .entry(cwd_key)
+                .or_insert_with(|| ClaudeSessionDirSummary {
+                    raw_path: raw_path.clone(),
+                    last_active_ts: None,
+                    session_count: 0,
+                });
+            entry.session_count += sessions.len();
+            if let Some(t) = max_ts {
+                if entry.last_active_ts.is_none_or(|cur| t > cur) {
+                    entry.last_active_ts = Some(t);
+                }
+            }
+        }
+    }
+
+    by_key.into_values().collect()
 }
 
 fn read_claude_json_activity_map() -> HashMap<String, (Option<i64>, Option<String>)> {

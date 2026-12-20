@@ -969,7 +969,29 @@ export interface GlobalChangeItem extends ChangeItem {
   projectStage: LifecycleStage;
 }
 
+export interface LinkedWorktree {
+  mainPath: string;
+  path: string;
+  branch: string;
+}
+
+export interface ProjectResidue {
+  projectId: string | null;
+  path: string;
+  entries: string[];
+  mainPath: string | null;
+  protectedReason: string | null;
+  recycleBlocked: string | null;
+}
+
+export interface DirectoryReport {
+  residues: ProjectResidue[];
+  worktrees: LinkedWorktree[];
+  unavailableRoots: string[];
+}
+
 export interface ProjectDetail {
+  worktrees?: LinkedWorktree[];
   view: ProjectView;
   progressEntries: ProgressEntry[];
   changeItems: ChangeItem[];
@@ -1032,6 +1054,7 @@ export interface AppSettings {
   codexDefaultApproval?: "" | "on-request" | "never";
   enabledAiEngines?: AiEngine[];
   autoSyncStageToSessions?: boolean;
+  autoDiscoverProjects?: boolean;
   autoImportT3Projects?: boolean;
   promptProgressOnSessionClose?: boolean;
   ignoredCliCommands?: string[];
@@ -1050,6 +1073,43 @@ export interface T3ProjectActivitySummary {
   runningThreads: number;
   lastActiveTs: number | null;
   isArchived?: boolean;
+}
+
+export interface AutoDiscoveredProject {
+  id: string;
+  path: string;
+  folderName: string;
+  stage: LifecycleStage;
+  sources: string[];
+}
+
+export interface DiscoveryCandidateItem {
+  path: string;
+  folderName: string;
+  sources: string[];
+  initialStage: LifecycleStage;
+  lastActiveTs: number | null;
+  sessionCount: number;
+  liveCount: number;
+  rolledUpFrom?: string | null;
+  managedParent?: string | null;
+  isUserHome?: boolean;
+}
+
+export interface DiscoverySkipItem {
+  path: string;
+  sources: string[];
+  reason: string;
+}
+
+export interface ProjectDiscoveryReport {
+  autoDiscoverEnabled: boolean;
+  dryRun: boolean;
+  lookbackDays: number;
+  ingested: AutoDiscoveredProject[];
+  wouldIngest: DiscoveryCandidateItem[];
+  skipped: DiscoverySkipItem[];
+  message: string;
 }
 
 export interface UnmanagedT3ProjectCandidate {
@@ -2188,6 +2248,35 @@ export interface CodexSessionEntry {
   updatedAt: string | null;
   updatedTs: number | null;
   rolloutPath: string | null;
+}
+
+export interface McpMonitorNotice {
+  checkedAt: number;
+  problems: string[];
+  repaired: number;
+}
+
+export interface McpProbeResult {
+  name: string;
+  source: string;
+  status: "ready" | "missing" | "launch" | "network" | "auth" | "timeout" | "handshake" | "unsupported" | "server";
+  elapsedMs: number;
+}
+
+export type McpHealthAction = "repairPaths" | "removeT3Legacy";
+
+export interface McpHealthReport {
+  rows: {
+    name: string;
+    source: string;
+    enabled: boolean;
+    ccEnabled: boolean | null;
+    issues: string[];
+    action: McpHealthAction | null;
+  }[];
+  warnings: string[];
+  pathChanges: number;
+  applied: number;
 }
 
 export interface CodexMcpServerDetail {
