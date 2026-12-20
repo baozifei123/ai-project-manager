@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ProjectView } from "../types";
 import {
   detectCommandInputMode,
+  parseDirectPromptInput,
+  parseProgressLogInput,
   parseQuickCaptureInput,
 } from "./commandEngineUtils";
 
@@ -80,5 +82,38 @@ describe("commandEngineUtils", () => {
     const pinned = parseQuickCaptureInput("打磨顶栏", [p1, p2]);
     expect(pinned.matchedProject?.id).toBe("ai-pm");
     expect(pinned.priority).toBe("medium");
+  });
+
+  it("detects ?, @, and # Spotlight super-command prefixes", () => {
+    expect(detectCommandInputMode("? 登录报错")).toEqual({
+      mode: "sessions",
+      body: "登录报错",
+    });
+    expect(detectCommandInputMode("@门户 /codex 修复构建")).toEqual({
+      mode: "prompt",
+      body: "门户 /codex 修复构建",
+    });
+    expect(detectCommandInputMode("# @门户 完成发布")).toEqual({
+      mode: "progress",
+      body: "@门户 完成发布",
+    });
+  });
+
+  it("parses direct prompt dispatch (@project /engine prompt) and progress logs (# @project text)", () => {
+    const p1 = makeProj("ai-pm", "AI项目管理器", true);
+    const p2 = makeProj("web-app", "门户网站", false);
+    const direct = parseDirectPromptInput(
+      "门户 /codex 帮我重构导航栏",
+      [p1, p2],
+      "claude",
+      ["claude", "t3", "codex", "agy"]
+    );
+    expect(direct.matchedProject?.id).toBe("web-app");
+    expect(direct.effectiveEngine).toBe("codex");
+    expect(direct.prompt).toBe("帮我重构导航栏");
+
+    const log = parseProgressLogInput("@门户 已上线 Phase 1 导航精简", [p1, p2]);
+    expect(log.matchedProject?.id).toBe("web-app");
+    expect(log.content).toBe("已上线 Phase 1 导航精简");
   });
 });

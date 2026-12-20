@@ -7,31 +7,39 @@ import {
   FolderKanban,
   FolderOpen,
   FolderPlus,
+  History,
   ListChecks,
   MessageSquare,
   Palette,
   Pin,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Settings,
   Sparkles,
   Terminal,
   X,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
   engineDisplayName,
   launchEngineContinue,
+  launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
 import {
   detectCommandInputMode,
+  parseDirectPromptInput,
+  parseProgressLogInput,
   parseQuickCaptureInput,
 } from "../lib/commandEngineUtils";
+import { formatResetClock } from "../lib/floatingBallUtils";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
@@ -215,6 +223,21 @@ export function CommandPalette({
     string | null
   >(null);
   const [captureSubmitting, setCaptureSubmitting] = useState(false);
+  const [promptEngineOverride, setPromptEngineOverride] = useState<AiEngine | null>(
+    null
+  );
+  const [promptSubmitting, setPromptSubmitting] = useState(false);
+  const [progressUpdateFocus, setProgressUpdateFocus] = useState(false);
+  const [progressSubmitting, setProgressSubmitting] = useState(false);
+  const [livePulse, setLivePulse] = useState<{
+    runningCount: number;
+    urgentCount: number;
+    rateLimitedCount: number;
+    earliestResetAt: string | null;
+    firstUrgentT3Id: string | null;
+    firstUrgentT3Path: string | null;
+    agyMinQuotaPct: number | null;
+  } | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
   const [t3Hits, setT3Hits] = useState<T3MessageSearchHit[]>([]);
@@ -229,6 +252,8 @@ export function CommandPalette({
       setMode("all");
       setDrilledProject(null);
       setCaptureProjectOverrideId(null);
+      setPromptEngineOverride(null);
+      setProgressUpdateFocus(false);
       setActiveIdx(0);
       setSessionHits([]);
       setT3Hits([]);
@@ -242,6 +267,85 @@ export function CommandPalette({
     }
   }, [open, initialQuery, focusNonce]);
 
+  // Lightweight live four-engine pulse & quota fetch when Spotlight / Palette opens
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const t3On = enabledAiEngines.includes("t3");
+    const claudeOn = enabledAiEngines.includes("claude");
+    const agyOn = enabledAiEngines.includes("agy");
+    Promise.all([
+      t3On
+        ? api.getT3FloatingBallSnapshot(t3HomeOverride ?? null).catch(() => null)
+        : Promise.resolve(null),
+      claudeOn || agyOn
+        ? api.getAgentStealthOverview().catch(() => null)
+        : Promise.resolve(null),
+      agyOn ? api.getAgyUsage().catch(() => null) : Promise.resolve(null),
+    ]).then(([t3Snap, ov, agyUsage]) => {
+      if (cancelled) return;
+      const t3Sessions = t3Snap?.sessions ?? [];
+      const claudeVisible = claudeOn && ov ? ov.visibleAgents : [];
+      const agyList = agyOn && ov ? ov.agySessions ?? [] : [];
+
+      const runningCount =
+        (t3Snap?.workingCount ?? 0) +
+        claudeVisible.filter((a) => a.isLive && a.state === "working").length +
+        agyList.filter((a) => a.isLive && a.state === "working").length;
+
+      const urgentT3 = t3Sessions.filter(
+        (s) =>
+          s.state === "blocked" ||
+          s.state === "failed" ||
+          s.state === "interrupted" ||
+          Boolean(s.needsReply) ||
+          Boolean(s.isStickyIssue && s.state !== "rate_limited")
+      );
+      const urgentClaude = claudeVisible.filter(
+        (a) => a.isLive && a.state === "blocked"
+      );
+      const rateLimited = t3Sessions.filter((s) => s.state === "rate_limited");
+      let earliestResetAt: string | null = null;
+      let earliestMs = Number.POSITIVE_INFINITY;
+      for (const rl of rateLimited) {
+        if (rl.resetAt) {
+          const ms = Date.parse(rl.resetAt);
+          if (Number.isFinite(ms) && ms < earliestMs) {
+            earliestMs = ms;
+            earliestResetAt = rl.resetAt;
+          }
+        }
+      }
+
+      let agyMinQuotaPct: number | null = null;
+      if (agyUsage?.available && agyUsage.signedIn && agyUsage.summaryText) {
+        const matches = agyUsage.summaryText.matchAll(/(\d{1,3})\s*%/g);
+        for (const m of matches) {
+          const pct = Number(m[1]);
+          if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+            if (agyMinQuotaPct === null || pct < agyMinQuotaPct) {
+              agyMinQuotaPct = pct;
+            }
+          }
+        }
+      }
+
+      setLivePulse({
+        runningCount,
+        urgentCount: urgentT3.length + urgentClaude.length,
+        rateLimitedCount: rateLimited.length,
+        earliestResetAt,
+        firstUrgentT3Id: urgentT3[0]?.threadId ?? rateLimited[0]?.threadId ?? null,
+        firstUrgentT3Path:
+          urgentT3[0]?.workspaceRoot ?? rateLimited[0]?.workspaceRoot ?? null,
+        agyMinQuotaPct,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, focusNonce, enabledAiEngines, t3HomeOverride]);
+
   const inputModeInfo = useMemo(
     () =>
       drilledProject
@@ -253,6 +357,34 @@ export function CommandPalette({
   const parsedCapture = useMemo(() => {
     if (inputModeInfo.mode !== "capture") return null;
     return parseQuickCaptureInput(
+      inputModeInfo.body,
+      projects,
+      captureProjectOverrideId
+    );
+  }, [inputModeInfo, projects, captureProjectOverrideId]);
+
+  const parsedPrompt = useMemo(() => {
+    if (inputModeInfo.mode !== "prompt") return null;
+    return parseDirectPromptInput(
+      inputModeInfo.body,
+      projects,
+      defaultAiEngine,
+      enabledAiEngines,
+      captureProjectOverrideId,
+      promptEngineOverride
+    );
+  }, [
+    inputModeInfo,
+    projects,
+    defaultAiEngine,
+    enabledAiEngines,
+    captureProjectOverrideId,
+    promptEngineOverride,
+  ]);
+
+  const parsedProgress = useMemo(() => {
+    if (inputModeInfo.mode !== "progress") return null;
+    return parseProgressLogInput(
       inputModeInfo.body,
       projects,
       captureProjectOverrideId
@@ -319,16 +451,90 @@ export function CommandPalette({
     }
   }, [parsedCapture, captureSubmitting, onQuickAddChange, onToast, onClose]);
 
+  const submitDirectPrompt = useCallback(async () => {
+    if (!parsedPrompt || promptSubmitting) return;
+    const targetProject = parsedPrompt.matchedProject;
+    if (!targetProject) {
+      onToast?.("请先输入有效项目或导入至少一个项目", "info");
+      return;
+    }
+    if (targetProject.isMissing) {
+      onToast?.("该项目目录已失效，无法启动会话", "error");
+      return;
+    }
+    if (!parsedPrompt.prompt) {
+      onToast?.("请输入要发送给 AI 引擎的 Prompt 内容", "info");
+      return;
+    }
+    setPromptSubmitting(true);
+    try {
+      await launchEngineWithPrompt(
+        parsedPrompt.effectiveEngine,
+        targetProject.path,
+        parsedPrompt.prompt,
+        projectTitle(targetProject)
+      );
+      onToast?.(
+        `已通过 ${engineDisplayName(parsedPrompt.effectiveEngine)} 向「${projectTitle(targetProject)}」发起新会话`,
+        "success"
+      );
+      onClose();
+    } catch (err) {
+      onToast?.(`启动会话失败: ${String(err)}`, "error");
+    } finally {
+      setPromptSubmitting(false);
+    }
+  }, [parsedPrompt, promptSubmitting, onToast, onClose]);
+
+  const submitInlineProgress = useCallback(async () => {
+    if (!parsedProgress || progressSubmitting) return;
+    const targetProject = parsedProgress.matchedProject;
+    if (!targetProject) {
+      onToast?.("请先输入有效项目或导入至少一个项目", "info");
+      return;
+    }
+    if (!parsedProgress.content) {
+      onToast?.("请输入进展日志内容", "info");
+      return;
+    }
+    setProgressSubmitting(true);
+    try {
+      await api.addProgressEntry(targetProject.id, parsedProgress.content);
+      if (progressUpdateFocus) {
+        await api.updateProject({
+          id: targetProject.id,
+          currentFocus: parsedProgress.content,
+        });
+      }
+      onToast?.(
+        `已记入「${projectTitle(targetProject)}」进展${
+          progressUpdateFocus ? "并更新焦点" : ""
+        }`,
+        "success"
+      );
+      onClose();
+    } catch (err) {
+      onToast?.(`保存进展失败: ${String(err)}`, "error");
+    } finally {
+      setProgressSubmitting(false);
+    }
+  }, [parsedProgress, progressSubmitting, progressUpdateFocus, onToast, onClose]);
+
   // Debounced cross-project 4-engine session full-text search
   useEffect(() => {
-    if (!open || drilledProject || inputModeInfo.mode !== "all") {
+    const isDirectSessionPrefix = inputModeInfo.mode === "sessions";
+    if (
+      !open ||
+      drilledProject ||
+      (!isDirectSessionPrefix && inputModeInfo.mode !== "all")
+    ) {
       setSessionHits([]);
       setT3Hits([]);
       setSessionSearching(false);
       return;
     }
-    const trimmed = query.trim();
-    const minLen = mode === "sessions" ? 1 : 2;
+    const trimmed = isDirectSessionPrefix ? inputModeInfo.body : query.trim();
+    const minLen = isDirectSessionPrefix || mode === "sessions" ? 1 : 2;
     if (trimmed.length < minLen) {
       setSessionHits([]);
       setT3Hits([]);
@@ -337,13 +543,19 @@ export function CommandPalette({
     }
     let cancelled = false;
     setSessionSearching(true);
+    const searchAllSessionsMode = isDirectSessionPrefix || mode === "sessions";
     const timer = window.setTimeout(() => {
       Promise.allSettled([
-        api.searchClaudeSessions(trimmed, mode === "sessions" ? 24 : 8, false, null),
+        api.searchClaudeSessions(
+          trimmed,
+          searchAllSessionsMode ? 24 : 8,
+          false,
+          null
+        ),
         api.searchT3Messages(
           trimmed,
           null,
-          mode === "sessions" ? 12 : 4,
+          searchAllSessionsMode ? 12 : 4,
           t3HomeOverride ?? null
         ),
       ])
@@ -369,7 +581,7 @@ export function CommandPalette({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, mode, t3HomeOverride, drilledProject, inputModeInfo.mode]);
+  }, [open, query, mode, t3HomeOverride, drilledProject, inputModeInfo]);
 
   const items = useMemo<PaletteItem[]>(() => {
     // Mode 1: Drilled into a specific project (Raycast-style sub-actions)
@@ -578,8 +790,12 @@ export function CommandPalette({
       );
     }
 
-    // Mode 2: `+ ` Quick Capture Mode
-    if (inputModeInfo.mode === "capture") {
+    // Mode 2: Inline forms (`+` capture, `@` direct prompt, `#` progress log)
+    if (
+      inputModeInfo.mode === "capture" ||
+      inputModeInfo.mode === "prompt" ||
+      inputModeInfo.mode === "progress"
+    ) {
       return [];
     }
 
@@ -954,7 +1170,7 @@ export function CommandPalette({
 
     const combinedSessions = [...sessionItems, ...t3SessionItems];
 
-    if (mode === "sessions") {
+    if (mode === "sessions" || inputModeInfo.mode === "sessions") {
       return combinedSessions;
     }
     return [...projectItems, ...combinedSessions, ...actions];
@@ -1030,6 +1246,36 @@ export function CommandPalette({
     if (e.key === "Backspace" && query.length === 0 && drilledProject) {
       e.preventDefault();
       setDrilledProject(null);
+      return;
+    }
+
+    // Inline Direct Prompt submit (`@project [/engine] prompt`)
+    if (inputModeInfo.mode === "prompt") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submitDirectPrompt();
+      } else if (e.key === "Tab" && parsedPrompt && parsedPrompt.candidateProjects.length > 1) {
+        e.preventDefault();
+        const list = parsedPrompt.candidateProjects;
+        const curIdx = list.findIndex((p) => p.id === parsedPrompt.matchedProject?.id);
+        const nextProj = list[(curIdx + 1) % list.length];
+        if (nextProj) setCaptureProjectOverrideId(nextProj.id);
+      }
+      return;
+    }
+
+    // Inline Progress Log submit (`# [@project] content`)
+    if (inputModeInfo.mode === "progress") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void submitInlineProgress();
+      } else if (e.key === "Tab" && parsedProgress && parsedProgress.candidateProjects.length > 1) {
+        e.preventDefault();
+        const list = parsedProgress.candidateProjects;
+        const curIdx = list.findIndex((p) => p.id === parsedProgress.matchedProject?.id);
+        const nextProj = list[(curIdx + 1) % list.length];
+        if (nextProj) setCaptureProjectOverrideId(nextProj.id);
+      }
       return;
     }
 
@@ -1127,6 +1373,119 @@ export function CommandPalette({
       onClick={(e) => e.stopPropagation()}
       onKeyDown={handleKeyDown}
     >
+      {/* Top Live Four-Engine Pulse & Quota Capsule Bar */}
+      <div
+        data-testid="palette-live-pulse-bar"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)]/80 bg-[var(--surface-base)]/75 px-4 py-1.5 text-[11px]"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              if (livePulse?.firstUrgentT3Id) {
+                onClose();
+                api
+                  .focusT3AppWindow(
+                    t3HomeOverride ?? null,
+                    livePulse.firstUrgentT3Path,
+                    livePulse.firstUrgentT3Id
+                  )
+                  .catch(() => onSelectTab("sessions"));
+              } else {
+                onClose();
+                onSelectTab("sessions");
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+            title="点击直跳待介入会话或打开四引擎脉冲"
+          >
+            <Radio className="h-3 w-3 text-[var(--accent)]" />
+            <span>运行 {livePulse?.runningCount ?? 0}</span>
+          </button>
+          {(livePulse?.urgentCount ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (livePulse?.firstUrgentT3Id) {
+                  api
+                    .focusT3AppWindow(
+                      t3HomeOverride ?? null,
+                      livePulse.firstUrgentT3Path,
+                      livePulse.firstUrgentT3Id
+                    )
+                    .catch(() => onSelectTab("sessions"));
+                } else {
+                  onSelectTab("sessions");
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 font-semibold text-rose-600 transition hover:bg-rose-500/25 dark:text-rose-300"
+            >
+              待介入 {livePulse!.urgentCount}
+            </button>
+          )}
+          {(livePulse?.rateLimitedCount ?? 0) > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-fuchsia-500/15 px-2 py-0.5 font-mono text-[10.5px] font-medium text-fuchsia-700 dark:text-fuchsia-300">
+              限流 {livePulse!.rateLimitedCount}
+              {livePulse!.earliestResetAt
+                ? ` · ${formatResetClock(livePulse!.earliestResetAt)}`
+                : ""}
+            </span>
+          )}
+          {livePulse?.agyMinQuotaPct !== null &&
+            livePulse?.agyMinQuotaPct !== undefined && (
+              <span
+                className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10.5px] ${
+                  livePulse.agyMinQuotaPct <= 20
+                    ? "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+                    : "bg-[var(--surface-panel)] text-[var(--text-muted)]"
+                }`}
+              >
+                AGY 配额 {livePulse.agyMinQuotaPct}%
+              </span>
+            )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setDrilledProject(null);
+              setQuery("@");
+              inputRef.current?.focus();
+            }}
+            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--accent)]"
+            title="输入 @项目名 [/引擎] Prompt 直接启动会话"
+          >
+            @ 发Prompt
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrilledProject(null);
+              setQuery("# ");
+              inputRef.current?.focus();
+            }}
+            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-emerald-600 dark:hover:text-emerald-400"
+            title="输入 # [@项目名] 进展内容 1 秒落库"
+          >
+            # 记进展
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDrilledProject(null);
+              setQuery("? ");
+              inputRef.current?.focus();
+            }}
+            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--accent)]"
+            title="输入 ? 关键词 秒搜四引擎对话正文"
+          >
+            ? 全文搜
+          </button>
+        </div>
+      </div>
+
       {/* Input Bar with Optional Project Drill-Down Breadcrumb Chip */}
       <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
         {drilledProject ? (
@@ -1147,6 +1506,21 @@ export function CommandPalette({
             </span>
             <X className="h-3 w-3 opacity-70" />
           </button>
+        ) : inputModeInfo.mode === "prompt" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-cyan-500/15 px-2 py-0.5 text-xs font-semibold text-cyan-700 dark:text-cyan-300">
+            <Zap className="h-3 w-3" />
+            直发 Prompt
+          </span>
+        ) : inputModeInfo.mode === "progress" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            <History className="h-3 w-3" />
+            记进展
+          </span>
+        ) : inputModeInfo.mode === "sessions" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+            <MessageSquare className="h-3 w-3" />
+            全文搜
+          </span>
         ) : inputModeInfo.mode === "capture" ? (
           <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent)]">
             <Plus className="h-3 w-3" />
@@ -1168,9 +1542,9 @@ export function CommandPalette({
           placeholder={
             drilledProject
               ? `搜索「${projectTitle(drilledProject)}」的专属动作...`
-              : mode === "sessions"
+              : mode === "sessions" || inputModeInfo.mode === "sessions"
               ? "输入对话关键词全文检索四引擎历史会话（Enter 智能接入/续聊）"
-              : "搜项目/会话 · Tab 项目动作 · + 速记(@项目 !高) · > 命令"
+              : "搜项目/会话 · @ 发Prompt · # 记进展 · ? 搜全文 · + 待改 · > 命令"
           }
           className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
         />
@@ -1240,8 +1614,196 @@ export function CommandPalette({
         </div>
       )}
 
-      {/* Body: Inline Quick Capture Preview OR Result List */}
-      {inputModeInfo.mode === "capture" && parsedCapture ? (
+      {/* Body: Inline Direct Prompt / Progress / Quick Capture OR Result List */}
+      {inputModeInfo.mode === "prompt" && parsedPrompt ? (
+        <div
+          data-testid="palette-direct-prompt"
+          className="flex-1 space-y-3 overflow-y-auto p-4"
+        >
+          <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/8 p-3.5">
+            <div className="flex items-start justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">
+                {parsedPrompt.prompt || "输入要发送给 AI 的指令，回车直接启动会话（免切主窗口）..."}
+              </span>
+              <span className="shrink-0 rounded-md bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-700 dark:text-cyan-300">
+                {engineDisplayName(parsedPrompt.effectiveEngine)}
+              </span>
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+              <span>
+                目标项目：
+                <strong className="text-[var(--text-primary)]">
+                  {parsedPrompt.matchedProject
+                    ? projectTitle(parsedPrompt.matchedProject)
+                    : "未匹配到项目"}
+                </strong>
+              </span>
+              <button
+                type="button"
+                disabled={
+                  promptSubmitting ||
+                  !parsedPrompt.prompt ||
+                  !parsedPrompt.matchedProject ||
+                  parsedPrompt.matchedProject.isMissing
+                }
+                onClick={() => void submitDirectPrompt()}
+                className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
+              >
+                <Send className="h-3 w-3" />
+                {promptSubmitting ? "启动中..." : "回车直发 (Enter)"}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] text-[var(--text-muted)]">执行引擎：</span>
+            {enabledAiEngines.map((eng) => {
+              const active = parsedPrompt.effectiveEngine === eng;
+              return (
+                <button
+                  key={eng}
+                  type="button"
+                  onClick={() => {
+                    setPromptEngineOverride(eng);
+                    inputRef.current?.focus();
+                  }}
+                  className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
+                    active
+                      ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {engineDisplayName(eng)}
+                </button>
+              );
+            })}
+          </div>
+
+          {parsedPrompt.candidateProjects.length > 0 && (
+            <div>
+              <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                快速切换项目（Tab 循环 / 输入 @项目名）：
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {parsedPrompt.candidateProjects.map((proj) => {
+                  const selected = parsedPrompt.matchedProject?.id === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => {
+                        setCaptureProjectOverrideId(proj.id);
+                        inputRef.current?.focus();
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                          : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {proj.isPinned && (
+                        <Pin className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                      )}
+                      {projectTitle(proj)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--text-muted)]">
+            语法提示：<code className="font-mono">@项目名 /t3 帮我排查登录超时</code>{" "}
+            （可选引擎标记：<code className="font-mono">/t3 /claude /codex /agy</code>）
+          </p>
+        </div>
+      ) : inputModeInfo.mode === "progress" && parsedProgress ? (
+        <div
+          data-testid="palette-inline-progress"
+          className="flex-1 space-y-3 overflow-y-auto p-4"
+        >
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/8 p-3.5">
+            <div className="flex items-start justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--text-primary)]">
+                {parsedProgress.content || "输入今日进展，回车 1 秒写入项目日志（免切主窗口）..."}
+              </span>
+              <span className="shrink-0 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                进展日志
+              </span>
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  目标项目：
+                  <strong className="text-[var(--text-primary)]">
+                    {parsedProgress.matchedProject
+                      ? projectTitle(parsedProgress.matchedProject)
+                      : "未匹配到项目"}
+                  </strong>
+                </span>
+                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                  <input
+                    type="checkbox"
+                    checked={progressUpdateFocus}
+                    onChange={(e) => setProgressUpdateFocus(e.target.checked)}
+                    className="rounded accent-emerald-600"
+                  />
+                  同时更新为「当前焦点」
+                </label>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  progressSubmitting ||
+                  !parsedProgress.content ||
+                  !parsedProgress.matchedProject
+                }
+                onClick={() => void submitInlineProgress()}
+                className="pm-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
+              >
+                {progressSubmitting ? "保存中..." : "回车落库 (Enter)"}
+              </button>
+            </div>
+          </div>
+
+          {parsedProgress.candidateProjects.length > 0 && (
+            <div>
+              <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                快速切换项目（Tab 循环 / 输入 @项目名）：
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {parsedProgress.candidateProjects.map((proj) => {
+                  const selected = parsedProgress.matchedProject?.id === proj.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => {
+                        setCaptureProjectOverrideId(proj.id);
+                        inputRef.current?.focus();
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                        selected
+                          ? "border-emerald-500/45 bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
+                          : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {proj.isPinned && (
+                        <Pin className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                      )}
+                      {projectTitle(proj)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <p className="text-[11px] text-[var(--text-muted)]">
+            语法提示：<code className="font-mono"># @项目名 完成导航精简并全量过测</code>
+          </p>
+        </div>
+      ) : inputModeInfo.mode === "capture" && parsedCapture ? (
         <div
           data-testid="palette-inline-capture"
           className="flex-1 space-y-3 overflow-y-auto p-4"
@@ -1325,8 +1887,8 @@ export function CommandPalette({
         >
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              {mode === "sessions"
-                ? query.trim().length === 0
+              {mode === "sessions" || inputModeInfo.mode === "sessions"
+                ? inputModeInfo.body.length === 0
                   ? "输入任意中文或英文关键词，即可跨项目检索四引擎历史会话"
                   : sessionSearching
                   ? "正在检索历史会话..."
@@ -1480,9 +2042,13 @@ export function CommandPalette({
         <span>
           {drilledProject
             ? "↑↓ 选择 · Enter 执行 · Backspace 返回"
+            : inputModeInfo.mode === "prompt"
+            ? "Enter 立即直发会话 · Tab 切换项目 · Esc 取消"
+            : inputModeInfo.mode === "progress"
+            ? "Enter 写入进展日志 · Tab 切换项目 · Esc 取消"
             : inputModeInfo.mode === "capture"
             ? "Enter 立即记入 · Tab 切换项目 · Esc 取消"
-            : "↑↓ 选择 · Tab 展开项目动作 · + 速记 · > 命令"}
+            : "↑↓ 选择 · Tab 项目动作 · @ 发Prompt · # 记进展 · ? 搜全文 · + 待改 · > 命令"}
         </span>
         <span>Ctrl+Enter 默认引擎续聊 · Alt+Enter 编辑器</span>
       </div>

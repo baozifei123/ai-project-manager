@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
 import { getEnabledEngines } from "../lib/aiEngine";
@@ -1434,6 +1435,17 @@ export function FloatingBallPage() {
             <div className="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
+                data-testid="floating-ball-direct-prompt-btn"
+                onClick={() => api.openSpotlightWindow("@").catch(() => {})}
+                title="直发 Prompt 起任意引擎会话（免切主窗口）"
+                aria-label="直发 Prompt 起会话"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--fb-text-muted)] transition hover:bg-[var(--fb-row-hover)] hover:text-cyan-500 dark:hover:text-cyan-300 active:scale-95 focus:outline-none"
+              >
+                <Zap className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
                 data-testid="floating-ball-spotlight-btn"
                 onClick={() => api.openSpotlightWindow().catch(() => {})}
                 title="极速启动器 / 全局检索 (Alt+Space)"
@@ -1446,10 +1458,10 @@ export function FloatingBallPage() {
               <button
                 type="button"
                 data-testid="floating-ball-capture-btn"
-                onClick={() => api.floatingBallQuickCapture().catch(() => {})}
-                title="快速记待改（独立轻浮窗速记）"
-                aria-label="快速记待改"
-                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--fb-text-muted)] transition hover:bg-[var(--fb-row-hover)] hover:text-[var(--fb-text-strong)] active:scale-95 focus:outline-none"
+                onClick={() => api.openSpotlightWindow("# ").catch(() => {})}
+                title="快速记项目进展（Spotlight # 速记，免切主窗口）"
+                aria-label="快速记项目进展"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--fb-text-muted)] transition hover:bg-[var(--fb-row-hover)] hover:text-emerald-500 dark:hover:text-emerald-300 active:scale-95 focus:outline-none"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
