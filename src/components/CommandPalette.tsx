@@ -1,10 +1,10 @@
+import { isArchived, runArchive, resumeSession } from "../lib/archive";
 import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
   ArrowLeft,
   Blocks,
   ChevronRight,
   Code2,
-  EyeOff,
   FolderKanban,
   FolderOpen,
   FolderPlus,
@@ -86,7 +86,7 @@ function sessionStateMeta(
   if (engine === "codex") {
     return state === "hidden"
       ? {
-          label: "Codex 已归档",
+          label: "Codex 已收纳",
           cls: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300",
         }
       : {
@@ -96,7 +96,7 @@ function sessionStateMeta(
   }
   if (engine === "agy") {
     return {
-      label: "反重力",
+      label: state==="hidden" ? "AGY 已收纳" : "反重力",
       cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
@@ -119,7 +119,7 @@ function sessionStateMeta(
       };
     case "hidden":
       return {
-        label: "已隐身",
+        label: "已收纳",
         cls: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
       };
     default:
@@ -163,7 +163,6 @@ export interface CommandPaletteProps {
   onQuickCapture?: () => void;
   onSmartHideStale?: () => void;
   onSyncAllSessions?: () => void;
-  onToggleOverviewHidden?: () => void;
   onCycleVisualPreset?: () => void;
   onToggleUiDensity?: () => void;
   onToggleFloatingBall?: () => void;
@@ -205,7 +204,6 @@ export function CommandPalette({
   onQuickCapture,
   onSmartHideStale,
   onSyncAllSessions,
-  onToggleOverviewHidden,
   onCycleVisualPreset,
   onToggleUiDensity,
   onToggleFloatingBall,
@@ -763,7 +761,7 @@ export function CommandPalette({
               );
             })
             .filter((p) => {
-              if (!q) return p.stage !== "archived" && !p.isHidden;
+              if (!q) return !isArchived(p);
               const hay = [
                 p.displayName ?? "",
                 p.folderName,
@@ -784,11 +782,11 @@ export function CommandPalette({
               return {
                 id: `proj:${p.id}`,
                 kind: "project",
-                title: projectTitle(p),
+                title: (isArchived(p) ? "[已收纳] " : "") + projectTitle(p),
                 subtitle: p.groupName
                   ? `[${p.groupName}] ${subtitleCore}`
                   : subtitleCore,
-                badge:
+                badge: isArchived(p) ? "恢复到桌面" :
                   pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
                 dotClass: STAGE_META[p.stage].dotClass,
                 pinned: p.isPinned,
@@ -801,7 +799,9 @@ export function CommandPalette({
                   p.health.git.initialized,
                 onSelect: () => {
                   onClose();
-                  onOpenProject(p.id);
+                  if (isArchived(p)) {
+                    void runArchive({archive:false,projectIds:[p.id]},onToast ?? (()=>{}));
+                  } else onOpenProject(p.id);
                 },
               };
             });
@@ -845,20 +845,6 @@ export function CommandPalette({
               onSelect: () => {
                 onClose();
                 onSyncAllSessions();
-              },
-            },
-          ]
-        : []),
-      ...(onToggleOverviewHidden
-        ? [
-            {
-              id: "act:toggle-hidden",
-              kind: "action" as const,
-              title: "切换项目总览隐藏区显示",
-              subtitle: "在项目总览底部显示或收起已隐藏与已归档项目",
-              onSelect: () => {
-                onClose();
-                onToggleOverviewHidden();
               },
             },
           ]
@@ -1060,42 +1046,12 @@ export function CommandPalette({
           ? `[Codex] ${hit.name}`
           : hit.name,
         subtitle: `[${leaf}] ${hit.snippet || hit.shortId}`,
-        badge: formatRelativeTime(hit.updatedTs),
+        badge: hit.cardState==="hidden" ? "[已收纳] 恢复并续聊" : formatRelativeTime(hit.updatedTs),
         sessionHit: hit,
         onSelect: () => {
           onClose();
-          if (isAgy) {
-            api
-              .openAgyResumeTerminal(hit.cwd ?? "", hit.sessionId)
-              .then(() => {
-                onStealthChanged?.();
-                onToast?.(`已通过 agy -r 打开反重力会话「${hit.name}」`, "success");
-              })
-              .catch((e) => onToast?.(`打开反重力会话失败: ${String(e)}`, "error"));
-            return;
-          }
-          if (isCodex) {
-            api
-              .openCodexResumeTerminal(hit.cwd ?? "", hit.sessionId)
-              .then(() => {
-                onToast?.(`已通过 codex resume 续聊「${hit.name}」`, "success");
-              })
-              .catch((e) => onToast?.(`启动 Codex 续聊失败: ${String(e)}`, "error"));
-            return;
-          }
-          api
-            .openClaudeSessionSmart(hit.cwd ?? "", hit.sessionId, hit.shortId)
-            .then((openMode) => {
-              if (openMode === "restored_and_attached") {
-                onStealthChanged?.();
-                onToast?.(`已还原隐身并接入「${hit.name}」`, "success");
-              } else if (openMode === "attached") {
-                onToast?.(`已接入原会话「${hit.name}」`, "success");
-              } else {
-                onToast?.(`已打开终端续聊「${hit.name}」`, "success");
-              }
-            })
-            .catch((e) => onToast?.(`打开会话失败: ${String(e)}`, "error"));
+          void resumeSession(hit.engine ?? "claude",hit.sessionId,hit.cwd,hit.cardState==="hidden",hit.engine==="claude" ? hit.shortId : undefined)
+            .then(()=>onStealthChanged?.()).catch(e=>onToast?.(String(e),"error"));
         },
       };
     });
@@ -1105,10 +1061,12 @@ export function CommandPalette({
       kind: "session",
       title: `[T3] ${hit.threadTitle}`,
       subtitle: `[${hit.projectTitle}] ${hit.snippet}`,
-      badge: hit.role === "thread" ? "会话信息" : `${hit.matchCount} 处命中`,
+      badge: hit.isArchived ? "[已收纳] 恢复并续聊" : hit.role === "thread" ? "会话信息" : `${hit.matchCount} 处命中`,
       onSelect: () => {
         onClose();
-        if (onOpenT3Thread) {
+        if (hit.isArchived) {
+          void resumeSession("t3",hit.threadId,hit.workspaceRoot,true,null,t3HomeOverride).catch(e=>onToast?.(String(e),"error"));
+        } else if (onOpenT3Thread) {
           onOpenT3Thread(hit.threadId);
         } else {
           onSelectTab("sessions");
@@ -1141,14 +1099,13 @@ export function CommandPalette({
     onOpenExplorer,
     onTogglePin,
     onQuickChangeStage,
-    onOpenT3Thread,
+    onOpenT3Thread, t3HomeOverride,
     onSelectTab,
     onRefreshAll,
     onAddManualProject,
     onQuickCapture,
     onSmartHideStale,
     onSyncAllSessions,
-    onToggleOverviewHidden,
     onCycleVisualPreset,
     onToggleUiDensity,
     onToggleFloatingBall,
@@ -1307,7 +1264,6 @@ export function CommandPalette({
     if (id === "act:cli-toolbox") return <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:assets") return <Blocks className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:check-ai-updates") return <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />;
-    if (id === "act:toggle-hidden") return <EyeOff className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "act:preset") return <Palette className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:overview") return <FolderKanban className="h-3.5 w-3.5" />;
     if (id === "act:pool") return <ListChecks className="h-3.5 w-3.5" />;
@@ -1351,7 +1307,7 @@ export function CommandPalette({
               }
             }}
             className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-0.5 font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
-            title="点击直跳待介入会话或打开四引擎脉冲"
+            title="点击直跳待介入会话或打开会话中心"
           >
             <Radio className="h-3 w-3 text-[var(--accent)]" />
             <span>运行 {livePulse?.runningCount ?? 0}</span>
@@ -1865,6 +1821,7 @@ export function CommandPalette({
                   }}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={item.onSelect}
+                  style={{opacity:item.project&&isArchived(item.project)||item.badge?.includes("[已收纳]") ? 0.76:1}}
                   className={`group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition ${
                     selected
                       ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
@@ -1934,7 +1891,7 @@ export function CommandPalette({
                           恢复卡片
                         </button>
                       )}
-                    {hit && (
+                    {hit && hit.cardState!=="hidden" && (
                       <span className="inline-flex items-center gap-0.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
                         <Terminal className="h-2.5 w-2.5" />
                         {hit.cardState === "deleted" ? "续聊" : "接入"}

@@ -3904,6 +3904,7 @@ pub fn query_codex_sessions(
             .query_map([], |r| {
                 let ts = r.get::<_, i64>(10).unwrap_or(0);
                 Ok(CodexSessionEntry {
+            is_running: false,
                     id: r.get(0)?,
                     name: r.get(1)?,
                     preview: r.get(2)?,
@@ -4029,6 +4030,7 @@ pub fn query_agy_sessions(db: &Database) -> Result<Vec<AgySessionEntry>, String>
                 let state: String = r.get(6).unwrap_or_else(|_| "idle".to_string());
                 let is_live = matches!(state.as_str(), "working" | "blocked");
                 Ok(AgySessionEntry {
+            is_archived: false,
                     id: r.get(0)?,
                     short_id: r.get(1)?,
                     name: r.get(2)?,

@@ -1,3 +1,4 @@
+import { isArchived } from "./archive";
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
@@ -367,21 +368,6 @@ export function isDeletedSessionsProject(
   return stats.visible.length === 0 && stats.hidden.length === 0;
 }
 
-/**
- * Combined predicate for the Overview auto-collapse switch:
- * collapses projects whose Agent View sessions are either all hidden in stealth vault
- * or all deleted (while keeping pinned projects and never-chatted repos visible).
- */
-export function isClearedSessionsProject(
-  project: ProjectView,
-  stealthOverview?: AgentStealthOverview | null
-): boolean {
-  return (
-    isStealthHiddenProject(project, stealthOverview) ||
-    isDeletedSessionsProject(project, stealthOverview)
-  );
-}
-
 export function sortProjects(
   list: ProjectView[],
   sortKey: SortKey,
@@ -562,7 +548,7 @@ export function isProjectDormant(
   thresholdDays = 14,
   t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
 ): boolean {
-  if (p.isHidden || p.isMissing) return false;
+  if (isArchived(p) || p.isMissing) return false;
   if (p.stage !== "active" && p.stage !== "maintained") return false;
   const desc = describeProjectActivity(p, stealthOverview, t3ActivityMap);
   if (desc.liveTier > 0) return false;

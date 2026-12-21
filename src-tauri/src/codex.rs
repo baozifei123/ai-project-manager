@@ -92,6 +92,8 @@ pub struct CodexCliStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexSessionEntry {
+    #[serde(default)]
+    pub is_running: bool,
     pub id: String,
     pub name: String,
     pub preview: String,
@@ -1605,6 +1607,7 @@ fn read_sessions_from_state_db(
             .map(|dt| dt.to_rfc3339());
 
         out.push(CodexSessionEntry {
+            is_running: false,
             id,
             name: friendly,
             preview: prev_text,
@@ -1714,6 +1717,7 @@ fn scan_sessions_from_jsonl(
             .unwrap_or_else(|| format!("Codex 会话 {}", &sid[..sid.len().min(8)]));
         let updated_at = DateTime::<Utc>::from_timestamp(mtime, 0).map(|dt| dt.to_rfc3339());
         out.push(CodexSessionEntry {
+            is_running: false,
             id: sid,
             name,
             preview: first_user.unwrap_or_default(),
@@ -2038,8 +2042,42 @@ pub fn extract_codex_session_summary(
     })
 }
 
+/// Inspect the latest turn boundary without reading an entire rollout.
+pub(crate) fn rollout_running(path: Option<&str>) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(path) = path else { return false };
+    let Ok(mut file) = std::fs::File::open(path) else {return true};
+    let len = file.metadata().map(|m|m.len()).unwrap_or(0);
+    let mut buf = Vec::new();
+    if file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).is_err()
+        || file.read_to_end(&mut buf).is_err() { return true; }
+    for line in buf.rsplit(|c|*c==b'\n') {
+        if !line.windows(9).any(|w|w==b"event_msg") {continue;}
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {continue};
+        if event["type"] != "event_msg" {continue;}
+        match event["payload"]["type"].as_str() {
+            Some("task_started" | "turn_started") => return true,
+            Some("task_complete" | "turn_aborted" | "turn_completed") => return false,
+            _ => {}
+        }
+    }
+    len > 256 * 1024
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_guard_reads_the_latest_codex_turn() {
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("test.jsonl");
+        let started=r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
+        let done=r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#;
+        std::fs::write(&file,format!("{done}\n{started}\n")).unwrap();
+        assert!(super::rollout_running(file.to_str()));
+        std::fs::write(&file,format!("{started}\n{done}\n")).unwrap();
+        assert!(!super::rollout_running(file.to_str()));
+    }
+
     use super::*;
 
     #[test]
@@ -2063,6 +2101,7 @@ mod tests {
     fn test_aggregate_codex_activity_includes_archived_timestamps() {
         let sessions = vec![
             CodexSessionEntry {
+                is_running: false,
                 id: "s-old".to_string(),
                 name: "旧活跃会话".to_string(),
                 preview: String::new(),
@@ -2077,6 +2116,7 @@ mod tests {
                 rollout_path: None,
             },
             CodexSessionEntry {
+                is_running: false,
                 id: "s-archived-new".to_string(),
                 name: "刚归档的会话".to_string(),
                 preview: String::new(),

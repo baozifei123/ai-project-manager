@@ -8,6 +8,7 @@ pub mod batch_ops;
 pub mod claude_config;
 pub mod cli_toolbox;
 pub mod codex;
+pub mod archive;
 mod commands;
 pub mod db;
 pub mod digest;
@@ -2376,6 +2377,10 @@ pub fn run() {
             commands::open_codex_app,
             commands::list_codex_sessions_cmd,
             commands::archive_codex_session_cmd,
+            commands::apply_archive_action,
+            commands::archive_agy_sessions,
+            commands::restore_agy_sessions,
+            commands::retry_pending_archives,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
             commands::trust_codex_directories,

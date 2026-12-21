@@ -1,3 +1,4 @@
+import { isArchived } from "../lib/archive";
 import {
   Blocks,
   ChevronDown,
@@ -96,7 +97,7 @@ export function Sidebar({
   }, [pinsCollapsed]);
 
   const nonArchivedCount = projects.filter(
-    (p) => p.stage !== "archived" && !p.isHidden
+    (p) => !isArchived(p)
   ).length;
   const claudeEnabled = enabledAiEngines.includes("claude");
   const sessionAlertCount = crossEngineAlerts
@@ -118,7 +119,7 @@ export function Sidebar({
     }
   }
   if (stealthHiddenCount > 0) {
-    sessionTooltipParts.push(`隐身 ${stealthHiddenCount}`);
+    sessionTooltipParts.push(`Claude 已收纳 ${stealthHiddenCount}`);
   }
   const sessionTooltip =
     sessionTooltipParts.length > 0
@@ -141,7 +142,7 @@ export function Sidebar({
       icon: FolderKanban,
       tooltip:
         nonArchivedCount > 0
-          ? `工作台 · ${nonArchivedCount} 个活跃项目`
+          ? `工作台 · 在桌上 ${nonArchivedCount} 个项目`
           : "工作台",
     },
     {
@@ -207,7 +208,7 @@ export function Sidebar({
 
   const pinnedProjects = useMemo(() => {
     return projects
-      .filter((p) => p.isPinned && p.stage !== "archived" && !p.isHidden)
+      .filter((p) => p.isPinned && !isArchived(p))
       .sort((a, b) => {
         const so = (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
         if (so !== 0) return so;

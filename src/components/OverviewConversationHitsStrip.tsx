@@ -7,7 +7,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api } from "../api";
+import { resumeSession } from "../lib/archive";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
@@ -17,6 +17,7 @@ import {
 import { HighlightSnippet } from "./HighlightSnippet";
 
 interface UnifiedHit {
+  archived: boolean;
   key: string;
   engine: "claude" | "codex" | "agy" | "t3";
   title: string;
@@ -90,7 +91,7 @@ export function OverviewConversationHitsStrip({
         return {
           project: p,
           key,
-          prefix: key.endsWith("/") ? key : `${key}/`,
+          prefix: key.endsWith("\\") ? key : `${key}\\`,
         };
       })
       .filter((x) => x.key.length > 0)
@@ -134,39 +135,10 @@ export function OverviewConversationHitsStrip({
         matchedProjectId: matched?.id ?? null,
         timeLabel: formatRelativeTime(h.updatedTs),
         sortTs: h.updatedTs || 0,
+        archived:h.cardState==="hidden",
         onOpen: () => {
-          if (engine === "codex") {
-            api
-              .openCodexResumeTerminal(h.cwd ?? "", h.sessionId)
-              .then(() =>
-                onToast(`已通过 codex resume 续聊「${h.name}」`, "success")
-              )
-              .catch((e) => onToast(`启动 Codex 续聊失败: ${String(e)}`, "error"));
-            return;
-          }
-          if (engine === "agy") {
-            api
-              .openAgyResumeTerminal(h.cwd ?? "", h.sessionId)
-              .then(() => {
-                onStealthChanged?.();
-                onToast(`已通过 agy -r 打开「${h.name}」`, "success");
-              })
-              .catch((e) => onToast(`打开反重力会话失败: ${String(e)}`, "error"));
-            return;
-          }
-          api
-            .openClaudeSessionSmart(h.cwd ?? "", h.sessionId, h.shortId)
-            .then((mode) => {
-              if (mode === "restored_and_attached") {
-                onStealthChanged?.();
-                onToast(`已还原隐身并接入「${h.name}」`, "success");
-              } else if (mode === "attached") {
-                onToast(`已接入原会话「${h.name}」`, "success");
-              } else {
-                onToast(`已打开终端续聊「${h.name}」`, "success");
-              }
-            })
-            .catch((e) => onToast(`打开会话失败: ${String(e)}`, "error"));
+          void resumeSession(engine,h.sessionId,h.cwd,h.cardState==="hidden",engine==="claude"?h.shortId:null)
+            .then(()=>onStealthChanged?.()).catch(e=>onToast(String(e),"error"));
         },
       });
     }
@@ -185,14 +157,10 @@ export function OverviewConversationHitsStrip({
         matchedProjectId: matched?.id ?? null,
         timeLabel: t.role === "thread" ? "会话信息" : `${t.matchCount} 处命中`,
         sortTs,
+        archived:t.isArchived,
         onOpen: () => {
-          if (onOpenT3Thread) {
-            onOpenT3Thread(t.threadId);
-          } else {
-            api
-              .focusT3AppWindow(null, t.workspaceRoot || null, t.threadId)
-              .catch((e) => onToast(String(e), "error"));
-          }
+          if (!t.isArchived && onOpenT3Thread) onOpenT3Thread(t.threadId);
+          else void resumeSession("t3",t.threadId,t.workspaceRoot,t.isArchived,null,t3HomeOverride).catch(e=>onToast(String(e),"error"));
         },
       });
     }
@@ -201,7 +169,7 @@ export function OverviewConversationHitsStrip({
   }, [
     sessionHits,
     t3Hits,
-    resolveProjectByCwd,
+    resolveProjectByCwd, t3HomeOverride,
     onOpenT3Thread,
     onStealthChanged,
     onToast,
@@ -255,6 +223,7 @@ export function OverviewConversationHitsStrip({
             return (
               <div
                 key={hit.key}
+                style={{opacity:hit.archived?0.72:1}}
                 onClick={hit.onOpen}
                 className="group flex cursor-pointer items-start justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/60"
               >
@@ -266,7 +235,7 @@ export function OverviewConversationHitsStrip({
                       {badge.label}
                     </span>
                     <span className="truncate font-medium text-[var(--text-primary)]">
-                      {hit.title}
+                      {hit.archived && "[已收纳] "}{hit.title}
                     </span>
                     <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                       {hit.projectLabel}
@@ -282,6 +251,7 @@ export function OverviewConversationHitsStrip({
                   )}
                 </div>
 
+                {hit.archived && <button className="desk-btn" onClick={e=>{e.stopPropagation();hit.onOpen();}}>恢复并续聊</button>}
                 {hit.matchedProjectId && (
                   <button
                     type="button"

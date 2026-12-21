@@ -122,10 +122,14 @@ import type {
   RankingsSnapshot,
   RetroArchiveRecord,
   SaveRetroArchiveInput,
-  TelemetryStatus,
+  TelemetryStatus, ArchiveRequest, ArchiveActionReport,
 } from "./types";
 
 export const api = {
+  applyArchiveAction: (request: ArchiveRequest) => invoke<ArchiveActionReport>("apply_archive_action", { request }),
+  archiveAgySessions: (ids: string[]) => invoke<ArchiveActionReport>("archive_agy_sessions", { ids }),
+  restoreAgySessions: (ids: string[]) => invoke<ArchiveActionReport>("restore_agy_sessions", { ids }),
+  retryPendingArchives: () => invoke<boolean>("retry_pending_archives"),
   listProjectsFast: () => invoke<ProjectView[]>("list_projects_fast"),
   scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
   refreshProjectView: (projectId: string) =>

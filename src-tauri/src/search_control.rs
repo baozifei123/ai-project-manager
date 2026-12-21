@@ -11,13 +11,14 @@ pub(crate) struct SearchToken {
 
 impl SearchToken {
     pub fn start(scope: Option<&str>, t3: bool) -> Self {
-        static SCOPES: [[AtomicU64; 2]; 5] = [const { [const { AtomicU64::new(0) }; 2] }; 5];
+        static SCOPES: [[AtomicU64; 2]; 6] = [const { [const { AtomicU64::new(0) }; 2] }; 6];
         let index = match scope {
             Some("overview") => 0,
             Some("palette") => 1,
             Some("t3_pane") => 2,
             Some("stealth") => 3,
             Some("codex") => 4,
+            Some("sessions") => 5,
             _ => return Self::default(),
         };
         let generation = &SCOPES[index][usize::from(t3)];

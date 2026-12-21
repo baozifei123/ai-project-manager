@@ -44,7 +44,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             let mut items = Vec::new();
             let mut lines = Vec::new();
             for p in projects {
-                if !include_hidden && p.is_hidden {
+                if !include_hidden && !stage_filters.contains("archived") && p.is_archived() {
                     continue;
                 }
                 if !stage_filters.is_empty() && !stage_filters.contains(p.stage.as_str()) {
@@ -76,7 +76,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     p.stage.as_str(),
                     if p.is_pinned { "★ " } else { "" },
                     label,
-                    if p.is_hidden { " [隐藏]" } else { "" },
+                    if p.is_archived() { " [已收纳]" } else { "" },
                     c.open_changes + c.in_progress_changes,
                     c.in_progress_changes,
                     p.path
@@ -248,8 +248,31 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 );
             }
 
-            let prev_stage = p.stage.clone();
-            let was_hidden = p.is_hidden;
+            let was_hidden = p.is_archived();
+            if args.has("dry-run") {
+                print_output(as_json,&json!({"ok":true,"dryRun":true,"projectId":p.id}), &format!("[预演] 将更新项目「{}」",project_label(p)));
+                return Ok(());
+            }
+            let visibility = is_hidden.or_else(||stage.as_ref().map(|s|s == &LifecycleStage::Archived));
+            let mut archive_report = None;
+            let mut stage = stage;
+            let mut is_hidden = is_hidden;
+            if let Some(archive) = visibility.filter(|v| *v != was_hidden) {
+                if args.has("sync") {
+                    let home = resolve_t3_home(db,args.get("t3-home"));
+                    archive_report = Some(ai_project_manager_lib::archive::apply(db,home.as_deref(),
+                        ai_project_manager_lib::archive::ArchiveRequest {
+                            archive, project_ids: vec![p.id.clone()], ..Default::default()
+                        })?);
+                    if archive {stage=None;}
+                    is_hidden=None;
+                } else if !archive {
+                    is_hidden=Some(false);
+                    if stage.is_none() && matches!(p.stage,LifecycleStage::Archived|LifecycleStage::Paused) {
+                        stage=Some(ai_project_manager_lib::archive::previous_stage(db,&p.id)?);
+                    }
+                }
+            }
             let updated = db.update_project(UpdateProjectInput {
                 id: p.id.clone(),
                 display_name,
@@ -273,12 +296,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 let refreshed = db.list_projects()?;
                 let t3_home = resolve_t3_home(db, args.get("t3-home"));
                 let restore_claude = updated.stage == LifecycleStage::Active
-                    && !updated.is_hidden
-                    && (was_hidden
-                        || matches!(
-                            prev_stage,
-                            LifecycleStage::Archived | LifecycleStage::Paused
-                        ));
+                    && !updated.is_archived() && was_hidden;
                 let ids = vec![updated.id.clone()];
                 sync_report = Some(t3code::sync_projects_to_sessions(
                     db,
@@ -305,6 +323,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     "currentFocus": updated.current_focus,
                 },
                 "syncReport": sync_report,
+                "archiveReport": archive_report,
             });
             let human = match &sync_report {
                 Some(sr) => format!(

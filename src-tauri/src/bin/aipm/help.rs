@@ -25,7 +25,7 @@ pub fn root_help() -> &'static str {
   digest    四维只读全局每日巡检摘要（资产更新 / CLI / 交付提醒 / 空闲 Worktree）
   batch     跨项目受控批量命令执行（支持 --stage / --group / --dry-run 预演）
   sync      按项目阶段/隐藏/置顶同步 T3 Code 与 Claude 隐身
-  restore   恢复项目的 T3 归档与 Claude 会话快照（自动置顶防复隐）
+  restore   恢复项目及随项目收纳的四引擎会话
   stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
   t3        T3 Code 项目/线程/摘要/Worktree 深度治理
 
@@ -180,12 +180,11 @@ pub fn module_help(module: &str) -> &'static str {
             r#"aipm restore - 恢复单个项目的关联会话
 
 用法:
-  aipm restore [<id|name|path>]
+  aipm restore [<id|name|path>] [--dry-run]
 
 说明:
-  若项目在 T3 中已归档则恢复，并按 project_t3_archive_snapshots 快照精确解归档
-  其级联归档的 T3 线程，同时恢复最多 3 条（无快照则兜底最近 1 条）Claude 会话
-  且自动置顶防 autoHide 复隐。"#
+  恢复项目及随项目收纳的 T3、Claude、Codex 和 AGY 会话。没有快照时仅恢复项目。
+  运行中的会话会跳过。T3 离线时记录待同步操作。"#
         }
         "stealth" => {
             r#"aipm stealth - Claude Agent 隐身保险箱与缓存治理

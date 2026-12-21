@@ -912,7 +912,7 @@ export function SettingsPage({
                 工作台 ↔ 会话中心联动
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                无损联动项目阶段/隐藏/置顶与 T3 Code 侧栏归档及 Claude 隐身保险箱；始终跳过运行中会话，绝不删除历史对话。
+                收纳项目时，四引擎会话随项目一起收纳，运行中会话会跳过。恢复时只还原随项目收纳的会话。
               </p>
             </div>
             <button
@@ -967,10 +967,10 @@ export function SettingsPage({
               />
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
-                  工作台 ↔ T3 Code / Claude 自动双向联动（推荐）
+                  自动同步 T3 项目状态与置顶
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  开启后采用三路基线双向同步：工作台暂停/归档/隐藏自动归档 T3 项目及非运行线程并隐身 Claude 会话（全部写入精确快照可无损还原与撤销）；在 T3 Code 侧置顶、归档或恢复项目也会实时反向同步回工作台，且「维护中」项目保留 T3 归档自由、不会被反向降级为「已归档」。
+                  开启后，T3 项目的置顶和收纳变更会同步到工作台。「维护中」项目保留独立的 T3 收纳状态。暂停项目仍留在桌上。手动收纳和恢复始终联动四引擎。
                 </div>
               </div>
             </label>

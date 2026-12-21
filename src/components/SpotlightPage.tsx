@@ -152,7 +152,8 @@ export function SpotlightPage() {
           api.listProjectsFast().then(setProjects).catch(() => {});
         }}
         onQuickChangeStage={async (projectId, stage) => {
-          await api.updateProject({ id: projectId, stage });
+          if (stage==="archived") await api.applyArchiveAction({archive:true,projectIds:[projectId]});
+          else await api.updateProject({ id: projectId, stage });
           api.listProjectsFast().then(setProjects).catch(() => {});
         }}
         onTogglePin={async (p) => {

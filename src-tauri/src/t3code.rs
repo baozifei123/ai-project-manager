@@ -2470,7 +2470,7 @@ pub fn run_t3_batch_start_threads(
 // 3. Project Batch Operations & Bulk Import from AI Project Manager
 // ============================================================================
 
-fn run_t3_project_batch_core(
+pub(crate) fn run_t3_project_batch_core(
     app: Option<&tauri::AppHandle>,
     req: &T3ProjectBatchRequest,
     ai_pm_projects: &[ProjectRecord],
@@ -2836,7 +2836,7 @@ pub fn run_t3_project_batch(
                 continue;
             };
             let snap = db
-                .and_then(|d| d.take_project_t3_archive_snapshot(&proj.workspace_root).ok())
+                .and_then(|d| d.peek_project_t3_archive_snapshot(&proj.workspace_root).ok())
                 .unwrap_or_default();
             let chosen = select_t3_threads_to_unarchive(ov, proj, &snap);
             target_tids.extend(chosen);
@@ -2846,7 +2846,7 @@ pub fn run_t3_project_batch(
                 home_override: req.home_override.clone(),
                 thread_ids: target_tids,
                 action: "unarchive".to_string(),
-                skip_running: false,
+                skip_running: true,
                 skip_pinned: false,
                 dry_run: false,
                 text_arg: None,
@@ -2854,6 +2854,11 @@ pub fn run_t3_project_batch(
             };
             if let Ok(t_rep) = run_t3_thread_batch(app, &t_req, ai_pm_projects) {
                 if let Some(d) = db {
+                    for it in t_rep.items.iter().filter(|it|it.status=="ok") {
+                        if let Some(thread) = ov.threads.iter().find(|t|t.thread_id==it.id) {
+                            d.consume_project_t3_archive_snapshot_ids(&thread.workspace_root, std::slice::from_ref(&it.id))?;
+                        }
+                    }
                     let restored_wm_ids: Vec<String> = t_rep
                         .items
                         .iter()
@@ -2882,36 +2887,9 @@ fn select_t3_threads_to_unarchive(
     proj: &T3ProjectEntry,
     snap_ids: &[String],
 ) -> Vec<String> {
-    if !snap_ids.is_empty() {
-        let snap_set: HashSet<&str> = snap_ids.iter().map(|s| s.as_str()).collect();
-        let exact: Vec<String> = ov
-            .threads
-            .iter()
-            .filter(|t| {
-                t.project_id == proj.project_id
-                    && t.is_archived
-                    && snap_set.contains(t.thread_id.as_str())
-            })
-            .map(|t| t.thread_id.clone())
-            .collect();
-        if !exact.is_empty() {
-            return exact;
-        }
-    }
-    if proj.active_thread_count > 0 {
-        return Vec::new();
-    }
-    let mut archived_candidates: Vec<&T3ThreadEntry> = ov
-        .threads
-        .iter()
-        .filter(|t| t.project_id == proj.project_id && t.is_archived && !t.is_subagent)
-        .collect();
-    archived_candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    archived_candidates
-        .into_iter()
-        .take(3)
-        .map(|t| t.thread_id.clone())
-        .collect()
+    let ids: HashSet<_> = snap_ids.iter().collect();
+    ov.threads.iter().filter(|t| t.project_id == proj.project_id && t.is_archived
+        && !t.is_running && ids.contains(&t.thread_id)).map(|t| t.thread_id.clone()).collect()
 }
 
 pub fn run_t3_import_projects(
@@ -8087,7 +8065,7 @@ struct AiPmT3SyncState {
 
 fn compute_ai_pm_t3_state(proj: &ProjectRecord) -> AiPmT3SyncState {
     let stage = proj.stage.as_str();
-    let archived = proj.is_hidden || stage == "paused" || stage == "archived";
+    let archived = proj.is_archived();
     let neutral = !archived && (stage == "inbox" || stage == "idea");
     let archive_independent = !archived && stage == "maintained";
     let pinned = !archived && proj.is_pinned;
@@ -8119,7 +8097,10 @@ fn apply_t3_state_to_ai_pm_project(
             // Preserve existing `paused` / `maintained` / `is_hidden` / `archived` as-is;
             // only transition `active` / `inbox` / `idea` projects into `archived`.
             if !state.archived && !state.archive_independent {
-                new_stage = Some(crate::models::LifecycleStage::Archived);
+                new_hidden = Some(true);
+                if stage != "paused" {
+                    new_stage = Some(crate::models::LifecycleStage::Archived);
+                }
             }
             if proj.is_pinned {
                 new_pinned = Some(false);
@@ -8128,7 +8109,7 @@ fn apply_t3_state_to_ai_pm_project(
             // Unarchiving in T3 restores hidden `maintained` projects back to visible `maintained`
             // without promoting them to `active`; `paused`/`archived`/other hidden projects become `active`.
             if stage != "maintained" {
-                new_stage = Some(crate::models::LifecycleStage::Active);
+                new_stage = Some(crate::archive::previous_stage(db,&proj.id)?);
             }
             if proj.is_hidden {
                 new_hidden = Some(false);
@@ -8201,7 +8182,9 @@ pub fn pull_t3_state_to_ai_pm(
     let mut baselines_dirty = false;
     let mut updated_labels: Vec<String> = Vec::new();
 
+    let pending = crate::archive::pending_ids(db)?;
     for proj in ai_pm_projects {
+        if pending.contains(&proj.id) { continue; }
         let pk = path_key(&proj.path);
         let Some(tp) = t3_by_path.get(&pk) else {
             continue;
@@ -8403,12 +8386,17 @@ pub fn sync_projects_to_sessions(
         ai_pm_projects
     };
 
+    if !dry_run && crate::archive::retry(db, home_override)? {
+        if let Some(app) = app { let _ = tauri::Emitter::emit(app, "t3-state-changed", ()); }
+    }
+    let pending = crate::archive::pending_ids(db)?;
+    let managed = crate::archive::managed_ids(db)?;
     let target_set: Option<HashSet<&str>> = target_project_ids
         .map(|ids| ids.iter().map(|s| s.as_str()).collect());
     let targets: Vec<&ProjectRecord> = effective_projects
         .iter()
         .filter(|p| {
-            target_set
+            !pending.contains(&p.id) && target_set
                 .as_ref()
                 .is_none_or(|set| set.contains(p.id.as_str()))
         })
@@ -8447,13 +8435,14 @@ pub fn sync_projects_to_sessions(
         let stage = proj.stage.as_str();
         // Check is_hidden BEFORE skipping inbox/idea so hiding an inbox/idea project
         // still archives its T3 project & threads and hides its Claude sessions.
-        let should_archive = proj.is_hidden || stage == "paused" || stage == "archived";
+        let should_archive = proj.is_archived();
         if !should_archive && (stage == "inbox" || stage == "idea") {
             continue;
         }
         let pk = path_key(&proj.path);
 
         if should_archive {
+            if managed.contains(&proj.id) { continue; }
             claude_hide_paths.push(proj.path.clone());
             if let Some(tp) = t3_by_path.get(&pk) {
                 if !tp.is_archived {
@@ -8506,7 +8495,7 @@ pub fn sync_projects_to_sessions(
                 // Snapshot-driven T3 thread restoration:
                 // Always restore snapshotted T3 threads when a project is visible & active/maintained
                 // (even if the T3 project shell wasn't archived or pin/full-sync triggered first),
-                // and also fallback-restore when unarchiving a project or explicitly reactivating to `active`.
+                // with no fallback to unrelated archived history.
                 // Peek first; consume snapshot IDs ONLY after T3 RPC unarchive succeeds!
                 let snap = db
                     .peek_project_t3_archive_snapshot(&proj.path)
@@ -8515,10 +8504,6 @@ pub fn sync_projects_to_sessions(
                 if has_snap || was_archived || (restore_claude_on_active && stage == "active") {
                     if let Some(ref ov) = t3_overview {
                         let chosen = select_t3_threads_to_unarchive(ov, tp, &snap);
-                        if chosen.is_empty() && has_snap && !dry_run {
-                            // Snapshotted threads are already active or deleted in T3; clear stale entry.
-                            let _ = db.take_project_t3_archive_snapshot(&proj.path);
-                        }
                         for tid in chosen {
                             t3_unarchive_tid_to_path.insert(tid.clone(), proj.path.clone());
                             to_unarchive_t3_threads.push(tid);
@@ -8639,7 +8624,7 @@ pub fn sync_projects_to_sessions(
                 home_override: home_opt.clone(),
                 thread_ids: to_unarchive_t3_threads,
                 action: "unarchive".to_string(),
-                skip_running: false,
+                skip_running: true,
                 skip_pinned: false,
                 dry_run: false,
                 text_arg: None,
@@ -8732,7 +8717,7 @@ pub fn sync_projects_to_sessions(
         }
     } else {
         // Execute Claude Agent Stealth hide (strictly non-running sessions only!)
-        // Snapshot up to 3 hidden session IDs per project for precise restore later.
+        // Snapshot all newly hidden session IDs per project for precise restore later.
         for p_path in claude_hide_paths {
             match crate::agent_stealth::hide_project_agent_sessions(&p_path, false) {
                 Ok(stealth_rep) => {
@@ -8758,12 +8743,8 @@ pub fn sync_projects_to_sessions(
             let snap = db
                 .peek_project_archive_stealth_snapshot(&p_path)
                 .unwrap_or_default();
-            match crate::agent_stealth::restore_recent_project_agent_sessions(
-                &p_path,
-                &snap,
-                3,
-                Some(true),
-            ) {
+            if snap.is_empty() { continue; }
+            match crate::agent_stealth::restore_agent_sessions(&snap, Some(false)) {
                 Ok(stealth_rep) => {
                     let had_failures = !stealth_rep.failed.is_empty();
                     if !stealth_rep.succeeded.is_empty() {
@@ -8882,8 +8863,7 @@ pub fn sync_projects_to_sessions(
 }
 
 /// Explicitly restore a single project's associated sessions on user request:
-/// unarchives its T3 Code project if archived, and restores its snapshotted Claude
-/// sessions (up to 3, or fallback to the single most recently hidden session) with pin=true.
+/// unarchives its T3 Code project if archived, and restores only snapshotted sessions.
 pub fn restore_project_sessions(
     db: &crate::db::Database,
     app: Option<&tauri::AppHandle>,
@@ -8891,146 +8871,31 @@ pub fn restore_project_sessions(
     project_id: &str,
     home_override: Option<&str>,
 ) -> Result<crate::models::SessionLinkageSyncReport, String> {
-    let mut rep = crate::models::SessionLinkageSyncReport::default();
-    let Some(proj) = ai_pm_projects.iter().find(|p| p.id == project_id) else {
-        return Err("项目不存在".to_string());
-    };
-
-    let pk = path_key(&proj.path);
-    if let Ok(ov) = get_t3_overview(home_override, ai_pm_projects) {
-        if let Some(tp) = ov.projects.iter().find(|p| path_key(&p.workspace_root) == pk) {
-            if tp.is_archived {
-                let req = T3ProjectBatchRequest {
-                    home_override: home_override.map(|s| s.to_string()),
-                    project_ids: vec![tp.project_id.clone()],
-                    action: "unarchive".to_string(),
-                    force_remove: false,
-                    default_provider: None,
-                    default_model: None,
-                    default_thread_env_mode: None,
-                    dry_run: false,
-                };
-                match run_t3_project_batch_core(app, &req, ai_pm_projects) {
-                    Ok(batch_rep) => {
-                        for it in batch_rep.items {
-                            if it.status == "ok" {
-                                rep.t3_unarchived_ids.push(it.id);
-                            } else if it.status == "failed" {
-                                rep.errors.push(format!("T3 unarchive「{}」失败: {}", it.label, it.detail));
-                            }
-                        }
-                        rep.t3_unarchived = rep.t3_unarchived_ids.len();
-                    }
-                    Err(e) => rep.errors.push(format!("T3 恢复项目失败: {e}")),
-                }
-            }
-            let t3_snap = db
-                .peek_project_t3_archive_snapshot(&proj.path)
-                .unwrap_or_default();
-            let tids_to_restore = select_t3_threads_to_unarchive(&ov, tp, &t3_snap);
-            if tids_to_restore.is_empty() && !t3_snap.is_empty() {
-                let _ = db.take_project_t3_archive_snapshot(&proj.path);
-            }
-            if !tids_to_restore.is_empty() {
-                let t_req = T3ThreadBatchRequest {
-                    home_override: home_override.map(|s| s.to_string()),
-                    thread_ids: tids_to_restore,
-                    action: "unarchive".to_string(),
-                    skip_running: false,
-                    skip_pinned: false,
-                    dry_run: false,
-                    text_arg: None,
-                    replace_with: None,
-                };
-                match run_t3_thread_batch(app, &t_req, ai_pm_projects) {
-                    Ok(t_rep) => {
-                        let mut consumed_ids = Vec::new();
-                        for it in t_rep.items {
-                            if it.status == "ok" {
-                                consumed_ids.push(it.id.clone());
-                                rep.t3_threads_unarchived_ids.push(it.id);
-                            } else if it.status == "skipped" {
-                                consumed_ids.push(it.id);
-                            } else if it.status == "failed" {
-                                rep.errors.push(format!("T3 恢复线程「{}」失败: {}", it.label, it.detail));
-                            }
-                        }
-                        let _ = db.consume_project_t3_archive_snapshot_ids(&proj.path, &consumed_ids);
-                        rep.t3_threads_unarchived = rep.t3_threads_unarchived_ids.len();
-                    }
-                    Err(e) => rep.errors.push(format!("T3 恢复线程失败: {e}")),
-                }
-            }
-            if rep.errors.is_empty() {
-                if let Ok(mut baselines) = db.get_t3_sync_baselines() {
-                    baselines.insert(
-                        pk,
-                        crate::models::T3SyncBaseline {
-                            pinned: proj.is_pinned,
-                            archived: false,
-                        },
-                    );
-                    let _ = db.save_t3_sync_baselines(&baselines);
-                }
-            }
-        }
-    }
-
-    let snap = db
-        .peek_project_archive_stealth_snapshot(&proj.path)
-        .unwrap_or_default();
-    match crate::agent_stealth::restore_recent_project_agent_sessions(
-        &proj.path,
-        &snap,
-        3,
-        Some(true),
-    ) {
-        Ok(stealth_rep) => {
-            let had_failures = !stealth_rep.failed.is_empty();
-            if !stealth_rep.succeeded.is_empty() {
-                let _ = db.consume_project_archive_stealth_snapshot_ids(
-                    &proj.path,
-                    &stealth_rep.succeeded,
-                );
-                rep.claude_restored = stealth_rep.succeeded.len();
-                rep.claude_restored_ids = stealth_rep.succeeded;
-            } else if !had_failures && !snap.is_empty() {
-                let _ = db.take_project_archive_stealth_snapshot(&proj.path);
-            }
-            for f in stealth_rep.failed {
-                rep.errors.push(format!("Claude 恢复失败: {f}"));
-            }
-        }
-        Err(e) => rep.errors.push(format!("Claude 恢复失败: {e}")),
-    }
-
-    let mut parts: Vec<String> = Vec::new();
-    if rep.t3_unarchived > 0 {
-        parts.push(format!("T3 恢复 {} 个项目", rep.t3_unarchived));
-    }
-    if rep.t3_threads_unarchived > 0 {
-        parts.push(format!("T3 恢复 {} 条线程", rep.t3_threads_unarchived));
-    }
-    if rep.claude_restored > 0 {
-        parts.push(format!("恢复 {} 条 Claude 会话（已置顶防自动隐身）", rep.claude_restored));
-    }
-
-    rep.message = if !rep.errors.is_empty() && parts.is_empty() {
-        format!("恢复关联会话失败：{}", rep.errors[0])
-    } else if !rep.errors.is_empty() {
-        format!(
-            "部分恢复成功（{}），另有 {} 项失败：{}",
-            parts.join(" · "),
-            rep.errors.len(),
-            rep.errors[0]
-        )
-    } else if parts.is_empty() {
-        "该项目在 T3 与 Claude 中没有需要恢复的隐藏/归档会话".to_string()
-    } else {
-        format!("已恢复项目关联会话：{}", parts.join(" · "))
-    };
-
-    Ok(rep)
+    let proj = ai_pm_projects.iter().find(|p|p.id == project_id)
+        .ok_or_else(|| "项目不存在".to_string())?;
+    let result = crate::archive::restore_linked(db,home_override,project_id)?;
+    let restored = |engine:&str| result.sessions.iter()
+        .filter(|s|s.engine==engine).map(|s|s.id.clone()).collect::<Vec<_>>();
+    let t3_threads_unarchived_ids = restored("t3");
+    let claude_restored_ids = restored("claude");
+    let mut message = format!("已恢复 {} 条关联会话，跳过 {} 条运行中会话",result.sessions.len(),result.skipped_running);
+    if result.t3_offline_pending { message.push_str("，T3 待上线同步"); }
+    if let Some(error)=result.errors.first() {message.push_str(&format!("，{error}"));}
+    if let Some(app)=app { let _=tauri::Emitter::emit(app,"archive-changed",()); }
+    Ok(crate::models::SessionLinkageSyncReport {
+        ai_pm_updated: usize::from(proj.is_archived()),
+        ai_pm_updated_ids: if proj.is_archived() { vec![proj.id.clone()] } else { vec![] },
+        t3_unarchived: result.t3_project_ids.len(),
+        t3_unarchived_ids: result.t3_project_ids,
+        t3_threads_unarchived: t3_threads_unarchived_ids.len(),
+        t3_threads_unarchived_ids,
+        claude_restored: claude_restored_ids.len(),
+        claude_restored_ids,
+        skipped_running: result.skipped_running,
+        errors: result.errors,
+        message,
+        ..Default::default()
+    })
 }
 
 // ============================================================================

@@ -1,3 +1,7 @@
+import { normalizeWinPathKey } from "../lib/stealthUtils";
+import { isArchived, matchesDesktop, runArchive, staleDays } from "../lib/archive";
+import { effectiveLastActiveTs } from "../lib/overviewUtils";
+import "./desktop.css";
 import { useDeepBody } from "./SessionSearch";
 import {
   AlertTriangle,
@@ -25,7 +29,6 @@ import {
   Pin,
   Play,
   Plus,
-  RotateCcw,
   Search,
   Shield,
   ShieldCheck,
@@ -46,6 +49,7 @@ import {
   lazy,
   useEffect,
   useLayoutEffect,
+  useCallback,
   useDeferredValue,
   useMemo,
   useRef,
@@ -99,11 +103,8 @@ import {
   describeProjectActivity,
   describeProjectTemperature,
   hasAnyHealthAttention,
-  isClearedSessionsProject,
-  isDeletedSessionsProject,
   isGovernanceColsActive,
   isProjectDormant,
-  isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
   summarizeProjectHealthAlert,
@@ -233,7 +234,6 @@ function loadSavedGroupBy(): GroupByMode {
 }
 
 const SORT_STORAGE_KEY = "ai-pm-overview-sort-v1";
-const HIDE_STEALTH_STORAGE_KEY = "ai-pm-overview-hide-stealth-v2";
 const VIEW_MODE_STORAGE_KEY = "ai-pm-overview-view-mode-v1";
 const SAVED_VIEWS_STORAGE_KEY = "ai-pm-overview-saved-views-v1";
 
@@ -276,15 +276,6 @@ function loadSavedViewMode(
     if (v === "table" || v === "card") return v;
   } catch {}
   return fallback ?? "table";
-}
-
-function loadSavedHideStealth(): boolean {
-  try {
-    const v = window.localStorage.getItem(HIDE_STEALTH_STORAGE_KEY);
-    if (v === "0") return false;
-    if (v === "1") return true;
-  } catch {}
-  return true;
 }
 
 function loadOverviewUi(): Partial<OverviewUiSnapshot> {
@@ -333,8 +324,6 @@ interface OverviewPageProps {
   onTogglePin: (p: ProjectView) => void;
   onToggleProtectProject?: (p: ProjectView) => void;
   onToggleHideProject?: (p: ProjectView) => void;
-  showHiddenSection?: boolean;
-  onToggleShowHiddenSection?: () => void;
   onCompleteNextChange?: (p: ProjectView) => void;
   onQuickAddChange?: (
     projectId: string,
@@ -357,7 +346,6 @@ interface OverviewPageProps {
     projectIds: string[],
     opts: { stage?: LifecycleStage; isHidden?: boolean }
   ) => void;
-  onRestoreProjectSessions?: (projectId: string) => void;
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
   onToast: (
@@ -386,7 +374,7 @@ function OverviewSearchInput() {
         value={search}
         onKeyDown={searchBody.onKeyDown}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="搜索项目或对话正文..."
+        placeholder="搜索项目与会话，含已收纳"
         className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
       />
       {search && (
@@ -413,11 +401,16 @@ function OverviewSearchHits(props: Pick<OverviewPageProps,
 // and card trees receive the deferred value and skip the urgent render.
 export function OverviewPage(props: OverviewPageProps) {
   const [initialUi] = useState(loadOverviewUi);
-  const live = useOverviewSearch(initialUi.search ?? "");
+  const [advanced,setAdvanced] = useState(false);
+  const live = useOverviewSearch("");
+  const openAdvanced = useCallback(()=>setAdvanced(true),[]);
   const search = useDeferredValue(live.search);
   return (
     <OverviewSearchContext.Provider value={live}>
-      <OverviewContent {...props} initialUi={initialUi} search={search} setSearch={live.setSearch} />
+      {advanced ? <div className="flex h-full flex-col">
+        <div className="flex items-center justify-between px-6 py-2 text-xs font-medium">高级治理<button className="desk-btn" onClick={()=>setAdvanced(false)}>返回桌面</button></div>
+        <div className="min-h-0 flex-1"><OverviewContent {...props} initialUi={initialUi} search={search} setSearch={live.setSearch} /></div>
+      </div> : <DesktopProjects {...props} search={search} showAdvanced={openAdvanced} />}
     </OverviewSearchContext.Provider>
   );
 }
@@ -445,8 +438,6 @@ const OverviewContent = memo(function OverviewContent({
   onTogglePin,
   onToggleProtectProject,
   onToggleHideProject,
-  showHiddenSection = false,
-  onToggleShowHiddenSection,
   onCompleteNextChange,
   onQuickAddChange,
   onNewProject,
@@ -462,7 +453,6 @@ const OverviewContent = memo(function OverviewContent({
   onConfirm,
   onBatchDone,
   onBatchProjectsLinked,
-  onRestoreProjectSessions,
   onOpenT3Thread,
   t3HomeOverride,
   onToast,
@@ -542,9 +532,6 @@ const OverviewContent = memo(function OverviewContent({
     x: number;
     y: number;
   } | null>(null);
-  const [hideStealthProjects, setHideStealthProjects] = useState<boolean>(
-    loadSavedHideStealth
-  );
   const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
   const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
@@ -983,82 +970,13 @@ const OverviewContent = memo(function OverviewContent({
     const counts: Record<string, number> = { all: 0 };
     for (const s of STAGE_ORDER) counts[s] = 0;
     for (const p of projects) {
-      if (p.isHidden) continue;
-      if (
-        hideStealthProjects &&
-        p.stage !== "archived" &&
-        isClearedSessionsProject(p, stealthOverview)
-      ) {
-        continue;
-      }
+      if (isArchived(p)) { counts.archived++; continue; }
       counts[p.stage] = (counts[p.stage] ?? 0) + 1;
-      if (p.stage !== "archived") counts.all += 1;
+      counts.all += 1;
     }
     return counts;
-  }, [projects, hideStealthProjects, stealthOverview]);
+  }, [projects, stealthOverview]);
 
-  const hiddenZoneProjects = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = projects.filter((p) => {
-      const isClearedFiltered =
-        hideStealthProjects &&
-        !p.isHidden &&
-        p.stage !== "archived" &&
-        isClearedSessionsProject(p, stealthOverview);
-      const isInHiddenZone =
-        Boolean(p.isHidden) ||
-        (stageFilter === "all" && p.stage === "archived") ||
-        isClearedFiltered;
-      if (!isInHiddenZone) return false;
-      if (!q) return true;
-      const hay = [
-        p.displayName ?? "",
-        p.folderName,
-        p.path,
-        p.groupName ?? "",
-        p.currentFocus,
-      ]
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(q);
-    });
-    return sortProjects(list, sortKey, stealthOverview, t3ActivityMap);
-  }, [
-    projects,
-    search,
-    stageFilter,
-    hideStealthProjects,
-    sortKey,
-    stealthOverview,
-    t3ActivityMap,
-  ]);
-
-  const hiddenZoneStealthCount = useMemo(
-    () =>
-      hideStealthProjects
-        ? projects.filter(
-            (p) =>
-              !p.isHidden &&
-              p.stage !== "archived" &&
-              isClearedSessionsProject(p, stealthOverview)
-          ).length
-        : 0,
-    [projects, hideStealthProjects, stealthOverview]
-  );
-
-  const hiddenZoneTotalCount = useMemo(
-    () =>
-      projects.filter(
-        (p) =>
-          Boolean(p.isHidden) ||
-          (stageFilter === "all" && p.stage === "archived") ||
-          (hideStealthProjects &&
-            !p.isHidden &&
-            p.stage !== "archived" &&
-            isClearedSessionsProject(p, stealthOverview))
-      ).length,
-    [projects, stageFilter, hideStealthProjects, stealthOverview]
-  );
 
   const includeArchived = stageFilter === "archived";
 
@@ -1067,8 +985,7 @@ const OverviewContent = memo(function OverviewContent({
     let inView = 0;
     let hidden = 0;
     for (const p of projects) {
-      if (p.isHidden) continue;
-      if (!includeArchived && p.stage === "archived") continue;
+      if (isArchived(p) !== includeArchived) continue;
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (stats.liveCount > 0) live += 1;
       if (stats.visible.length > 0) inView += 1;
@@ -1080,9 +997,7 @@ const OverviewContent = memo(function OverviewContent({
   const summaryStats = useMemo(() => {
     const visibleMain = projects.filter(
       (p) =>
-        !p.isHidden &&
-        p.stage !== "archived" &&
-        !(hideStealthProjects && isClearedSessionsProject(p, stealthOverview))
+        !isArchived(p)
     );
     const pendingChanges = visibleMain.reduce(
       (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
@@ -1098,7 +1013,7 @@ const OverviewContent = memo(function OverviewContent({
       pendingChanges,
       highChanges,
     };
-  }, [projects, stageCounts, hideStealthProjects, stealthOverview]);
+  }, [projects, stageCounts, stealthOverview]);
 
   useEffect(() => {
     try {
@@ -1106,14 +1021,6 @@ const OverviewContent = memo(function OverviewContent({
     } catch {}
   }, [sortKey]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        HIDE_STEALTH_STORAGE_KEY,
-        hideStealthProjects ? "1" : "0"
-      );
-    } catch {}
-  }, [hideStealthProjects]);
 
   useEffect(() => {
     try {
@@ -1124,8 +1031,7 @@ const OverviewContent = memo(function OverviewContent({
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of projects) {
-      if (p.isHidden) continue;
-      if (!includeArchived && p.stage === "archived") continue;
+      if (isArchived(p) !== includeArchived) continue;
       for (const raw of p.tags) {
         const t = raw.trim();
         if (!t) continue;
@@ -1142,9 +1048,7 @@ const OverviewContent = memo(function OverviewContent({
   const builtinViewCounts = useMemo(() => {
     const main = projects.filter(
       (p) =>
-        !p.isHidden &&
-        p.stage !== "archived" &&
-        !(hideStealthProjects && isClearedSessionsProject(p, stealthOverview))
+        !isArchived(p)
     );
     const nowSec = Math.floor(Date.now() / 1000);
     return {
@@ -1160,7 +1064,7 @@ const OverviewContent = memo(function OverviewContent({
         isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)
       ).length,
     } as Record<string, number>;
-  }, [projects, stealthOverview, t3ActivityMap, hideStealthProjects]);
+  }, [projects, stealthOverview, t3ActivityMap]);
 
   const currentViewSnapshot = useMemo(
     () => ({
@@ -1255,12 +1159,7 @@ const OverviewContent = memo(function OverviewContent({
     const q = search.trim().toLowerCase();
     const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
-      if (p.isHidden) return false;
-      if (stageFilter === "all") {
-        if (p.stage === "archived") return false;
-      } else if (p.stage !== stageFilter) {
-        return false;
-      }
+      if (!q && (stageFilter === "archived" ? !isArchived(p) : isArchived(p) || (stageFilter !== "all" && p.stage !== stageFilter))) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
       }
@@ -1284,13 +1183,6 @@ const OverviewContent = memo(function OverviewContent({
         return false;
       }
       const stats = getProjectStealthStats(stealthOverview, p.path);
-      if (
-        hideStealthProjects &&
-        agentFilter !== "hidden" &&
-        isClearedSessionsProject(p, stealthOverview)
-      ) {
-        return false;
-      }
       if (agentFilter) {
         if (
           agentFilter === "live" &&
@@ -1335,7 +1227,6 @@ const OverviewContent = memo(function OverviewContent({
     crossEngineAlerts,
     agentFilter,
     tagFilter,
-    hideStealthProjects,
     stealthOverview,
     t3ActivityMap,
     sortKey,
@@ -1646,6 +1537,10 @@ const OverviewContent = memo(function OverviewContent({
   const handleBatchStage = async () => {
     if (selectedList.length === 0) return;
     const ids = selectedList.map((p) => p.id);
+    if (batchStage === "archived") {
+      await runArchive({archive:true,projectIds:ids},onToast,()=>{setSelectedIds(new Set());onBatchDone(true);});
+      return;
+    }
     try {
       const rep = await api.batchUpdateStage(ids, batchStage);
       setSelectedIds(new Set());
@@ -2199,9 +2094,8 @@ const OverviewContent = memo(function OverviewContent({
                             const nowSec = Math.floor(Date.now() / 1000);
                             const count = projects.filter(
                               (p) =>
-                                !p.isHidden &&
                                 !p.isMissing &&
-                                (includeArchived || p.stage !== "archived") &&
+                                isArchived(p) === includeArchived &&
                                 describeProjectTemperature(
                                   p,
                                   stealthOverview,
@@ -2290,7 +2184,7 @@ const OverviewContent = memo(function OverviewContent({
                               const active = healthFilter === item.id;
                               const count = projects.filter(
                                 (p) =>
-                                  (includeArchived || p.stage !== "archived") &&
+                                  isArchived(p) === includeArchived &&
                                   matchesHealthFilter(p, item.id)
                               ).length;
                               return (
@@ -2350,9 +2244,7 @@ const OverviewContent = memo(function OverviewContent({
                 sortKey !== "active" ||
                 groupBy !== "none" ||
                 colsCustomized ||
-                hasCustomColWidths ||
-                !hideStealthProjects ||
-                showHiddenSection;
+                hasCustomColWidths;
               return (
                 <div className="relative" ref={displayRef}>
                   <button
@@ -2362,7 +2254,7 @@ const OverviewContent = memo(function OverviewContent({
                       setFilterOpen(false);
                       setDisplayOpen((v) => !v);
                     }}
-                    title="排序、分组、列显示与隐藏区设置"
+                    title="排序、分组、列显示设置"
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
                       displayCustomized
                         ? "pm-pill-active"
@@ -2506,71 +2398,6 @@ const OverviewContent = memo(function OverviewContent({
                         </div>
                       )}
 
-                      {/* Stealth & Hidden Zone Toggles */}
-                      <div className="space-y-1 border-t border-[var(--border-hairline)] pt-2.5">
-                        <div className="mb-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-                          隐身与隐藏区
-                        </div>
-                        <button
-                          type="button"
-                          data-testid="overview-hide-stealth-toggle"
-                          onClick={() => setHideStealthProjects((v) => !v)}
-                          title="自动将全部会话已隐身或已删除的项目收进底部隐藏区（置顶项目与从未对话的新仓库不受影响）"
-                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
-                            hideStealthProjects
-                              ? "bg-amber-500/12 font-medium text-amber-700 dark:text-amber-300"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span className="inline-flex flex-col items-start text-left">
-                            <span className="inline-flex items-center gap-1.5">
-                              <EyeOff className="h-3.5 w-3.5" />
-                              自动收起已清空会话的项目
-                            </span>
-                            <span className="pl-5 text-[10px] font-normal text-[var(--text-muted)]">
-                              全隐身或已全删，不含新建空仓库与置顶
-                            </span>
-                          </span>
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              hideStealthProjects
-                                ? "bg-amber-500"
-                                : "bg-[var(--border-strong)]"
-                            }`}
-                          />
-                        </button>
-                        {onToggleShowHiddenSection && (
-                          <button
-                            type="button"
-                            data-testid="overview-hidden-zone-toggle"
-                            onClick={() => {
-                              onToggleShowHiddenSection();
-                              setDisplayOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
-                              showHiddenSection
-                                ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              {showHiddenSection ? (
-                                <Eye className="h-3.5 w-3.5" />
-                              ) : (
-                                <EyeOff className="h-3.5 w-3.5 opacity-75" />
-                              )}
-                              {showHiddenSection
-                                ? "收起底部隐藏区"
-                                : "展开底部隐藏与归档区"}
-                            </span>
-                            {hiddenZoneTotalCount > 0 && (
-                              <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                                {hiddenZoneTotalCount}
-                              </span>
-                            )}
-                          </button>
-                        )}
-                      </div>
                     </div>
                   )}
                 </div>
@@ -3912,7 +3739,7 @@ const OverviewContent = memo(function OverviewContent({
                                 </select>
                                 {stealthStats.isProtected && (
                                   <span
-                                    title="受保护项目（防隐身与总览隐藏）"
+                                    title="受保护项目（防隐身与收纳项目）"
                                     className="inline-flex shrink-0 text-violet-500"
                                   >
                                     <ShieldCheck className="h-3.5 w-3.5" />
@@ -4205,224 +4032,6 @@ const OverviewContent = memo(function OverviewContent({
           onToast={onToast}
         />
 
-        {/* Subtle bottom-of-list link to expand Hidden/Archived Zone when collapsed */}
-        {!showHiddenSection &&
-          hiddenZoneTotalCount > 0 &&
-          onToggleShowHiddenSection && (
-            <div className="mt-4 flex justify-center">
-              <button
-                type="button"
-                data-testid="overview-bottom-hidden-link"
-                onClick={onToggleShowHiddenSection}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 px-3 py-1 text-[11px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-              >
-                <EyeOff className="h-3 w-3 opacity-75" />
-                <span>查看隐藏与归档项目（{hiddenZoneTotalCount}）</span>
-              </button>
-            </div>
-          )}
-
-        {/* Collapsible Hidden & Archived Zone at bottom of Overview */}
-        {showHiddenSection && (
-          <div
-            data-testid="overview-hidden-zone"
-            className="pm-card mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-                <EyeOff className="h-3.5 w-3.5 opacity-75" />
-                <span>总览隐藏区（已隐藏、已隐身、会话已删与已归档）</span>
-                <span className="rounded-full bg-[var(--surface-panel)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  {hiddenZoneProjects.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                {hiddenZoneStealthCount > 0 && (
-                  <button
-                    type="button"
-                    data-testid="hidden-zone-unfilter-stealth"
-                    onClick={() => setHideStealthProjects(false)}
-                    className="text-[11px] font-medium text-violet-600 hover:underline dark:text-violet-300"
-                  >
-                    全部显回主列表（{hiddenZoneStealthCount}）
-                  </button>
-                )}
-                {onToggleShowHiddenSection && (
-                  <button
-                    type="button"
-                    onClick={onToggleShowHiddenSection}
-                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    收起
-                  </button>
-                )}
-              </div>
-            </div>
-            {hiddenZoneProjects.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                隐藏区为空 — 可右键项目选「在总览中隐藏」，或在「显示」面板开启「自动收起已清空会话的项目」
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)]">
-                {hiddenZoneProjects.map((p) => {
-                  const isStealthFiltered =
-                    hideStealthProjects &&
-                    !p.isHidden &&
-                    p.stage !== "archived" &&
-                    isStealthHiddenProject(p, stealthOverview);
-                  const isDeletedFiltered =
-                    hideStealthProjects &&
-                    !p.isHidden &&
-                    p.stage !== "archived" &&
-                    isDeletedSessionsProject(p, stealthOverview);
-                  return (
-                    <div
-                      key={p.id}
-                      data-testid={`hidden-zone-row-${p.id}`}
-                      onMouseDown={preventDoubleClickSelection}
-                      onClick={(e) => rowGesture.handleClick(p.id, e)}
-                      onDoubleClick={(e) =>
-                        rowGesture.handleDoubleClick(p.id, e)
-                      }
-                      className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/50 ${
-                        inspectedProjectId === p.id ? "bg-[var(--accent-soft)]/60" : ""
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium text-[var(--text-secondary)]">
-                          {projectTitle(p)}
-                        </span>
-                        {p.isHidden && (
-                          <span className="shrink-0 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
-                            总览隐藏
-                          </span>
-                        )}
-                        {isStealthFiltered && (
-                          <span
-                            data-testid={`hidden-zone-stealth-badge-${p.id}`}
-                            className="shrink-0 rounded-full border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300"
-                          >
-                            Agent 已隐身
-                          </span>
-                        )}
-                        {isDeletedFiltered && (
-                          <span
-                            data-testid={`hidden-zone-deleted-badge-${p.id}`}
-                            className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
-                          >
-                            会话已删 ({p.claudeActivity.sessionCount})
-                          </span>
-                        )}
-                        {p.stage === "archived" && (
-                          <span className="shrink-0 rounded-full border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] text-zinc-500">
-                            已归档
-                          </span>
-                        )}
-                        {p.groupName && (
-                          <span className="truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                            {p.groupName}
-                          </span>
-                        )}
-                      </div>
-                      <div
-                        className="flex shrink-0 items-center gap-1.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {p.isHidden && onToggleHideProject && (
-                          <button
-                            type="button"
-                            data-testid={`unhide-project-${p.id}`}
-                            onClick={() => onToggleHideProject(p)}
-                            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                          >
-                            <Eye className="h-3 w-3" />
-                            取消隐藏
-                          </button>
-                        )}
-                        {isStealthFiltered && (
-                          <button
-                            type="button"
-                            data-testid={`restore-stealth-project-${p.id}`}
-                            disabled={stealthBusyPath === p.path}
-                            onClick={() => handleToggleProjectStealth(p)}
-                            className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-50 dark:text-violet-300"
-                          >
-                            <Eye className="h-3 w-3" />
-                            恢复会话
-                          </button>
-                        )}
-                        {isDeletedFiltered && (
-                          <>
-                            <button
-                              type="button"
-                              data-testid={`new-chat-deleted-project-${p.id}`}
-                              onClick={() => onOpenTerminal(p.path)}
-                              title="在该项目目录打开 Claude 终端开始新对话"
-                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
-                            >
-                              <Terminal className="h-3 w-3" />
-                              新对话
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`restore-deleted-project-${p.id}`}
-                              disabled={stealthBusyPath === p.path}
-                              onClick={async () => {
-                                setStealthBusyPath(p.path);
-                                try {
-                                  const list = await api.listDeletedAgentSessions(
-                                    null,
-                                    p.path
-                                  );
-                                  if (list.length === 0) {
-                                    onToast(
-                                      `【${projectTitle(p)}】未找到可恢复的已删会话`,
-                                      "info"
-                                    );
-                                    return;
-                                  }
-                                  const latest = list[0];
-                                  const rep =
-                                    await api.restoreDeletedAgentSessions(
-                                      [latest.jsonlPath],
-                                      latest.wasPinned
-                                    );
-                                  onToast(
-                                    `【${projectTitle(p)}】${rep.message}`,
-                                    rep.failed.length > 0 ? "error" : "success"
-                                  );
-                                  onStealthChanged();
-                                } catch (err) {
-                                  onToast(`恢复会话失败: ${String(err)}`, "error");
-                                } finally {
-                                  setStealthBusyPath(null);
-                                }
-                              }}
-                              title="恢复该项目最近一条已删除的 Agent View 会话卡片，项目将同步回到主列表"
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              恢复会话
-                            </button>
-                          </>
-                        )}
-                        {p.stage === "archived" && (
-                          <button
-                            type="button"
-                            onClick={() => onQuickChangeStage(p.id, "active")}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                          >
-                            恢复进行中
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Floating Batch Action Bar */}
@@ -4611,40 +4220,11 @@ const OverviewContent = memo(function OverviewContent({
               </button>
 
               <button
-                onClick={async () => {
-                  const unprotected = selectedList.filter(
-                    (p) => !getProjectStealthStats(stealthOverview, p.path).isProtected
-                  );
-                  const skippedCount = selectedList.length - unprotected.length;
-                  if (unprotected.length === 0) {
-                    onToast(
-                      `所选 ${skippedCount} 个项目均处于保护中，已自动跳过隐藏`,
-                      "info"
-                    );
-                    return;
-                  }
-                  try {
-                    const targetIds = unprotected.map((p) => p.id);
-                    const cnt = await api.batchUpdateHidden(targetIds, true);
-                    onToast(
-                      skippedCount > 0
-                        ? `已隐藏 ${cnt} 个项目，已自动跳过 ${skippedCount} 个受保护项目`
-                        : `已将 ${cnt} 个项目移入总览隐藏区`,
-                      "success"
-                    );
-                    setSelectedIds(new Set());
-                    onBatchDone(true);
-                    if (cnt > 0) {
-                      onBatchProjectsLinked?.(targetIds, { isHidden: true });
-                    }
-                  } catch (err) {
-                    onToast(`批量隐藏失败: ${String(err)}`, "error");
-                  }
-                }}
+                onClick={() => void runArchive({ archive: true, projectIds: selectedList.map(p=>p.id) }, onToast, () => { setSelectedIds(new Set()); onBatchDone(true); })}
                 className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
               >
                 <EyeOff className="h-3.5 w-3.5" />
-                总览隐藏
+                收纳项目
               </button>
 
               <button
@@ -5224,29 +4804,11 @@ const OverviewContent = memo(function OverviewContent({
                   }`}
                 >
                   <EyeOff className="h-3.5 w-3.5 text-amber-500" />
-                  {stealthStats.isProtected
-                    ? "已保护（不可隐藏）"
-                    : "在总览中隐藏"}
+                  {isArchived(p) ? "恢复到桌面" : stealthStats.isProtected
+                    ? "已保护（不可收纳）"
+                    : "收纳项目"}
                 </button>
               )}
-              {onRestoreProjectSessions &&
-                (stealthStats.hidden.length > 0 ||
-                  Boolean(
-                    lookupT3ActivityForProject(t3ActivityMap, p.path)?.isArchived
-                  )) && (
-                  <button
-                    type="button"
-                    data-testid={`row-restore-sessions-${p.id}`}
-                    onClick={() => {
-                      setRowMenu(null);
-                      onRestoreProjectSessions(p.id);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    恢复该项目关联会话
-                  </button>
-                )}
               {hasAnyAgents && (
                 <button
                   type="button"
@@ -5578,7 +5140,7 @@ const OverviewContent = memo(function OverviewContent({
             {contextMenu.project.isPinned ? "取消置顶" : "置顶项目"}
           </button>
           {canManualReorder &&
-            !contextMenu.project.isHidden &&
+            !isArchived(contextMenu.project) &&
             (() => {
               const p = contextMenu.project;
               const sameTier = filtered.filter(
@@ -5677,43 +5239,17 @@ const OverviewContent = memo(function OverviewContent({
                   onToggleHideProject(p);
                 }}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                  isProt && !contextMenu.project.isHidden
+                  isProt && !isArchived(contextMenu.project)
                     ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <EyeOff className="h-3.5 w-3.5 text-amber-500" />
-                {contextMenu.project.isHidden
-                  ? "取消总览隐藏"
+                {isArchived(contextMenu.project)
+                  ? "恢复到桌面"
                   : isProt
-                  ? "已保护（不可隐藏）"
-                  : "在总览中隐藏"}
-              </button>
-            );
-          })()}
-          {onRestoreProjectSessions && (() => {
-            const st = getProjectStealthStats(
-              stealthOverview,
-              contextMenu.project.path
-            );
-            const t3Act = lookupT3ActivityForProject(
-              t3ActivityMap,
-              contextMenu.project.path
-            );
-            if (st.hidden.length === 0 && !t3Act?.isArchived) return null;
-            return (
-              <button
-                type="button"
-                data-testid="ctx-restore-sessions-btn"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onRestoreProjectSessions(p.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                恢复该项目关联会话
+                  ? "已保护（不可收纳）"
+                  : "收纳项目"}
               </button>
             );
           })()}
@@ -5928,5 +5464,237 @@ const OverviewContent = memo(function OverviewContent({
           );
         })()}
     </div>
+  );
+});
+
+const DesktopProjects = memo(function DesktopProjects(
+  props: OverviewPageProps & { search: string; showAdvanced: () => void },
+) {
+  const { projects, search, stealthOverview, t3ActivityMap, onToast, onBatchDone } = props;
+  const [archived, setArchived] = useState(false);
+  const [selected, setSelected] = useState(new Set<string>());
+  const [busy, setBusy] = useState(false);
+  const [codex, setCodex] = useState<Awaited<ReturnType<typeof api.listCodexSessions>>>([]);
+  useEffect(() => {
+    let closed = false;
+    const reload = () =>
+      void api
+        .listCodexSessions(false)
+        .then((rows) => {
+          if (!closed) setCodex(rows);
+        })
+        .catch(() => {});
+    reload();
+    window.addEventListener("codex-sessions-changed", reload);
+    return () => {
+      closed = true;
+      window.removeEventListener("codex-sessions-changed", reload);
+    };
+  }, []);
+  const pulse = useMemo(() => {
+    const counts = new Map<string, { codex: number; agy: number }>();
+    const roots = new Map(projects.map((p) => [normalizeWinPathKey(p.path), p.id]));
+    const add = (cwd: string | null | undefined, engine: "codex" | "agy") => {
+      if (!cwd) return;
+      let path = normalizeWinPathKey(cwd);
+      while (path) {
+        const id = roots.get(path);
+        if (id) {
+          const count = counts.get(id) ?? { codex: 0, agy: 0 };
+          count[engine]++;
+          counts.set(id, count);
+          return;
+        }
+        const index = path.lastIndexOf("\\");
+        if (index < 0) break;
+        path = path.slice(0, index);
+      }
+    };
+    for (const s of codex) if (!s.archived) add(s.cwd, "codex");
+    for (const s of stealthOverview?.agySessions ?? [])
+      if (!s.isArchived) add(s.cwd ?? s.workspaces?.[0], "agy");
+    return counts;
+  }, [projects, codex, stealthOverview]);
+  const count = projects.filter(isArchived).length;
+  const visible = useMemo(
+    () =>
+      projects
+        .filter((p) => matchesDesktop(p, archived, search))
+        .sort(
+          (a, b) =>
+            Number(isArchived(a)) - Number(isArchived(b)) ||
+            (!isArchived(a) ? Number(b.isPinned) - Number(a.isPinned) : 0) ||
+            effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+              effectiveLastActiveTs(a, stealthOverview, t3ActivityMap),
+        ),
+    [projects, archived, search, stealthOverview, t3ActivityMap],
+  );
+  const chosen = visible.filter((p) => selected.has(p.id));
+  const act = async (list: ProjectView[], archive: boolean, days?: number) => {
+    setBusy(true);
+    await runArchive(
+      {
+        archive,
+        projectIds: list.filter((p) => isArchived(p) !== archive).map((p) => p.id),
+        staleDays: days,
+      },
+      onToast,
+      () => {
+        setSelected(new Set());
+        onBatchDone(true);
+      },
+    );
+    setBusy(false);
+  };
+  const days = staleDays();
+  return (
+    <section className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
+      <header className="desk-toolbar">
+        <OverviewSearchInput />
+        <div className="desk-options">
+          {[false, true].map((a) => (
+            <button
+              key={String(a)}
+              aria-pressed={a === archived}
+              onClick={() => {
+                setArchived(a);
+                setSelected(new Set());
+              }}
+            >
+              {a ? "已收纳" : "在桌上"} ({a ? count : projects.length - count})
+            </button>
+          ))}
+        </div>
+        <button
+          className="desk-btn"
+          disabled={busy}
+          title={days + " 天未活跃，跳过置顶、受保护和运行中项"}
+          onClick={() =>
+            void act(
+              projects.filter(
+                (p) =>
+                  !isArchived(p) &&
+                  effectiveLastActiveTs(p, stealthOverview, t3ActivityMap) <
+                    Date.now() / 1000 - days * 86400,
+              ),
+              true,
+              days,
+            )
+          }
+        >
+          一键清理陈旧项
+        </button>
+        <button className="desk-btn ml-auto" onClick={props.showAdvanced}>
+          <SlidersHorizontal size={14} />
+          高级治理
+        </button>
+        <button className="desk-btn" onClick={props.onAddManualProject}>
+          导入
+        </button>
+        <button className="desk-btn primary" onClick={props.onNewProject}>
+          ＋ 新建项目
+        </button>
+      </header>
+      <div className="flex items-center gap-3 px-6 py-3 text-[var(--text-muted)]">
+        <input
+          aria-label="全选当前列表"
+          type="checkbox"
+          checked={!!visible.length && chosen.length === visible.length}
+          onChange={(e) => setSelected(new Set(e.target.checked ? visible.map((p) => p.id) : []))}
+        />
+        {search.trim() ? "全部项目匹配 " + visible.length : archived ? "已收纳项目" : "桌面项目"}
+        {chosen.length > 0 && (
+          <>
+            {" "}
+            · 已选 {chosen.length}
+            {chosen.some((p) => !isArchived(p)) && (
+              <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, true)}>
+                批量收纳
+              </button>
+            )}
+            {chosen.some(isArchived) && (
+              <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, false)}>
+                批量恢复
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto px-4 pb-6">
+        {visible.map((p) => {
+          const saved = isArchived(p);
+          const cc = getProjectStealthStats(stealthOverview, p.path);
+          const t3 = lookupT3ActivityForProject(t3ActivityMap, p.path);
+          const pending = p.openChangeCount + p.inProgressChangeCount;
+          return (
+            <article key={p.id} className="desk-row" data-saved={saved}>
+              <input
+                aria-label={"选择 " + projectTitle(p)}
+                type="checkbox"
+                checked={selected.has(p.id)}
+                onChange={() =>
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(p.id)) next.delete(p.id);
+                    else next.add(p.id);
+                    return next;
+                  })
+                }
+              />
+              <button
+                disabled={saved}
+                aria-label="置顶"
+                aria-pressed={p.isPinned && !saved}
+                onClick={() => props.onTogglePin(p)}
+                className={p.isPinned ? "text-[var(--accent)]" : "text-[var(--text-muted)] opacity-50"}
+              >
+                <Pin size={14} />
+              </button>
+              <button className="min-w-0 flex-1 text-left" onClick={() => props.onOpenProject(p.id)}>
+                <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                  {projectTitle(p)} {saved && <small>[已收纳]</small>}
+                </div>
+                <div className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
+                  {p.nextChange?.title || p.currentFocus || p.path}
+                </div>
+              </button>
+              <button
+                className="flex flex-wrap gap-2 font-mono text-[11px]"
+                title="查看项目会话"
+                onClick={() => props.onOpenProjectInSessions?.(p)}
+              >
+                <span>T3 {t3?.activeThreads || 0}</span>
+                <span>CC {cc.visible.length}</span>
+                <span>Codex {pulse.get(p.id)?.codex ?? 0}</span>
+                <span>AGY {pulse.get(p.id)?.agy ?? 0}</span>
+              </button>
+              <span className="w-16 text-right">待改 {pending}</span>
+              {!saved && (
+                <button
+                  className="desk-btn"
+                  disabled={p.isMissing}
+                  onClick={() => props.onContinueClaude?.(p.path)}
+                >
+                  续聊
+                </button>
+              )}
+              <button className="desk-btn" disabled={busy} onClick={() => void act([p], !saved)}>
+                {saved ? "恢复到桌面" : "收纳"}
+              </button>
+            </article>
+          );
+        })}
+        {!visible.length && (
+          <div className="py-10 text-center text-[var(--text-muted)]">
+            {search.trim()
+              ? "没有匹配的项目"
+              : archived
+                ? "还没有收纳的项目"
+                : "桌面已清空，可搜索项目或会话"}
+          </div>
+        )}
+        <OverviewSearchHits {...props} />
+      </div>
+    </section>
   );
 });

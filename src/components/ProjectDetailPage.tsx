@@ -1,3 +1,6 @@
+import "./desktop.css";
+import { isArchived } from "../lib/archive";
+import { runArchive } from "../lib/archive";
 import {
   AlertTriangle,
   ArrowDown,
@@ -1275,7 +1278,7 @@ export function ProjectDetailPage({
                 className="max-w-[160px] cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               >
                 {[...allProjects]
-                  .filter((p) => !p.isHidden && p.stage !== "archived")
+                  .filter((p) => !isArchived(p))
                   .sort((a, b) => {
                     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
                     return (
@@ -1294,7 +1297,7 @@ export function ProjectDetailPage({
                     </option>
                   ))}
                 {!allProjects.some(
-                  (p) => p.id === projectId && !p.isHidden && p.stage !== "archived"
+                  (p) => p.id === projectId && !isArchived(p)
                 ) && (
                   <option
                     value={projectId}
@@ -1338,29 +1341,9 @@ export function ProjectDetailPage({
                 </h1>
               )}
 
-              <div
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${STAGE_META[view.stage].selectClass}`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
-                />
-                <select
-                  value={view.stage}
-                  onChange={(e) => changeStage(e.target.value as LifecycleStage)}
-                  className="cursor-pointer bg-transparent text-[11.5px] font-medium focus:outline-none"
-                >
-                  {STAGE_ORDER.map((s) => (
-                    <option
-                      key={s}
-                      value={s}
-                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                    >
-                      {STAGE_META[s].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
+              <button className="desk-btn" onClick={()=>void runArchive({archive:!isArchived(view), projectIds:[view.id]},onToast,()=>{void loadDetail(true);onProjectUpdated();})}>
+                {isArchived(view) ? "恢复到桌面" : "收纳项目"}
+              </button>
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">
                 <button
@@ -1398,6 +1381,28 @@ export function ProjectDetailPage({
 
                 {metaMenuOpen && (
                   <div className="pm-popover absolute top-full left-0 z-40 mt-1.5 w-80 space-y-3 rounded-xl p-3.5 text-xs">
+              {!isArchived(view) && <div
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${STAGE_META[view.stage].selectClass}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
+                />
+                <select
+                  value={view.stage}
+                  onChange={(e) => changeStage(e.target.value as LifecycleStage)}
+                  className="cursor-pointer bg-transparent text-[11.5px] font-medium focus:outline-none"
+                >
+                  {STAGE_ORDER.filter(s=>s!=="archived").map((s) => (
+                    <option
+                      key={s}
+                      value={s}
+                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
+                    >
+                      {STAGE_META[s].label}
+                    </option>
+                  ))}
+                </select>
+              </div>}
                     <div>
                       <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
                         项目路径

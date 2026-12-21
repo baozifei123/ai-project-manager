@@ -11,8 +11,8 @@ export function stageSessionLinkageTarget(
   stage: LifecycleStage,
   isHidden: boolean
 ): "archive" | "active" | null {
-  if (isHidden || stage === "paused" || stage === "archived") return "archive";
-  if (stage === "inbox" || stage === "idea" || stage === "maintained") return null;
+  if (isHidden || stage === "archived") return "archive";
+  if (stage === "paused" || stage === "inbox" || stage === "idea" || stage === "maintained") return null;
   return "active";
 }
 

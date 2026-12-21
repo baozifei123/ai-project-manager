@@ -2005,12 +2005,13 @@ fn apply_db_unread_marks(db: &Database, ov: &mut AgentStealthOverview) {
         .unwrap_or(false);
     let meta_map = db.get_agy_session_meta_map().unwrap_or_default();
     let mut agy_list = antigravity::list_agy_sessions(include_desktop);
+    crate::archive::decorate_agy(db, &mut agy_list);
     for s in &mut agy_list {
         if let Some((pinned, note)) = meta_map.get(&s.id) {
             s.is_pinned = *pinned;
             s.note = note.clone();
         }
-        if !s.is_live {
+        if !s.is_live && !s.is_archived {
             if let (Some((ref baseline, ref watermarks)), Some(ref upd)) =
                 (&unread_data, &s.updated_at)
             {
@@ -2932,6 +2933,7 @@ pub async fn list_agy_sessions_cmd(
         let settings = db.get_settings().unwrap_or_default();
         let meta = db.get_agy_session_meta_map().unwrap_or_default();
         let mut sessions = antigravity::list_agy_sessions(settings.include_agy_desktop_sessions);
+        crate::archive::decorate_agy(&db, &mut sessions);
         for s in &mut sessions {
             if let Some((pinned, note)) = meta.get(&s.id) {
                 s.is_pinned = *pinned;
@@ -4008,7 +4010,7 @@ pub async fn restore_project_sessions(
         )
     })
     .await?;
-    if rep.claude_restored > 0 {
+    if rep.ai_pm_updated > 0 || rep.claude_restored > 0 {
         agent_stealth::invalidate_stealth_cache();
         let _ = app.emit("agent-stealth-changed", ());
     }
@@ -4079,15 +4081,32 @@ pub async fn list_codex_sessions_cmd(
     include_archived: Option<bool>,
 ) -> Result<Vec<crate::codex::CodexSessionEntry>, String> {
     let inc = include_archived.unwrap_or(false);
-    run_blocking(move || crate::codex::list_codex_sessions(inc)).await
+    run_blocking(move || {
+        let mut rows = crate::codex::list_codex_sessions(inc)?;
+        let recent = chrono::Utc::now().timestamp() - 86400;
+        for row in &mut rows {
+            if !row.archived && row.updated_ts.is_some_and(|ts|ts>recent) {
+                row.is_running=crate::codex::rollout_running(row.rollout_path.as_deref());
+            }
+        }
+        Ok(rows)
+    }).await
 }
 
 #[tauri::command]
 pub async fn archive_codex_session_cmd(
+    db: State<'_,Database>,
     session_id: String,
     archive: bool,
 ) -> Result<String, String> {
-    run_blocking(move || crate::codex::archive_codex_session(&session_id, archive)).await
+    let db=db.inner().clone();
+    run_blocking(move || {
+        let req=crate::archive::ArchiveRequest{archive,sessions:vec![crate::archive::SessionKey{engine:"codex".into(),id:session_id}],..Default::default()};
+        let rep=crate::archive::apply(&db,None,req)?;
+        if let Some(e)=rep.errors.first(){return Err(e.clone())}
+        if rep.skipped_running>0{return Err("已跳过运行中的 Codex 会话".into())}
+        Ok(format!("已{} {} 条 Codex 会话",if archive{"收纳"}else{"恢复"},rep.sessions.len()))
+    }).await
 }
 
 #[tauri::command]
@@ -4473,4 +4492,46 @@ pub async fn delete_retro_archive(
 ) -> Result<(), String> {
     let db = db.inner().clone();
     run_blocking(move || db.delete_retro_archive(&id)).await
+}
+
+#[tauri::command]
+pub async fn apply_archive_action(app: AppHandle, db: State<'_, Database>, request: crate::archive::ArchiveRequest) -> Result<crate::archive::ArchiveActionReport,String> {
+    let db=db.inner().clone();
+    let report=run_blocking(move || {
+        let home=resolve_effective_t3_home(&db,None);
+        crate::archive::apply(&db,home.as_deref(),request)
+    }).await?;
+    let _=app.emit("agent-stealth-changed", ());
+    if !report.t3_offline_pending && (!report.project_ids.is_empty() || report.sessions.iter().any(|s|s.engine=="t3")) {
+        let _=app.emit("t3-state-changed", ());
+    }
+    let _=app.emit("archive-changed", ());
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn retry_pending_archives(app:AppHandle, db: State<'_,Database>)->Result<bool,String>{
+    let db=db.inner().clone();
+    let changed=run_blocking(move||{
+        let home=resolve_effective_t3_home(&db,None);
+        crate::archive::retry(&db,home.as_deref())
+    }).await?;
+    if changed {let _=app.emit("t3-state-changed", ());}
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn archive_agy_sessions(app:AppHandle,db: State<'_,Database>,ids:Vec<String>)->Result<crate::archive::ArchiveActionReport,String>{
+    let db=db.inner().clone();
+    let rep=run_blocking(move||crate::archive::archive_agy_sessions(&db,ids)).await?;
+    let _=app.emit("agent-stealth-changed", ());
+    Ok(rep)
+}
+
+#[tauri::command]
+pub async fn restore_agy_sessions(app:AppHandle,db: State<'_,Database>,ids:Vec<String>)->Result<crate::archive::ArchiveActionReport,String>{
+    let db=db.inner().clone();
+    let rep=run_blocking(move||crate::archive::restore_agy_sessions(&db,ids)).await?;
+    let _=app.emit("agent-stealth-changed", ());
+    Ok(rep)
 }

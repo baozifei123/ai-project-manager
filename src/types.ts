@@ -1338,7 +1338,7 @@ export interface SessionSearchHit {
   engine?: AiEngine;
 }
 
-export type SearchScope = "overview" | "palette" | "t3_pane" | "stealth" | "codex";
+export type SearchScope = "sessions" | "overview" | "palette" | "t3_pane" | "stealth" | "codex";
 
 export interface SearchOptions {
   searchScope?: SearchScope;
@@ -1426,6 +1426,7 @@ export interface AgyCliStatus {
 }
 
 export interface AgySessionEntry {
+  isArchived?: boolean;
   id: string;
   shortId: string;
   name: string;
@@ -2307,6 +2308,7 @@ export interface CodexCliStatus {
 }
 
 export interface CodexSessionEntry {
+  isRunning?: boolean;
   id: string;
   name: string;
   preview: string;
@@ -2791,4 +2793,25 @@ export interface SaveRetroArchiveInput {
   mode: string;
   markdown: string;
   flags: RetroFlagItem[];
+}
+
+
+export interface ArchiveSessionKey { engine: AiEngine; id: string }
+export interface ArchiveRequest {
+  archive: boolean;
+  projectIds?: string[];
+  sessions?: ArchiveSessionKey[];
+  exact?: boolean;
+  staleDays?: number;
+  sessionsOnly?: boolean;
+}
+export interface ArchiveActionReport {
+  t3ProjectIds: string[];
+  archive: boolean;
+  projectIds: string[];
+  sessions: ArchiveSessionKey[];
+  skippedRunning: number;
+  skippedProtected: number;
+  t3OfflinePending: boolean;
+  errors: string[];
 }

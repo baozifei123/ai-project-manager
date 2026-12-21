@@ -48,6 +48,11 @@ pub fn handle_restore(db: &Database, args: &ParsedArgs, as_json: bool) -> Result
     let p = require_project(&projects, target)?;
     let t3_home = resolve_t3_home(db, args.get("t3-home"));
 
+    if args.has("dry-run") {
+        let val=json!({"ok":true,"dryRun":true,"projectName":project_label(p),"projectId":p.id});
+        print_output(as_json,&val,&format!("[预演] 恢复「{}」及随项目收纳的会话",project_label(p)));
+        return Ok(());
+    }
     let rep = t3code::restore_project_sessions(db, None, &projects, &p.id, t3_home.as_deref())?;
     let val = json!({ "ok": rep.errors.is_empty(), "projectName": project_label(p), "report": rep });
     print_output(as_json, &val, &rep.message);

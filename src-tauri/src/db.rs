@@ -205,6 +205,9 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_changes_done_completed ON change_items(status, completed_at DESC);
             CREATE INDEX IF NOT EXISTS idx_progress_created ON progress_entries(created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS agy_archived_sessions (
+                session_id TEXT PRIMARY KEY, cwd TEXT, archived_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -327,6 +330,7 @@ impl Database {
         );
         Self::backfill_change_item_sort_order(&mut conn)?;
         crate::session_search::init_session_search_schema(&conn)?;
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_session_archive_lookup ON session_search_meta(engine, session_id)", []).map_err(|e|e.to_string())?;
         crate::telemetry::init_telemetry_schema(&conn)?;
         Ok(())
     }
@@ -1339,16 +1343,9 @@ impl Database {
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
-        let trimmed: Vec<String> = ids
-            .iter()
-            .filter(|s| !s.trim().is_empty())
-            .take(3)
-            .cloned()
-            .collect();
-        if trimmed.is_empty() {
-            map.remove(&key);
-        } else {
-            map.insert(key, trimmed);
+        let saved = map.entry(key).or_default();
+        for id in ids {
+            if !id.trim().is_empty() && !saved.contains(id) { saved.push(id.clone()); }
         }
         let serialized = serde_json::to_string(&map).map_err(|e| e.to_string())?;
         conn.execute(
@@ -4108,7 +4105,12 @@ impl Database {
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         };
 
+        let mut stmt = conn.prepare("SELECT key,value FROM settings WHERE key IN ('project_t3_sync_baselines','project_t3_archive_snapshots','project_stealth_archive_snapshots','archive_state_v1')").map_err(|e| e.to_string())?;
+        let archive_settings = stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?)))
+            .and_then(|rows| rows.collect::<Result<_,_>>()).map_err(|e|e.to_string())?;
         Ok(BackupPayload {
+            archive_settings,
+            agy_archived_sessions: crate::archive::agy_rows(&conn)?,
             version: 1,
             exported_at: Utc::now().to_rfc3339(),
             settings,
@@ -4133,6 +4135,16 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
 
+        tx.execute("DELETE FROM agy_archived_sessions", []).map_err(|e|e.to_string())?;
+        for row in payload.agy_archived_sessions {
+            tx.execute("INSERT INTO agy_archived_sessions(session_id,cwd,archived_at) VALUES (?1,?2,?3)",
+                params![row.session_id,row.cwd,row.archived_at]).map_err(|e|e.to_string())?;
+        }
+        for (key,value) in payload.archive_settings {
+            if matches!(key.as_str(), "project_t3_sync_baselines" | "project_t3_archive_snapshots" | "project_stealth_archive_snapshots" | "archive_state_v1") {
+                tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2)", params![key,value]).map_err(|e|e.to_string())?;
+            }
+        }
         let extra_dirs_json = serde_json::to_string(&payload.settings.extra_skill_dirs)
             .unwrap_or_else(|_| "[]".to_string());
         let setting_pairs = [
@@ -4456,6 +4468,14 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_schema_is_idempotent() {
+        let db=Database::open_in_memory().unwrap();
+        db.init_schema().unwrap();
+        db.init_schema().unwrap();
+        assert!(db.with_read_conn(crate::archive::agy_rows).unwrap().is_empty());
+    }
 
     #[test]
     fn test_project_crud_and_backup_roundtrip() {

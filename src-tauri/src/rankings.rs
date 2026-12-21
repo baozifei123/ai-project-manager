@@ -3955,6 +3955,7 @@ mod tests {
         lifetime.insert("p1".to_string(), (5, 2, 1, 0, 1, 3));
 
         let codex_archived = codex::CodexSessionEntry {
+            is_running: false,
             id: "cx-1".to_string(),
             name: "Archived Codex Win".to_string(),
             preview: String::new(),
@@ -3969,6 +3970,7 @@ mod tests {
             rollout_path: None,
         };
         let agy = crate::models::AgySessionEntry {
+            is_archived: false,
             id: "agy-1".to_string(),
             short_id: "agy1".to_string(),
             name: "AGY Deep Refactor".to_string(),

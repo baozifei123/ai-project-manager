@@ -9,7 +9,6 @@ import {
   describeProjectTemperature,
   effectiveLastActiveTs,
   hasAnyHealthAttention,
-  isClearedSessionsProject,
   isDeletedSessionsProject,
   isGovernanceColsActive,
   isProjectDormant,
@@ -485,11 +484,6 @@ describe("saved views, attention, dormancy & tags", () => {
     expect(isDeletedSessionsProject(pMixed, stealth)).toBe(false);
     expect(isDeletedSessionsProject(pDeletedAll, null)).toBe(false);
 
-    expect(isClearedSessionsProject(pHidden, stealth)).toBe(true);
-    expect(isClearedSessionsProject(pDeletedAll, stealth)).toBe(true);
-    expect(isClearedSessionsProject(pDeletedPinned, stealth)).toBe(false);
-    expect(isClearedSessionsProject(pNeverChatted, stealth)).toBe(false);
-    expect(isClearedSessionsProject(pMixed, stealth)).toBe(false);
   });
 
   it("unifies 4 AI engines + git commit into effectiveLastActiveTs and describeProjectActivity", () => {

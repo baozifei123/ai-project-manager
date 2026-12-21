@@ -1,3 +1,4 @@
+import { resumeSession } from "../lib/archive";
 import {
   Archive,
   Check,
@@ -150,8 +151,7 @@ export function AgySessionsPane({
               <div
                 key={s.id}
                 onDoubleClick={() => {
-                  api
-                    .openAgyResumeTerminal(s.cwd ?? "", s.id)
+                  resumeSession("agy",s.id,s.cwd,!!s.isArchived)
                     .then(() => {
                       onReload(true);
                       onToast(`已通过 agy -r 接管「${s.name}」`, "success");
@@ -181,7 +181,7 @@ export function AgySessionsPane({
                       {projLabel}
                     </span>
                     <span className="truncate font-semibold text-[var(--text-primary)]">
-                      {s.name}
+                      {s.isArchived && "[已收纳] "}{s.name}
                     </span>
                     {isBlocked && (
                       <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
@@ -257,8 +257,7 @@ export function AgySessionsPane({
                   <button
                     type="button"
                     onClick={() => {
-                      api
-                        .openAgyResumeTerminal(s.cwd ?? "", s.id)
+                      resumeSession("agy",s.id,s.cwd,!!s.isArchived)
                         .then(() => {
                           onReload(true);
                           onToast(`已通过 agy -r 接管「${s.name}」`, "success");
@@ -269,7 +268,7 @@ export function AgySessionsPane({
                     title={`执行 agy -r ${s.id}`}
                   >
                     <Terminal className="h-3 w-3" />
-                    接管
+                    {s.isArchived ? "恢复并续聊" : "接管"}
                   </button>
 
                   {s.isUnread && (

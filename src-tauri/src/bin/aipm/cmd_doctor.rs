@@ -299,7 +299,7 @@ pub fn handle_doctor(
         .iter()
         .filter(|p| !p.is_hidden && p.stage == LifecycleStage::Active)
         .count();
-    let hidden_projects = projects.iter().filter(|p| p.is_hidden).count();
+    let hidden_projects = projects.iter().filter(|p| p.is_archived()).count();
     let missing_projects = projects.iter().filter(|p| p.is_missing).count();
 
     let managed_pairs: Vec<(String, String)> = projects

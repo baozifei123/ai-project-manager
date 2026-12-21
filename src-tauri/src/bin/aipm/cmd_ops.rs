@@ -272,7 +272,7 @@ pub fn handle_batch(
     let selected_ids: Vec<String> = all_projects
         .iter()
         .filter(|p| {
-            if p.is_hidden {
+            if p.is_archived() {
                 return false;
             }
             if !explicit_ids.is_empty() {

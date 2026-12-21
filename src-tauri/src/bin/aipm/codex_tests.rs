@@ -550,7 +550,7 @@ enabled = true
                 tags: None,
                 group_name: None,
                 is_pinned: None,
-                is_hidden: None,
+                is_hidden: Some(true),
                 current_focus: None,
                 skip_github_check: None,
                 skip_version_check: None,
@@ -1047,7 +1047,7 @@ trust_level = "trusted"
             false,
         )
         .unwrap();
-        assert_eq!(pull_1.ai_pm_updated, 0, "neither Inbox nor Paused should be clobbered: {pull_1:?}");
+        assert_eq!(pull_1.ai_pm_updated, 1, "T3 archives the visible paused project while preserving its stage: {pull_1:?}");
 
         let after_1 = db.list_projects().unwrap();
         assert_eq!(

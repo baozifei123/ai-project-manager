@@ -1,0 +1,1146 @@
+//! Reversible desktop actions. Only successful transitions enter the snapshot.
+use crate::{
+    agent_stealth, antigravity, codex,
+    db::Database,
+    models::{path_key, AgySessionEntry, LifecycleStage, ProjectRecord, T3SyncBaseline},
+    t3code::{self, T3Overview, T3ProjectBatchRequest, T3ThreadBatchRequest},
+};
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
+
+const STATE: &str = "archive_state_v1";
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyArchive {
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub archived_at: String,
+}
+
+pub fn agy_rows(conn: &Connection) -> Result<Vec<AgyArchive>, String> {
+    let mut stmt = conn
+        .prepare("SELECT session_id,cwd,archived_at FROM agy_archived_sessions")
+        .map_err(|e| e.to_string())?;
+    stmt.query_map([], |r| {
+        Ok(AgyArchive {
+            session_id: r.get(0)?,
+            cwd: r.get(1)?,
+            archived_at: r.get(2)?,
+        })
+    })
+    .and_then(|rows| rows.collect())
+    .map_err(|e| e.to_string())
+}
+
+pub fn decorate_agy(db: &Database, rows: &mut [AgySessionEntry]) {
+    let ids: HashSet<_> = db
+        .with_read_conn(agy_rows)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
+    for row in rows {
+        row.is_archived = ids.contains(&row.id);
+    }
+}
+
+pub fn decorate_hits(
+    db: &Database,
+    hits: &mut [crate::session_search::SessionSearchHit],
+) -> Result<(), String> {
+    if !hits.iter().any(|h| h.engine == "agy") {
+        return Ok(());
+    }
+    db.with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM agy_archived_sessions WHERE session_id=?1)",
+            )
+            .map_err(|e| e.to_string())?;
+        for h in hits.iter_mut().filter(|h| h.engine == "agy") {
+            if stmt
+                .query_row([&h.session_id], |r| r.get::<_, bool>(0))
+                .map_err(|e| e.to_string())?
+            {
+                h.card_state = "hidden".into();
+            }
+        }
+        Ok(())
+    })
+}
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SessionKey {
+    pub engine: String,
+    pub id: String,
+}
+
+#[derive(Default, Clone, Debug, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ArchiveRequest {
+    pub archive: bool,
+    pub project_ids: Vec<String>,
+    pub sessions: Vec<SessionKey>,
+    pub exact: bool,
+    pub stale_days: Option<u32>,
+    pub sessions_only: bool,
+}
+
+#[derive(Default, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveActionReport {
+    pub archive: bool,
+    pub project_ids: Vec<String>,
+    pub sessions: Vec<SessionKey>,
+    pub t3_project_ids: Vec<String>,
+    pub skipped_running: usize,
+    pub skipped_protected: usize,
+    pub t3_offline_pending: bool,
+    pub errors: Vec<String>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Snapshot {
+    previous_stage: Option<LifecycleStage>,
+    sessions: HashSet<SessionKey>,
+    pending_t3_sync: Option<bool>,
+    pending_threads: Option<HashSet<String>>,
+}
+type State = HashMap<String, Snapshot>;
+fn load(db: &Database) -> Result<State, String> {
+    db.get_setting(STATE)?
+        .map(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+fn save(db: &Database, state: &State) -> Result<(), String> {
+    db.set_setting(
+        STATE,
+        &serde_json::to_string(state).map_err(|e| e.to_string())?,
+    )
+}
+pub fn pending_ids(db: &Database) -> Result<HashSet<String>, String> {
+    Ok(load(db)?
+        .into_iter()
+        .filter_map(|(id, s)| s.pending_t3_sync.map(|_| id))
+        .collect())
+}
+fn key(engine: &str, id: &str) -> SessionKey {
+    SessionKey {
+        engine: engine.into(),
+        id: id.into(),
+    }
+}
+fn timestamp(s: Option<&str>) -> Option<i64> {
+    s?.parse::<chrono::DateTime<chrono::FixedOffset>>()
+        .ok()
+        .map(|d| d.timestamp())
+}
+
+#[derive(Default)]
+struct Row {
+    key: SessionKey,
+    alias: Option<String>,
+    cwd: Option<String>,
+    owner: Option<String>,
+    archived: bool,
+    running: bool,
+    protected: bool,
+    pinned: bool,
+    updated: Option<i64>,
+    rollout: Option<String>,
+}
+fn running(state: &str) -> bool {
+    matches!(state, "working" | "running" | "in_progress")
+}
+// Use the closest managed ancestor. A nested repository must never be
+// archived just because its parent was selected.
+fn project_roots(projects: &[ProjectRecord]) -> HashMap<String, &ProjectRecord> {
+    projects.iter().map(|p| (path_key(&p.path), p)).collect()
+}
+fn owner<'a>(roots: &HashMap<String, &'a ProjectRecord>, cwd: &str) -> Option<&'a ProjectRecord> {
+    let key = path_key(cwd);
+    let mut candidate = key.as_str();
+    loop {
+        if let Some(project) = roots.get(candidate) {
+            return Some(*project);
+        }
+        let sep = candidate.rfind('\\')?;
+        if sep == 2 && candidate.as_bytes()[1] == b':' {
+            return roots.get(&candidate[..3]).copied();
+        }
+        candidate = &candidate[..sep];
+    }
+}
+fn inventory(
+    db: &Database,
+    req: &ArchiveRequest,
+    report: &mut ArchiveActionReport,
+) -> Result<(Vec<Row>, HashSet<String>), String> {
+    let needed = |engine: &str| {
+        !req.project_ids.is_empty()
+            || req.stale_days.is_some()
+            || req.sessions.iter().any(|k| k.engine == engine)
+    };
+    let mut rows = Vec::new();
+    let mut protected = HashSet::new();
+    if needed("claude") {
+        agent_stealth::invalidate_stealth_cache();
+        match agent_stealth::inspect_agent_stealth_state() {
+            Ok(ov) => {
+                protected.extend(ov.protected_project_paths.iter().map(|p| path_key(p)));
+                rows.extend(ov.visible_agents.into_iter().map(|a| Row {
+                    key: key("claude", &a.id),
+                    alias: a.session_id,
+                    cwd: a.cwd,
+                    running: running(&a.state),
+                    pinned: a.is_pinned,
+                    protected: a.is_protected,
+                    updated: timestamp(a.updated_at.as_deref()),
+                    ..Default::default()
+                }));
+                rows.extend(ov.hidden_agents.into_iter().map(|a| Row {
+                    key: key("claude", &a.record.id),
+                    alias: a.record.session_id,
+                    cwd: a.record.cwd,
+                    archived: true,
+                    ..Default::default()
+                }));
+            }
+            Err(e) if req.stale_days.is_some() => return Err(e),
+            Err(e) => report.errors.push(e),
+        }
+    }
+    if needed("agy") {
+        let mut agy =
+            antigravity::list_agy_sessions(db.get_settings()?.include_agy_desktop_sessions);
+        decorate_agy(db, &mut agy);
+        let meta = db.get_agy_session_meta_map()?;
+        rows.extend(agy.into_iter().map(|a| Row {
+            key: key("agy", &a.id),
+            cwd: a.cwd.or_else(|| a.workspaces.first().cloned()),
+            archived: a.is_archived,
+            running: running(&a.state),
+            pinned: meta.get(&a.id).is_some_and(|m| m.0),
+            updated: a.updated_ts,
+            ..Default::default()
+        }));
+    }
+    if needed("codex") {
+        match codex::list_codex_sessions(true) {
+            Ok(list) => rows.extend(list.into_iter().map(|a| Row {
+                key: key("codex", &a.id),
+                cwd: a.cwd,
+                archived: a.archived,
+                pinned: a.is_pinned,
+                updated: a.updated_ts,
+                rollout: a.rollout_path,
+                ..Default::default()
+            })),
+            Err(e) => report.errors.push(e),
+        }
+    }
+    Ok((rows, protected))
+}
+
+fn transition(
+    db: &Database,
+    targets: &[&ProjectRecord],
+    archive: bool,
+    state: &mut State,
+) -> Result<(), String> {
+    for p in targets {
+        let snap = state.entry(p.id.clone()).or_default();
+        if archive {
+            // A completed prior rollback may leave missing or independently
+            // re-archived IDs. Never carry those into a new archive cycle.
+            if snap.pending_t3_sync == Some(false) {
+                snap.sessions.retain(|k| k.engine == "t3");
+            } else {
+                snap.sessions.clear();
+            }
+            snap.previous_stage = Some(p.stage.clone());
+        } else {
+            for id in db.peek_project_t3_archive_snapshot(&p.path)? {
+                snap.sessions.insert(key("t3", &id));
+            }
+            for id in db.peek_project_archive_stealth_snapshot(&p.path)? {
+                snap.sessions.insert(key("claude", &id));
+            }
+        }
+        snap.pending_t3_sync = Some(archive);
+        snap.pending_threads = None;
+    }
+    db.with_conn(|c| {
+        let tx = c.transaction().map_err(|e| e.to_string())?;
+        for p in targets {
+            if !archive && !p.is_archived() {
+                continue;
+            }
+            let stage = if archive {
+                LifecycleStage::Archived
+            } else if matches!(p.stage, LifecycleStage::Archived | LifecycleStage::Paused) {
+                state[&p.id]
+                    .previous_stage
+                    .clone()
+                    .filter(|s| *s != LifecycleStage::Archived)
+                    .unwrap_or(LifecycleStage::Active)
+            } else {
+                p.stage.clone()
+            };
+            tx.execute(
+                "UPDATE projects SET stage=?1,is_hidden=?2,updated_at=?3 WHERE id=?4",
+                params![stage.as_str(), archive, Utc::now().to_rfc3339(), p.id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES (?1,?2)",
+            params![
+                STATE,
+                serde_json::to_string(state).map_err(|e| e.to_string())?
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })?;
+    crate::telemetry::bump_telemetry_epoch();
+    Ok(())
+}
+
+fn set_agy(db: &Database, row: &Row, archive: bool) -> Result<bool, String> {
+    db.with_conn(|conn|{
+        let n=if archive{
+            conn.execute("INSERT OR IGNORE INTO agy_archived_sessions(session_id,cwd,archived_at) VALUES (?1,?2,?3)",params![row.key.id,row.cwd,Utc::now().to_rfc3339()])
+        }else{conn.execute("DELETE FROM agy_archived_sessions WHERE session_id=?1",[&row.key.id])};
+        n.map(|n|n>0).map_err(|e|e.to_string())
+    })
+}
+
+fn local_actions(
+    db: &Database,
+    chosen: &[&Row],
+    report: &mut ArchiveActionReport,
+    mut codex_action: impl FnMut(&str, bool) -> Result<String, String>,
+) {
+    let archive = report.archive;
+    let mut claude = Vec::new();
+    for row in chosen {
+        let result = match row.key.engine.as_str() {
+            "claude" => {
+                claude.push(row.key.id.clone());
+                continue;
+            }
+            "agy" => set_agy(db, row, archive),
+            "codex" => {
+                // Earlier operations in a batch may have taken several seconds.
+                if codex::rollout_running(row.rollout.as_deref()) {
+                    report.skipped_running += 1;
+                    continue;
+                }
+                codex_action(&row.key.id, archive).map(|_| true)
+            }
+            _ => continue,
+        };
+        match result {
+            Ok(true) => report.sessions.push(row.key.clone()),
+            Err(e) => report.errors.push(e),
+            _ => {}
+        }
+    }
+    if !claude.is_empty() {
+        let result = if archive {
+            agent_stealth::hide_agent_sessions(&claude, false)
+        } else {
+            agent_stealth::restore_agent_sessions(&claude, Some(false))
+        };
+        match result {
+            Ok(rep) => {
+                report.skipped_running += rep.skipped_working.len();
+                report.errors.extend(rep.failed);
+                if !archive {
+                    let _ = db.mark_agent_sessions_read(&rep.succeeded, &Utc::now().to_rfc3339());
+                }
+                report
+                    .sessions
+                    .extend(rep.succeeded.iter().map(|id| key("claude", id)));
+            }
+            Err(e) => report.errors.push(e),
+        }
+        agent_stealth::invalidate_stealth_cache();
+    }
+}
+
+fn t3_rows(ov: &T3Overview) -> impl Iterator<Item = Row> + '_ {
+    ov.threads.iter().filter(|t| !t.is_subagent).map(|t| Row {
+        key: key("t3", &t.thread_id),
+        cwd: Some(t.workspace_root.clone()),
+        running: t.is_running || running(&t.latest_run_status),
+        pinned: t.is_pinned,
+        archived: t.is_archived,
+        updated: timestamp(Some(&t.updated_at)),
+        ..Default::default()
+    })
+}
+fn t3_apply(
+    db: &Database,
+    home: Option<&str>,
+    projects: &[ProjectRecord],
+    ov: Option<&T3Overview>,
+    state: &mut State,
+    threads: &[String],
+    report: &mut ArchiveActionReport,
+) -> Result<(), String> {
+    let Some(ov) = ov.filter(|o| o.env.server_online) else {
+        report.t3_offline_pending = !report.project_ids.is_empty();
+        if !threads.is_empty() && report.project_ids.is_empty() {
+            report.errors.push("T3 离线，未变更线程".into());
+        }
+        return Ok(());
+    };
+    let archive = report.archive;
+    let action = if archive { "archive" } else { "unarchive" };
+    let start = report.errors.len();
+    let mut baselines = db.get_t3_sync_baselines()?;
+    let mut shells = Vec::new();
+    let mut mapped = Vec::new();
+    for p in projects
+        .iter()
+        .filter(|p| report.project_ids.contains(&p.id))
+    {
+        let pk = path_key(&p.path);
+        if let Some(tp) = ov
+            .projects
+            .iter()
+            .find(|t| path_key(&t.workspace_root) == pk)
+        {
+            if tp.is_archived != archive {
+                shells.push(tp.project_id.clone());
+            }
+            mapped.push((pk, tp.is_pinned));
+        }
+    }
+    if !shells.is_empty() {
+        let req = T3ProjectBatchRequest {
+            project_ids: shells,
+            home_override: home.map(str::to_owned),
+            action: action.into(),
+            force_remove: false,
+            default_provider: None,
+            default_model: None,
+            default_thread_env_mode: None,
+            dry_run: false,
+        };
+        match t3code::run_t3_project_batch_core(None, &req, projects) {
+            Ok(rep) => {
+                if rep.items.len() != req.project_ids.len() {
+                    report.errors.push("T3 项目操作未完成".into());
+                }
+                report.t3_project_ids.extend(
+                    rep.items
+                        .iter()
+                        .filter(|i| i.status == "ok")
+                        .map(|i| i.id.clone()),
+                );
+                report.errors.extend(
+                    rep.items
+                        .into_iter()
+                        .filter(|i| i.status == "failed")
+                        .map(|i| i.detail),
+                );
+            }
+            Err(e) => report.errors.push(e),
+        }
+    }
+    if !threads.is_empty() {
+        let req = T3ThreadBatchRequest {
+            thread_ids: threads.to_vec(),
+            home_override: home.map(str::to_owned),
+            action: action.into(),
+            skip_running: true,
+            skip_pinned: false,
+            dry_run: false,
+            text_arg: None,
+            replace_with: None,
+        };
+        match t3code::run_t3_thread_batch(None, &req, projects) {
+            Ok(rep) => {
+                if rep.items.len() != threads.len() {
+                    report.errors.push("T3 线程操作未完成".into());
+                }
+                for item in rep.items {
+                    match item.status.as_str() {
+                        "ok" => report.sessions.push(key("t3", &item.id)),
+                        "failed" => report.errors.push(item.detail),
+                        _ if item.detail.contains("运行") => report.skipped_running += 1,
+                        _ => {}
+                    }
+                }
+            }
+            Err(e) => report.errors.push(e),
+        }
+    }
+    if report.errors.len() == start {
+        for (pk, pinned) in mapped {
+            baselines.insert(
+                pk,
+                T3SyncBaseline {
+                    archived: archive,
+                    pinned: !archive && pinned,
+                },
+            );
+        }
+        if !report.project_ids.is_empty() {
+            db.save_t3_sync_baselines(&baselines)?;
+        }
+        for id in &report.project_ids {
+            if let Some(s) = state.get_mut(id) {
+                s.pending_t3_sync = None;
+                s.pending_threads = None;
+            }
+        }
+    } else {
+        report.t3_offline_pending = !report.project_ids.is_empty();
+    }
+    Ok(())
+}
+
+fn remember(state: &mut State, rows: &[Row], report: &ArchiveActionReport) {
+    let changed: HashSet<_> = report.sessions.iter().collect();
+    for row in rows.iter().filter(|r| changed.contains(&r.key)) {
+        if let Some(id) = &row.owner {
+            if let Some(s) = state.get_mut(id) {
+                if report.archive && report.project_ids.contains(id) {
+                    s.sessions.insert(row.key.clone());
+                } else if !report.archive {
+                    s.sessions.remove(&row.key);
+                }
+            }
+        }
+    }
+}
+fn choose(
+    row: &Row,
+    req: &ArchiveRequest,
+    snap: Option<&Snapshot>,
+    explicit: bool,
+    stale: bool,
+    report: &mut ArchiveActionReport,
+) -> bool {
+    if row.archived == req.archive {
+        return false;
+    }
+    let linked = snap.is_some_and(|s| {
+        if req.archive {
+            !req.exact
+        } else {
+            s.sessions.contains(&row.key)
+        }
+    });
+    if !(linked || explicit || stale) {
+        return false;
+    }
+    if row.running {
+        report.skipped_running += 1;
+        return false;
+    }
+    if req.archive && (row.protected || (req.stale_days.is_some() && row.pinned)) {
+        report.skipped_protected += 1;
+        return false;
+    }
+    true
+}
+
+pub fn apply(
+    db: &Database,
+    home: Option<&str>,
+    req: ArchiveRequest,
+) -> Result<ArchiveActionReport, String> {
+    apply_inner(db, home, req, false)
+}
+
+// Legacy restore callers can request a pending snapshot even after a local-only stage change.
+pub(crate) fn restore_linked(
+    db: &Database,
+    home: Option<&str>,
+    id: &str,
+) -> Result<ArchiveActionReport, String> {
+    apply_inner(
+        db,
+        home,
+        ArchiveRequest {
+            project_ids: vec![id.to_string()],
+            ..Default::default()
+        },
+        true,
+    )
+}
+
+fn apply_inner(
+    db: &Database,
+    home: Option<&str>,
+    req: ArchiveRequest,
+    restore_visible: bool,
+) -> Result<ArchiveActionReport, String> {
+    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+    let mut state = load(db)?;
+    let projects = db.list_projects()?;
+    let mut report = ArchiveActionReport {
+        archive: req.archive,
+        ..Default::default()
+    };
+    let deadline = req
+        .stale_days
+        .map(|days| Utc::now().timestamp() - i64::from(days.max(1)) * 86400);
+    if deadline.is_some() && !req.archive {
+        return Err("清理只允许收纳".into());
+    }
+    let mut targets: Vec<_> = projects
+        .iter()
+        .filter(|p| {
+            (p.is_archived() != req.archive || restore_visible) && req.project_ids.contains(&p.id)
+        })
+        .collect();
+    if req.project_ids.is_empty() && req.sessions.is_empty() && deadline.is_none() {
+        return Ok(report);
+    }
+    if deadline.is_none() && !targets.is_empty() {
+        transition(db, &targets, req.archive, &mut state)?;
+    }
+    let (mut rows, protected) = inventory(db, &req, &mut report)?;
+    let ov = if !targets.is_empty()
+        || deadline.is_some()
+        || req.sessions.iter().any(|k| k.engine == "t3")
+    {
+        t3code::get_t3_overview(home, &projects).ok()
+    } else {
+        None
+    };
+    if ov.is_none() && req.sessions.iter().any(|k| k.engine == "t3") && targets.is_empty() {
+        report
+            .errors
+            .push("无法读取 T3 会话，请检查服务状态".into());
+    }
+    if let Some(o) = &ov {
+        rows.extend(t3_rows(o));
+    }
+    let roots = project_roots(&projects);
+    for row in &mut rows {
+        if let Some(p) = row.cwd.as_deref().and_then(|cwd| owner(&roots, cwd)) {
+            row.owner = Some(p.id.clone());
+            if let Some(cut) = deadline {
+                if row.key.engine == "codex"
+                    && !row.archived
+                    && row.updated.is_some_and(|ts| ts < cut)
+                {
+                    row.running = codex::rollout_running(row.rollout.as_deref());
+                }
+                row.protected |= p.is_pinned || protected.contains(&path_key(&p.path));
+            }
+        }
+    }
+    if let Some(cut) = deadline {
+        targets.retain(|p| {
+            !req.sessions_only
+                && !p.is_pinned
+                && !protected.contains(&path_key(&p.path))
+                && timestamp(Some(&p.updated_at)).is_some_and(|t| t < cut)
+                && !rows.iter().any(|r| {
+                    r.owner.as_ref() == Some(&p.id)
+                        && !r.archived
+                        && (r.running
+                            || r.pinned
+                            || r.protected
+                            || r.updated.is_none_or(|t| t >= cut))
+                })
+        });
+        if !targets.is_empty() {
+            transition(db, &targets, true, &mut state)?;
+        }
+    }
+    report.project_ids = targets.iter().map(|p| p.id.clone()).collect();
+    let ids: HashSet<_> = report.project_ids.clone().into_iter().collect();
+    let explicit: HashSet<_> = req.sessions.iter().collect();
+    let chosen: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            let snap = r
+                .owner
+                .as_ref()
+                .filter(|id| ids.contains(*id))
+                .and_then(|id| state.get(id));
+            let selected = explicit.contains(&r.key)
+                || r.alias
+                    .as_ref()
+                    .is_some_and(|a| explicit.contains(&key(&r.key.engine, a)));
+            let stale = deadline.is_some_and(|cut| r.updated.is_some_and(|t| t < cut));
+            choose(r, &req, snap, selected, stale, &mut report)
+        })
+        .collect();
+    let tids: Vec<_> = chosen
+        .iter()
+        .filter(|r| r.key.engine == "t3")
+        .map(|r| r.key.id.clone())
+        .collect();
+    if req.archive && (ov.as_ref().is_some_and(|o| o.env.state_db_exists) || req.exact) {
+        for p in &targets {
+            state.get_mut(&p.id).unwrap().pending_threads = Some(
+                chosen
+                    .iter()
+                    .filter(|r| r.key.engine == "t3" && r.owner.as_ref() == Some(&p.id))
+                    .map(|r| r.key.id.clone())
+                    .collect(),
+            );
+        }
+    }
+    local_actions(db, &chosen, &mut report, codex::archive_codex_session);
+    remember(&mut state, &rows, &report);
+    save(db, &state)?;
+    // Keep the short-query metadata path current without rebuilding the index.
+    db.with_conn(|c| {
+        for k in report.sessions.iter().filter(|k| k.engine == "codex") {
+            c.execute(
+                "UPDATE session_search_meta SET archived=?1 WHERE engine='codex' AND session_id=?2",
+                params![req.archive, k.id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })?;
+    t3_apply(
+        db,
+        home,
+        &projects,
+        ov.as_ref(),
+        &mut state,
+        &tids,
+        &mut report,
+    )?;
+    remember(&mut state, &rows, &report);
+    save(db, &state)?;
+    if !req.archive {
+        for p in targets {
+            let restored = |engine: &str| {
+                report
+                    .sessions
+                    .iter()
+                    .filter(|s| s.engine == engine)
+                    .map(|s| s.id.clone())
+                    .collect::<Vec<_>>()
+            };
+            db.consume_project_t3_archive_snapshot_ids(&p.path, &restored("t3"))?;
+            db.consume_project_archive_stealth_snapshot_ids(&p.path, &restored("claude"))?;
+        }
+    }
+    Ok(report)
+}
+
+pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
+    let _guard = LOCK.lock().map_err(|e| e.to_string())?;
+    let mut state = load(db)?;
+    if !state.values().any(|s| s.pending_t3_sync.is_some()) {
+        return Ok(false);
+    }
+    let projects = db.list_projects()?;
+    // A newer local-only CLI change supersedes any older disconnected intent.
+    let old_len = state.len();
+    state.retain(|id, _| projects.iter().any(|p| p.id == *id));
+    let mut obsolete = state.len() != old_len;
+    for p in &projects {
+        if let Some(s) = state.get_mut(&p.id) {
+            if s.pending_t3_sync.is_some_and(|v| v != p.is_archived()) {
+                s.pending_t3_sync = None;
+                s.pending_threads = None;
+                obsolete = true;
+            }
+        }
+    }
+    if obsolete {
+        save(db, &state)?;
+    }
+    let Ok(ov) = t3code::get_t3_overview(home, &projects) else {
+        return Ok(false);
+    };
+    if !ov.env.server_online {
+        return Ok(false);
+    }
+    let mut rows: Vec<_> = t3_rows(&ov).collect();
+    let roots = project_roots(&projects);
+    for row in &mut rows {
+        row.owner = row
+            .cwd
+            .as_deref()
+            .and_then(|path| owner(&roots, path))
+            .map(|p| p.id.clone());
+    }
+    let mut changed = false;
+    for archive in [true, false] {
+        let project_ids: Vec<_> = projects
+            .iter()
+            .filter(|p| {
+                p.is_archived() == archive
+                    && state
+                        .get(&p.id)
+                        .is_some_and(|s| s.pending_t3_sync == Some(archive))
+            })
+            .map(|p| p.id.clone())
+            .collect();
+        if project_ids.is_empty() {
+            continue;
+        }
+        let mut report = ArchiveActionReport {
+            archive,
+            project_ids,
+            ..Default::default()
+        };
+        let tids: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                !r.running
+                    && r.archived != archive
+                    && r.owner.as_ref().is_some_and(|id| {
+                        if !report.project_ids.contains(id) {
+                            return false;
+                        }
+                        let s = &state[id];
+                        if archive {
+                            s.pending_threads
+                                .as_ref()
+                                .is_none_or(|ids| ids.contains(&r.key.id))
+                        } else {
+                            s.sessions.contains(&r.key)
+                        }
+                    })
+            })
+            .map(|r| r.key.id.clone())
+            .collect();
+        t3_apply(
+            db,
+            home,
+            &projects,
+            Some(&ov),
+            &mut state,
+            &tids,
+            &mut report,
+        )?;
+        remember(&mut state, &rows, &report);
+        save(db, &state)?;
+        changed |= !report.t3_offline_pending;
+    }
+    Ok(changed)
+}
+
+pub fn archive_agy_sessions(
+    db: &Database,
+    ids: Vec<String>,
+) -> Result<ArchiveActionReport, String> {
+    agy_action(db, ids, true)
+}
+pub fn restore_agy_sessions(
+    db: &Database,
+    ids: Vec<String>,
+) -> Result<ArchiveActionReport, String> {
+    agy_action(db, ids, false)
+}
+fn agy_action(
+    db: &Database,
+    ids: Vec<String>,
+    archive: bool,
+) -> Result<ArchiveActionReport, String> {
+    apply(
+        db,
+        None,
+        ArchiveRequest {
+            archive,
+            sessions: ids.iter().map(|id| key("agy", id)).collect(),
+            ..Default::default()
+        },
+    )
+}
+
+pub fn previous_stage(db: &Database, id: &str) -> Result<LifecycleStage, String> {
+    Ok(load(db)?
+        .get(id)
+        .and_then(|s| s.previous_stage.clone())
+        .filter(|s| *s != LifecycleStage::Archived)
+        .unwrap_or(LifecycleStage::Active))
+}
+
+pub fn managed_ids(db: &Database) -> Result<HashSet<String>, String> {
+    Ok(load(db)?.into_keys().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(engine: &str, id: &str, owner: &str) -> Row {
+        Row {
+            key: key(engine, id),
+            owner: Some(owner.into()),
+            cwd: Some("E:/demo".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nested_repository_has_its_own_archive_boundary() {
+        let db = Database::open_in_memory().unwrap();
+        let parent = db.upsert_discovered_project("E:/Demo", true).unwrap();
+        let nested = db
+            .upsert_discovered_project("E:/demo/Nested", true)
+            .unwrap();
+        let projects = db.list_projects().unwrap();
+        let roots = project_roots(&projects);
+        assert_eq!(owner(&roots, "e:/demo/nested/src").unwrap().id, nested.id);
+        assert_eq!(owner(&roots, "E:/demo/other").unwrap().id, parent.id);
+        assert!(owner(&roots, "E:/demo-other").is_none());
+    }
+
+    #[test]
+    fn project_archive_round_trip_only_reverses_successful_changes() {
+        let db = Database::open_in_memory().unwrap();
+        let project = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let mut state = State::new();
+        let mut rows = vec![
+            row("agy", "new", &project.id),
+            row("codex", "codex-1", &project.id),
+            row("agy", "old", &project.id),
+            row("t3", "running", &project.id),
+            row("claude", "running", &project.id),
+            row("codex", "failed", &project.id),
+        ];
+        rows[2].archived = true;
+        rows[3].running = true;
+        rows[4].running = true;
+        assert!(set_agy(&db, &rows[2], true).unwrap());
+        transition(&db, &[&project], true, &mut state).unwrap();
+        let stored = db.get_project(&project.id).unwrap().unwrap();
+        assert!(stored.is_hidden && stored.stage == LifecycleStage::Archived);
+        let mut report = ArchiveActionReport {
+            archive: true,
+            project_ids: vec![project.id.clone()],
+            ..Default::default()
+        };
+        let req = ArchiveRequest {
+            archive: true,
+            ..Default::default()
+        };
+        let chosen: Vec<_> = rows
+            .iter()
+            .filter(|r| choose(r, &req, state.get(&project.id), false, false, &mut report))
+            .collect();
+        local_actions(&db, &chosen, &mut report, |id, archive| {
+            assert!(archive);
+            if id == "failed" {
+                Err("mock failure".into())
+            } else {
+                Ok(id.to_string())
+            }
+        });
+        assert_eq!(report.skipped_running, 2);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.sessions.len(), 2);
+        remember(&mut state, &rows, &report);
+        save(&db, &state).unwrap();
+        let mut state = load(&db).unwrap();
+        transition(&db, &[&stored], false, &mut state).unwrap();
+        let after = db.get_project(&project.id).unwrap().unwrap();
+        assert_eq!(after.stage, project.stage);
+        assert!(!after.is_archived());
+        rows[0].archived = true;
+        rows[1].archived = true;
+        let mut restore = ArchiveActionReport::default();
+        let selected: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                choose(
+                    r,
+                    &ArchiveRequest::default(),
+                    state.get(&project.id),
+                    false,
+                    false,
+                    &mut restore,
+                )
+            })
+            .collect();
+        local_actions(&db, &selected, &mut restore, |id, archive| {
+            assert_eq!(id, "codex-1");
+            assert!(!archive);
+            Ok(id.into())
+        });
+        assert_eq!(restore.sessions, report.sessions);
+        let left = db.with_read_conn(agy_rows).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].session_id, "old");
+        assert!(!choose(
+            &rows[2],
+            &ArchiveRequest::default(),
+            None,
+            false,
+            false,
+            &mut restore
+        ));
+        assert!(!choose(
+            &row("agy", "created-after-restore", &project.id),
+            &ArchiveRequest {
+                archive: true,
+                exact: true,
+                ..Default::default()
+            },
+            state.get(&project.id),
+            false,
+            false,
+            &mut report
+        ));
+    }
+
+    #[test]
+    fn soft_archive_and_pending_intent_survive_backups_and_legacy_import() {
+        let db = Database::open_in_memory().unwrap();
+        let p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let r = row("agy", "soft", &p.id);
+        assert!(set_agy(&db, &r, true).unwrap());
+        assert!(!set_agy(&db, &r, true).unwrap());
+        transition(&db, &[&p], true, &mut State::new()).unwrap();
+        let json = serde_json::to_value(db.export_backup().unwrap()).unwrap();
+        let dest = Database::open_in_memory().unwrap();
+        dest.import_backup(serde_json::from_value(json.clone()).unwrap())
+            .unwrap();
+        assert_eq!(dest.with_read_conn(agy_rows).unwrap().len(), 1);
+        assert!(pending_ids(&dest).unwrap().contains(&p.id));
+        let mut hit = crate::session_search::SessionSearchHit {
+            engine: "agy".into(),
+            session_id: "soft".into(),
+            short_id: String::new(),
+            jsonl_path: String::new(),
+            cwd: None,
+            name: String::new(),
+            snippet: String::new(),
+            updated_ts: 0,
+            card_state: "visible".into(),
+        };
+        decorate_hits(&dest, std::slice::from_mut(&mut hit)).unwrap();
+        assert_eq!(hit.card_state, "hidden");
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("agyArchivedSessions");
+        old.as_object_mut().unwrap().remove("archiveSettings");
+        dest.import_backup(serde_json::from_value(old).unwrap())
+            .unwrap();
+        assert!(dest.with_read_conn(agy_rows).unwrap().is_empty());
+        assert!(pending_ids(&dest).unwrap().is_empty());
+    }
+
+    #[test]
+    fn offline_latest_intent_wins_and_online_convergence_is_idempotent() {
+        let db = Database::open_in_memory().unwrap();
+        let p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let mut state = State::new();
+        transition(&db, &[&p], true, &mut state).unwrap();
+        let mut report = ArchiveActionReport {
+            archive: true,
+            project_ids: vec![p.id.clone()],
+            ..Default::default()
+        };
+        t3_apply(
+            &db,
+            None,
+            std::slice::from_ref(&p),
+            None,
+            &mut state,
+            &[],
+            &mut report,
+        )
+        .unwrap();
+        assert!(report.t3_offline_pending);
+        assert_eq!(load(&db).unwrap()[&p.id].pending_t3_sync, Some(true));
+        let archived = db.get_project(&p.id).unwrap().unwrap();
+        transition(&db, &[&archived], false, &mut state).unwrap();
+        assert_eq!(load(&db).unwrap()[&p.id].pending_t3_sync, Some(false));
+        let mut online = t3code::get_t3_overview(Some("Z:/ai-pm-fixture-missing"), &[]).unwrap();
+        online.env.server_online = true;
+        online.projects.push(t3code::T3ProjectEntry {
+            project_id: "tp".into(),
+            workspace_root: p.path.clone(),
+            title: String::new(),
+            path_exists: true,
+            default_provider: None,
+            default_model: None,
+            default_thread_env_mode: None,
+            scripts_count: 0,
+            tracked_folders_count: 0,
+            auto_pull: false,
+            is_pinned: false,
+            pinned_at: None,
+            is_archived: false,
+            archived_at: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            thread_count: 0,
+            active_thread_count: 0,
+            archived_thread_count: 0,
+            running_thread_count: 0,
+            linked_ai_pm_project_id: None,
+            linked_ai_pm_project_name: None,
+        });
+        let mut rep = ArchiveActionReport {
+            project_ids: vec![p.id.clone()],
+            ..Default::default()
+        };
+        t3_apply(
+            &db,
+            None,
+            std::slice::from_ref(&p),
+            Some(&online),
+            &mut state,
+            &[],
+            &mut rep,
+        )
+        .unwrap();
+        save(&db, &state).unwrap();
+        assert!(!db.get_t3_sync_baselines().unwrap()[&path_key(&p.path)].archived);
+        assert!(pending_ids(&db).unwrap().is_empty());
+        assert!(!retry(&db, None).unwrap());
+    }
+
+    #[test]
+    fn paused_visibility_and_stale_safety() {
+        let db = Database::open_in_memory().unwrap();
+        let mut p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        p.stage = LifecycleStage::Paused;
+        assert!(!p.is_archived());
+        let mut state = State::new();
+        transition(&db, &[&p], true, &mut state).unwrap();
+        let stored = db.get_project(&p.id).unwrap().unwrap();
+        transition(&db, &[&stored], false, &mut state).unwrap();
+        assert_eq!(
+            db.get_project(&p.id).unwrap().unwrap().stage,
+            LifecycleStage::Paused
+        );
+        let req = ArchiveRequest {
+            archive: true,
+            stale_days: Some(30),
+            ..Default::default()
+        };
+        let mut rep = ArchiveActionReport::default();
+        let mut r = row("agy", "busy", &p.id);
+        r.running = true;
+        assert!(!choose(&r, &req, None, false, true, &mut rep));
+        r.running = false;
+        r.pinned = true;
+        assert!(!choose(&r, &req, None, false, true, &mut rep));
+        r.pinned = false;
+        r.protected = true;
+        assert!(!choose(&r, &req, None, false, true, &mut rep));
+        assert_eq!((rep.skipped_running, rep.skipped_protected), (1, 2));
+    }
+}

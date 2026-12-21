@@ -874,6 +874,7 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
         };
 
         out.push(AgySessionEntry {
+            is_archived: false,
             id,
             short_id,
             name: display_name,

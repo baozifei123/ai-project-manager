@@ -15,7 +15,7 @@ describe("sessionLinkage", () => {
     expect(stageSessionLinkageTarget("maintained", false)).toBeNull();
     expect(stageSessionLinkageTarget("maintained", true)).toBe("archive");
     expect(stageSessionLinkageTarget("active", true)).toBe("archive");
-    expect(stageSessionLinkageTarget("paused", false)).toBe("archive");
+    expect(stageSessionLinkageTarget("paused", false)).toBeNull();
     expect(stageSessionLinkageTarget("archived", false)).toBe("archive");
     expect(stageSessionLinkageTarget("inbox", false)).toBeNull();
     expect(stageSessionLinkageTarget("idea", false)).toBeNull();

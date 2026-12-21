@@ -1014,6 +1014,7 @@ pub(crate) fn search_desktop(
             res.hits.sort_by_key(|h| std::cmp::Reverse(h.updated_ts));
             res.hits.truncate(limit);
         }
+        crate::archive::decorate_hits(db, &mut res.hits)?;
         Ok(res)
     })();
     if token.cancelled() {
@@ -1067,6 +1068,7 @@ pub fn search_claude_sessions(
             res.hits.truncate(limit);
         }
     }
+    crate::archive::decorate_hits(db, &mut res.hits)?;
     Ok(res)
 }
 

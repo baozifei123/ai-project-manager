@@ -22,6 +22,7 @@ export type RadarSessionStatus =
   | "archived";
 
 export interface UnifiedRadarSession {
+  indexOnly?: boolean;
   id: string;
   rawId: string;
   engine: AiEngine;
@@ -90,7 +91,7 @@ export function buildUnifiedRadarSessions(params: {
 
   const enabledSet = new Set<AiEngine>(enabledEngines);
   const projectByPath = new Map<string, ProjectView>();
-  for (const p of projects) {
+  for (const p of [...projects].sort((a,b) => b.path.length - a.path.length)) {
     projectByPath.set(normalizeWinPathKey(p.path), p);
   }
 
@@ -100,7 +101,7 @@ export function buildUnifiedRadarSessions(params: {
     const exact = projectByPath.get(key);
     if (exact) return exact;
     for (const [pk, pv] of projectByPath.entries()) {
-      if (key.startsWith(pk + "/")) return pv;
+      if (key.startsWith(pk + "\\")) return pv;
     }
     return null;
   };
@@ -114,7 +115,7 @@ export function buildUnifiedRadarSessions(params: {
       const status: RadarSessionStatus =
         st === "blocked"
           ? "blocked"
-          : st === "working"
+          : (st === "working" || st === "running")
           ? "running"
           : a.isLive
           ? "live"
@@ -135,13 +136,13 @@ export function buildUnifiedRadarSessions(params: {
         jobId: a.id,
       });
     }
-    for (const h of (stealthOverview.hiddenAgents ?? []).slice(0, 15)) {
+    for (const h of (stealthOverview.hiddenAgents ?? [])) {
       const mp = matchProject(h.cwd);
       out.push({
         id: `claude-hidden:${h.id}`,
         rawId: h.sessionId || h.id,
         engine: "claude",
-        title: h.name?.trim() || h.note?.trim() || `隐身会话 ${h.id.slice(0, 8)}`,
+        title: h.name?.trim() || h.note?.trim() || `已收纳会话 ${h.id.slice(0, 8)}`,
         preview: h.detail?.trim() || "已迁入隐身保险箱（原始对话完好）",
         projectPath: h.cwd,
         projectName: mp ? projectTitle(mp) : null,
@@ -158,19 +159,19 @@ export function buildUnifiedRadarSessions(params: {
   if (enabledSet.has("t3") && t3Overview) {
     // Delegated work may continue after the parent's timestamp leaves the recent list.
     const threads = (t3Overview.threads ?? []).filter((t) => !t.isSubagent);
-    for (const [index, th] of threads.entries()) {
-      if (index >= 50 && !th.isRunning) continue;
+    for (const th of threads) {
       const mp = matchProject(th.workspaceRoot);
       const st = th.latestRunStatus.toLowerCase();
-      const status: RadarSessionStatus = th.isRunning
+      const status: RadarSessionStatus = th.isArchived ? "archived" : th.isRunning
         ? "running"
         : st.includes("error") ||
           st.includes("fail") ||
           st.includes("interrupt") ||
+          st.includes("pending") ||
+          st.includes("blocked") ||
           st.includes("wait")
         ? "blocked"
-        : th.isArchived
-        ? "archived"
+
         : th.idleDays <= 1
         ? "live"
         : "idle";
@@ -198,12 +199,12 @@ export function buildUnifiedRadarSessions(params: {
   }
 
   if (enabledSet.has("agy") && stealthOverview?.agySessions) {
-    for (const a of stealthOverview.agySessions.slice(0, 30)) {
+    for (const a of stealthOverview.agySessions) {
       const mp = matchProject(a.cwd);
       const status: RadarSessionStatus =
-        a.state === "blocked"
+        a.isArchived ? "archived" : a.state === "blocked"
           ? "blocked"
-          : a.state === "working"
+          : (a.state === "working" || a.state === "running")
           ? "running"
           : a.isLive
           ? "live"
@@ -226,12 +227,12 @@ export function buildUnifiedRadarSessions(params: {
 
   if (enabledSet.has("codex") && codexSessions) {
     const recentCutoff = nowSec - 3600 * 6;
-    for (const c of codexSessions.slice(0, 30)) {
+    for (const c of codexSessions) {
       const mp = matchProject(c.cwd);
       const updatedSec = c.updatedTs ?? parseTsSec(c.updatedAt);
       const status: RadarSessionStatus = c.archived
         ? "archived"
-        : updatedSec >= recentCutoff
+        : c.isRunning ? "running" : updatedSec >= recentCutoff
         ? "live"
         : "idle";
       out.push({
@@ -379,6 +380,7 @@ export function computeCrossEngineAlertSummary(params: {
   if (enabled.has("agy") && stealthOverview?.agySessions) {
     for (const a of stealthOverview.agySessions) {
       const key = a.cwd ? normalizeWinPathKey(a.cwd) : "";
+      if (a.isArchived) continue;
       if (a.state === "blocked") {
         agyBlockedCount += 1;
         if (key) blockedProjectKeys.add(key);

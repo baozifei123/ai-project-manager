@@ -1886,6 +1886,10 @@ pub struct SaveRetroArchiveInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupPayload {
+    #[serde(default)]
+    pub agy_archived_sessions: Vec<crate::archive::AgyArchive>,
+    #[serde(default)]
+    pub archive_settings: std::collections::BTreeMap<String, String>,
     pub version: u32,
     pub exported_at: String,
     pub settings: AppSettings,
@@ -1950,6 +1954,8 @@ pub struct AgyCliStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgySessionEntry {
+    #[serde(default)]
+    pub is_archived: bool,
     pub id: String,
     pub short_id: String,
     pub name: String,
@@ -2269,4 +2275,11 @@ pub fn normalize_display_path(raw: &str) -> String {
 
 pub fn path_key(raw: &str) -> String {
     normalize_display_path(raw).to_lowercase()
+}
+
+
+impl ProjectRecord {
+    pub fn is_archived(&self) -> bool {
+        self.is_hidden || self.stage == LifecycleStage::Archived
+    }
 }

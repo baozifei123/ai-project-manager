@@ -380,7 +380,7 @@ export function generateTokenDiagnostics(params: {
       severity: "medium",
       category: "session_bloat",
       title: `${t3Zombies.length} 条高水位 T3 僵尸线程可零成本清理`,
-      detail: `这些线程已闲置多日且上下文偏大，直接到「四引擎脉冲 → 僵尸待清理」一键 Settle 归档，可避免误续聊造成突发高消耗。`,
+      detail: `这些线程已闲置多日且上下文偏大，到「会话中心」筛选 T3，检查上下文后收纳空闲会话，可避免误续聊造成突发高消耗。`,
       metricBadge: `${t3Zombies.length} 条僵尸`,
       action: { label: "去一键清理", kind: "open_sessions_radar" },
     });

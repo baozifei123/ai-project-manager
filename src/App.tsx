@@ -1,3 +1,4 @@
+import { isArchived, runArchive } from "./lib/archive";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -99,7 +100,7 @@ const AiAssetsPage = lazy(() =>
     default: m.AiAssetsPage,
   }))
 );
-import { getProjectStealthStats, normalizeWinPathKey } from "./lib/stealthUtils";
+import { normalizeWinPathKey } from "./lib/stealthUtils";
 import { computeCrossEngineAlertSummary } from "./lib/unifiedRadar";
 import {
   STAGE_META,
@@ -350,17 +351,6 @@ export function App() {
     null
   );
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
-  const [showOverviewHiddenSection, setShowOverviewHiddenSection] = useState(
-    () => {
-      try {
-        return (
-          window.localStorage.getItem("ai-pm-overview-show-hidden-v1") === "1"
-        );
-      } catch {
-        return false;
-      }
-    }
-  );
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
@@ -385,16 +375,6 @@ export function App() {
     }
   }, [sidebarCollapsed]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        "ai-pm-overview-show-hidden-v1",
-        showOverviewHiddenSection ? "1" : "0"
-      );
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [showOverviewHiddenSection]);
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -1033,7 +1013,17 @@ export function App() {
     });
     let unlistenT3: (() => void) | null = null;
     let t3Timer: number | null = null;
+    const retry = () => void api.retryPendingArchives().catch(()=>{});
+    retry();
+    const retryTimer = window.setInterval(retry, 60000);
+    listen("archive-changed", () => {
+      window.dispatchEvent(new Event("codex-sessions-changed"));
+      void syncFastSnapshot();
+      setRefreshNonce(n=>n+1);
+    }).then(fn=>{if(disposed)fn();else unlistenArchive=fn;});
+    let unlistenArchive: (()=>void) | undefined;
     listen("t3-state-changed", () => {
+      retry();
       invalidateT3OverviewCache();
       if (t3Timer !== null) window.clearTimeout(t3Timer);
       t3Timer = window.setTimeout(() => {
@@ -1115,6 +1105,8 @@ export function App() {
       if (unlistenChanged) unlistenChanged();
       if (unlistenErr) unlistenErr();
       if (unlistenT3) unlistenT3();
+      window.clearInterval(retryTimer);
+      unlistenArchive?.();
       if (unlistenDb) unlistenDb();
       if (unlistenAutoDiscovered) unlistenAutoDiscovered();
       if (unlistenDigest) unlistenDigest();
@@ -1263,23 +1255,6 @@ export function App() {
     [handleLinkageReport, pushToast]
   );
 
-  const handleRestoreProjectSessions = useCallback(
-    async (projectId: string) => {
-      const home = settingsRef.current.t3codeHomePath?.trim() || null;
-      try {
-        const rep = await api.restoreProjectSessions(projectId, home);
-        await handleLinkageReport(
-          rep,
-          home,
-          false,
-          "已撤销本次关联会话恢复"
-        );
-      } catch (err) {
-        pushToast(`恢复关联会话失败: ${String(err)}`, "error");
-      }
-    },
-    [handleLinkageReport, pushToast]
-  );
 
   const notifyStageLinkage = useCallback(
     (
@@ -1363,6 +1338,10 @@ export function App() {
 
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
     const targetProj = projects.find((p) => p.id === id) ?? null;
+    if (targetProj && (stage === "archived" || isArchived(targetProj))) {
+      await runArchive({archive:stage === "archived",projectIds:[id]},pushToast,()=>void syncFastSnapshot());
+      return;
+    }
     const prevStage: LifecycleStage | null = targetProj?.stage ?? null;
     setProjects((prev) =>
       prev.map((p) => (p.id === id ? { ...p, stage } : p))
@@ -1659,70 +1638,8 @@ export function App() {
     }
   };
 
-  const handleToggleHideProject = async (p: ProjectView) => {
-    const nextHidden = !p.isHidden;
-    if (
-      nextHidden &&
-      getProjectStealthStats(stealthOverview, p.path).isProtected
-    ) {
-      pushToast(
-        `「${projectTitle(p)}」已开启保护，如需在总览隐藏请先取消保护`,
-        "info"
-      );
-      return;
-    }
-    setProjects((prev) =>
-      prev.map((item) =>
-        item.id === p.id ? { ...item, isHidden: nextHidden } : item
-      )
-    );
-    try {
-      const updated = await api.updateProject({
-        id: p.id,
-        isHidden: nextHidden,
-      });
-      setProjects((prev) =>
-        prev.map((item) => (item.id === p.id ? updated : item))
-      );
-      if (settingsRef.current.autoSyncStageToSessions) {
-        const restoreClaude = !nextHidden && p.stage === "active";
-        void runProjectSessionLinkage(p.id, true, restoreClaude);
-      }
-      pushToast(
-        nextHidden
-          ? `已将「${projectTitle(p)}」移入总览隐藏区`
-          : `已恢复显示「${projectTitle(p)}」`,
-        "info",
-        nextHidden && !settingsRef.current.autoSyncStageToSessions
-          ? {
-              label: "同步归档/隐身会话",
-              onClick: () => void runProjectSessionLinkage(p.id, false),
-            }
-          : {
-              label: "撤销",
-              onClick: async () => {
-                try {
-                  const reverted = await api.updateProject({
-                    id: p.id,
-                    isHidden: !nextHidden,
-                  });
-                  setProjects((prev) =>
-                    prev.map((item) => (item.id === p.id ? reverted : item))
-                  );
-                } catch (err) {
-                  pushToast(`撤销失败: ${String(err)}`, "error");
-                }
-              },
-            }
-      );
-    } catch (err) {
-      setProjects((prev) =>
-        prev.map((item) =>
-          item.id === p.id ? { ...item, isHidden: Boolean(p.isHidden) } : item
-        )
-      );
-      pushToast(`更新隐藏状态失败: ${String(err)}`, "error");
-    }
+  const handleToggleHideProject = (p: ProjectView) => {
+    void runArchive({archive:!isArchived(p),projectIds:[p.id]},pushToast,()=>void syncFastSnapshot());
   };
 
   const handleOpenProjectInSessions = useCallback(
@@ -2163,10 +2080,6 @@ export function App() {
                     onTogglePin={handleTogglePin}
                     onToggleProtectProject={handleToggleProtectProject}
                     onToggleHideProject={handleToggleHideProject}
-                    showHiddenSection={showOverviewHiddenSection}
-                    onToggleShowHiddenSection={() =>
-                      setShowOverviewHiddenSection((v) => !v)
-                    }
                     onCompleteNextChange={handleCompleteNextChange}
                     onQuickAddChange={handleQuickAddChange}
                     onNewProject={() => setNewProjectOpen(true)}
@@ -2193,7 +2106,6 @@ export function App() {
                       fastOnly ? syncFastSnapshot() : scanAll(true)
                     }
                     onBatchProjectsLinked={runBatchProjectsSessionLinkage}
-                    onRestoreProjectSessions={handleRestoreProjectSessions}
                     onOpenT3Thread={(threadId) => {
                       setFocusT3ThreadId(threadId);
                       setActiveTab("sessions");
@@ -2513,11 +2425,6 @@ export function App() {
             onQuickCapture={() => setQuickCaptureOpen(true)}
             onSmartHideStale={handleSmartHideFromPalette}
             onSyncAllSessions={handleSyncAllSessionsFromPalette}
-            onToggleOverviewHidden={() => {
-              setActiveTab("overview");
-              setSelectedProjectId(null);
-              setShowOverviewHiddenSection((v) => !v);
-            }}
             onCycleVisualPreset={handleCycleVisualPreset}
             onToggleUiDensity={handleToggleUiDensity}
             onToggleFloatingBall={() => {
