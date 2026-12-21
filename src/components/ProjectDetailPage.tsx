@@ -1,8 +1,8 @@
-import "./desktop.css";
-import { isArchived } from "../lib/archive";
-import { runArchive } from "../lib/archive";
+import { isArchived, runArchive } from "../lib/archive";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
@@ -1341,8 +1341,31 @@ export function ProjectDetailPage({
                 </h1>
               )}
 
-              <button className="desk-btn" onClick={()=>void runArchive({archive:!isArchived(view), projectIds:[view.id]},onToast,()=>{void loadDetail(true);onProjectUpdated();})}>
-                {isArchived(view) ? "恢复到桌面" : "收纳项目"}
+              <button
+                type="button"
+                data-testid="project-detail-archive-btn"
+                onClick={() =>
+                  void runArchive(
+                    { archive: !isArchived(view), projectIds: [view.id] },
+                    onToast,
+                    () => {
+                      void loadDetail(true);
+                      onProjectUpdated();
+                    }
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                  isArchived(view)
+                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                    : "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                }`}
+              >
+                {isArchived(view) ? (
+                  <ArchiveRestore className="h-3.5 w-3.5" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5" />
+                )}
+                <span>{isArchived(view) ? "恢复到桌面" : "收纳项目"}</span>
               </button>
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">

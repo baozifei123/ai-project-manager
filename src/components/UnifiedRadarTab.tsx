@@ -1,4 +1,24 @@
-import { ArrowLeftRight, Eye, Flame, GitBranch, Loader2, Sparkles } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeftRight,
+  CheckSquare,
+  Clock,
+  Eye,
+  Flame,
+  FolderKanban,
+  FolderOpen,
+  GitBranch,
+  Layers,
+  Loader2,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
 import {
   isArchived,
   mergeSessionHits,
@@ -245,6 +265,7 @@ export function UnifiedRadarTab({
 
   const [view, setView] = useState<SessionView>("desktop");
   const [grouped, setGrouped] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
   const [selected, setSelected] = useState(new Set<string>());
   const [limit, setLimit] = useState(80);
   const [project, setProject] = useState<SessionsProjectFilter | null>(null);
@@ -380,24 +401,52 @@ export function UnifiedRadarTab({
     const summaryState = inlineSummaries[s.id];
 
     const saved = sessionArchived(s);
+    const enginePillCls =
+      s.engine === "t3"
+        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+        : s.engine === "codex"
+        ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+        : s.engine === "agy"
+        ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300"
+        : "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300";
     return (
-      <div key={s.id} className="pm-card rounded-xl border border-[var(--border-hairline)]">
-        <div className="desk-row !border-b-0" data-saved={saved}>
-          <input
-            type="checkbox"
-            disabled={s.indexOnly && !saved}
-            aria-label={"选择 " + s.title}
-            checked={selected.has(s.id)}
-            onChange={() =>
-              setSelected((prev) => {
-                const next = new Set(prev);
-                if (next.has(s.id)) next.delete(s.id);
-                else next.add(s.id);
-                return next;
-              })
-            }
-          />
-          <span className="w-12 text-center font-mono text-xs font-bold text-[var(--accent)]">
+      <div
+        key={s.id}
+        className={`pm-card group rounded-xl border transition ${
+          selected.has(s.id)
+            ? "border-[var(--accent-border)] bg-[var(--accent-soft)]/35"
+            : s.status === "blocked"
+            ? "border-rose-500/35 hover:border-rose-500/55"
+            : s.status === "running"
+            ? "border-emerald-500/30 hover:border-emerald-500/50"
+            : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+        }`}
+      >
+        <div
+          className={`flex items-start gap-3 px-3.5 py-2.5 sm:items-center ${
+            saved ? "opacity-75 hover:opacity-100" : ""
+          }`}
+        >
+          {(batchMode || selected.size > 0) && (
+            <input
+              type="checkbox"
+              disabled={s.indexOnly && !saved}
+              aria-label={"选择 " + s.title}
+              checked={selected.has(s.id)}
+              onChange={() =>
+                setSelected((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(s.id)) next.delete(s.id);
+                  else next.add(s.id);
+                  return next;
+                })
+              }
+              className="mt-1 rounded border-[var(--border-hairline)] accent-[var(--accent-solid)] sm:mt-0"
+            />
+          )}
+          <span
+            className={`inline-flex w-11 shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${enginePillCls}`}
+          >
             {engineShortTag(s.engine)}
           </span>
           <div className="min-w-0 flex-1">
@@ -495,85 +544,125 @@ export function UnifiedRadarTab({
             <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">{s.preview}</p>
           </div>
 
-          <button className="desk-btn" onClick={() => void handleWakeSession(s)}>
-            {saved ? "恢复并续聊" : "续聊"}
-          </button>
-          <button
-            className="desk-btn"
-            disabled={busy || s.status === "running" || (s.indexOnly && !saved)}
-            onClick={() => void act([s], !saved)}
-          >
-            {saved ? "恢复" : "收纳"}
-          </button>
-          <button
-            className="desk-btn"
-            disabled={!s.projectId}
-            onClick={() => s.projectId && onInspectProject?.(s.projectId)}
-          >
-            查看所属项目
-          </button>
-          <details className="relative">
-            <summary className="desk-btn cursor-pointer" aria-label="更多操作">
-              ···
-            </summary>
-            <div className="absolute right-0 z-20 grid w-32 gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 shadow-lg">
-              <button className="desk-btn" onClick={() => void handleQuickPreview(s)}>
-                对话预览
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleWakeSession(s)}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition ${
+                saved
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
+              }`}
+            >
+              <Play className="h-3 w-3" />
+              <span>{saved ? "恢复并续聊" : "续聊"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy || s.status === "running" || (s.indexOnly && !saved)}
+              onClick={() => void act([s], !saved)}
+              title={
+                s.status === "running"
+                  ? "运行中的会话不可收纳"
+                  : saved
+                  ? "恢复到活跃桌面"
+                  : "收纳会话（不删对话记录）"
+              }
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition disabled:opacity-45 ${
+                saved
+                  ? "border-emerald-500/30 bg-[var(--surface-base)] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300"
+              }`}
+            >
+              {saved ? (
+                <ArchiveRestore className="h-3.5 w-3.5" />
+              ) : (
+                <Archive className="h-3.5 w-3.5" />
+              )}
+              <span>{saved ? "恢复" : "收纳"}</span>
+            </button>
+            {s.projectId && onInspectProject && (
+              <button
+                type="button"
+                title="查看所属项目"
+                onClick={() => onInspectProject(s.projectId!)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
               </button>
-              {s.projectId &&
-                onStartRelay &&
-                (() => {
-                  const targetProj = projects.find((p) => p.id === s.projectId);
-                  if (!targetProj) return null;
-                  return (
-                    <button
-                      type="button"
-                      title="跨引擎一键接力：提取此会话摘要与脏文件交给另一引擎继续"
-                      onClick={() =>
-                        onStartRelay({
-                          project: targetProj,
-                          sourceEngine: s.engine,
-                          sourceSessionTitle: s.title,
-                          sourceSessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
-                          sourceJobId: s.jobId,
-                          sourceT3ThreadId: s.t3ThreadId,
-                          sourceCodexRolloutPath: s.codexRolloutPath,
-                          sourcePreviewFallback: s.preview,
-                          isSourceRunning: s.status === "running" || s.status === "blocked",
-                        })
-                      }
-                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-                    >
-                      <ArrowLeftRight className="h-3 w-3" />
-                      接力
-                    </button>
-                  );
-                })()}
-              {onRecordSessionProgress && (
+            )}
+            <details className="relative">
+              <summary
+                className="inline-flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+                aria-label="更多操作"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </summary>
+              <div className="pm-popover absolute right-0 z-20 mt-1 grid w-32 gap-1 rounded-xl p-1.5 shadow-xl">
                 <button
                   type="button"
-                  title="一键沉淀此会话为项目进展"
-                  onClick={() =>
-                    onRecordSessionProgress({
-                      sessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
-                      jobId: s.jobId,
-                      t3ThreadId: s.t3ThreadId,
-                      t3HomeOverride,
-                      codexRolloutPath: s.codexRolloutPath,
-                      sessionName: s.title,
-                      projectPath: s.projectPath,
-                      projectId: s.projectId,
-                      engine: s.engine,
-                      isRunning: s.status === "running" || s.status === "blocked",
-                    })
-                  }
-                  className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  onClick={() => void handleQuickPreview(s)}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 >
-                  沉淀
+                  <Eye className="h-3 w-3" />
+                  对话预览
                 </button>
-              )}
-            </div>
-          </details>
+                {s.projectId &&
+                  onStartRelay &&
+                  (() => {
+                    const targetProj = projects.find((p) => p.id === s.projectId);
+                    if (!targetProj) return null;
+                    return (
+                      <button
+                        type="button"
+                        title="跨引擎一键接力：提取此会话摘要与脏文件交给另一引擎继续"
+                        onClick={() =>
+                          onStartRelay({
+                            project: targetProj,
+                            sourceEngine: s.engine,
+                            sourceSessionTitle: s.title,
+                            sourceSessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
+                            sourceJobId: s.jobId,
+                            sourceT3ThreadId: s.t3ThreadId,
+                            sourceCodexRolloutPath: s.codexRolloutPath,
+                            sourcePreviewFallback: s.preview,
+                            isSourceRunning: s.status === "running" || s.status === "blocked",
+                          })
+                        }
+                        className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                      >
+                        <ArrowLeftRight className="h-3 w-3" />
+                        跨引擎接力
+                      </button>
+                    );
+                  })()}
+                {onRecordSessionProgress && (
+                  <button
+                    type="button"
+                    title="一键沉淀此会话为项目进展"
+                    onClick={() =>
+                      onRecordSessionProgress({
+                        sessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
+                        jobId: s.jobId,
+                        t3ThreadId: s.t3ThreadId,
+                        t3HomeOverride,
+                        codexRolloutPath: s.codexRolloutPath,
+                        sessionName: s.title,
+                        projectPath: s.projectPath,
+                        projectId: s.projectId,
+                        engine: s.engine,
+                        isRunning: s.status === "running" || s.status === "blocked",
+                      })
+                    }
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    沉淀为进展
+                  </button>
+                )}
+              </div>
+            </details>
+          </div>
         </div>
 
         {/* Inline Lightweight Preview Panel for Claude / Codex / AGY */}
@@ -615,125 +704,355 @@ export function UnifiedRadarTab({
   };
 
   const days = staleDays();
+  const attentionCount = useMemo(
+    () =>
+      sessions.filter((s) => s.status === "running" || s.status === "blocked")
+        .length,
+    [sessions]
+  );
+  const desktopCount = useMemo(
+    () => sessions.filter((s) => !sessionArchived(s)).length,
+    [sessions]
+  );
+  const archivedCount = useMemo(
+    () => sessions.filter((s) => sessionArchived(s)).length,
+    [sessions]
+  );
+
   return (
     <div className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
-      <header className="desk-toolbar">
-        <input
-          data-search-input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={body.onKeyDown}
-          className="min-w-48 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2"
-          placeholder="搜四引擎会话，含已收纳与近期正文"
-        />
-        <div className="desk-options">
-          {(["attention", "desktop", "archived"] as const).map((v, i) => (
+      {/* Crisp 2-Row Header matching OverviewPage visual language */}
+      <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-2">
+        {/* Row 1: Title & summary on left; Search + Actions on right */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="flex items-center gap-1.5 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+              <Layers className="h-4 w-4 text-[var(--accent)]" />
+              <span>会话中心</span>
+            </h1>
+            <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+              <span className="font-mono">
+                <strong className="text-[var(--text-primary)]">
+                  {filtered.length}
+                </strong>
+                <span className="ml-0.5">条</span>
+              </span>
+              {attentionCount > 0 && (
+                <>
+                  <span className="opacity-45">·</span>
+                  <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                    {attentionCount} 活跃
+                  </span>
+                </>
+              )}
+              {lastPulseAt && (
+                <>
+                  <span className="hidden opacity-45 sm:inline">·</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshAll()}
+                    title="立即刷新四引擎会话"
+                    className="hidden items-center gap-1 transition hover:text-[var(--accent)] sm:inline-flex"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${loading ? "animate-spin" : ""}`}
+                    />
+                    <span className="font-mono text-[11px]">{lastPulseAt}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="relative w-60 sm:w-72">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                data-search-input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={body.onKeyDown}
+                className="h-7 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                placeholder="搜四引擎会话（含已收纳）..."
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="清空搜索"
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
             <button
-              key={v}
-              aria-pressed={view === v && !query.trim()}
-              onClick={() => {
-                setView(v);
-                setQuery("");
-              }}
+              type="button"
+              disabled={busy}
+              title={`一键收纳超过 ${days} 天未活跃的非运行中空闲会话（全部引擎）`}
+              onClick={() => void act([], true, days)}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
             >
-              {["待处理/运行中", "活跃桌面", "已收纳"][i]}
+              <Archive className="h-3.5 w-3.5" />
+              <span>收纳空闲</span>
             </button>
-          ))}
+
+            <button
+              type="button"
+              onClick={onMaintenance}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>引擎维护</span>
+            </button>
+          </div>
         </div>
-        <button
-          className="desk-btn"
-          disabled={busy}
-          title={days + " 天，全部引擎"}
-          onClick={() => void act([], true, days)}
-        >
-          一键收纳超期空闲
-        </button>
-        <button className="desk-btn" onClick={onMaintenance}>
-          引擎维护
-        </button>
+
+        {/* Row 2: 3-State Tabs + Engine Chips + Project Filter + Grouping */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11.5px] font-medium">
+              {(
+                [
+                  ["attention", "待处理/运行中", attentionCount],
+                  ["desktop", "活跃桌面", desktopCount],
+                  ["archived", "已收纳", archivedCount],
+                ] as const
+              ).map(([v, label, cnt]) => {
+                const active = view === v && !query.trim();
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setView(v);
+                      setQuery("");
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 transition ${
+                      active
+                        ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono text-[10px] opacity-65">
+                      {cnt}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {(["all" as const, ...enabledEngines]).map((e) => {
+                const active = engineFilter === e;
+                return (
+                  <button
+                    key={e}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setEngineFilter(e)}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                      active
+                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {e === "all"
+                      ? "全部引擎"
+                      : e === "claude"
+                      ? "Claude"
+                      : e === "codex"
+                      ? "Codex"
+                      : e.toUpperCase()}
+                  </button>
+                );
+              })}
+            </div>
+
+            {project && (
+              <button
+                type="button"
+                onClick={() => setProject(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
+              >
+                <FolderKanban className="h-3 w-3" />
+                <span>{project.projectName}</span>
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={batchMode}
+              onClick={() => {
+                setBatchMode((v) => {
+                  if (v) setSelected(new Set());
+                  return !v;
+                });
+              }}
+              className={`inline-flex h-6 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
+                batchMode || selected.size > 0
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <CheckSquare className="h-3 w-3" />
+              批量
+            </button>
+            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium">
+              <button
+                type="button"
+                aria-pressed={!grouped}
+                onClick={() => setGrouped(false)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
+                  !grouped
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                按时间
+              </button>
+              <button
+                type="button"
+                aria-pressed={grouped}
+                onClick={() => setGrouped(true)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
+                  grouped
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <FolderKanban className="h-3 w-3" />
+                按项目
+              </button>
+            </div>
+          </div>
+        </div>
       </header>
-      {search.error && <div className="px-6 py-2 text-amber-600">T3 检索暂不可用 · {search.error}</div>}
-      <SearchHint body={body} truncated={search.truncated} />
-      <div className="flex flex-wrap items-center gap-2 px-5 py-3">
-        <div className="desk-options">
-          {["all" as const, ...enabledEngines].map((e) => (
-            <button key={e} aria-pressed={engineFilter === e} onClick={() => setEngineFilter(e)}>
-              {e === "all"
-                ? "全部"
-                : e === "claude"
-                  ? "Claude"
-                  : e === "codex"
-                    ? "Codex"
-                    : e.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        {project && (
-          <button className="desk-btn" onClick={() => setProject(null)}>
-            {project.projectName} ×
-          </button>
-        )}
-        <span>{search.searching || loading ? "正在加载…" : filtered.length + " 条"}</span>
-        <button className="ml-auto text-[var(--text-muted)]" onClick={() => void refreshAll()}>
-          {lastPulseAt} 刷新
-        </button>
-        <div className="desk-options">
-          <button aria-pressed={!grouped} onClick={() => setGrouped(false)}>
-            按时间
-          </button>
-          <button aria-pressed={grouped} onClick={() => setGrouped(true)}>
-            按项目分组
-          </button>
-        </div>
-      </div>
-      {chosen.length > 0 && (
-        <div className="flex items-center gap-2 px-5 pb-2">
-          已选 {chosen.length}
-          <button
-            className="desk-btn"
-            onClick={() =>
-              setSelected(
-                new Set(filtered.filter((s) => !s.indexOnly || sessionArchived(s)).map((s) => s.id)),
-              )
-            }
-          >
-            全选匹配
-          </button>
-          {chosen.some((s) => !sessionArchived(s)) && (
-            <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, true)}>
-              批量收纳
-            </button>
-          )}
-          {chosen.some(sessionArchived) && (
-            <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, false)}>
-              批量恢复
-            </button>
-          )}
-          <button onClick={() => setSelected(new Set())}>清空选择</button>
+
+      {search.error && (
+        <div className="border-b border-amber-500/20 bg-amber-500/8 px-5 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">
+          T3 检索暂不可用 · {search.error}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto px-5 pb-32">
-        {groups.map((g) => (
-          <section key={g.id} className="mb-4 space-y-2">
-            {grouped && (
-              <h3 className="py-2 font-semibold">
-                {g.title} · {g.items.length}
-              </h3>
-            )}
-            {g.items.map((s) => renderRow(byId.get(s.id)!))}
-          </section>
-        ))}
-        {filtered.length > limit && (
-          <button className="desk-btn" onClick={() => setLimit((n) => n + 80)}>
-            加载更多
-          </button>
-        )}
-        {!filtered.length && !loading && !search.searching && (
-          <div className="py-16 text-center text-[var(--text-muted)]">
-            {query ? "没有匹配的会话" : "当前视图没有会话"}
+      <SearchHint body={body} truncated={search.truncated} />
+
+      <div className="min-h-0 flex-1 overflow-auto px-5 py-3 pb-24">
+        {search.searching || loading ? (
+          <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>正在加载四引擎会话…</span>
           </div>
+        ) : (
+          <>
+            {groups.map((g) => (
+              <section key={g.id} className="mb-4 space-y-2">
+                {grouped && (
+                  <div className="flex items-center gap-2 rounded-lg bg-[var(--surface-subtle)]/70 px-3 py-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                    <FolderKanban className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>{g.title}</span>
+                    <span className="font-mono text-[10.5px] font-normal text-[var(--text-muted)]">
+                      {g.items.length}
+                    </span>
+                  </div>
+                )}
+                {g.items.map((s) => renderRow(byId.get(s.id)!))}
+              </section>
+            ))}
+            {filtered.length > limit && (
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => setLimit((n) => n + 80)}
+                  className="inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  加载更多（剩余 {filtered.length - limit} 条）
+                </button>
+              </div>
+            )}
+            {!filtered.length && (
+              <div className="py-16 text-center text-[var(--text-muted)]">
+                {query
+                  ? "没有匹配的会话"
+                  : view === "attention"
+                  ? "当前没有待处理或运行中的会话"
+                  : view === "archived"
+                  ? "还没有已收纳的会话"
+                  : "活跃桌面已清空，可通过搜索随时召回历史会话"}
+              </div>
+            )}
+          </>
         )}
       </div>
+
+      {/* Floating Bottom Batch Action Bar */}
+      {chosen.length > 0 && (
+        <div className="shrink-0 border-t border-[var(--accent-border)] bg-[var(--surface-panel)] px-5 py-2.5 shadow-lg">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono font-semibold text-[var(--accent)]">
+                已选 {chosen.length}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSelected(
+                    new Set(
+                      filtered
+                        .filter((s) => !s.indexOnly || sessionArchived(s))
+                        .map((s) => s.id)
+                    )
+                  )
+                }
+                className="text-[var(--accent)] hover:underline"
+              >
+                全选当前匹配
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelected(new Set());
+                  setBatchMode(false);
+                }}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                取消
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {chosen.some((s) => !sessionArchived(s)) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(chosen, true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 font-medium text-amber-700 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  批量收纳
+                </button>
+              )}
+              {chosen.some(sessionArchived) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(chosen, false)}
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                >
+                  <ArchiveRestore className="h-3.5 w-3.5" />
+                  批量恢复
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {/* Reused T3 Thread Preview Drawer */}
       <T3ThreadPreviewDrawer
         thread={previewT3Thread}

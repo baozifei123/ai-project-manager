@@ -1,10 +1,10 @@
-import { normalizeWinPathKey } from "../lib/stealthUtils";
-import { isArchived, matchesDesktop, runArchive, staleDays } from "../lib/archive";
+import { isArchived, runArchive, staleDays } from "../lib/archive";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
-import "./desktop.css";
 import { useDeepBody } from "./SessionSearch";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -16,7 +16,6 @@ import {
   ChevronRight,
   Code2,
   Edit3,
-  Eye,
   EyeOff,
   Filter,
   FolderOpen,
@@ -401,16 +400,16 @@ function OverviewSearchHits(props: Pick<OverviewPageProps,
 // and card trees receive the deferred value and skip the urgent render.
 export function OverviewPage(props: OverviewPageProps) {
   const [initialUi] = useState(loadOverviewUi);
-  const [advanced,setAdvanced] = useState(false);
   const live = useOverviewSearch("");
-  const openAdvanced = useCallback(()=>setAdvanced(true),[]);
   const search = useDeferredValue(live.search);
   return (
     <OverviewSearchContext.Provider value={live}>
-      {advanced ? <div className="flex h-full flex-col">
-        <div className="flex items-center justify-between px-6 py-2 text-xs font-medium">高级治理<button className="desk-btn" onClick={()=>setAdvanced(false)}>返回桌面</button></div>
-        <div className="min-h-0 flex-1"><OverviewContent {...props} initialUi={initialUi} search={search} setSearch={live.setSearch} /></div>
-      </div> : <DesktopProjects {...props} search={search} showAdvanced={openAdvanced} />}
+      <OverviewContent
+        {...props}
+        initialUi={initialUi}
+        search={search}
+        setSearch={live.setSearch}
+      />
     </OverviewSearchContext.Provider>
   );
 }
@@ -494,7 +493,6 @@ const OverviewContent = memo(function OverviewContent({
     (initialUi.scrollTop ?? 0) >= 16
   );
 
-  const [stealthBusyPath, setStealthBusyPath] = useState<string | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement | null>(null);
   const [displayOpen, setDisplayOpen] = useState(false);
@@ -609,66 +607,21 @@ const OverviewContent = memo(function OverviewContent({
     tagPicker,
   ]);
 
-  const handleToggleProjectStealth = async (p: ProjectView) => {
-    const stats = getProjectStealthStats(stealthOverview, p.path);
-    const title = projectTitle(p);
-    if (stats.hidden.length > 0 && stats.visible.length === 0) {
-      setStealthBusyPath(p.path);
-      try {
-        const rep = await api.restoreProjectAgentSessions(p.path, null);
-        onToast(
-          `【${title}】${rep.message}`,
-          rep.failed.length > 0 ? "error" : "success"
-        );
-        onStealthChanged();
-      } catch (err) {
-        onToast(`恢复失败: ${String(err)}`, "error");
-      } finally {
-        setStealthBusyPath(null);
-      }
-      return;
-    }
-
-    const runHide = async (forceWorking: boolean) => {
-      setStealthBusyPath(p.path);
-      try {
-        const rep = await api.hideProjectAgentSessions(p.path, forceWorking);
-        onToast(
-          `【${title}】${rep.message}`,
-          rep.failed.length > 0 ? "error" : "success"
-        );
-        onStealthChanged();
-      } catch (err) {
-        onToast(`隐身失败: ${String(err)}`, "error");
-      } finally {
-        setStealthBusyPath(null);
-      }
-    };
-
-    const nonWorkingCount = stats.visible.length - stats.workingLiveCount;
-    if (stats.workingLiveCount > 0 && nonWorkingCount === 0) {
-      onConfirm({
-        title: `强制中止并隐身「${title}」`,
-        description: `该项目在 Agent View 中仅有 ${stats.workingLiveCount} 条正在运行中（working）的会话。\n\n确认要强制中止并隐身吗？（对话记录不会丢失）`,
-        confirmLabel: "确认强停并隐身",
-        danger: true,
-        onConfirm: async () => {
-          await runHide(true);
-        },
-      });
-      return;
-    }
-    await runHide(false);
-  };
-
   const [viewMode, setViewMode] = useState<"table" | "card">(() =>
     loadSavedViewMode(
       initialUi.viewMode === "card" ? "card" : "table"
     )
   );
   const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">(
-    initialUi.stageFilter ?? "all"
+    initialUi.stageFilter && initialUi.stageFilter !== "archived"
+      ? initialUi.stageFilter
+      : "all"
   );
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [archivedSelectedIds, setArchivedSelectedIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [archiveBusy, setArchiveBusy] = useState(false);
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
     initialUi.healthFilter ?? null
   );
@@ -1159,7 +1112,8 @@ const OverviewContent = memo(function OverviewContent({
     const q = search.trim().toLowerCase();
     const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
-      if (!q && (stageFilter === "archived" ? !isArchived(p) : isArchived(p) || (stageFilter !== "all" && p.stage !== stageFilter))) return false;
+      if (isArchived(p)) return false;
+      if (!q && stageFilter !== "all" && p.stage !== stageFilter) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
       }
@@ -1231,6 +1185,62 @@ const OverviewContent = memo(function OverviewContent({
     t3ActivityMap,
     sortKey,
   ]);
+
+  const archivedProjects = useMemo(
+    () =>
+      projects
+        .filter(isArchived)
+        .sort(
+          (a, b) =>
+            effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
+            effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
+        ),
+    [projects, stealthOverview, t3ActivityMap]
+  );
+
+  const matchedArchivedProjects = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [];
+    return archivedProjects.filter((p) =>
+      [
+        p.displayName ?? "",
+        p.folderName,
+        p.path,
+        p.groupName ?? "",
+        p.currentFocus,
+        p.nextChange?.title ?? "",
+        p.tags.join(" "),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [archivedProjects, search]);
+
+  const handleArchiveAction = useCallback(
+    async (list: ProjectView[], archive: boolean, days?: number) => {
+      const targetIds = list
+        .filter((p) => isArchived(p) !== archive)
+        .map((p) => p.id);
+      if (targetIds.length === 0 && !days) return;
+      setArchiveBusy(true);
+      await runArchive(
+        {
+          archive,
+          projectIds: targetIds,
+          staleDays: days,
+        },
+        onToast,
+        () => {
+          setSelectedIds(new Set());
+          setArchivedSelectedIds(new Set());
+          onBatchDone(true);
+        }
+      );
+      setArchiveBusy(false);
+    },
+    [onToast, onBatchDone]
+  );
 
   const groups = useMemo(
     () => buildProjectGroups(filtered, groupBy),
@@ -1722,6 +1732,32 @@ const OverviewContent = memo(function OverviewContent({
             {/* Search */}
             <OverviewSearchInput />
 
+            {/* 1-click clean stale desktop projects & idle sessions */}
+            <button
+              type="button"
+              data-testid="overview-clean-stale-btn"
+              disabled={archiveBusy}
+              onClick={() => {
+                const days = staleDays();
+                const cutoff = Date.now() / 1000 - days * 86400;
+                void handleArchiveAction(
+                  projects.filter(
+                    (p) =>
+                      !isArchived(p) &&
+                      effectiveLastActiveTs(p, stealthOverview, t3ActivityMap) <
+                        cutoff
+                  ),
+                  true,
+                  days
+                );
+              }}
+              title={`一键收纳超过 ${staleDays()} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
+            >
+              <Archive className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">清理陈旧</span>
+            </button>
+
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
             <button
               type="button"
@@ -2008,7 +2044,7 @@ const OverviewContent = memo(function OverviewContent({
                           >
                             全部 {stageCounts.all}
                           </button>
-                          {STAGE_ORDER.map((st) => {
+                          {STAGE_ORDER.filter((st) => st !== "archived").map((st) => {
                             const meta = STAGE_META[st];
                             const cnt = stageCounts[st] ?? 0;
                             const active = stageFilter === st;
@@ -2142,7 +2178,7 @@ const OverviewContent = memo(function OverviewContent({
                             [
                               ["live", "对话中", agentCounts.live],
                               ["in_agent_view", "Agent View", agentCounts.inView],
-                              ["hidden", "有已隐身", agentCounts.hidden],
+                              ["hidden", "有已收纳会话", agentCounts.hidden],
                             ] as const
                           ).map(([id, label, count]) => {
                             const active = agentFilter === id;
@@ -2489,7 +2525,7 @@ const OverviewContent = memo(function OverviewContent({
                 <span>
                   {agentFilter === "in_agent_view"
                     ? "Agent View"
-                    : "有已隐身会话"}
+                    : "有已收纳会话"}
                 </span>
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -2566,33 +2602,39 @@ const OverviewContent = memo(function OverviewContent({
         className="flex-1 overflow-y-auto px-5 py-2.5"
       >
         {filtered.length === 0 ? (
-          <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
-            <p className="text-sm font-medium text-[var(--text-secondary)]">
-              当前筛选条件下没有匹配的项目
-            </p>
-            {(healthFilter ||
-              attentionOnly ||
-              dormantOnly ||
-              agentFilter ||
-              tagFilter ||
-              search ||
-              stageFilter !== "all") && (
-              <button
-                onClick={() => {
-                  setSearch("");
-                  setStageFilter("all");
-                  setHealthFilter(null);
-                  setAttentionOnly(false);
-                  setDormantOnly(false);
-                  setAgentFilter(null);
-                  setTagFilter(null);
-                }}
-                className="mt-2 text-xs font-medium text-[var(--accent)] hover:underline"
-              >
-                重置筛选
-              </button>
-            )}
-          </div>
+          search.trim() && matchedArchivedProjects.length > 0 ? (
+            <div className="mb-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-3.5 py-2 text-xs text-[var(--text-muted)]">
+              在桌上项目无匹配，已为你从收纳箱召回 {matchedArchivedProjects.length} 个项目：
+            </div>
+          ) : (
+            <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
+              <p className="text-sm font-medium text-[var(--text-secondary)]">
+                当前筛选条件下没有匹配的项目
+              </p>
+              {(healthFilter ||
+                attentionOnly ||
+                dormantOnly ||
+                agentFilter ||
+                tagFilter ||
+                search ||
+                stageFilter !== "all") && (
+                <button
+                  onClick={() => {
+                    setSearch("");
+                    setStageFilter("all");
+                    setHealthFilter(null);
+                    setAttentionOnly(false);
+                    setDormantOnly(false);
+                    setAgentFilter(null);
+                    setTagFilter(null);
+                  }}
+                  className="mt-2 text-xs font-medium text-[var(--accent)] hover:underline"
+                >
+                  重置筛选
+                </button>
+              )}
+            </div>
+          )
         ) : viewMode === "table" ? (
           <div
             data-testid="overview-table-card"
@@ -2955,11 +2997,20 @@ const OverviewContent = memo(function OverviewContent({
                                     </span>
                                   )}
                                   <span
-                                    className="truncate text-[13px] font-medium text-[var(--text-primary)] group-hover:text-[var(--accent)]"
+                                    className={`truncate text-[13px] font-medium group-hover:text-[var(--accent)] ${
+                                      isArchived(p)
+                                        ? "text-[var(--text-muted)]"
+                                        : "text-[var(--text-primary)]"
+                                    }`}
                                     title={p.path}
                                   >
                                     {title}
                                   </span>
+                                  {isArchived(p) && (
+                                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                                      已收纳
+                                    </span>
+                                  )}
                                   {p.isMissing && (
                                     <span
                                       title="目录不可访问，点击进入重定位"
@@ -3438,7 +3489,7 @@ const OverviewContent = memo(function OverviewContent({
                                               openUp,
                                             });
                                           }}
-                                          title="Claude 会话快捷菜单（打开新对话 / 续聊 / 选会话 / 查看刚完成）"
+                                          title="多引擎快捷续聊（默认引擎直达 / 活跃会话 / 切换引擎）"
                                           className={`shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
                                             menuOpen ||
                                             claudeMenu?.project.id === p.id
@@ -3474,6 +3525,38 @@ const OverviewContent = memo(function OverviewContent({
                                         <Terminal className="h-3.5 w-3.5" />
                                       </button>
                                     </>
+                                  )}
+                                  {isArchived(p) ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`quick-restore-project-${p.id}`}
+                                      disabled={archiveBusy}
+                                      onClick={() =>
+                                        void handleArchiveAction([p], false)
+                                      }
+                                      title="恢复到桌面（还原上次收纳的会话快照）"
+                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                                    >
+                                      <ArchiveRestore className="h-3 w-3" />
+                                      恢复
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      data-testid={`quick-archive-project-${p.id}`}
+                                      disabled={archiveBusy}
+                                      onClick={() =>
+                                        void handleArchiveAction([p], true)
+                                      }
+                                      title="一键收纳项目并连带收纳四引擎非运行中会话（可撤销）"
+                                      className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-amber-500/12 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300 ${
+                                        menuOpen
+                                          ? "opacity-100"
+                                          : "opacity-55 group-hover:opacity-100"
+                                      }`}
+                                    >
+                                      <Archive className="h-3.5 w-3.5" />
+                                    </button>
                                   )}
                                   <button
                                     type="button"
@@ -3587,12 +3670,6 @@ const OverviewContent = memo(function OverviewContent({
                           stealthOverview,
                           p.path
                         );
-                        const hasAnyAgents =
-                          stealthStats.visible.length > 0 ||
-                          stealthStats.hidden.length > 0;
-                        const isStealthHiddenOnly =
-                          stealthStats.hidden.length > 0 &&
-                          stealthStats.visible.length === 0;
                         const isDragging = draggingProjectId === p.id;
                         const isDragOver =
                           dragOverProjectId === p.id &&
@@ -3703,11 +3780,20 @@ const OverviewContent = memo(function OverviewContent({
                                     </span>
                                   )}
                                   <h3
-                                    className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent)]"
+                                    className={`truncate text-sm font-semibold group-hover:text-[var(--accent)] ${
+                                      isArchived(p)
+                                        ? "text-[var(--text-muted)]"
+                                        : "text-[var(--text-primary)]"
+                                    }`}
                                     title={p.path}
                                   >
                                     {title}
                                   </h3>
+                                  {isArchived(p) && (
+                                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                                      已收纳
+                                    </span>
+                                  )}
                                 </div>
                                 <StageBadge stage={p.stage} />
                               </div>
@@ -3739,7 +3825,7 @@ const OverviewContent = memo(function OverviewContent({
                                 </select>
                                 {stealthStats.isProtected && (
                                   <span
-                                    title="受保护项目（防隐身与收纳项目）"
+                                    title="受保护项目（防自动清理与收纳）"
                                     className="inline-flex shrink-0 text-violet-500"
                                   >
                                     <ShieldCheck className="h-3.5 w-3.5" />
@@ -3980,28 +4066,29 @@ const OverviewContent = memo(function OverviewContent({
                                     </button>
                                   </>
                                 )}
-                                {hasAnyAgents && (
-                                  <button
-                                    onClick={() => handleToggleProjectStealth(p)}
-                                    disabled={stealthBusyPath === p.path}
-                                    title={
-                                      isStealthHiddenOnly
-                                        ? `恢复隐身的 ${stealthStats.hidden.length} 条会话`
-                                        : `隐身在 Agent View 中的 ${stealthStats.visible.length} 条会话`
-                                    }
-                                    className={`rounded p-1 transition disabled:opacity-50 ${
-                                      isStealthHiddenOnly
-                                        ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                        : "text-[var(--text-muted)] hover:bg-violet-500/10 hover:text-violet-600 dark:hover:text-violet-300"
-                                    }`}
-                                  >
-                                    {isStealthHiddenOnly ? (
-                                      <Eye className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <EyeOff className="h-3.5 w-3.5" />
-                                    )}
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  disabled={archiveBusy}
+                                  onClick={() =>
+                                    void handleArchiveAction([p], !isArchived(p))
+                                  }
+                                  title={
+                                    isArchived(p)
+                                      ? "恢复到桌面（还原上次收纳的会话快照）"
+                                      : "一键收纳项目并连带收纳四引擎非运行中会话"
+                                  }
+                                  className={`rounded p-1 transition disabled:opacity-50 ${
+                                    isArchived(p)
+                                      ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                                      : "text-[var(--text-muted)] hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-300"
+                                  }`}
+                                >
+                                  {isArchived(p) ? (
+                                    <ArchiveRestore className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Archive className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
                                 <button
                                   onClick={() => onRemoveProject(p)}
                                   title="从管理器移除（不删磁盘文件）"
@@ -4022,6 +4109,79 @@ const OverviewContent = memo(function OverviewContent({
           </div>
         )}
 
+        {/* Search-recalled Archived Projects (Tier 2: clearly separated from active desk) */}
+        {search.trim() && matchedArchivedProjects.length > 0 && (
+          <div
+            data-testid="overview-archived-search-hits"
+            className="mt-4 overflow-hidden rounded-xl border border-amber-500/30 bg-[var(--surface-panel)]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-amber-500/6 px-4 py-2 text-xs">
+              <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
+                <Archive className="h-3.5 w-3.5" />
+                <span>已收纳项目匹配</span>
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold">
+                  {matchedArchivedProjects.length}
+                </span>
+              </div>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                点击恢复即可放回桌面并还原收纳快照
+              </span>
+            </div>
+            <div className="divide-y divide-[var(--border-hairline)]/65">
+              {matchedArchivedProjects.map((p) => {
+                const activity = describeProjectActivity(
+                  p,
+                  stealthOverview,
+                  t3ActivityMap
+                );
+                return (
+                  <div
+                    key={p.id}
+                    data-testid={`search-archived-project-row-${p.id}`}
+                    onClick={() => onOpenProject(p.id)}
+                    className="group flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/65"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[13px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--accent)]">
+                          {projectTitle(p)}
+                        </span>
+                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                          已收纳
+                        </span>
+                        {p.groupName && (
+                          <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-4 text-[var(--text-muted)]">
+                            {p.groupName}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                        {p.nextChange?.title || p.currentFocus || p.path}
+                      </p>
+                    </div>
+                    <span className="hidden shrink-0 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                      {activity.activeTs > 0 ? activity.label : "—"}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`search-restore-project-${p.id}`}
+                      disabled={archiveBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleArchiveAction([p], false);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                    >
+                      <ArchiveRestore className="h-3.5 w-3.5" />
+                      恢复到桌面
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Conversation full-text search hits strip (debounced, scoped) */}
         <OverviewSearchHits
           projects={projects}
@@ -4031,6 +4191,136 @@ const OverviewContent = memo(function OverviewContent({
           onStealthChanged={onStealthChanged}
           onToast={onToast}
         />
+
+        {/* Collapsible Archived Projects Drawer (collapsed by default) */}
+        {!search.trim() && archivedProjects.length > 0 && (
+          <div
+            data-testid="overview-archived-section"
+            className="mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/75"
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
+              <button
+                type="button"
+                data-testid="overview-archived-toggle"
+                onClick={() => setArchivedOpen((v) => !v)}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+              >
+                {archivedOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <Archive className="h-3.5 w-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />
+                <span className="font-medium">已收纳项目</span>
+                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-muted)]">
+                  {archivedProjects.length}
+                </span>
+                <span className="hidden truncate text-[11px] text-[var(--text-muted)] sm:inline">
+                  · 顶部搜索随时可直达召回
+                </span>
+              </button>
+
+              {archivedOpen && archivedSelectedIds.size > 0 && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={archiveBusy}
+                    onClick={() =>
+                      void handleArchiveAction(
+                        archivedProjects.filter((p) =>
+                          archivedSelectedIds.has(p.id)
+                        ),
+                        false
+                      )
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                  >
+                    <ArchiveRestore className="h-3 w-3" />
+                    批量恢复 ({archivedSelectedIds.size})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArchivedSelectedIds(new Set())}
+                    className="rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {archivedOpen && (
+              <div className="divide-y divide-[var(--border-hairline)]/65 border-t border-[var(--border-hairline)]">
+                {archivedProjects.map((p) => {
+                  const checked = archivedSelectedIds.has(p.id);
+                  const activity = describeProjectActivity(
+                    p,
+                    stealthOverview,
+                    t3ActivityMap
+                  );
+                  return (
+                    <div
+                      key={p.id}
+                      data-testid={`archived-project-row-${p.id}`}
+                      onClick={() => onOpenProject(p.id)}
+                      className="group flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-subtle)]/65"
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`选择已收纳项目 ${projectTitle(p)}`}
+                        checked={checked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() =>
+                          setArchivedSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(p.id)) next.delete(p.id);
+                            else next.add(p.id);
+                            return next;
+                          })
+                        }
+                        className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[13px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--accent)]">
+                            {projectTitle(p)}
+                          </span>
+                          <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                            已收纳
+                          </span>
+                          {p.groupName && (
+                            <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-4 text-[var(--text-muted)]">
+                              {p.groupName}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                          {p.nextChange?.title || p.currentFocus || p.path}
+                        </p>
+                      </div>
+                      <span className="hidden shrink-0 font-mono text-[11px] text-[var(--text-muted)] sm:inline">
+                        {activity.activeTs > 0 ? activity.label : "—"}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`restore-archived-project-${p.id}`}
+                        disabled={archiveBusy}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleArchiveAction([p], false);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                      >
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                        恢复到桌面
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
       </div>
 
@@ -4136,58 +4426,12 @@ const OverviewContent = memo(function OverviewContent({
               <button
                 onClick={async () => {
                   try {
-                    const rep = await api.batchHideProjectAgentSessions(
-                      selectedList.map((p) => p.path),
-                      false
-                    );
-                    onToast(
-                      rep.message,
-                      rep.failed.length > 0 ? "error" : "success"
-                    );
-                    onStealthChanged();
-                    setSelectedIds(new Set());
-                  } catch (err) {
-                    onToast(`批量隐身失败: ${String(err)}`, "error");
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
-              >
-                <EyeOff className="h-3.5 w-3.5 text-violet-500" />
-                隐身
-              </button>
-
-              <button
-                onClick={async () => {
-                  try {
-                    const rep = await api.batchRestoreProjectAgentSessions(
-                      selectedList.map((p) => p.path),
-                      null
-                    );
-                    onToast(
-                      rep.message,
-                      rep.failed.length > 0 ? "error" : "success"
-                    );
-                    onStealthChanged();
-                    setSelectedIds(new Set());
-                  } catch (err) {
-                    onToast(`批量恢复失败: ${String(err)}`, "error");
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
-              >
-                <Eye className="h-3.5 w-3.5 text-emerald-500" />
-                恢复
-              </button>
-
-              <button
-                onClick={async () => {
-                  try {
                     const [added] = await api.batchAddProtectedProjects(
                       selectedList.map((p) => p.path)
                     );
                     onToast(
                       added > 0
-                        ? `已将 ${added} 个项目加入一键隐身保护名单`
+                        ? `已将 ${added} 个项目加入防自动清理保护名单`
                         : "所选项目均已在保护名单中",
                       "success"
                     );
@@ -4219,13 +4463,27 @@ const OverviewContent = memo(function OverviewContent({
                 写 bg:none
               </button>
 
-              <button
-                onClick={() => void runArchive({ archive: true, projectIds: selectedList.map(p=>p.id) }, onToast, () => { setSelectedIds(new Set()); onBatchDone(true); })}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-              >
-                <EyeOff className="h-3.5 w-3.5" />
-                收纳项目
-              </button>
+              {selectedList.some((p) => !isArchived(p)) && (
+                <button
+                  disabled={archiveBusy}
+                  onClick={() => void handleArchiveAction(selectedList, true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                >
+                  <Archive className="h-3.5 w-3.5" />
+                  收纳项目
+                </button>
+              )}
+
+              {selectedList.some(isArchived) && (
+                <button
+                  disabled={archiveBusy}
+                  onClick={() => void handleArchiveAction(selectedList, false)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                >
+                  <ArchiveRestore className="h-3.5 w-3.5" />
+                  批量恢复
+                </button>
+              )}
 
               <button
                 onClick={handleBatchCodegraph}
@@ -4357,10 +4615,17 @@ const OverviewContent = memo(function OverviewContent({
         </div>
       )}
 
-      {/* Claude Quick Session Popover (Overview row Play button) */}
+      {/* Multi-Engine Quick Resume Popover (Overview row Play button) */}
       {claudeMenu && (() => {
         const p = claudeMenu.project;
         const st = getProjectStealthStats(stealthOverview, p.path);
+        const t3Act = t3Enabled
+          ? lookupT3ActivityForProject(t3ActivityMap, p.path)
+          : null;
+        const effEngine = resolveEffectiveEngine(p, {
+          defaultAiEngine,
+          enabledAiEngines,
+        });
         const notable = [
           ...st.blockedSessions.map((s) => ({ s, kind: "blocked" as const })),
           ...st.unreadSessions.map((s) => ({ s, kind: "unread" as const })),
@@ -4385,13 +4650,55 @@ const OverviewContent = memo(function OverviewContent({
                       top: claudeMenu.top,
                     }
               }
-              className="pm-popover fixed z-50 w-[236px] overflow-hidden rounded-xl p-1.5 text-left text-xs shadow-xl"
+              className="pm-popover fixed z-50 w-[248px] overflow-hidden rounded-xl p-1.5 text-left text-xs shadow-xl"
             >
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
                 <span className="truncate">{projectTitle(p)}</span>
                 <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]">
-                  默认 {engineShortTag(resolveEffectiveEngine(p, { defaultAiEngine, enabledAiEngines }))}
+                  默认 {engineShortTag(effEngine)}
                 </span>
+              </div>
+
+              {/* Primary 1-Click Default Engine Launch + Jump to Project Sessions */}
+              <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
+                {onContinueClaude && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClaudeMenu(null);
+                      onContinueClaude(p.path);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg bg-[var(--accent-soft)] px-2 py-1.5 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Play className="h-3.5 w-3.5" />
+                      默认引擎直达
+                    </span>
+                    <span className="font-mono text-[10px] opacity-85">
+                      {engineShortTag(effEngine)}
+                    </span>
+                  </button>
+                )}
+                {onOpenProjectInSessions && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClaudeMenu(null);
+                      onOpenProjectInSessions(p);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      查看该项目全部会话
+                    </span>
+                    {t3Act && t3Act.activeThreads > 0 && (
+                      <span className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
+                        T3·{t3Act.activeThreads}
+                      </span>
+                    )}
+                  </button>
+                )}
               </div>
 
               {(t3Enabled || agyEnabled || codexEnabled) && (
@@ -4611,28 +4918,27 @@ const OverviewContent = memo(function OverviewContent({
                       {latestVisible ? "attach" : "--continue"}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClaudeMenu(null);
+                      api
+                        .openClaudeResumePickerTerminal(p.path)
+                        .then(() =>
+                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
+                        )
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <Layers className="h-3.5 w-3.5" />
+                      Claude 会话选择器
+                    </span>
+                    <span className="font-mono text-[10px] opacity-70">--resume</span>
+                  </button>
                 </>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setClaudeMenu(null);
-                  api
-                    .openClaudeResumePickerTerminal(p.path)
-                    .then(() =>
-                      onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
-                    )
-                    .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <Layers className="h-3.5 w-3.5" />
-                  选择历史会话
-                </span>
-                <span className="font-mono text-[10px] opacity-70">--resume</span>
-              </button>
             </div>
           </div>
         );
@@ -4644,10 +4950,10 @@ const OverviewContent = memo(function OverviewContent({
           const p = projects.find((item) => item.id === rowMenu.projectId);
           if (!p) return null;
           const stealthStats = getProjectStealthStats(stealthOverview, p.path);
-          const hasAnyAgents =
-            stealthStats.visible.length > 0 || stealthStats.hidden.length > 0;
-          const isStealthHiddenOnly =
-            stealthStats.hidden.length > 0 && stealthStats.visible.length === 0;
+          const effEngine = resolveEffectiveEngine(p, {
+            defaultAiEngine,
+            enabledAiEngines,
+          });
           return (
             <div
               data-row-action-menu
@@ -4667,51 +4973,30 @@ const OverviewContent = memo(function OverviewContent({
               className="pm-popover fixed z-50 max-h-[75vh] w-[188px] overflow-y-auto rounded-xl p-1 text-left text-xs shadow-xl"
             >
               {!p.isMissing && onContinueClaude && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRowMenu(null);
-                      api
-                        .openClaudeInitTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    打开新对话 (claude)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRowMenu(null);
-                      onContinueClaude(p.path);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    续聊最新会话
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRowMenu(null);
-                      api
-                        .openClaudeResumePickerTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    选择历史会话 (--resume)
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onContinueClaude(p.path);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  默认引擎直达 ({engineShortTag(effEngine)})
+                </button>
+              )}
+              {onOpenProjectInSessions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRowMenu(null);
+                    onOpenProjectInSessions(p);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  查看项目会话
+                </button>
               )}
               {!p.isMissing && (
                 <button
@@ -4784,7 +5069,7 @@ const OverviewContent = memo(function OverviewContent({
                   ) : (
                     <>
                       <Shield className="h-3.5 w-3.5 text-violet-500" />
-                      保护项目（防隐身）
+                      保护项目（防自动清理）
                     </>
                   )}
                 </button>
@@ -4803,33 +5088,14 @@ const OverviewContent = memo(function OverviewContent({
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <EyeOff className="h-3.5 w-3.5 text-amber-500" />
+                  {isArchived(p) ? (
+                    <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Archive className="h-3.5 w-3.5 text-amber-500" />
+                  )}
                   {isArchived(p) ? "恢复到桌面" : stealthStats.isProtected
                     ? "已保护（不可收纳）"
                     : "收纳项目"}
-                </button>
-              )}
-              {hasAnyAgents && (
-                <button
-                  type="button"
-                  disabled={stealthBusyPath === p.path}
-                  onClick={() => {
-                    setRowMenu(null);
-                    handleToggleProjectStealth(p);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
-                >
-                  {isStealthHiddenOnly ? (
-                    <>
-                      <Eye className="h-3.5 w-3.5 text-emerald-500" />
-                      恢复隐身会话
-                    </>
-                  ) : (
-                    <>
-                      <EyeOff className="h-3.5 w-3.5 text-violet-500" />
-                      隐身 Agent 会话
-                    </>
-                  )}
                 </button>
               )}
               {existingGroupNames.length > 0 && (
@@ -5218,7 +5484,7 @@ const OverviewContent = memo(function OverviewContent({
                 ) : (
                   <>
                     <Shield className="h-3.5 w-3.5 text-violet-500" />
-                    保护项目（防隐身）
+                    保护项目（防自动清理）
                   </>
                 )}
               </button>
@@ -5244,7 +5510,11 @@ const OverviewContent = memo(function OverviewContent({
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <EyeOff className="h-3.5 w-3.5 text-amber-500" />
+                {isArchived(contextMenu.project) ? (
+                  <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5 text-amber-500" />
+                )}
                 {isArchived(contextMenu.project)
                   ? "恢复到桌面"
                   : isProt
@@ -5464,237 +5734,5 @@ const OverviewContent = memo(function OverviewContent({
           );
         })()}
     </div>
-  );
-});
-
-const DesktopProjects = memo(function DesktopProjects(
-  props: OverviewPageProps & { search: string; showAdvanced: () => void },
-) {
-  const { projects, search, stealthOverview, t3ActivityMap, onToast, onBatchDone } = props;
-  const [archived, setArchived] = useState(false);
-  const [selected, setSelected] = useState(new Set<string>());
-  const [busy, setBusy] = useState(false);
-  const [codex, setCodex] = useState<Awaited<ReturnType<typeof api.listCodexSessions>>>([]);
-  useEffect(() => {
-    let closed = false;
-    const reload = () =>
-      void api
-        .listCodexSessions(false)
-        .then((rows) => {
-          if (!closed) setCodex(rows);
-        })
-        .catch(() => {});
-    reload();
-    window.addEventListener("codex-sessions-changed", reload);
-    return () => {
-      closed = true;
-      window.removeEventListener("codex-sessions-changed", reload);
-    };
-  }, []);
-  const pulse = useMemo(() => {
-    const counts = new Map<string, { codex: number; agy: number }>();
-    const roots = new Map(projects.map((p) => [normalizeWinPathKey(p.path), p.id]));
-    const add = (cwd: string | null | undefined, engine: "codex" | "agy") => {
-      if (!cwd) return;
-      let path = normalizeWinPathKey(cwd);
-      while (path) {
-        const id = roots.get(path);
-        if (id) {
-          const count = counts.get(id) ?? { codex: 0, agy: 0 };
-          count[engine]++;
-          counts.set(id, count);
-          return;
-        }
-        const index = path.lastIndexOf("\\");
-        if (index < 0) break;
-        path = path.slice(0, index);
-      }
-    };
-    for (const s of codex) if (!s.archived) add(s.cwd, "codex");
-    for (const s of stealthOverview?.agySessions ?? [])
-      if (!s.isArchived) add(s.cwd ?? s.workspaces?.[0], "agy");
-    return counts;
-  }, [projects, codex, stealthOverview]);
-  const count = projects.filter(isArchived).length;
-  const visible = useMemo(
-    () =>
-      projects
-        .filter((p) => matchesDesktop(p, archived, search))
-        .sort(
-          (a, b) =>
-            Number(isArchived(a)) - Number(isArchived(b)) ||
-            (!isArchived(a) ? Number(b.isPinned) - Number(a.isPinned) : 0) ||
-            effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
-              effectiveLastActiveTs(a, stealthOverview, t3ActivityMap),
-        ),
-    [projects, archived, search, stealthOverview, t3ActivityMap],
-  );
-  const chosen = visible.filter((p) => selected.has(p.id));
-  const act = async (list: ProjectView[], archive: boolean, days?: number) => {
-    setBusy(true);
-    await runArchive(
-      {
-        archive,
-        projectIds: list.filter((p) => isArchived(p) !== archive).map((p) => p.id),
-        staleDays: days,
-      },
-      onToast,
-      () => {
-        setSelected(new Set());
-        onBatchDone(true);
-      },
-    );
-    setBusy(false);
-  };
-  const days = staleDays();
-  return (
-    <section className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
-      <header className="desk-toolbar">
-        <OverviewSearchInput />
-        <div className="desk-options">
-          {[false, true].map((a) => (
-            <button
-              key={String(a)}
-              aria-pressed={a === archived}
-              onClick={() => {
-                setArchived(a);
-                setSelected(new Set());
-              }}
-            >
-              {a ? "已收纳" : "在桌上"} ({a ? count : projects.length - count})
-            </button>
-          ))}
-        </div>
-        <button
-          className="desk-btn"
-          disabled={busy}
-          title={days + " 天未活跃，跳过置顶、受保护和运行中项"}
-          onClick={() =>
-            void act(
-              projects.filter(
-                (p) =>
-                  !isArchived(p) &&
-                  effectiveLastActiveTs(p, stealthOverview, t3ActivityMap) <
-                    Date.now() / 1000 - days * 86400,
-              ),
-              true,
-              days,
-            )
-          }
-        >
-          一键清理陈旧项
-        </button>
-        <button className="desk-btn ml-auto" onClick={props.showAdvanced}>
-          <SlidersHorizontal size={14} />
-          高级治理
-        </button>
-        <button className="desk-btn" onClick={props.onAddManualProject}>
-          导入
-        </button>
-        <button className="desk-btn primary" onClick={props.onNewProject}>
-          ＋ 新建项目
-        </button>
-      </header>
-      <div className="flex items-center gap-3 px-6 py-3 text-[var(--text-muted)]">
-        <input
-          aria-label="全选当前列表"
-          type="checkbox"
-          checked={!!visible.length && chosen.length === visible.length}
-          onChange={(e) => setSelected(new Set(e.target.checked ? visible.map((p) => p.id) : []))}
-        />
-        {search.trim() ? "全部项目匹配 " + visible.length : archived ? "已收纳项目" : "桌面项目"}
-        {chosen.length > 0 && (
-          <>
-            {" "}
-            · 已选 {chosen.length}
-            {chosen.some((p) => !isArchived(p)) && (
-              <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, true)}>
-                批量收纳
-              </button>
-            )}
-            {chosen.some(isArchived) && (
-              <button disabled={busy} className="desk-btn" onClick={() => void act(chosen, false)}>
-                批量恢复
-              </button>
-            )}
-          </>
-        )}
-      </div>
-      <div className="min-h-0 flex-1 overflow-auto px-4 pb-6">
-        {visible.map((p) => {
-          const saved = isArchived(p);
-          const cc = getProjectStealthStats(stealthOverview, p.path);
-          const t3 = lookupT3ActivityForProject(t3ActivityMap, p.path);
-          const pending = p.openChangeCount + p.inProgressChangeCount;
-          return (
-            <article key={p.id} className="desk-row" data-saved={saved}>
-              <input
-                aria-label={"选择 " + projectTitle(p)}
-                type="checkbox"
-                checked={selected.has(p.id)}
-                onChange={() =>
-                  setSelected((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(p.id)) next.delete(p.id);
-                    else next.add(p.id);
-                    return next;
-                  })
-                }
-              />
-              <button
-                disabled={saved}
-                aria-label="置顶"
-                aria-pressed={p.isPinned && !saved}
-                onClick={() => props.onTogglePin(p)}
-                className={p.isPinned ? "text-[var(--accent)]" : "text-[var(--text-muted)] opacity-50"}
-              >
-                <Pin size={14} />
-              </button>
-              <button className="min-w-0 flex-1 text-left" onClick={() => props.onOpenProject(p.id)}>
-                <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                  {projectTitle(p)} {saved && <small>[已收纳]</small>}
-                </div>
-                <div className="mt-1 truncate text-[11px] text-[var(--text-muted)]">
-                  {p.nextChange?.title || p.currentFocus || p.path}
-                </div>
-              </button>
-              <button
-                className="flex flex-wrap gap-2 font-mono text-[11px]"
-                title="查看项目会话"
-                onClick={() => props.onOpenProjectInSessions?.(p)}
-              >
-                <span>T3 {t3?.activeThreads || 0}</span>
-                <span>CC {cc.visible.length}</span>
-                <span>Codex {pulse.get(p.id)?.codex ?? 0}</span>
-                <span>AGY {pulse.get(p.id)?.agy ?? 0}</span>
-              </button>
-              <span className="w-16 text-right">待改 {pending}</span>
-              {!saved && (
-                <button
-                  className="desk-btn"
-                  disabled={p.isMissing}
-                  onClick={() => props.onContinueClaude?.(p.path)}
-                >
-                  续聊
-                </button>
-              )}
-              <button className="desk-btn" disabled={busy} onClick={() => void act([p], !saved)}>
-                {saved ? "恢复到桌面" : "收纳"}
-              </button>
-            </article>
-          );
-        })}
-        {!visible.length && (
-          <div className="py-10 text-center text-[var(--text-muted)]">
-            {search.trim()
-              ? "没有匹配的项目"
-              : archived
-                ? "还没有收纳的项目"
-                : "桌面已清空，可搜索项目或会话"}
-          </div>
-        )}
-        <OverviewSearchHits {...props} />
-      </div>
-    </section>
   );
 });

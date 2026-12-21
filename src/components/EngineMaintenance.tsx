@@ -1,4 +1,4 @@
-import { RefreshCw, Sparkles } from "lucide-react";
+import { ArrowLeft, Database, RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
 import { Suspense, lazy, useState, useEffect } from "react";
 import type { AiEngine } from "../types";
 import { api } from "../api";
@@ -47,48 +47,76 @@ export function EngineMaintenance({
       aria-modal="true"
       className="absolute inset-0 z-40 flex flex-col bg-[var(--surface-base)]"
     >
-      <div className="desk-toolbar text-xs">
-        <strong>引擎维护</strong>
-        <select
-          className="desk-btn"
-          value={activeEngine}
-          onChange={(e) => setEngine(e.target.value as AiEngine)}
-        >
-          <option value="t3">T3 服务、工作树与迁移</option>
-          <option value="claude">Claude 自动收纳与回收站</option>
-          <option value="agy">AGY 会话维护</option>
-          <option value="codex">Codex 会话维护</option>
-        </select>
-        <label>
-          超期阈值{" "}
-          <input
-            type="number"
-            min={1}
-            max={3650}
-            className="w-16 rounded border border-[var(--border-hairline)] p-1"
-            value={days}
-            onChange={(e) => {
-              const n = Math.max(1, Math.min(3650, Math.floor(+e.target.value)));
-              setDays(n);
-              localStorage.setItem("archive-days", String(n));
-            }}
-          />{" "}
-          天
-        </label>
-        <button
-          className="desk-btn"
-          onClick={() =>
-            void api
-              .rebuildSessionSearchIndex(true)
-              .then((r) => onToast("已索引 " + r.totalIndexed + " 条会话", "success"))
-              .catch((e) => onToast(String(e), "error"))
-          }
-        >
-          重建全文索引
-        </button>
-        <button className="desk-btn ml-auto" onClick={onClose}>
-          返回会话中心
-        </button>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>引擎维护</span>
+          </div>
+          <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium">
+            {(
+              [
+                ["t3", "T3 工作树与迁移"],
+                ["claude", "Claude 回收站与规则"],
+                ["agy", "AGY 维护"],
+                ["codex", "Codex 维护"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setEngine(id)}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  activeEngine === id
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+            <span>超期收纳阈值</span>
+            <input
+              type="number"
+              min={1}
+              max={3650}
+              className="w-12 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-center font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              value={days}
+              onChange={(e) => {
+                const n = Math.max(1, Math.min(3650, Math.floor(+e.target.value)));
+                setDays(n);
+                localStorage.setItem("archive-days", String(n));
+              }}
+            />
+            <span>天</span>
+          </label>
+          <button
+            type="button"
+            onClick={() =>
+              void api
+                .rebuildSessionSearchIndex(true)
+                .then((r) => onToast("已索引 " + r.totalIndexed + " 条会话", "success"))
+                .catch((e) => onToast(String(e), "error"))
+            }
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <Database className="h-3.5 w-3.5" />
+            重建全文索引
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-2xs transition hover:bg-[var(--surface-subtle)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            返回会话中心
+          </button>
+        </div>
       </div>
       {/* Active Engine Content */}
       <div className="min-h-0 flex-1 overflow-hidden">

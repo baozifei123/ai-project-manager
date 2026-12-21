@@ -251,7 +251,18 @@ export function OverviewConversationHitsStrip({
                   )}
                 </div>
 
-                {hit.archived && <button className="desk-btn" onClick={e=>{e.stopPropagation();hit.onOpen();}}>恢复并续聊</button>}
+                {hit.archived && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      hit.onOpen();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    恢复并续聊
+                  </button>
+                )}
                 {hit.matchedProjectId && (
                   <button
                     type="button"

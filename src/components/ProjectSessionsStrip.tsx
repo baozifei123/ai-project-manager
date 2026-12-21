@@ -1,8 +1,9 @@
 import {
+  Archive,
+  ArchiveRestore,
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Eye,
   FileText,
   MessageSquare,
   Play,
@@ -10,11 +11,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { runArchive } from "../lib/archive";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, getProjectStealthStats } from "../lib/stealthUtils";
 import type {
   AgentStealthOverview,
   AiEngine,
+  ArchiveSessionKey,
   CodexSessionEntry,
   T3ProjectActivitySummary,
   T3ThreadItem,
@@ -23,6 +26,7 @@ import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 interface ActiveSessionRow {
   key: string;
+  archiveKey: ArchiveSessionKey;
   engine: AiEngine;
   title: string;
   isRunning: boolean;
@@ -127,6 +131,15 @@ export function ProjectSessionsStrip({
     );
   }, [agyEnabled, stealthOverview?.agySessions, projectPath]);
 
+  const agyActiveMatches = useMemo(
+    () => agyMatches.filter((s) => !s.isArchived),
+    [agyMatches]
+  );
+  const agyArchivedMatches = useMemo(
+    () => agyMatches.filter((s) => s.isArchived),
+    [agyMatches]
+  );
+
   const loadT3Threads = useCallback(async () => {
     if (!t3Enabled) {
       setT3Threads([]);
@@ -223,6 +236,7 @@ export function ProjectSessionsStrip({
         const isRunning = t.status === "running";
         rows.push({
           key: `t3:${t.threadId}`,
+          archiveKey: { engine: "t3", id: t.threadId },
           engine: "t3",
           title: t.title || t.threadId,
           isRunning,
@@ -256,6 +270,7 @@ export function ProjectSessionsStrip({
         const label = s.name?.trim() || s.note?.trim() || s.id;
         rows.push({
           key: `cc:${s.id}`,
+          archiveKey: { engine: "claude", id: s.id },
           engine: "claude",
           title: label,
           isRunning,
@@ -289,11 +304,12 @@ export function ProjectSessionsStrip({
     }
 
     if (agyEnabled) {
-      for (const a of agyMatches) {
+      for (const a of agyActiveMatches) {
         const isRunning = a.isLive && a.state === "working";
         const label = a.name?.trim() || a.note?.trim() || a.id;
         rows.push({
           key: `agy:${a.id}`,
+          archiveKey: { engine: "agy", id: a.id },
           engine: "agy",
           title: label,
           isRunning,
@@ -324,6 +340,7 @@ export function ProjectSessionsStrip({
         const label = c.name?.trim() || c.id;
         rows.push({
           key: `codex:${c.id}`,
+          archiveKey: { engine: "codex", id: c.id },
           engine: "codex",
           title: label,
           isRunning: false,
@@ -366,7 +383,7 @@ export function ProjectSessionsStrip({
     codexEnabled,
     activeT3Threads,
     stealthStats.visible,
-    agyMatches,
+    agyActiveMatches,
     codexSessions,
     projectId,
     projectName,
@@ -410,7 +427,14 @@ export function ProjectSessionsStrip({
     codexSessions.length > 0;
 
   const visibleSlice = showAllActive ? activeRows : activeRows.slice(0, 6);
-  const inactiveCount = hiddenClaude.length + settledT3Threads.length;
+  const archivedCount = hiddenClaude.length + agyArchivedMatches.length;
+  const inactiveCount = archivedCount + settledT3Threads.length;
+
+  const refreshAll = useCallback(() => {
+    onStealthChanged();
+    void loadT3Threads();
+    void loadCodexSessions(true);
+  }, [onStealthChanged, loadT3Threads, loadCodexSessions]);
 
   return (
     <div
@@ -431,7 +455,7 @@ export function ProjectSessionsStrip({
 
           {!hasAnySummary ? (
             <span className="text-[11px] text-[var(--text-muted)]">
-              暂无活跃或已隐身会话
+              暂无关联会话
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -454,8 +478,8 @@ export function ProjectSessionsStrip({
                 t3Activity &&
                 t3Activity.activeThreads === 0 &&
                 t3Activity.isArchived && (
-                  <span className="inline-flex items-center rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]">
-                    T3 已归档
+                  <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
+                    T3 已收纳
                   </span>
                 )}
               {claudeEnabled && stealthStats.visible.length > 0 && (
@@ -463,25 +487,25 @@ export function ProjectSessionsStrip({
                   {stealthStats.liveCount > 0 && (
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   )}
-                  CC {stealthStats.visible.length} 可见
+                  CC {stealthStats.visible.length} 活跃
                   {stealthStats.liveCount > 0
                     ? ` · ${stealthStats.liveCount} 在线`
                     : ""}
                 </span>
               )}
-              {claudeEnabled && hiddenClaude.length > 0 && (
-                <span className="inline-flex items-center rounded-full bg-violet-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-violet-700 dark:text-violet-300">
-                  {hiddenClaude.length} 隐身
-                </span>
-              )}
-              {agyEnabled && agyMatches.length > 0 && (
+              {agyEnabled && agyActiveMatches.length > 0 && (
                 <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--accent)]">
-                  AGY {agyMatches.length}
+                  AGY {agyActiveMatches.length}
                 </span>
               )}
               {codexEnabled && codexSessions.length > 0 && (
                 <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
                   CDX {codexSessions.length}
+                </span>
+              )}
+              {archivedCount > 0 && (
+                <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
+                  {archivedCount} 已收纳
                 </span>
               )}
             </div>
@@ -528,7 +552,7 @@ export function ProjectSessionsStrip({
           ) : activeRows.length === 0 ? (
             <div className="py-2 text-[11px] text-[var(--text-muted)]">
               当前没有活跃会话。
-              {inactiveCount > 0 ? "可展开下方归档/隐身列表查看历史上下文。" : ""}
+              {inactiveCount > 0 ? "可展开下方已收纳列表查看历史上下文。" : ""}
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)]/60">
@@ -577,6 +601,32 @@ export function ProjectSessionsStrip({
                         <Play className="h-2.5 w-2.5" />
                         续聊
                       </button>
+                      <button
+                        type="button"
+                        disabled={row.isRunning || restoringId === row.key}
+                        onClick={async () => {
+                          setRestoringId(row.key);
+                          await runArchive(
+                            {
+                              archive: true,
+                              sessions: [row.archiveKey],
+                              sessionsOnly: true,
+                            },
+                            onToast,
+                            refreshAll
+                          );
+                          setRestoringId(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-amber-500/40 hover:text-amber-700 disabled:opacity-45 dark:hover:text-amber-300"
+                        title={
+                          row.isRunning
+                            ? "运行中的会话不可收纳"
+                            : "收纳该会话（可随时恢复）"
+                        }
+                      >
+                        <Archive className="h-2.5 w-2.5" />
+                        收纳
+                      </button>
                       {onRecordSessionProgress && (
                         <button
                           type="button"
@@ -621,8 +671,8 @@ export function ProjectSessionsStrip({
                     inactiveOpen ? "rotate-90" : ""
                   }`}
                 />
-                {hiddenClaude.length > 0 ? `已隐身 Claude (${hiddenClaude.length})` : ""}
-                {hiddenClaude.length > 0 && settledT3Threads.length > 0 ? " · " : ""}
+                {archivedCount > 0 ? `已收纳会话 (${archivedCount})` : ""}
+                {archivedCount > 0 && settledT3Threads.length > 0 ? " · " : ""}
                 {settledT3Threads.length > 0 ? `已结束 T3 (${settledT3Threads.length})` : ""}
               </button>
 
@@ -636,8 +686,8 @@ export function ProjectSessionsStrip({
                         className="flex items-center justify-between gap-2 py-1 text-[11px]"
                       >
                         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <span className="shrink-0 rounded border border-violet-500/30 bg-violet-500/10 px-1 py-0.25 font-mono text-[9.5px] text-violet-700 dark:text-violet-300">
-                            隐身
+                          <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.25 font-mono text-[9.5px] text-amber-700 dark:text-amber-300">
+                            CC·已收纳
                           </span>
                           <span
                             className="truncate text-[var(--text-secondary)]"
@@ -652,19 +702,20 @@ export function ProjectSessionsStrip({
                             disabled={restoringId === h.id}
                             onClick={async () => {
                               setRestoringId(h.id);
-                              try {
-                                await api.restoreAgentSessions([h.id], true);
-                                onStealthChanged();
-                                onToast(`已恢复并置顶「${label}」`, "success");
-                              } catch (err) {
-                                onToast(`恢复失败: ${String(err)}`, "error");
-                              } finally {
-                                setRestoringId(null);
-                              }
+                              await runArchive(
+                                {
+                                  archive: false,
+                                  sessions: [{ engine: "claude", id: h.id }],
+                                  sessionsOnly: true,
+                                },
+                                onToast,
+                                refreshAll
+                              );
+                              setRestoringId(null);
                             }}
                             className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                           >
-                            <Eye className="h-2.5 w-2.5" />
+                            <ArchiveRestore className="h-2.5 w-2.5" />
                             恢复
                           </button>
                           {onRecordSessionProgress && (
@@ -686,6 +737,51 @@ export function ProjectSessionsStrip({
                               记进展
                             </button>
                           )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {agyArchivedMatches.map((a) => {
+                    const label = a.name?.trim() || a.note?.trim() || a.id;
+                    return (
+                      <div
+                        key={`agy-hid:${a.id}`}
+                        className="flex items-center justify-between gap-2 py-1 text-[11px]"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span className="shrink-0 rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.25 font-mono text-[9.5px] text-amber-700 dark:text-amber-300">
+                            AGY·已收纳
+                          </span>
+                          <span
+                            className="truncate text-[var(--text-secondary)]"
+                            title={label}
+                          >
+                            {label}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={restoringId === a.id}
+                            onClick={async () => {
+                              setRestoringId(a.id);
+                              await runArchive(
+                                {
+                                  archive: false,
+                                  sessions: [{ engine: "agy", id: a.id }],
+                                  sessionsOnly: true,
+                                },
+                                onToast,
+                                refreshAll
+                              );
+                              setRestoringId(null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+                          >
+                            <ArchiveRestore className="h-2.5 w-2.5" />
+                            恢复
+                          </button>
                         </div>
                       </div>
                     );

@@ -12,7 +12,6 @@ import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { UnifiedRadarTab } from "./UnifiedRadarTab";
 import { EngineMaintenance } from "./EngineMaintenance";
-import "./desktop.css";
 
 export interface SessionsProjectFilter {
   engine?: AiEngine;

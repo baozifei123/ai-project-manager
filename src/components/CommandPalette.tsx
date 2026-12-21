@@ -826,8 +826,8 @@ export function CommandPalette({
             {
               id: "act:smart-hide",
               kind: "action" as const,
-              title: "一键智能隐身超期 Agent 会话",
-              subtitle: "按当前阈值将超期且非运行中会话收进保险箱",
+              title: "一键清理超期空闲会话",
+              subtitle: "按当前阈值将超期且非运行中的会话收纳起来（不删对话）",
               onSelect: () => {
                 onClose();
                 onSmartHideStale();
@@ -840,8 +840,8 @@ export function CommandPalette({
             {
               id: "act:sync-sessions",
               kind: "action" as const,
-              title: "双向同步工作台 ↔ T3 / Claude 会话",
-              subtitle: "按三方基线双向同步置顶与归档/恢复状态，跳过运行中会话",
+              title: "同步工作台与四引擎收纳状态",
+              subtitle: "补齐工作台与 T3 / Claude 的置顶与收纳/恢复状态，跳过运行中会话",
               onSelect: () => {
                 onClose();
                 onSyncAllSessions();
@@ -972,7 +972,7 @@ export function CommandPalette({
         id: "act:sessions",
         kind: "action",
         title: "前往会话中心（T3 / Claude / Codex / 反重力）",
-        subtitle: "统一管理各 AI 引擎会话、隐身保险箱、Worktree 与清理迁移",
+        subtitle: "统一管理四引擎活跃与已收纳会话、搜索召回与引擎维护",
         onSelect: () => {
           onClose();
           onSelectTab("sessions");
