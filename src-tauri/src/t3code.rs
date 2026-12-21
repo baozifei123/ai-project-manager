@@ -133,6 +133,10 @@ pub struct T3ThreadEntry {
     pub interaction_mode: String,
     pub latest_run_status: String,
     pub is_running: bool,
+    #[serde(default)]
+    pub active_subagent_count: usize,
+    #[serde(default)]
+    pub active_subagent_title: Option<String>,
     pub is_pinned: bool,
     pub pinned_at: Option<String>,
     pub is_archived: bool,
@@ -504,6 +508,12 @@ pub struct T3FloatingBallSession {
     /// `"blocked"` | `"working"` | `"rate_limited"` | `"failed"` | `"interrupted"` | `"completed"`
     pub state: String,
     pub is_live: bool,
+    #[serde(default)]
+    pub active_subagent_count: usize,
+    #[serde(default)]
+    pub active_subagent_title: Option<String>,
+    #[serde(default)]
+    pub failed_subagent_title: Option<String>,
     pub is_unread: bool,
     /// ISO timestamp when the user explicitly marked this thread unread in T3 Code
     /// (`orchestration_events` `thread.marked-unread`), if still active and newer than
@@ -1449,26 +1459,7 @@ pub fn get_t3_overview(
     }
 
     // 2. Load latest run statuses, item counts, and subagent ids
-    let mut latest_run_status_map: HashMap<String, String> = HashMap::new();
-    if table_exists(&conn, "orchestration_v2_projection_runs") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT r.thread_id, r.status
-             FROM orchestration_v2_projection_runs r
-             INNER JOIN (
-                 SELECT thread_id, MAX(ordinal) AS max_ord
-                 FROM orchestration_v2_projection_runs
-                 GROUP BY thread_id
-             ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            }) {
-                for (tid, st) in rows.flatten() {
-                    latest_run_status_map.insert(tid, st);
-                }
-            }
-        }
-    }
+    let latest_runs = load_latest_t3_runs(&conn);
 
     let mut item_count_map: HashMap<String, i64> = HashMap::new();
     if table_exists(&conn, "orchestration_v2_projection_thread_item_counts") {
@@ -1485,18 +1476,7 @@ pub fn get_t3_overview(
         }
     }
 
-    let mut subagent_thread_ids: HashSet<String> = HashSet::new();
-    if table_exists(&conn, "orchestration_v2_projection_subagents") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT child_thread_id FROM orchestration_v2_projection_subagents WHERE child_thread_id IS NOT NULL",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for tid in rows.flatten() {
-                    subagent_thread_ids.insert(tid);
-                }
-            }
-        }
-    }
+    let subagents = load_t3_subagents(&conn, &latest_runs, true, None);
 
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(&conn);
 
@@ -1615,14 +1595,10 @@ pub fn get_t3_overview(
                 observed_models.insert((provider.clone(), m.clone()));
             }
 
-            let latest_run_status = latest_run_status_map
+            let latest_run_status = latest_runs
                 .get(&thread_id)
-                .cloned()
+                .map(|r| r.status.clone())
                 .unwrap_or_else(|| "idle".to_string());
-            let is_running = matches!(
-                latest_run_status.as_str(),
-                "running" | "preparing" | "starting" | "queued" | "waiting"
-            );
             let is_settled = match (&settled_at, &unsettled_at) {
                 (Some(s), Some(u)) if !s.is_empty() && !u.is_empty() => s > u,
                 (Some(s), _) => !s.is_empty(),
@@ -1634,7 +1610,12 @@ pub fn get_t3_overview(
                 .map(|dt| dt.with_timezone(&Utc) > now)
                 .unwrap_or(false);
             let is_subagent =
-                is_t3_subagent_thread(&thread_id, &payload, Some(&subagent_thread_ids));
+                is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents));
+            let summary = subagents.by_parent.get(&thread_id).filter(|_| !is_subagent);
+            let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
+            let active_subagent_title =
+                summary.and_then(|s| s.active_subagent_titles.first().cloned());
+            let is_running = is_live_t3_status(&latest_run_status) || active_subagent_count > 0;
 
             let (project_title, workspace_root) = project_map
                 .get(&project_id)
@@ -1668,6 +1649,8 @@ pub fn get_t3_overview(
                 interaction_mode,
                 latest_run_status,
                 is_running,
+                active_subagent_count,
+                active_subagent_title,
                 is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                 pinned_at,
                 is_archived: archived_at
@@ -1778,6 +1761,8 @@ pub fn get_t3_overview(
                         interaction_mode,
                         latest_run_status,
                         is_running,
+                        active_subagent_count: 0,
+                        active_subagent_title: None,
                         is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                         pinned_at,
                         is_archived: archived_at
@@ -1812,6 +1797,7 @@ pub fn get_t3_overview(
     let mut archived_threads = 0usize;
     let mut settled_threads = 0usize;
     let mut running_threads = 0usize;
+    let thread_ids: HashSet<_> = threads.iter().map(|t| t.thread_id.as_str()).collect();
 
     for t in &threads {
         let entry = stats_by_proj.entry(t.project_id.clone()).or_insert((0, 0, 0, 0));
@@ -1825,7 +1811,10 @@ pub fn get_t3_overview(
             entry.1 += 1;
             active_threads += 1;
         }
-        if t.is_running {
+        let represented_by_parent = t.is_subagent
+            && subagents.parents.get(&t.thread_id)
+                .is_some_and(|parent| thread_ids.contains(parent.as_str()));
+        if t.is_running && !represented_by_parent {
             entry.3 += 1;
             running_threads += 1;
         }
@@ -4886,89 +4875,142 @@ pub fn search_t3_messages(
     project_id_filter: Option<&str>,
     limit: usize,
 ) -> Result<Vec<T3MessageSearchHit>, String> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Ok(Vec::new());
+    search_t3_scoped(
+        home_override,
+        query,
+        project_id_filter,
+        limit,
+        true,
+        Default::default(),
+    )
+    .map(|r| r.hits)
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct T3SearchResponse {
+    pub hits: Vec<T3MessageSearchHit>,
+    pub search_mode: String,
+    pub truncated: bool,
+    pub cancelled: bool,
+}
+
+pub(crate) fn search_t3_scoped(
+    home: Option<&str>,
+    query: &str,
+    project: Option<&str>,
+    limit: usize,
+    deep: bool,
+    token: crate::search_control::SearchToken,
+) -> Result<T3SearchResponse, String> {
+    let result = (|| {
+        if token.cancelled() || query.trim().is_empty() {
+            return Ok(T3SearchResponse::default());
+        }
+        let conn = open_state_db_readonly(&resolve_t3_home(home))?;
+        let _guard = token.watch(&conn);
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        search_t3_conn(&tx, query.trim(), project, limit, deep, token)
+    })();
+    if token.cancelled() {
+        Ok(T3SearchResponse {
+            cancelled: true,
+            ..Default::default()
+        })
+    } else {
+        result
     }
+}
+
+const MESSAGE_WINDOW: usize = 20_000;
+
+fn search_t3_conn(
+    conn: &Connection,
+    q: &str,
+    project: Option<&str>,
+    limit: usize,
+    deep: bool,
+    token: crate::search_control::SearchToken,
+) -> Result<T3SearchResponse, String> {
+    use crate::search_control::{candidates, FTS_CAP};
+    let mut result = T3SearchResponse::default();
     let q_lower = q.to_lowercase();
     let max_hits = limit.clamp(1, 80);
-    let t3_home = resolve_t3_home(home_override);
-    let conn = open_state_db_readonly(&t3_home)?;
-
-    if !table_exists(&conn, "orchestration_v2_projection_messages")
-        || !table_exists(&conn, "orchestration_v2_projection_threads")
-    {
-        return Ok(Vec::new());
-    }
-
-    let proj_filter = project_id_filter
+    let project = project
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all");
-
-    // Fast path (~300x faster on 358MB DB): use T3's native trigram FTS5 table `orchestration_v2_message_search`
-    // whenever query has >= 3 chars (trigram minimum) and the FTS5 table exists.
-    let use_fts5 = q.chars().count() >= 3 && table_exists(&conn, "orchestration_v2_message_search");
-    let fts_match_expr = format!("\"{}\"", q.replace('"', "\"\""));
-
-    let (sql, query_param) = if use_fts5 {
-        let s = if proj_filter.is_some() {
-            "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
-                    t.project_id, t.title, t.archived_at, t.payload_json,
-                    COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
-             FROM orchestration_v2_message_search s
-             INNER JOIN orchestration_v2_projection_messages m ON m.rowid = s.rowid
-             INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-             LEFT JOIN projection_projects p ON p.project_id = t.project_id
-             WHERE s.text MATCH ?1
-               AND t.deleted_at IS NULL
-               AND t.project_id = ?2
-             ORDER BY m.created_at DESC
-             LIMIT 400"
-        } else {
-            "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
-                    t.project_id, t.title, t.archived_at, t.payload_json,
-                    COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
-             FROM orchestration_v2_message_search s
-             INNER JOIN orchestration_v2_projection_messages m ON m.rowid = s.rowid
-             INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-             LEFT JOIN projection_projects p ON p.project_id = t.project_id
-             WHERE s.text MATCH ?1
-               AND t.deleted_at IS NULL
-             ORDER BY m.created_at DESC
-             LIMIT 400"
-        };
-        (s, fts_match_expr)
+    let short = q.chars().count() < 3;
+    let metadata = short && !deep;
+    if !table_exists(conn, "orchestration_v2_projection_threads") {
+        return Ok(result);
+    }
+    let (sql, param) = if metadata {
+        result.search_mode = "metadata".into();
+        ("SELECT '', t.thread_id, 'thread', t.updated_at, '', t.project_id, t.title, t.archived_at,
+             t.payload_json, COALESCE(p.title,'未知项目'), COALESCE(p.workspace_root,'')
+          FROM orchestration_v2_projection_threads t
+          LEFT JOIN projection_projects p ON p.project_id=t.project_id
+          WHERE t.deleted_at IS NULL AND (?2 IS NULL OR t.project_id=?2)
+            AND (instr(lower(t.title), ?1) OR instr(lower(t.thread_id), ?1)
+              OR instr(lower(p.title), ?1) OR instr(lower(p.workspace_root), ?1))
+          ORDER BY t.updated_at DESC LIMIT ?3".to_string(), q_lower.clone())
     } else {
-        let s = if proj_filter.is_some() {
-            "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
-                    t.project_id, t.title, t.archived_at, t.payload_json,
-                    COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
-             FROM orchestration_v2_projection_messages m
-             INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-             LEFT JOIN projection_projects p ON p.project_id = t.project_id
-             WHERE t.deleted_at IS NULL
-               AND t.project_id = ?2
-               AND instr(lower(m.payload_json), ?1) > 0
-             ORDER BY m.created_at DESC
-             LIMIT 400"
+        if !table_exists(conn, "orchestration_v2_projection_messages") {
+            return Ok(result);
+        }
+        let (source, param) = if !short && table_exists(conn, "orchestration_v2_message_search") {
+            result.search_mode = "fts".into();
+            let (ids, truncated) = candidates(conn,
+                "SELECT rowid FROM orchestration_v2_message_search WHERE text MATCH ?1 ORDER BY rowid DESC LIMIT ?2",
+                rusqlite::params![format!("\"{}\"", q.replace('"', "\"\"")), FTS_CAP + 1], FTS_CAP)?;
+            result.truncated = truncated;
+            ("SELECT value AS id FROM json_each(?1)".to_string(), ids)
         } else {
-            "SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
-                    t.project_id, t.title, t.archived_at, t.payload_json,
-                    COALESCE(p.title, '未知项目'), COALESCE(p.workspace_root, '')
-             FROM orchestration_v2_projection_messages m
-             INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-             LEFT JOIN projection_projects p ON p.project_id = t.project_id
-             WHERE t.deleted_at IS NULL
-               AND instr(lower(m.payload_json), ?1) > 0
-             ORDER BY m.created_at DESC
-             LIMIT 400"
+            // No global created_at index in T3. Bound the reverse rowid walk
+            // BEFORE applying the date or text predicate (including old non-FTS databases).
+            result.search_mode = "recent".into();
+            result.truncated = true;
+            // SQLite lower() folds ASCII only. Avoid copying entire JSON strings for CJK.
+            let payload = if q.bytes().any(|b| b.is_ascii_alphabetic()) {
+                "lower(recent.payload_json)"
+            } else {
+                "recent.payload_json"
+            };
+            let date_filter = if short {
+                "recent.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days') AND"
+            } else {
+                ""
+            };
+            let source = format!("SELECT recent.id FROM (
+                SELECT rowid AS id, created_at, payload_json FROM orchestration_v2_projection_messages
+                ORDER BY rowid DESC LIMIT {MESSAGE_WINDOW}
+            ) recent WHERE {date_filter} instr({payload}, ?1)");
+            (source, q_lower.clone())
         };
-        (s, q_lower.clone())
+        // Keep JSON blobs out of the sort, and load payloads only for the selected page.
+        (
+            format!(
+                "WITH page AS MATERIALIZED (
+             SELECT m.rowid AS id, m.created_at FROM ({source}) c
+             CROSS JOIN orchestration_v2_projection_messages m ON m.rowid=c.id
+             CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id=m.thread_id
+             WHERE t.deleted_at IS NULL AND (?2 IS NULL OR t.project_id=?2)
+             ORDER BY m.created_at DESC LIMIT ?3
+          )
+          SELECT m.message_id, m.thread_id, m.role, m.created_at, m.payload_json,
+                 t.project_id, t.title, t.archived_at, t.payload_json,
+                 COALESCE(p.title,'未知项目'), COALESCE(p.workspace_root,'')
+          FROM page CROSS JOIN orchestration_v2_projection_messages m ON m.rowid=page.id
+          CROSS JOIN orchestration_v2_projection_threads t ON t.thread_id=m.thread_id
+          LEFT JOIN projection_projects p ON p.project_id=t.project_id
+          ORDER BY page.created_at DESC"
+            ),
+            param,
+        )
     };
-
     let mut stmt = conn
-        .prepare(sql)
-        .map_err(|e| format!("全文检索 T3 消息失败: {e}"))?;
+        .prepare(&sql)
+        .map_err(|e| format!("检索 T3 会话失败: {e}"))?;
 
     type MsgRow = (
         String,
@@ -5000,45 +5042,46 @@ pub fn search_t3_messages(
         ))
     };
 
-    let rows_vec: Vec<MsgRow> = if let Some(pid) = proj_filter {
-        stmt.query_map(rusqlite::params![&query_param, pid], map_row)
-            .map_err(|e| format!("读取检索结果失败: {e}"))?
-            .flatten()
-            .collect()
-    } else {
-        stmt.query_map(rusqlite::params![&query_param], map_row)
-            .map_err(|e| format!("读取检索结果失败: {e}"))?
-            .flatten()
-            .collect()
-    };
-
+    let rows = stmt
+        .query_map(
+            rusqlite::params![param, project, if metadata { max_hits } else { 400 }],
+            map_row,
+        )
+        .map_err(|e| e.to_string())?;
     let mut by_thread: HashMap<String, T3MessageSearchHit> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
 
-    for (
-        message_id,
-        thread_id,
-        role,
-        created_at,
-        msg_payload_json,
-        project_id,
-        thread_title,
-        archived_at,
-        thread_payload_json,
-        project_title,
-        workspace_root,
-    ) in rows_vec
-    {
-        let text = serde_json::from_str::<Value>(&msg_payload_json)
-            .ok()
-            .and_then(|v| {
-                v.get("text")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string())
-                    .or_else(|| v.get("content").map(extract_text_from_content))
-            })
-            .unwrap_or_default();
-        if text.is_empty() || !text.to_lowercase().contains(&q_lower) {
+    for row in rows {
+        if token.cancelled() {
+            break;
+        }
+        let (
+            message_id,
+            thread_id,
+            role,
+            created_at,
+            msg_payload_json,
+            project_id,
+            thread_title,
+            archived_at,
+            thread_payload_json,
+            project_title,
+            workspace_root,
+        ) = row.map_err(|e| e.to_string())?;
+        let text = if metadata {
+            thread_title.clone()
+        } else {
+            serde_json::from_str::<Value>(&msg_payload_json)
+                .ok()
+                .and_then(|v| {
+                    v.get("text")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| v.get("content").map(extract_text_from_content))
+                })
+                .unwrap_or_default()
+        };
+        if !metadata && (text.is_empty() || !text.to_lowercase().contains(&q_lower)) {
             continue;
         }
 
@@ -5054,9 +5097,12 @@ pub fn search_t3_messages(
         let tp: Value = serde_json::from_str(&thread_payload_json).unwrap_or(Value::Null);
         let settled_at = tp.get("settledAt").and_then(|v| v.as_str()).unwrap_or("");
         let unsettled_at = tp.get("unsettledAt").and_then(|v| v.as_str()).unwrap_or("");
-        let is_settled = !settled_at.is_empty()
-            && (unsettled_at.is_empty() || settled_at > unsettled_at);
-        let is_archived = archived_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+        let is_settled =
+            !settled_at.is_empty() && (unsettled_at.is_empty() || settled_at > unsettled_at);
+        let is_archived = archived_at
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
 
         order.push(thread_id.clone());
         by_thread.insert(
@@ -5078,10 +5124,11 @@ pub fn search_t3_messages(
         );
     }
 
-    Ok(order
+    result.hits = order
         .into_iter()
         .filter_map(|tid| by_thread.remove(&tid))
-        .collect())
+        .collect();
+    Ok(result)
 }
 
 fn sanitize_filename_segment(raw: &str, max_chars: usize) -> String {
@@ -5654,12 +5701,12 @@ pub fn format_context_tokens_compact(tokens: u64) -> String {
 fn is_t3_subagent_thread(
     thread_id: &str,
     payload: &Value,
-    subagent_ids: Option<&HashSet<String>>,
+    subagent_ids: Option<&HashMap<String, String>>,
 ) -> bool {
-    if thread_id.starts_with("thread:subagent:") {
+    if thread_id.starts_with("thread:subagent:") || thread_id.starts_with("thread:delegated-task:") {
         return true;
     }
-    if subagent_ids.is_some_and(|set| set.contains(thread_id)) {
+    if subagent_ids.is_some_and(|parents| parents.contains_key(thread_id)) {
         return true;
     }
     let Some(lineage) = payload.get("lineage") else {
@@ -6210,6 +6257,289 @@ fn load_latest_assistant_reply_text(
     .filter(|t| !t.trim().is_empty())
 }
 
+struct LatestRunInfo {
+    run_id: String,
+    status: String,
+    requested_at: String,
+    completed_at: String,
+}
+
+struct FailureDetail {
+    class: Option<String>,
+    message: Option<String>,
+    reset_at: Option<String>,
+    is_rate_limited: bool,
+}
+
+fn load_latest_t3_runs(conn: &Connection) -> HashMap<String, LatestRunInfo> {
+    let mut latest_run_by_thread: HashMap<String, LatestRunInfo> = HashMap::new();
+    if table_exists(conn, "orchestration_v2_projection_runs") {
+        let has_id = table_has_column(conn, "orchestration_v2_projection_runs", "run_id");
+        let has_req = table_has_column(conn, "orchestration_v2_projection_runs", "requested_at");
+        let has_comp = table_has_column(conn, "orchestration_v2_projection_runs", "completed_at");
+        let sql = format!(
+            "SELECT r.thread_id, {}, r.status, {}, {}
+             FROM orchestration_v2_projection_runs r
+             INNER JOIN (
+                 SELECT thread_id, MAX(ordinal) AS max_ord
+                 FROM orchestration_v2_projection_runs
+                 GROUP BY thread_id
+             ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
+            if has_id {
+                "COALESCE(r.run_id, '')"
+            } else {
+                "''"
+            },
+            if has_req {
+                "COALESCE(r.requested_at, '')"
+            } else {
+                "''"
+            },
+            if has_comp {
+                "COALESCE(r.completed_at, '')"
+            } else {
+                "''"
+            },
+        );
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)
+                        .unwrap_or(None)
+                        .unwrap_or_default(),
+                    r.get::<_, Option<String>>(4)
+                        .unwrap_or(None)
+                        .unwrap_or_default(),
+                ))
+            }) {
+                for (tid, run_id, status, requested_at, completed_at) in rows.flatten() {
+                    latest_run_by_thread.insert(
+                        tid,
+                        LatestRunInfo {
+                            run_id,
+                            status,
+                            requested_at,
+                            completed_at,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    latest_run_by_thread
+}
+
+fn is_live_t3_status(status: &str) -> bool {
+    matches!(
+        status,
+        "running" | "preparing" | "starting" | "queued" | "waiting"
+    )
+}
+
+fn has_current_request(pending: &HashMap<String, String>, tid: &str, requested_at: &str) -> bool {
+    pending
+        .get(tid)
+        .is_some_and(|at| at.is_empty() || ts_gte(at, requested_at))
+}
+
+#[derive(Default)]
+struct T3Subagents {
+    parents: HashMap<String, String>,
+    by_parent: HashMap<String, ParentSubagentSummary>,
+}
+
+#[derive(Default)]
+struct ParentSubagentSummary {
+    active_subagent_count: usize,
+    active_subagent_titles: Vec<String>,
+    active_child_ids: Vec<String>,
+    earliest_active_started_at: Option<String>,
+    has_blocked_subagent: bool,
+    failure: Option<SubagentFailure>,
+}
+
+struct SubagentFailure {
+    status: String,
+    at: String,
+    title: Option<String>,
+    child_id: String,
+}
+
+struct SubagentSnapshotContext<'a> {
+    pending: &'a HashMap<String, String>,
+    cutoff_24h: &'a str,
+    cutoff_72h: &'a str,
+    watermarks: &'a HashMap<String, String>,
+}
+
+fn subagent_title(conn: &Connection, row: &rusqlite::Row<'_>, child_id: &str) -> Option<String> {
+    let payload = row
+        .get::<_, String>("payload_json")
+        .ok()
+        .and_then(|json| serde_json::from_str::<Value>(&json).ok());
+    for key in ["title", "role", "label"] {
+        if let Some(title) = payload
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(title.to_owned());
+        }
+    }
+    if child_id.is_empty() {
+        return None;
+    }
+    conn.query_row(
+        "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
+        [child_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .map(|s| s.trim().to_owned())
+    .filter(|s| !s.is_empty())
+}
+
+// Keep the child index even on older projections with no status or parent column.
+// Only decode payloads for live work and recent background failures.
+fn load_t3_subagents(
+    conn: &Connection,
+    runs: &HashMap<String, LatestRunInfo>,
+    online: bool,
+    snapshot: Option<SubagentSnapshotContext<'_>>,
+) -> T3Subagents {
+    let mut result = T3Subagents::default();
+    let table = "orchestration_v2_projection_subagents";
+    if !table_exists(conn, table) {
+        return result;
+    }
+    let columns = [
+        "thread_id",
+        "child_thread_id",
+        "status",
+        "origin",
+        "started_at",
+        "completed_at",
+        "updated_at",
+        "payload_json",
+    ]
+    .into_iter()
+    .filter(|col| table_has_column(conn, table, col))
+    .collect::<Vec<_>>();
+    let Ok(mut stmt) = conn.prepare(&format!("SELECT {} FROM {table}", columns.join(", "))) else {
+        return result;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return result;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        let field = |name: &str| row.get::<_, String>(name).unwrap_or_default();
+        let parent = field("thread_id");
+        let child = field("child_thread_id");
+        if !child.is_empty() {
+            result.parents.insert(child.clone(), parent.clone());
+        }
+        if parent.is_empty() {
+            continue;
+        }
+        let status = field("status");
+        let child_run = runs.get(&child);
+        // Idle is common for finished native agents. Only an independent live child
+        // run can establish activity when the projection itself isn't live.
+        let live = is_live_t3_status(&status)
+            || (!matches!(
+                status.as_str(),
+                "completed" | "failed" | "interrupted" | "cancelled"
+            ) && child_run.is_some_and(|r| is_live_t3_status(&r.status)));
+        if online && live {
+            let summary = result.by_parent.entry(parent).or_default();
+            summary.active_subagent_count += 1;
+            if let Some(title) = subagent_title(conn, row, &child) {
+                summary.active_subagent_titles.push(title);
+            }
+            let requested = child_run.map_or("", |r| r.requested_at.as_str());
+            let mut start = field("started_at");
+            if start.is_empty() {
+                start = requested.to_owned();
+            }
+            if !start.is_empty()
+                && summary
+                    .earliest_active_started_at
+                    .as_ref()
+                    .is_none_or(|prev| ts_gt(prev, &start))
+            {
+                summary.earliest_active_started_at = Some(start);
+            }
+            if !child.is_empty() {
+                summary.has_blocked_subagent |= snapshot
+                    .as_ref()
+                    .is_some_and(|ctx| has_current_request(ctx.pending, &child, requested));
+                summary.active_child_ids.push(child);
+            }
+            summary.failure = None;
+            continue;
+        }
+        let Some(ctx) = &snapshot else { continue };
+        let cutoff = match status.as_str() {
+            "failed" => ctx.cutoff_72h,
+            "interrupted" => ctx.cutoff_24h,
+            _ => continue,
+        };
+        if field("origin") != "app_owned" {
+            continue;
+        }
+        let mut at = field("completed_at");
+        if at.is_empty() {
+            at = field("updated_at");
+        }
+        if !ts_gte(&at, cutoff)
+            || runs.get(&parent).is_some_and(|r| {
+                is_live_t3_status(&r.status)
+                    || matches!(r.status.as_str(), "failed" | "interrupted")
+                    || !ts_gt(&at, &r.requested_at)
+                    || !ts_gt(&at, &r.completed_at)
+            })
+            || ctx
+                .watermarks
+                .get(&format!("t3-dismiss:{}", parent.to_lowercase()))
+                .is_some_and(|dismissed| ts_gte(dismissed, &at))
+        {
+            continue;
+        }
+        let summary = result.by_parent.entry(parent).or_default();
+        if summary.active_subagent_count == 0
+            && summary
+                .failure
+                .as_ref()
+                .is_none_or(|prev| ts_gt(&at, &prev.at))
+        {
+            summary.failure = Some(SubagentFailure {
+                status,
+                at,
+                title: subagent_title(conn, row, &child),
+                child_id: child,
+            });
+        }
+    }
+    result
+}
+
+// The project strip reads the projection directly instead of going through T3Overview.
+pub(crate) fn t3_project_thread_activity(conn: &Connection) -> (HashSet<String>, HashSet<String>) {
+    let runs = load_latest_t3_runs(conn);
+    let agents = load_t3_subagents(conn, &runs, true, None);
+    let mut running: HashSet<_> = runs
+        .into_iter()
+        .filter_map(|(tid, r)| is_live_t3_status(&r.status).then_some(tid))
+        .collect();
+    running.extend(agents.by_parent.into_keys());
+    (running, agents.parents.into_keys().collect())
+}
+
 /// Core Floating Ball T3 snapshot query (separated so tests can verify live/blocked/unread
 /// invariants directly against a SQLite connection without requiring a running T3 daemon).
 pub fn query_t3_floating_ball_snapshot_from_conn(
@@ -6261,63 +6591,12 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     }
 
     // 2. Latest run id + status + requested_at + completed_at per thread
-    struct LatestRunInfo {
-        run_id: String,
-        status: String,
-        requested_at: String,
-        completed_at: String,
-    }
-    let mut latest_run_by_thread: HashMap<String, LatestRunInfo> = HashMap::new();
-    if table_exists(conn, "orchestration_v2_projection_runs") {
-        let has_req = table_has_column(conn, "orchestration_v2_projection_runs", "requested_at");
-        let has_comp = table_has_column(conn, "orchestration_v2_projection_runs", "completed_at");
-        let sql = format!(
-            "SELECT r.thread_id, COALESCE(r.run_id, ''), r.status, {}, {}
-             FROM orchestration_v2_projection_runs r
-             INNER JOIN (
-                 SELECT thread_id, MAX(ordinal) AS max_ord
-                 FROM orchestration_v2_projection_runs
-                 GROUP BY thread_id
-             ) m ON r.thread_id = m.thread_id AND r.ordinal = m.max_ord",
-            if has_req { "COALESCE(r.requested_at, '')" } else { "''" },
-            if has_comp { "COALESCE(r.completed_at, '')" } else { "''" },
-        );
-        if let Ok(mut stmt) = conn.prepare(&sql) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3).unwrap_or(None).unwrap_or_default(),
-                    r.get::<_, Option<String>>(4).unwrap_or(None).unwrap_or_default(),
-                ))
-            }) {
-                for (tid, run_id, status, requested_at, completed_at) in rows.flatten() {
-                    latest_run_by_thread.insert(
-                        tid,
-                        LatestRunInfo {
-                            run_id,
-                            status,
-                            requested_at,
-                            completed_at,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
+    let latest_run_by_thread = load_latest_t3_runs(conn);
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
 
     // 2b. Batch-load structured failure details (`usage_limit`, `resetAt`, `message`) for
     // recent failed runs so floating ball can distinguish rate-limited runs and keep them
     // persistently visible until resolved or explicitly dismissed.
-    struct FailureDetail {
-        class: Option<String>,
-        message: Option<String>,
-        reset_at: Option<String>,
-        is_rate_limited: bool,
-    }
     let cutoff_72h = (now - chrono::Duration::hours(72)).to_rfc3339();
     let mut failure_by_run_id: HashMap<String, FailureDetail> = HashMap::new();
     let mut failure_by_thread_id: HashMap<String, FailureDetail> = HashMap::new();
@@ -6378,7 +6657,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
                     let title_l = title.to_lowercase();
                     let is_rate_limited = matches!(
                         class_l.as_str(),
-                        "usage_limit" | "rate_limit" | "quota_exceeded"
+                        "usage_limit" | "rate_limit" | "rate_limited" | "quota_exceeded"
                     ) || code_l.contains("limit")
                         || code_l.contains("quota")
                         || code_l.contains("429")
@@ -6407,6 +6686,20 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
+    let subagents = load_t3_subagents(
+        conn,
+        &latest_run_by_thread,
+        server_online,
+        Some(SubagentSnapshotContext {
+            pending: &pending_request_at,
+            cutoff_24h: &cutoff_24h,
+            cutoff_72h: &cutoff_72h,
+            watermarks,
+        }),
+    );
+    let live_children: Vec<_> = subagents.by_parent.values()
+        .flat_map(|s| &s.active_child_ids).collect();
+
     // 3. Map thread_id -> native provider session IDs (for exact Claude / AGY deduplication).
     // Align window to 72h (matching candidate thread window below) so sessions finishing >24h
     // after provider-thread creation never appear twice.
@@ -6417,9 +6710,11 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             "SELECT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
              FROM orchestration_v2_projection_provider_threads
              WHERE thread_id IS NOT NULL
-               AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1)",
+               AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1
+                    OR thread_id IN (SELECT value FROM json_each(?2)))",
         ) {
-            if let Ok(rows) = stmt.query_map([&cutoff_72h], |r| {
+            let child_ids = serde_json::json!(live_children).to_string();
+            if let Ok(rows) = stmt.query_map([&cutoff_72h, &child_ids], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1).unwrap_or(None),
@@ -6499,8 +6794,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
     }
 
-    // Also pull older (>72h or beyond top-120) threads that the user explicitly marked unread in T3
-    if !manual_unread_by_thread.is_empty() {
+    // The parent may have stopped updating days ago, or fallen outside the top 120.
+    if !manual_unread_by_thread.is_empty() || !subagents.by_parent.is_empty() {
         if let Ok(mut single_stmt) = conn.prepare(
             "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
                     COALESCE(p.workspace_root, ''), t.title, t.default_provider,
@@ -6510,28 +6805,16 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
              WHERE t.thread_id = ?1
                AND t.deleted_at IS NULL
                AND t.archived_at IS NULL
-               AND p.archived_at IS NULL",
+               AND (p.archived_at IS NULL OR ?2)",
         ) {
-            for tid in manual_unread_by_thread.keys() {
+            for tid in manual_unread_by_thread.keys().chain(subagents.by_parent.keys()) {
                 if seen_candidate_ids.contains(tid) {
                     continue;
                 }
-                if let Ok(row) = single_stmt.query_row([tid], map_candidate_row) {
+                let live = subagents.by_parent.get(tid).is_some_and(|s| s.active_subagent_count > 0);
+                if let Ok(row) = single_stmt.query_row(rusqlite::params![tid, live], map_candidate_row) {
                     seen_candidate_ids.insert(row.thread_id.clone());
                     candidate_rows.push(row);
-                }
-            }
-        }
-    }
-
-    let mut subagent_thread_ids: HashSet<String> = HashSet::new();
-    if table_exists(conn, "orchestration_v2_projection_subagents") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT child_thread_id FROM orchestration_v2_projection_subagents WHERE child_thread_id IS NOT NULL",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-                for tid in rows.flatten() {
-                    subagent_thread_ids.insert(tid);
                 }
             }
         }
@@ -6565,7 +6848,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         }
         // Skip genuine subagent threads in floating ball, but NEVER drop user-created
         // fork / handoff / compact threads (`relationshipToParent: "fork"`).
-        if is_t3_subagent_thread(&thread_id, &payload, Some(&subagent_thread_ids)) {
+        if is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents)) {
             continue;
         }
 
@@ -6578,23 +6861,23 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
         let latest_run = latest_run_by_thread.get(&thread_id);
         let run_id = latest_run.map(|r| r.run_id.as_str()).unwrap_or("");
-        let run_st = latest_run.map(|r| r.status.as_str()).unwrap_or("idle");
-        let run_requested_at = latest_run.map(|r| r.requested_at.as_str()).unwrap_or("");
-        let run_completed_at = latest_run.map(|r| r.completed_at.as_str()).unwrap_or("");
+        let own_status = latest_run.map_or("idle", |r| r.status.as_str());
+        let run_requested_at = latest_run.map_or("", |r| r.requested_at.as_str());
+        let own_is_running = server_online && is_live_t3_status(own_status);
+        let summary = subagents.by_parent.get(&thread_id);
+        let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
+        let is_running = own_is_running || active_subagent_count > 0;
+        let is_blocked = (own_is_running
+            && has_current_request(&pending_request_at, &thread_id, run_requested_at))
+            || summary.is_some_and(|s| s.has_blocked_subagent);
 
-        let is_running = server_online
-            && matches!(
-                run_st,
-                "running" | "preparing" | "starting" | "queued" | "waiting"
-            );
-        // Strict live-blocked check: thread must be actively running/waiting AND have a pending
-        // runtime request belonging to the current run (never stale historical pending rows).
-        let is_blocked = is_running
-            && pending_request_at.get(&thread_id).is_some_and(|req_at| {
-                req_at.is_empty()
-                    || run_requested_at.is_empty()
-                    || ts_gte(req_at.as_str(), run_requested_at)
-            });
+        // Evaluate a background failure as the parent's terminal event, keeping the
+        // parent thread/run identity for navigation, read and dismissal watermarks.
+        let bubbled = summary.and_then(|s| s.failure.as_ref());
+        let (run_st, run_completed_at) = match bubbled {
+            Some(f) => (f.status.as_str(), f.at.as_str()),
+            None => (own_status, latest_run.map_or("", |r| r.completed_at.as_str())),
+        };
 
         // Do NOT trust T3's `lastVisitedAt`: T3 automatically bumps `lastVisitedAt` ~15-60ms
         // after completion on the active tab (even in background) and ~120s after completion on
@@ -6626,6 +6909,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         // cleared by a higher-sequence visit/run/settle/archive event or AI-PM read/dismiss watermark.
         let manual_unread_at = manual_unread_by_thread
             .get(&thread_id)
+            .filter(|_| bubbled.is_none())
             .map(|s| s.as_str())
             .filter(|m_at| {
                 !is_blocked
@@ -6668,7 +6952,11 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             continue;
         }
 
-        let failure_detail = if run_st == "failed" {
+        let failure_detail = if let Some(f) = bubbled {
+            latest_run_by_thread.get(&f.child_id)
+                .and_then(|run| failure_by_run_id.get(&run.run_id))
+                .or_else(|| failure_by_thread_id.get(&f.child_id))
+        } else if !is_running && run_st == "failed" {
             if !run_id.is_empty() {
                 failure_by_run_id
                     .get(run_id)
@@ -6693,7 +6981,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             if is_unread {
                 unread_count += 1;
             }
-            let st = if run_st == "failed" && is_rate_limited {
+            let st = if is_rate_limited {
                 "rate_limited".to_string()
             } else {
                 run_st.to_string()
@@ -6701,7 +6989,12 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             (st, false)
         };
 
-        let hosted = native_ids_by_thread.remove(&thread_id).unwrap_or_default();
+        let mut hosted = native_ids_by_thread.remove(&thread_id).unwrap_or_default();
+        if let Some(summary) = summary {
+            for child in &summary.active_child_ids {
+                hosted.extend(native_ids_by_thread.remove(child).unwrap_or_default());
+            }
+        }
         for nid in &hosted {
             all_hosted_native_ids.insert(nid.to_lowercase());
         }
@@ -6745,10 +7038,13 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             is_sticky_issue,
             needs_reply,
             updated_at: display_updated_at,
-            started_at: if is_running && !run_requested_at.is_empty() {
-                Some(run_requested_at.to_string())
+            active_subagent_count,
+            active_subagent_title: summary.and_then(|s| s.active_subagent_titles.first().cloned()),
+            failed_subagent_title: bubbled.and_then(|f| f.title.clone()),
+            started_at: if own_is_running {
+                (!run_requested_at.is_empty()).then(|| run_requested_at.to_string())
             } else {
-                None
+                summary.and_then(|s| s.earliest_active_started_at.clone())
             },
             latest_run_id: (!run_id.is_empty()).then(|| run_id.to_string()),
             failure_class: failure_detail.and_then(|d| d.class.clone()),
@@ -8747,6 +9043,46 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
+    fn t3_search_metadata_recent_window_and_fts_cap() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(r#"
+            CREATE TABLE projection_projects(project_id PRIMARY KEY, title, workspace_root);
+            INSERT INTO projection_projects VALUES('p','项目','demo');
+            CREATE TABLE orchestration_v2_projection_threads(thread_id PRIMARY KEY, project_id, title,
+                updated_at, archived_at, deleted_at, payload_json);
+            INSERT INTO orchestration_v2_projection_threads VALUES('t','p','标题','now',NULL,NULL,'{}');
+        "#).unwrap();
+        let run = |q, deep| search_t3_conn(&c, q, None, 8, deep, Default::default()).unwrap();
+        // No messages table exists. Metadata mode must still return the thread.
+        assert_eq!(run("项", false).hits.len(), 1);
+        assert_eq!(run("标题", false).search_mode, "metadata");
+        assert!(run("正文", false).hits.is_empty());
+        c.execute_batch(&format!(r#"
+            CREATE TABLE orchestration_v2_projection_messages(
+                message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+            INSERT INTO orchestration_v2_projection_messages VALUES
+                ('first','t','user',datetime('now'),'{{"text":"越界"}}');
+            WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<={MESSAGE_WINDOW})
+            INSERT INTO orchestration_v2_projection_messages
+                SELECT x,'t','user',datetime('now'),'{{"text":"const 正文"}}' FROM n;
+            INSERT INTO orchestration_v2_projection_messages VALUES
+                ('old','t','user','2001-01-01','{{"text":"过期"}}');
+            CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(text, tokenize='trigram');
+            INSERT INTO orchestration_v2_message_search(rowid,text)
+                SELECT rowid,payload_json FROM orchestration_v2_projection_messages;
+        "#)).unwrap();
+        assert!(run("越界", true).hits.is_empty());
+        assert!(run("过期", true).hits.is_empty());
+        let deep = run("正文", true);
+        assert_eq!(deep.hits.len(), 1);
+        assert!(deep.truncated);
+        let fts = run("const", false);
+        assert_eq!(fts.search_mode, "fts");
+        assert!(fts.truncated);
+        assert_eq!(fts.hits.len(), 1);
+    }
+
+    #[test]
     fn test_compute_renamed_title_variants() {
         assert_eq!(
             compute_renamed_title("修复登录页", "rename_prefix", Some("[WIP] "), None),
@@ -9079,6 +9415,239 @@ mod tests {
             &serde_json::json!({}),
             None
         ));
+    }
+
+    fn seed_t3_subagents(conn: &Connection) -> (String, String) {
+        conn.execute_batch(r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT, scripts_json TEXT,
+                created_at TEXT, updated_at TEXT, deleted_at TEXT, default_model_selection_json TEXT,
+                default_thread_env_mode TEXT, auto_pull INTEGER, pinned_at TEXT, archived_at TEXT,
+                tracked_folders_json TEXT
+            );
+            INSERT INTO projection_projects VALUES ('p', 'Demo', 'E:\demo', '[]', '', '', NULL, NULL, NULL, 0, NULL, NULL, '[]');
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY, project_id TEXT DEFAULT 'p', title TEXT,
+                default_provider TEXT DEFAULT 'codex', runtime_mode TEXT DEFAULT 'default',
+                interaction_mode TEXT DEFAULT 'default', created_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT '2000-01-01T00:00:00Z', archived_at TEXT, deleted_at TEXT,
+                payload_json TEXT DEFAULT '{}'
+            );
+            INSERT INTO orchestration_v2_projection_threads (thread_id, title)
+                VALUES ('parent', 'Parent'), ('child', 'Child title'), ('second', 'Second');
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT,
+                requested_at TEXT, completed_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_subagents (
+                thread_id TEXT, child_thread_id TEXT, origin TEXT, status TEXT, started_at TEXT,
+                completed_at TEXT, updated_at TEXT, payload_json TEXT
+            );
+            INSERT INTO orchestration_v2_projection_subagents VALUES
+                ('parent', NULL, 'provider_native', 'idle', NULL, NULL, NULL, '{}');
+            CREATE TABLE orchestration_v2_projection_runtime_requests (thread_id TEXT, status TEXT, created_at TEXT);
+            CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+            CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);
+        "#).unwrap();
+        let done = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        let start = (Utc::now() - chrono::Duration::minutes(6)).to_rfc3339();
+        conn.execute("INSERT INTO orchestration_v2_projection_runs VALUES ('p1','parent',1,'completed',?1,?2), ('c1','child',1,'running',?1,NULL)", [&start, &done]).unwrap();
+        conn.execute(
+            r#"INSERT INTO orchestration_v2_projection_subagents VALUES
+            ('parent','child','app_owned','running',?1,NULL,?1,'{"title":"  Review  "}')
+        "#,
+            [&start],
+        )
+        .unwrap();
+        (start, done)
+    }
+
+    #[test]
+    fn test_floating_ball_aggregates_live_subagents_and_suppresses_false_completion() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (start, done) = seed_t3_subagents(&conn);
+        conn.execute_batch(r#"
+            INSERT INTO orchestration_v2_projection_provider_threads VALUES
+                ('child','idle','2000-01-01T00:00:00Z','{"nativeThreadRef":{"nativeId":"Native-ID"}}');
+            INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('child','pending','2000-01-01T00:00:00Z');
+        "#).unwrap();
+        let snapshot = |online| {
+            query_t3_floating_ball_snapshot_from_conn(&conn, online, "", &HashMap::new()).unwrap()
+        };
+        let snap = snapshot(true);
+        assert_eq!(
+            (snap.live_count, snap.working_count, snap.unread_count),
+            (1, 1, 0)
+        );
+        assert_eq!(snap.sessions.len(), 1);
+        let parent = &snap.sessions[0];
+        assert_eq!(parent.thread_id, "parent");
+        assert_eq!(parent.state, "working");
+        assert!(parent.is_live && !parent.is_unread && !parent.needs_reply);
+        assert_eq!(parent.active_subagent_count, 1);
+        assert_eq!(parent.active_subagent_title.as_deref(), Some("Review"));
+        assert_eq!(parent.started_at.as_ref(), Some(&start));
+        assert_eq!(parent.hosted_native_ids, ["Native-ID"]);
+        assert_eq!(snap.hosted_native_ids, ["native-id"]);
+        assert_eq!(snapshot(false).live_count, 0);
+
+        conn.execute(
+            "UPDATE orchestration_v2_projection_runtime_requests SET created_at=?1",
+            [&start],
+        )
+        .unwrap();
+        assert_eq!(snapshot(true).sessions[0].state, "blocked");
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET updated_at=?1 WHERE thread_id='parent'",
+            [&done],
+        )
+        .unwrap();
+        // A terminal projection wins over a stale child run. Native idle rows stay silent.
+        conn.execute("UPDATE orchestration_v2_projection_subagents SET status='completed' WHERE child_thread_id='child'", []).unwrap();
+        let finished = snapshot(true);
+        assert_eq!(finished.live_count, 0);
+        assert_eq!(finished.sessions[0].state, "completed");
+        assert!(finished.sessions[0].is_unread);
+    }
+
+    #[test]
+    fn test_floating_ball_bubbles_failed_and_rate_limited_app_owned_subagent_to_parent() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (_, done) = seed_t3_subagents(&conn);
+        let failed = (Utc::now() - chrono::Duration::minutes(2)).to_rfc3339();
+        conn.execute("UPDATE orchestration_v2_projection_subagents SET status='failed', completed_at=?1 WHERE child_thread_id='child'", [&failed]).unwrap();
+        conn.execute("UPDATE orchestration_v2_projection_runs SET status='failed', completed_at=?1 WHERE thread_id='child'", [&failed]).unwrap();
+        let snapshot = |wm: &HashMap<_, _>| {
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &done, wm).unwrap()
+        };
+        let mut wm = HashMap::new();
+        assert_eq!(snapshot(&wm).sessions[0].state, "failed");
+        // Missing run ID exercises the child thread fallback.
+        conn.execute(r#"INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('child',NULL,'error','failed',?1,'{"failure":{"class":"usage_limit","message":"Out of credits","resetAt":"2026-12-17T07:14:28Z"}}')"#, [&failed]).unwrap();
+        let snap = snapshot(&wm);
+        assert_eq!(snap.sessions.len(), 1);
+        let parent = &snap.sessions[0];
+        assert_eq!(parent.thread_id, "parent");
+        assert_eq!(parent.state, "rate_limited");
+        assert!(parent.is_unread && parent.is_sticky_issue);
+        assert_eq!(parent.updated_at, failed);
+        assert_eq!(parent.failed_subagent_title.as_deref(), Some("Review"));
+        assert_eq!(parent.failure_class.as_deref(), Some("usage_limit"));
+        assert_eq!(parent.failure_message.as_deref(), Some("Out of credits"));
+        assert_eq!(parent.reset_at.as_deref(), Some("2026-12-17T07:14:28Z"));
+        wm.insert("t3:parent".into(), failed.clone());
+        let read = snapshot(&wm);
+        assert!(!read.sessions[0].is_unread && read.sessions[0].is_sticky_issue);
+        wm.insert("t3-dismiss:parent".into(), failed);
+        assert!(snapshot(&wm).sessions.is_empty());
+        wm.clear();
+        let newer = Utc::now().to_rfc3339();
+        conn.execute("INSERT INTO orchestration_v2_projection_runs VALUES ('p2','parent',2,'completed',?1,?1)", [&newer]).unwrap();
+        conn.execute(
+            "UPDATE orchestration_v2_projection_threads SET updated_at=?1 WHERE thread_id='parent'",
+            [&newer],
+        )
+        .unwrap();
+        let retried = snapshot(&wm);
+        assert_eq!(retried.sessions[0].state, "completed");
+        assert!(retried.sessions[0].failed_subagent_title.is_none());
+    }
+
+    #[test]
+    fn test_t3_subagent_interruption_windows_and_live_sibling() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (_, done) = seed_t3_subagents(&conn);
+        let now = Utc::now().to_rfc3339();
+        conn.execute("UPDATE orchestration_v2_projection_subagents SET status='interrupted', updated_at=?1, payload_json='{}' WHERE child_thread_id='child'", [&now]).unwrap();
+        let snapshot = || {
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &done, &HashMap::new()).unwrap()
+        };
+        let snap = snapshot();
+        assert_eq!(snap.sessions[0].state, "interrupted");
+        assert_eq!(
+            snap.sessions[0].failed_subagent_title.as_deref(),
+            Some("Child title")
+        );
+        assert!(!snap.sessions[0].is_sticky_issue);
+        conn.execute("INSERT INTO orchestration_v2_projection_subagents VALUES ('parent',NULL,'provider_native','waiting',?1,NULL,?1,'{}')", [&now]).unwrap();
+        let working = snapshot();
+        assert_eq!(working.sessions[0].state, "working");
+        assert!(working.sessions[0].failed_subagent_title.is_none());
+        conn.execute_batch("UPDATE orchestration_v2_projection_subagents SET status='idle' WHERE origin='provider_native';
+            UPDATE orchestration_v2_projection_runs SET requested_at='',completed_at='' WHERE thread_id='parent';").unwrap();
+        let older = (Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
+        conn.execute(
+            "UPDATE orchestration_v2_projection_subagents SET updated_at=?1",
+            [&older],
+        )
+        .unwrap();
+        assert!(snapshot().sessions.is_empty());
+        conn.execute(
+            "UPDATE orchestration_v2_projection_subagents SET status='failed'",
+            [],
+        )
+        .unwrap();
+        let sticky = snapshot();
+        assert!(sticky.sessions[0].is_sticky_issue && !sticky.sessions[0].is_unread);
+        conn.execute(
+            "UPDATE orchestration_v2_projection_subagents SET origin='provider_native'",
+            [],
+        )
+        .unwrap();
+        assert!(snapshot().sessions.is_empty());
+    }
+
+    #[test]
+    fn test_t3_overview_marks_parent_running_with_live_subagent_without_double_counting() {
+        let home = TempDir::new().unwrap();
+        let userdata = home.path().join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let conn = Connection::open(userdata.join("statev2.sqlite")).unwrap();
+        seed_t3_subagents(&conn);
+        conn.execute_batch("INSERT INTO orchestration_v2_projection_runs VALUES ('c2','second',1,'queued',NULL,NULL);
+            INSERT INTO orchestration_v2_projection_subagents VALUES ('parent','second','app_owned','pending',NULL,NULL,NULL,'{}');").unwrap();
+        conn.execute_batch("ALTER TABLE orchestration_v2_projection_threads ADD COLUMN provider_instance_id TEXT;
+            CREATE TABLE orchestration_v2_projection_thread_item_counts (thread_id TEXT, item_count INTEGER);").unwrap();
+        let strip = crate::t3_code::query_project_threads(&conn, "p").unwrap();
+        assert_eq!(strip.len(), 1);
+        assert_eq!(strip[0].thread_id, "parent");
+        assert_eq!(strip[0].status, "running");
+        drop(conn);
+        let overview = get_t3_overview(home.path().to_str(), &[]).unwrap();
+        let parent = overview
+            .threads
+            .iter()
+            .find(|t| t.thread_id == "parent")
+            .unwrap();
+        assert!(parent.is_running && !parent.is_subagent);
+        assert_eq!(parent.active_subagent_count, 2);
+        assert_eq!(
+            overview
+                .threads
+                .iter()
+                .filter(|t| t.is_subagent && t.is_running)
+                .count(),
+            2
+        );
+        assert_eq!(overview.running_threads, 1);
+        assert_eq!(overview.projects[0].running_thread_count, 1);
+
+        let report = run_t3_thread_batch(
+            None,
+            &T3ThreadBatchRequest {
+                home_override: Some(home.path().to_string_lossy().into_owned()),
+                thread_ids: vec!["parent".into()],
+                action: "archive".into(),
+                skip_running: true,
+                skip_pinned: true,
+                dry_run: true,
+                text_arg: None,
+                replace_with: None,
+            },
+            &[],
+        ).unwrap();
+        assert_eq!((report.skipped, report.succeeded, report.failed), (1, 0, 0));
     }
 
     #[test]
@@ -9421,6 +9990,9 @@ mod tests {
             provider: "claudeAgent".to_string(),
             state: "completed".to_string(),
             is_live: false,
+            active_subagent_count: 0,
+            active_subagent_title: None,
+            failed_subagent_title: None,
             is_unread,
             marked_unread_at: None,
             is_sticky_issue: false,

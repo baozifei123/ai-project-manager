@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
   engineDisplayName,
@@ -111,6 +111,8 @@ export function ChangePoolPage({
       return "";
     }
   });
+  const deferredSearch = useDeferredValue(search);
+
   const [projectFilter, setProjectFilter] = useState<string>(() => {
     try {
       return window.sessionStorage.getItem("ai-pm-pool-project-v1") ?? "all";
@@ -205,7 +207,7 @@ export function ChangePoolPage({
   }, [includeClosed]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return items.filter((item) => {
       if (projectFilter !== "all" && item.projectId !== projectFilter) {
         return false;
@@ -229,7 +231,7 @@ export function ChangePoolPage({
       }
       return true;
     });
-  }, [items, search, projectFilter, priorityFilter, kindFilter]);
+  }, [items, deferredSearch, projectFilter, priorityFilter, kindFilter]);
 
   const selectedItems = useMemo(
     () => items.filter((i) => selectedIds.has(i.id)),

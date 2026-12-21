@@ -11,6 +11,9 @@ export interface FloatingBallSessionLike {
   startedAt?: string | null;
   resetAt?: string | null;
   failureMessage?: string | null;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
+  failedSubagentTitle?: string | null;
   engine: "claude" | "agy" | "t3";
 }
 
@@ -304,11 +307,11 @@ export function floatingBallStatusSublabel(
     }
     case "failed":
       return {
-        label: s.isUnread ? "执行出错" : "待重试",
+        label: !s.isUnread ? "待重试" : s.failedSubagentTitle ? "子代理出错" : "执行出错",
         toneClass: row.actionClass,
       };
     case "interrupted":
-      return { label: "已中断", toneClass: row.actionClass };
+      return { label: s.failedSubagentTitle ? "子代理中断" : "已中断", toneClass: row.actionClass };
     case "needs_reply":
       return { label: "待回复", toneClass: row.actionClass };
     case "unread":
@@ -320,6 +323,14 @@ export function floatingBallStatusSublabel(
       return { label: "待拍板", toneClass: row.actionClass };
     case "working": {
       const elapsed = formatElapsedCompact(s.startedAt, nowMs);
+      const count = s.activeSubagentCount ?? 0;
+      if (count > 0) {
+        const agents = count > 1 ? `子代理×${count}` : "子代理";
+        return {
+          label: elapsed ? `${agents} · ${elapsed}` : `${agents}运行中`,
+          toneClass: row.actionClass,
+        };
+      }
       return {
         label: elapsed ? `运行 ${elapsed}` : "运行中",
         toneClass: row.actionClass,

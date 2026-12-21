@@ -1,3 +1,4 @@
+import { useDeepBody } from "./SessionSearch";
 import {
   AlertTriangle,
   ArrowDown,
@@ -38,10 +39,14 @@ import {
 } from "lucide-react";
 import {
   Fragment,
+  createContext,
+  memo,
+  useContext,
   Suspense,
   lazy,
   useEffect,
   useLayoutEffect,
+  useDeferredValue,
   useMemo,
   useRef,
   useState,
@@ -308,48 +313,7 @@ function loadSavedSort(): SortKey {
   return "active";
 }
 
-export function OverviewPage({
-  projects,
-  defaultAiEngine = "claude",
-  enabledAiEngines = ["claude", "agy", "t3"],
-  stealthOverview,
-  t3ActivityMap,
-  crossEngineAlerts = null,
-  onOpenSessionsRadar,
-  onStealthChanged,
-  inspectedProjectId = null,
-  onOpenProject,
-  onDeepOpenProject,
-  onOpenProjectInSessions,
-  onQuickChangeStage,
-  onQuickChangePriority,
-  onQuickChangeGroup,
-  onQuickChangeProjectKind: _onQuickChangeProjectKind,
-  onTogglePin,
-  onToggleProtectProject,
-  onToggleHideProject,
-  showHiddenSection = false,
-  onToggleShowHiddenSection,
-  onCompleteNextChange,
-  onQuickAddChange,
-  onNewProject,
-  onAddManualProject,
-  onOpenChangePool,
-  onOpenReport,
-  onQuickCaptureForProject,
-  onRemoveProject,
-  onOpenExplorer,
-  onOpenEditor,
-  onOpenTerminal,
-  onContinueClaude,
-  onConfirm,
-  onBatchDone,
-  onBatchProjectsLinked,
-  onRestoreProjectSessions,
-  onOpenT3Thread,
-  t3HomeOverride,
-  onToast,
-}: {
+interface OverviewPageProps {
   projects: ProjectView[];
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
@@ -401,6 +365,111 @@ export function OverviewPage({
     tone?: "info" | "success" | "error",
     action?: { label: string; onClick: () => void }
   ) => void;
+}
+
+function useOverviewSearch(initialSearch: string) {
+  const [search, setSearch] = useState(initialSearch);
+  const searchBody = useDeepBody(search);
+  return { search, setSearch, searchBody };
+}
+
+const OverviewSearchContext = createContext<ReturnType<typeof useOverviewSearch> | null>(null);
+
+function OverviewSearchInput() {
+  const { search, setSearch, searchBody } = useContext(OverviewSearchContext)!;
+  return (
+    <div className="relative">
+      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+      <input
+        type="text"
+        data-search-input
+        value={search}
+        onKeyDown={searchBody.onKeyDown}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder="搜索项目或对话正文..."
+        className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
+      />
+      {search && (
+        <button
+          type="button"
+          onClick={() => setSearch("")}
+          className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function OverviewSearchHits(props: Pick<OverviewPageProps,
+  "projects" | "t3HomeOverride" | "onOpenProject" | "onOpenT3Thread" | "onStealthChanged" | "onToast"
+>) {
+  const { search, searchBody } = useContext(OverviewSearchContext)!;
+  return <OverviewConversationHitsStrip {...props} query={search} body={searchBody} />;
+}
+
+// Only the input and IPC strip subscribe to live keystrokes. The large table
+// and card trees receive the deferred value and skip the urgent render.
+export function OverviewPage(props: OverviewPageProps) {
+  const [initialUi] = useState(loadOverviewUi);
+  const live = useOverviewSearch(initialUi.search ?? "");
+  const search = useDeferredValue(live.search);
+  return (
+    <OverviewSearchContext.Provider value={live}>
+      <OverviewContent {...props} initialUi={initialUi} search={search} setSearch={live.setSearch} />
+    </OverviewSearchContext.Provider>
+  );
+}
+
+const OverviewContent = memo(function OverviewContent({
+  initialUi,
+  search,
+  setSearch,
+  projects,
+  defaultAiEngine = "claude",
+  enabledAiEngines = ["claude", "agy", "t3"],
+  stealthOverview,
+  t3ActivityMap,
+  crossEngineAlerts = null,
+  onOpenSessionsRadar,
+  onStealthChanged,
+  inspectedProjectId = null,
+  onOpenProject,
+  onDeepOpenProject,
+  onOpenProjectInSessions,
+  onQuickChangeStage,
+  onQuickChangePriority,
+  onQuickChangeGroup,
+  onQuickChangeProjectKind: _onQuickChangeProjectKind,
+  onTogglePin,
+  onToggleProtectProject,
+  onToggleHideProject,
+  showHiddenSection = false,
+  onToggleShowHiddenSection,
+  onCompleteNextChange,
+  onQuickAddChange,
+  onNewProject,
+  onAddManualProject,
+  onOpenChangePool,
+  onOpenReport,
+  onQuickCaptureForProject,
+  onRemoveProject,
+  onOpenExplorer,
+  onOpenEditor,
+  onOpenTerminal,
+  onContinueClaude,
+  onConfirm,
+  onBatchDone,
+  onBatchProjectsLinked,
+  onRestoreProjectSessions,
+  onOpenT3Thread,
+  t3HomeOverride,
+  onToast,
+}: OverviewPageProps & {
+  initialUi: Partial<OverviewUiSnapshot>;
+  search: string;
+  setSearch: (value: string) => void;
 }) {
   const claudeEnabled = enabledAiEngines.includes("claude");
   const agyEnabled = enabledAiEngines.includes("agy");
@@ -426,11 +495,6 @@ export function OverviewPage({
       );
     } catch {}
   }, [compactHealthMode]);
-  const initialUiRef = useRef<Partial<OverviewUiSnapshot> | null>(null);
-  if (initialUiRef.current === null) {
-    initialUiRef.current = loadOverviewUi();
-  }
-  const initialUi = initialUiRef.current;
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tableHeaderScrollRef = useRef<HTMLDivElement | null>(null);
   const tableBodyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -615,7 +679,6 @@ export function OverviewPage({
       initialUi.viewMode === "card" ? "card" : "table"
     )
   );
-  const [search, setSearch] = useState(initialUi.search ?? "");
   const [stageFilter, setStageFilter] = useState<LifecycleStage | "all">(
     initialUi.stageFilter ?? "all"
   );
@@ -694,26 +757,37 @@ export function OverviewPage({
     } catch {}
   }, [groupBy]);
 
+  const pendingUiSave = useRef<(() => void) | null>(null);
+  useEffect(() => () => { pendingUiSave.current?.(); }, []);
+
   // Persist filter/search/selection so navigating into a project and back keeps context
   useEffect(() => {
-    const snapshot: OverviewUiSnapshot = {
-      search,
-      stageFilter,
-      healthFilter,
-      attentionOnly,
-      dormantOnly,
-      temperatureFilter,
-      agentFilter,
-      tagFilter,
-      viewMode,
-      selectedIds: [...selectedIds],
-      scrollTop: scrollTopRef.current,
+    const save = () => {
+      const snapshot: OverviewUiSnapshot = {
+        search,
+        stageFilter,
+        healthFilter,
+        attentionOnly,
+        dormantOnly,
+        temperatureFilter,
+        agentFilter,
+        tagFilter,
+        viewMode,
+        selectedIds: [...selectedIds],
+        scrollTop: scrollTopRef.current,
+      };
+      try {
+        window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
+      } catch {
+        // ignore storage quota errors
+      }
     };
-    try {
-      window.sessionStorage.setItem(OVERVIEW_UI_KEY, JSON.stringify(snapshot));
-    } catch {
-      // ignore storage quota errors
-    }
+    pendingUiSave.current = save;
+    const timer = window.setTimeout(() => {
+      save();
+      pendingUiSave.current = null;
+    }, 300);
+    return () => window.clearTimeout(timer);
   }, [
     search,
     stageFilter,
@@ -1751,26 +1825,7 @@ export function OverviewPage({
 
           <div className="flex items-center gap-1.5">
             {/* Search */}
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                type="text"
-                data-search-input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索项目或对话正文..."
-                className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch("")}
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+            <OverviewSearchInput />
 
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
             <button
@@ -4140,9 +4195,8 @@ export function OverviewPage({
           </div>
         )}
 
-        {/* Conversation full-text search hits strip (debounced >= 2 chars, non-intrusive) */}
-        <OverviewConversationHitsStrip
-          query={search}
+        {/* Conversation full-text search hits strip (debounced, scoped) */}
+        <OverviewSearchHits
           projects={projects}
           t3HomeOverride={t3HomeOverride}
           onOpenProject={onOpenProject}
@@ -5875,4 +5929,4 @@ export function OverviewPage({
         })()}
     </div>
   );
-}
+});

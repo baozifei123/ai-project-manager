@@ -1,3 +1,4 @@
+import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
   ArrowLeft,
   Blocks,
@@ -25,7 +26,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
   engineDisplayName,
@@ -53,7 +54,6 @@ import {
   type Priority,
   type ProjectView,
   type SessionSearchHit,
-  type T3MessageSearchHit,
   type T3ProjectActivitySummary,
 } from "../types";
 import { HighlightSnippet } from "./HighlightSnippet";
@@ -241,9 +241,6 @@ export function CommandPalette({
     agyMinQuotaPct: number | null;
   } | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
-  const [t3Hits, setT3Hits] = useState<T3MessageSearchHit[]>([]);
-  const [sessionSearching, setSessionSearching] = useState(false);
   const [totalIndexed, setTotalIndexed] = useState<number | null>(null);
   const [indexingFull, setIndexingFull] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -257,8 +254,6 @@ export function CommandPalette({
       setPromptEngineOverride(null);
       setProgressUpdateFocus(false);
       setActiveIdx(0);
-      setSessionHits([]);
-      setT3Hits([]);
       window.setTimeout(() => {
         inputRef.current?.focus();
         if (initialQuery) {
@@ -522,75 +517,26 @@ export function CommandPalette({
     }
   }, [parsedProgress, progressSubmitting, progressUpdateFocus, onToast, onClose]);
 
-  // Debounced cross-project 4-engine session full-text search
-  useEffect(() => {
-    const isDirectSessionPrefix = inputModeInfo.mode === "sessions";
-    if (
-      !open ||
-      drilledProject ||
-      (!isDirectSessionPrefix && inputModeInfo.mode !== "all")
-    ) {
-      setSessionHits([]);
-      setT3Hits([]);
-      setSessionSearching(false);
-      return;
-    }
-    const trimmed = isDirectSessionPrefix ? inputModeInfo.body : query.trim();
-    const minLen = isDirectSessionPrefix || mode === "sessions" ? 1 : 2;
-    if (trimmed.length < minLen) {
-      setSessionHits([]);
-      setT3Hits([]);
-      setSessionSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setSessionSearching(true);
-    const searchAllSessionsMode = isDirectSessionPrefix || mode === "sessions";
-    const timer = window.setTimeout(() => {
-      Promise.allSettled([
-        api.searchClaudeSessions(
-          trimmed,
-          searchAllSessionsMode ? 24 : 8,
-          false,
-          null
-        ),
-        api.searchT3Messages(
-          trimmed,
-          null,
-          searchAllSessionsMode ? 12 : 4,
-          t3HomeOverride ?? null
-        ),
-      ])
-        .then(([claudeRes, t3Res]) => {
-          if (cancelled) return;
-          if (claudeRes.status === "fulfilled") {
-            setSessionHits(claudeRes.value.hits);
-            setTotalIndexed(claudeRes.value.totalIndexed);
-          } else {
-            setSessionHits([]);
-          }
-          if (t3Res.status === "fulfilled") {
-            setT3Hits(t3Res.value);
-          } else {
-            setT3Hits([]);
-          }
-        })
-        .finally(() => {
-          if (!cancelled) setSessionSearching(false);
-        });
-    }, 180);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [open, query, mode, t3HomeOverride, drilledProject, inputModeInfo]);
+  const direct = inputModeInfo.mode === "sessions";
+  const sessionsOnly = direct || mode === "sessions";
+  const sessionQuery = open && !drilledProject && (direct || inputModeInfo.mode === "all")
+    ? inputModeInfo.body.trim() : "";
+  const body = useDeepBody(sessionQuery);
+  const { sessionHits, t3Hits, searching: sessionSearching, truncated, totalIndexed: count } =
+    useSessionSearch({
+      query: sessionQuery, scope: "palette", deep: body.deep,
+      sessionLimit: sessionsOnly ? 24 : 8, t3Limit: sessionsOnly ? 12 : 4, home: t3HomeOverride,
+    });
+  useEffect(() => { if (count !== undefined) setTotalIndexed(count); }, [count]);
+  const deferredMode = useDeferredValue(inputModeInfo);
+  const deferredQuery = useDeferredValue(query);
 
   const items = useMemo<PaletteItem[]>(() => {
     // Mode 1: Drilled into a specific project (Raycast-style sub-actions)
     if (drilledProject) {
       const p = drilledProject;
       const title = projectTitle(p);
-      const q = query.trim().toLowerCase();
+      const q = deferredQuery.trim().toLowerCase();
       const effEngine = resolveEffectiveEngine(p, {
         defaultAiEngine,
         enabledAiEngines,
@@ -794,17 +740,17 @@ export function CommandPalette({
 
     // Mode 2: Inline forms (`+` capture, `@` direct prompt, `#` progress log)
     if (
-      inputModeInfo.mode === "capture" ||
-      inputModeInfo.mode === "prompt" ||
-      inputModeInfo.mode === "progress"
+      deferredMode.mode === "capture" ||
+      deferredMode.mode === "prompt" ||
+      deferredMode.mode === "progress"
     ) {
       return [];
     }
 
-    const q = inputModeInfo.body.toLowerCase();
+    const q = deferredMode.body.toLowerCase();
 
     const projectItems: PaletteItem[] =
-      inputModeInfo.mode === "commands"
+      deferredMode.mode === "commands"
         ? []
         : [...projects]
             .sort((a, b) => {
@@ -1095,7 +1041,7 @@ export function CommandPalette({
         a.subtitle.toLowerCase().includes(q)
     );
 
-    if (inputModeInfo.mode === "commands") {
+    if (deferredMode.mode === "commands") {
       return actions;
     }
 
@@ -1159,7 +1105,7 @@ export function CommandPalette({
       kind: "session",
       title: `[T3] ${hit.threadTitle}`,
       subtitle: `[${hit.projectTitle}] ${hit.snippet}`,
-      badge: `${hit.matchCount} 处命中`,
+      badge: hit.role === "thread" ? "会话信息" : `${hit.matchCount} 处命中`,
       onSelect: () => {
         onClose();
         if (onOpenT3Thread) {
@@ -1172,15 +1118,15 @@ export function CommandPalette({
 
     const combinedSessions = [...sessionItems, ...t3SessionItems];
 
-    if (mode === "sessions" || inputModeInfo.mode === "sessions") {
+    if (mode === "sessions" || deferredMode.mode === "sessions") {
       return combinedSessions;
     }
     return [...projectItems, ...combinedSessions, ...actions];
   }, [
     drilledProject,
-    inputModeInfo,
+    deferredMode,
     projects,
-    query,
+    deferredQuery,
     mode,
     sessionHits,
     t3Hits,
@@ -1230,6 +1176,12 @@ export function CommandPalette({
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (sessionsOnly && e.target === inputRef.current && body.onKeyDown(e)) return;
+    if (e.key === "Enter" && deferredQuery !== query && (direct || inputModeInfo.mode === "all")) {
+      e.preventDefault();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       onClose();
@@ -1545,7 +1497,7 @@ export function CommandPalette({
             drilledProject
               ? `搜索「${projectTitle(drilledProject)}」的专属动作...`
               : mode === "sessions" || inputModeInfo.mode === "sessions"
-              ? "输入对话关键词全文检索四引擎历史会话（Enter 智能接入/续聊）"
+              ? "搜索四引擎会话，短词按 Enter 搜近期正文"
               : "搜项目/会话 · @ 发Prompt · # 记进展 · ? 搜全文 · + 待改 · > 命令"
           }
           className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
@@ -1556,6 +1508,7 @@ export function CommandPalette({
       </div>
 
       {/* Mode Switcher Bar (hidden while drilled or in + / > prefix modes) */}
+      <SearchHint body={body} truncated={truncated} buttonOnly={!sessionsOnly} />
       {!drilledProject && inputModeInfo.mode === "all" && (
         <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)]/70 bg-[var(--surface-base)]/60 px-4 py-1.5 text-[11px]">
           <div className="inline-flex rounded-md bg-[var(--surface-panel)] p-0.5">
@@ -1950,8 +1903,8 @@ export function CommandPalette({
                         )}
                       </div>
                       <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {item.kind === "session" && query.trim() ? (
-                          <HighlightSnippet text={item.subtitle} query={query} />
+                        {item.kind === "session" && deferredQuery.trim() ? (
+                          <HighlightSnippet text={item.subtitle} query={deferredMode.body} />
                         ) : (
                           item.subtitle
                         )}

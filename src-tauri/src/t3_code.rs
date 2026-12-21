@@ -206,6 +206,11 @@ fn try_list_t3_project_threads_from_sqlite(project_path: &str) -> Option<Vec<T3T
         return Some(Vec::new());
     };
 
+    query_project_threads(&conn, &project_id)
+}
+
+pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Option<Vec<T3ThreadItem>> {
+    let (running, children) = crate::t3code::t3_project_thread_activity(conn);
     let mut stmt = conn
         .prepare(
             "SELECT t.thread_id, t.title, t.default_provider, t.provider_instance_id,
@@ -214,33 +219,54 @@ fn try_list_t3_project_threads_from_sqlite(project_path: &str) -> Option<Vec<T3T
              FROM orchestration_v2_projection_threads t
              LEFT JOIN orchestration_v2_projection_thread_item_counts c ON c.thread_id = t.thread_id
              WHERE t.project_id = ?1 AND t.deleted_at IS NULL AND t.archived_at IS NULL
-             ORDER BY t.updated_at DESC
+               AND t.thread_id NOT IN (SELECT value FROM json_each(?2))
+             ORDER BY t.thread_id IN (SELECT value FROM json_each(?3)) DESC, t.updated_at DESC
              LIMIT 20",
         )
         .ok()?;
     let rows = stmt
-        .query_map([project_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })
+        .query_map(
+            rusqlite::params![
+                project_id,
+                serde_json::json!(children).to_string(),
+                serde_json::json!(running).to_string()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            },
+        )
         .ok()?;
 
     let mut out = Vec::new();
-    for (thread_id, title, default_provider, provider_instance_id, updated_at, payload_json, item_count) in rows.flatten() {
+    for (
+        thread_id,
+        title,
+        default_provider,
+        provider_instance_id,
+        updated_at,
+        payload_json,
+        item_count,
+    ) in rows.flatten()
+    {
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
-        let status = payload
-            .get("status")
-            .or_else(|| payload.get("state"))
-            .and_then(Value::as_str)
-            .unwrap_or("idle")
-            .to_string();
+        let status = if running.contains(&thread_id) {
+            "running".to_owned()
+        } else {
+            payload
+                .get("status")
+                .or_else(|| payload.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("idle")
+                .to_string()
+        };
         let model = payload
             .get("modelSelection")
             .and_then(|m| m.get("model"))

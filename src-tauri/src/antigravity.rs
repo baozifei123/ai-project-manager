@@ -979,12 +979,15 @@ fn search_agy_db_at(
     query: &str,
     project_key_filter: Option<&str>,
     limit: usize,
+    deep: bool,
+    token: crate::search_control::SearchToken,
 ) -> Vec<SessionSearchHit> {
     let Some(conn) = open_conv_db_readonly(db_path) else {
         return Vec::new();
     };
+    let _guard = token.watch(&conn);
     let trimmed = query.trim();
-    if trimmed.is_empty() {
+    if token.cancelled() || trimmed.is_empty() {
         return Vec::new();
     }
 
@@ -993,7 +996,8 @@ fn search_agy_db_at(
 
     // 1. Try FTS5 search over conversations_fts joined with conversation_summaries
     let fts_q = sanitize_fts5_query(trimmed);
-    if !fts_q.is_empty() {
+    let metadata = !deep && trimmed.chars().count() < 3;
+    if !metadata && !fts_q.is_empty() {
         if let Ok(mut stmt) = conn.prepare(
             "SELECT f.conversation_id, COALESCE(NULLIF(s.title, ''), f.title), \
                     snippet(conversations_fts, -1, '[', ']', '…', 24), \
@@ -1061,13 +1065,19 @@ fn search_agy_db_at(
 
     // 2. Fallback LIKE search on conversation_summaries title/preview/workspace_uris
     let like_pat = format!("%{}%", trimmed.to_lowercase());
-    if let Ok(mut stmt) = conn.prepare(
+    let sql = if metadata {
+        "SELECT conversation_id, title, title, workspace_uris, last_modified_time, status, not_fully_idle
+         FROM conversation_summaries WHERE instr(lower(title), ?1) OR instr(lower(workspace_uris), ?1)
+           OR instr(lower(conversation_id), ?1) ORDER BY last_modified_time DESC LIMIT ?2"
+    } else {
         "SELECT conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle \
          FROM conversation_summaries \
          WHERE LOWER(title) LIKE ?1 OR LOWER(preview) LIKE ?1 OR LOWER(workspace_uris) LIKE ?1 \
          ORDER BY last_modified_time DESC \
-         LIMIT ?2",
-    ) {
+         LIMIT ?2"
+    };
+    let like_pat = if metadata { trimmed.to_lowercase() } else { like_pat };
+    if let Ok(mut stmt) = conn.prepare(sql) {
         if let Ok(rows) = stmt.query_map(rusqlite::params![like_pat, (limit * 2) as i64], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -1132,22 +1142,57 @@ pub fn search_agy_sessions_at(
     limit: usize,
     include_desktop: bool,
 ) -> Vec<SessionSearchHit> {
-    let pk = project_path_filter
-        .map(path_key)
-        .filter(|s| !s.is_empty());
-    let mut hits = search_agy_db_at(
-        &agy_cli_conv_db_path_at(home),
+    let pk = project_path_filter.map(path_key).filter(|s| !s.is_empty());
+    search_agy_sources(
+        home,
         query,
         pk.as_deref(),
         limit,
+        include_desktop,
+        true,
+        Default::default(),
+    )
+}
+
+pub(crate) fn search_agy_interactive(
+    query: &str,
+    limit: usize,
+    desktop: bool,
+    deep: bool,
+    token: crate::search_control::SearchToken,
+) -> Vec<SessionSearchHit> {
+    let Some(home) = home_dir() else {
+        return Vec::new();
+    };
+    search_agy_sources(&home, query, None, limit.clamp(1, 60), desktop, deep, token)
+}
+
+fn search_agy_sources(
+    home: &Path,
+    query: &str,
+    pk: Option<&str>,
+    limit: usize,
+    include_desktop: bool,
+    deep: bool,
+    token: crate::search_control::SearchToken,
+) -> Vec<SessionSearchHit> {
+    let mut hits = search_agy_db_at(
+        &agy_cli_conv_db_path_at(home),
+        query,
+        pk,
+        limit,
+        deep,
+        token,
     );
     if include_desktop && hits.len() < limit {
         let mut seen: HashSet<String> = hits.iter().map(|h| h.session_id.clone()).collect();
         for h in search_agy_db_at(
             &agy_desktop_conv_db_path_at(home),
             query,
-            pk.as_deref(),
+            pk,
             limit,
+            deep,
+            token,
         ) {
             if seen.insert(h.session_id.clone()) {
                 hits.push(h);
@@ -4417,6 +4462,10 @@ mod tests {
         let act = build_all_agy_activity_map_at(home, false);
         assert_eq!(act.get(&path_key("E:\\code\\demo")).unwrap().live_count, 1);
 
+        let short = |q, deep| search_agy_sources(home, q, None, 10, false, deep, Default::default());
+        assert_eq!(short("登录", false).len(), 1);
+        assert!(short("回调", false).is_empty());
+        assert_eq!(short("回调", true).len(), 1);
         let hits = search_agy_sessions_at(home, "OAuth", Some("E:\\code\\demo"), 10, false);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].engine, "agy");

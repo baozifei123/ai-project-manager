@@ -64,6 +64,9 @@ interface NotableBallSession {
   latestRunId?: string | null;
   failureClass?: string | null;
   failureMessage?: string | null;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
+  failedSubagentTitle?: string | null;
   resetAt?: string | null;
   engine: "claude" | "agy" | "t3";
   t3Provider?: string;
@@ -517,6 +520,9 @@ export function FloatingBallPage() {
               latestRunId: t.latestRunId ?? null,
               failureClass: t.failureClass ?? null,
               failureMessage: t.failureMessage ?? null,
+              activeSubagentCount: t.activeSubagentCount,
+              activeSubagentTitle: t.activeSubagentTitle,
+              failedSubagentTitle: t.failedSubagentTitle,
               resetAt: t.resetAt ?? null,
               engine: "t3" as const,
               t3Provider: t.provider,
@@ -597,18 +603,22 @@ export function FloatingBallPage() {
             if (!initializedPollRef.current) continue;
             const prev = prevMap.get(key);
             const title = t.title || t.projectTitle;
+            const subject = t.failedSubagentTitle
+              ? `会话「${title}」的子代理「${t.failedSubagentTitle}」`
+              : `会话「${title}」`;
             const wasActive = prev === "working" || prev === "live_blocked";
             const updatedMs = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
             // Short-run / instant-failure fallback: if a fresh terminal unread event arrived
             // after this floating ball mounted, notify even if we never caught its `working` poll.
             // Never fire a fake "任务已完成" desktop toast when the user manually marked unread in T3.
             const isFreshUnseenTerminal =
-              prev === undefined &&
+              (prev === undefined || (t.failedSubagentTitle && prev !== eff)) &&
               t.isUnread &&
               !t.markedUnreadAt &&
               Number.isFinite(updatedMs) &&
               updatedMs >= mountedAtMsRef.current - 5_000;
-            const terminalNotifyKey = `${key}:${t.latestRunId || t.updatedAt}:${eff}`;
+            const eventId = t.failedSubagentTitle ? t.updatedAt : t.latestRunId || t.updatedAt;
+            const terminalNotifyKey = `${key}:${eventId}:${eff}`;
             const shouldFireTerminal =
               (wasActive || isFreshUnseenTerminal) &&
               !notifiedTerminalKeysRef.current.has(terminalNotifyKey);
@@ -631,8 +641,8 @@ export function FloatingBallPage() {
                   .sendDesktopNotification(
                     "T3 Code 额度受限",
                     resetInfo && !resetInfo.ready
-                      ? `会话「${title}」已触发额度受限（预计 ${resetInfo.clockText} 恢复），将常驻悬浮窗提醒`
-                      : `会话「${title}」已触发额度受限，将常驻悬浮窗提醒直至解决`
+                      ? `${subject}已触发额度受限（预计 ${resetInfo.clockText} 恢复），将常驻悬浮窗提醒`
+                      : `${subject}已触发额度受限，将常驻悬浮窗提醒直至解决`
                   )
                   .catch(() => {});
               }
@@ -644,8 +654,8 @@ export function FloatingBallPage() {
                   .sendDesktopNotification(
                     "T3 Code 任务执行出错",
                     t.failureMessage
-                      ? `会话「${title}」失败：${t.failureMessage}`
-                      : `会话「${title}」执行失败，点击悬浮球可一键查看报错`
+                      ? `${subject}失败：${t.failureMessage}`
+                      : `${subject}执行失败，点击悬浮球可一键查看报错`
                   )
                   .catch(() => {});
               }
@@ -656,7 +666,7 @@ export function FloatingBallPage() {
                 api
                   .sendDesktopNotification(
                     "T3 Code 任务已中断",
-                    `会话「${title}」已中断，点击悬浮球可一键查看现场`
+                    `${subject}已中断，点击悬浮球可一键查看现场`
                   )
                   .catch(() => {});
               }
@@ -1580,8 +1590,10 @@ export function FloatingBallPage() {
                     ]
                       .filter(Boolean)
                       .join(" · "),
+                    s.activeSubagentTitle ? `运行中的子代理 · ${s.activeSubagentTitle}` : null,
+                    s.failedSubagentTitle ? `子代理 · ${s.failedSubagentTitle}` : null,
                     rowTooltip,
-                  ].join("\n");
+                  ].filter(Boolean).join("\n");
 
                   const rowKey = `${s.engine}:${s.id}`;
                   const isPreviewOpen = inlinePreviewKey === rowKey;

@@ -18,6 +18,7 @@ pub mod models;
 pub mod rankings;
 pub mod project_dirs;
 pub mod scanner;
+mod search_control;
 pub mod session_search;
 pub mod skill_security;
 pub mod t3_code;
@@ -2245,6 +2246,7 @@ pub fn run() {
             commands::hibernate_idle_agent_sessions,
             commands::hibernate_project_idle_agent_sessions,
             commands::hibernate_agent_session,
+            commands::cancel_session_search,
             commands::search_claude_sessions,
             commands::rebuild_session_search_index,
             commands::scan_skill_security,

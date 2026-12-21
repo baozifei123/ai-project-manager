@@ -482,6 +482,18 @@ fn phase2_search_ai_doctor_cli_backup_and_report_contracts() {
     assert_eq!(search_json["totalHits"], Value::from(1));
     assert_eq!(search_json["t3Hits"][0]["threadId"], Value::String("t3_th1".into()));
 
+    // The CLI has no watcher or Enter step. A short, body-only term must work directly.
+    let conn = Connection::open(t3_home.join("userdata/statev2.sqlite")).unwrap();
+    conn.execute("UPDATE orchestration_v2_projection_messages SET created_at=datetime('now')", []).unwrap();
+    drop(conn);
+    let short = run_aipm(&["search", "Qu", "--engine", "t3", "--json"], None, &envs);
+    assert!(short.status.success());
+    let short = parse_stdout_json(&short);
+    assert_eq!(short["t3Hits"][0]["threadId"], "t3_th1");
+    assert_eq!(short["totalHits"], 1);
+    assert_eq!(short["totalIndexed"], 0);
+    assert_eq!(short["newlyIndexed"], 0);
+
     let bad_engine = run_aipm(&["search", "foo", "--engine", "invalid", "--json"], None, &envs);
     assert!(!bad_engine.status.success());
     assert_eq!(parse_stdout_json(&bad_engine)["ok"], Value::Bool(false));

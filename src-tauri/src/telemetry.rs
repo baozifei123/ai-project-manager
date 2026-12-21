@@ -4371,6 +4371,22 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
         }
     });
 
+    // Independent worker: one pending dirty bit, no telemetry locks during indexing.
+    // Coalesce bursts, but still refresh during a continuously streaming session.
+    let (index_dirty, changes) = std::sync::mpsc::sync_channel(1);
+    let index_db = db.clone();
+    std::thread::spawn(move || {
+        loop {
+            if let Err(error) = crate::session_search::rebuild_session_search_index(&index_db, false) {
+                eprintln!("会话索引同步失败: {error}");
+            }
+            if changes.recv().is_err() { break; }
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(5)
+                && changes.recv_timeout(Duration::from_millis(650)).is_ok() {}
+        }
+    });
+
     // 2. Event-driven OS file watcher for zero-syscall desktop queries
     std::thread::spawn(move || {
         use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
@@ -4394,6 +4410,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
         let t3_userdata = crate::t3code::resolve_t3_home(t3_override.as_deref()).join("userdata");
         let codex_home = codex::codex_home_dir();
         let codex_sessions_dir = codex_home.join("sessions");
+        let codex_archive = codex_home.join("archived_sessions");
         let agy_cli = home.join(".gemini").join("antigravity-cli");
         let agy_desk = home.join(".gemini").join("antigravity");
         let cc_switch_dir = home.join(".cc-switch");
@@ -4416,6 +4433,9 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
             } else {
                 Ok(())
             };
+            if codex_archive.is_dir() {
+                let _ = watcher.watch(&codex_archive, RecursiveMode::Recursive);
+            }
             WATCHED_CODEX.store(true, Ordering::Release);
             watched_any = true;
         }
@@ -4490,6 +4510,11 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
             }
             let mut dirty_source: Option<&'static str> = None;
             for p in ev.paths {
+                if (p.starts_with(&claude_projects) || p.starts_with(&codex_sessions_dir) || p.starts_with(&codex_archive))
+                    && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+                {
+                    let _ = index_dirty.try_send(());
+                }
                 if p.starts_with(&claude_projects) {
                     if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jsonl")) {
                         if let Ok(mut g) = dirty_claude_paths().lock() {

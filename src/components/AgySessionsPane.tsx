@@ -9,7 +9,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
@@ -36,6 +36,7 @@ export function AgySessionsPane({
 }) {
   const [filter, setFilter] = useState<"all" | "live" | "pinned">("all");
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
@@ -70,7 +71,7 @@ export function AgySessionsPane({
   };
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return sessions
       .filter((s) => {
         if (filter === "live" && !s.isLive) return false;
@@ -91,7 +92,7 @@ export function AgySessionsPane({
         if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
         return (b.updatedTs ?? 0) - (a.updatedTs ?? 0);
       });
-  }, [sessions, filter, query]);
+  }, [sessions, filter, deferredQuery]);
 
   const liveCount = sessions.filter((s) => s.isLive).length;
   const pinnedCount = sessions.filter((s) => s.isPinned).length;

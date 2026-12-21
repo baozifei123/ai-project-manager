@@ -1338,7 +1338,24 @@ export interface SessionSearchHit {
   engine?: AiEngine;
 }
 
-export interface SessionSearchResponse {
+export type SearchScope = "overview" | "palette" | "t3_pane" | "stealth" | "codex";
+
+export interface SearchOptions {
+  searchScope?: SearchScope;
+  deepBody?: boolean;
+}
+
+export interface SearchStatus {
+  searchMode?: "metadata" | "recent" | "fts";
+  truncated?: boolean;
+  cancelled?: boolean;
+}
+
+export interface T3SearchResponse extends SearchStatus {
+  hits: T3MessageSearchHit[];
+}
+
+export interface SessionSearchResponse extends SearchStatus {
   hits: SessionSearchHit[];
   totalIndexed: number;
   newlyIndexed: number;
@@ -1940,6 +1957,8 @@ export interface T3ThreadEntry {
   interactionMode: string;
   latestRunStatus: string;
   isRunning: boolean;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
   isPinned: boolean;
   pinnedAt: string | null;
   isArchived: boolean;
@@ -2257,6 +2276,9 @@ export interface T3FloatingBallSession {
   updatedAt: string;
   startedAt?: string | null;
   latestRunId?: string | null;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
+  failedSubagentTitle?: string | null;
   failureClass?: string | null;
   failureMessage?: string | null;
   resetAt?: string | null;

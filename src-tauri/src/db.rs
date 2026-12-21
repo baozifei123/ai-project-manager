@@ -2543,7 +2543,7 @@ impl Database {
     }
 
     pub fn get_settings(&self) -> Result<AppSettings, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = self.lock_read()?;
         let mut settings = AppSettings::default();
         let mut stmt = conn
             .prepare("SELECT key, value FROM settings")

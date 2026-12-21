@@ -17,7 +17,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { McpHealthPanel } from "./ai-config/McpHealthPanel";
 import { clearAllAiConfigCaches } from "../lib/aiConfigCache";
@@ -141,6 +141,7 @@ export function AiAssetsPage({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [tab, setTab] = useState<AssetsTab>(loadSavedAssetsTab);
   const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search);
   const [mcpFilter, setMcpFilter] = useState<McpFilter>("all");
   const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
   const handledAutoCheckRef = useRef(0);
@@ -255,7 +256,7 @@ export function AiAssetsPage({
     }
   };
 
-  const q = search.trim().toLowerCase();
+  const q = deferredSearch.trim().toLowerCase();
 
   const allOutdatedPlugins = useMemo(
     () => (inventory?.plugins ?? []).filter((p) => p.status === "outdated"),

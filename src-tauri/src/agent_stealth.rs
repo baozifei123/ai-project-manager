@@ -1230,13 +1230,51 @@ pub fn apply_unread_watermarks(
     overview.unread_count = unread;
 }
 
-static STEALTH_SNAPSHOT_CACHE: std::sync::OnceLock<
-    Mutex<Option<(std::time::Instant, AgentStealthOverview)>>,
-> = std::sync::OnceLock::new();
+type SearchStates = std::sync::Arc<HashMap<String, &'static str>>;
 
-fn stealth_snapshot_cache(
-) -> &'static Mutex<Option<(std::time::Instant, AgentStealthOverview)>> {
-    STEALTH_SNAPSHOT_CACHE.get_or_init(|| Mutex::new(None))
+struct CachedStealth {
+    at: Instant,
+    overview: AgentStealthOverview,
+    states: SearchStates,
+}
+
+fn stealth_snapshot_cache() -> &'static Mutex<Option<CachedStealth>> {
+    static CACHE: Mutex<Option<CachedStealth>> = Mutex::new(None);
+    &CACHE
+}
+
+pub(crate) fn search_states(ov: &AgentStealthOverview) -> SearchStates {
+    let mut states = HashMap::new();
+    for h in &ov.hidden_agents {
+        states.insert(h.record.id.to_lowercase(), "hidden");
+        if let Some(sid) = &h.record.session_id {
+            states.insert(sid.to_lowercase(), "hidden");
+        }
+    }
+    for a in &ov.visible_agents {
+        let state = if a.state == "blocked" {
+            "blocked"
+        } else if a.is_live && a.state == "working" {
+            "working"
+        } else if a.is_live {
+            "live"
+        } else {
+            "visible"
+        };
+        states.insert(a.id.to_lowercase(), state);
+        if let Some(sid) = &a.session_id {
+            states.insert(sid.to_lowercase(), state);
+        }
+    }
+    std::sync::Arc::new(states)
+}
+
+pub(crate) fn search_snapshot() -> Option<SearchStates> {
+    stealth_snapshot_cache()
+        .try_lock()
+        .ok()?
+        .as_ref()
+        .map(|cached| cached.states.clone())
 }
 
 pub fn invalidate_stealth_cache() {
@@ -1248,8 +1286,13 @@ pub fn invalidate_stealth_cache() {
 pub fn inspect_agent_stealth_state() -> Result<AgentStealthOverview, String> {
     let paths = StealthPaths::default_user()?;
     let ov = inspect_agent_stealth_state_at(&paths)?;
+    let snapshot = CachedStealth {
+        at: Instant::now(),
+        states: search_states(&ov),
+        overview: ov.clone(),
+    };
     if let Ok(mut guard) = stealth_snapshot_cache().lock() {
-        *guard = Some((std::time::Instant::now(), ov.clone()));
+        *guard = Some(snapshot);
     }
     Ok(ov)
 }
@@ -1260,9 +1303,9 @@ pub fn inspect_agent_stealth_state_cached(
     max_age: std::time::Duration,
 ) -> Result<AgentStealthOverview, String> {
     if let Ok(guard) = stealth_snapshot_cache().lock() {
-        if let Some((at, ref cached)) = *guard {
-            if at.elapsed() <= max_age {
-                return Ok(cached.clone());
+        if let Some(ref cached) = *guard {
+            if cached.at.elapsed() <= max_age {
+                return Ok(cached.overview.clone());
             }
         }
     }

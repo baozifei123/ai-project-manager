@@ -1,3 +1,4 @@
+import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
   AlertTriangle,
   Archive,
@@ -12,7 +13,7 @@ import {
   Search,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
@@ -55,8 +56,13 @@ export function CodexSessionsPane({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cliStatus, setCliStatus] = useState<CodexCliStatus | null>(null);
-  const [ftsHits, setFtsHits] = useState<SessionSearchHit[]>([]);
-  const [ftsSearching, setFtsSearching] = useState(false);
+  const deferredQuery = useDeferredValue(query);
+  const body = useDeepBody(query);
+  const { sessionHits: ftsHits, searching: ftsSearching, truncated } = useSessionSearch({
+    query, deep: body.deep, sessionLimit: 30,
+    scope: "codex", engine: "codex", history: includeArchived,
+  });
+
   const reqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -65,34 +71,6 @@ export function CodexSessionsPane({
       .then(setCliStatus)
       .catch(() => {});
   }, []);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setFtsHits([]);
-      setFtsSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setFtsSearching(true);
-    const timer = window.setTimeout(() => {
-      api
-        .searchClaudeSessions(q, 30, includeArchived, "codex")
-        .then((res) => {
-          if (!cancelled) setFtsHits(res.hits);
-        })
-        .catch(() => {
-          if (!cancelled) setFtsHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setFtsSearching(false);
-        });
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [query, includeArchived]);
 
   const ftsHitById = useMemo(() => {
     const map = new Map<string, SessionSearchHit>();
@@ -186,7 +164,7 @@ export function CodexSessionsPane({
   }, [sessions, resolveProject]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return sessions.filter((s) => {
       const proj = resolveProject(s.cwd);
       if (projectFilter !== "all") {
@@ -205,10 +183,10 @@ export function CodexSessionsPane({
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [sessions, query, projectFilter, resolveProject, ftsHitById]);
+  }, [sessions, deferredQuery, projectFilter, resolveProject, ftsHitById]);
 
   const extraFtsHits = useMemo(() => {
-    if (query.trim().length < 2 || ftsHits.length === 0) return [];
+    if (!deferredQuery.trim() || ftsHits.length === 0) return [];
     const shownIds = new Set(filtered.map((s) => s.id.toLowerCase()));
     return ftsHits.filter((h) => {
       if (shownIds.has(h.sessionId.toLowerCase())) return false;
@@ -219,7 +197,7 @@ export function CodexSessionsPane({
       }
       return true;
     });
-  }, [query, ftsHits, filtered, projectFilter, resolveProject]);
+  }, [deferredQuery, ftsHits, filtered, projectFilter, resolveProject]);
 
   const activeCount = useMemo(
     () => sessions.filter((s) => !s.archived).length,
@@ -362,18 +340,20 @@ export function CodexSessionsPane({
               type="text"
               data-search-input
               value={query}
+              onKeyDown={body.onKeyDown}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索 Codex 标题、目录、分支或对话正文..."
               className="w-72 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
             />
             {ftsSearching && (
               <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-amber-600 dark:text-amber-400">
-                搜正文…
+                检索中…
               </span>
             )}
           </div>
         </div>
 
+        <SearchHint body={body} truncated={truncated} />
         {loading && sessions.length === 0 ? (
           <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-12 text-center text-xs text-[var(--text-muted)]">
             正在读取本机 Codex 会话记录...
@@ -436,9 +416,9 @@ export function CodexSessionsPane({
                     {ftsHit?.snippet ? (
                       <p className="line-clamp-2 rounded-md border border-amber-500/20 bg-amber-500/[0.06] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                         <span className="mr-1.5 rounded bg-amber-500/20 px-1 py-0.5 text-[9.5px] font-medium text-amber-700 dark:text-amber-300">
-                          正文命中
+                          会话命中
                         </span>
-                        <HighlightSnippet text={ftsHit.snippet} query={query} />
+                        <HighlightSnippet text={ftsHit.snippet} query={deferredQuery} />
                       </p>
                     ) : s.preview && s.preview !== s.name ? (
                       <p className="line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
@@ -545,7 +525,7 @@ export function CodexSessionsPane({
             >
               <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-amber-500/[0.06] px-4 py-2 text-[11px] font-medium text-amber-800 dark:text-amber-200">
                 <span>
-                  其他 / 已归档 Codex 记录中另有 {extraFtsHits.length} 条对话正文命中
+                  其他 / 已归档 Codex 记录中另有 {extraFtsHits.length} 条会话命中
                 </span>
                 {!includeArchived && (
                   <button
@@ -584,7 +564,7 @@ export function CodexSessionsPane({
                         </div>
                         {h.snippet && (
                           <p className="line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-                            <HighlightSnippet text={h.snippet} query={query} />
+                            <HighlightSnippet text={h.snippet} query={deferredQuery} />
                           </p>
                         )}
                       </div>

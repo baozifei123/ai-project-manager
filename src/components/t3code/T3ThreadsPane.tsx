@@ -1,3 +1,4 @@
+import { SearchHint, useDeepBody, useSessionSearch } from "../SessionSearch";
 import {
   Archive,
   ArchiveRestore,
@@ -27,7 +28,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useDeferredValue, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { api, copyTextToClipboard } from "../../api";
 import { HighlightSnippet } from "../HighlightSnippet";
 import { formatRelativeTime } from "../../lib/promptBundle";
@@ -46,7 +47,6 @@ import {
 } from "../../lib/t3codeUtils";
 import type {
   T3BatchActionReport,
-  T3MessageSearchHit,
   T3Overview,
   T3ProjectBatchAction,
   T3ThreadBatchAction,
@@ -131,8 +131,6 @@ export function T3ThreadsPane({
   const [previewThread, setPreviewThread] = useState<T3ThreadEntry | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [searchMode, setSearchMode] = useState<"title" | "fulltext">("title");
-  const [ftsHits, setFtsHits] = useState<T3MessageSearchHit[]>([]);
-  const [ftsLoading, setFtsLoading] = useState(false);
   const [exportModalIds, setExportModalIds] = useState<string[] | null>(null);
 
   // Modals for rename / broadcast / batch-start / dry-run preview
@@ -184,47 +182,16 @@ export function T3ThreadsPane({
     }
   }, [initialPreviewThreadId, overview.threads, onClearInitialPreviewThread]);
 
-  // Debounced full-text message search across 20k+ messages
+  const deferredFilter = useDeferredValue(filter);
+  const fullQuery = searchMode === "fulltext" ? filter.query : "";
+  const body = useDeepBody(fullQuery);
+  const { t3Hits: ftsHits, searching: ftsLoading, truncated, error } = useSessionSearch({
+    query: fullQuery, scope: "t3_pane", t3Limit: 40, project: filter.projectId,
+    home: homeOverride, deep: body.deep,
+  });
   useEffect(() => {
-    if (searchMode !== "fulltext") {
-      setFtsHits([]);
-      setFtsLoading(false);
-      return;
-    }
-    const q = filter.query.trim();
-    if (q.length < 1) {
-      setFtsHits([]);
-      setFtsLoading(false);
-      return;
-    }
-    let alive = true;
-    setFtsLoading(true);
-    const timer = window.setTimeout(() => {
-      api
-        .searchT3Messages(
-          q,
-          filter.projectId === "all" ? null : filter.projectId,
-          40,
-          homeOverride
-        )
-        .then((res) => {
-          if (alive) setFtsHits(res);
-        })
-        .catch((err) => {
-          if (alive) {
-            setFtsHits([]);
-            onToast(`全文检索失败: ${String(err)}`, "error");
-          }
-        })
-        .finally(() => {
-          if (alive) setFtsLoading(false);
-        });
-    }, 240);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [searchMode, filter.query, filter.projectId, homeOverride, onToast]);
+    if (error) onToast("检索失败: " + error, "error");
+  }, [error, onToast]);
 
   const providers = useMemo(() => {
     const s = new Set<string>();
@@ -233,8 +200,8 @@ export function T3ThreadsPane({
   }, [overview.threads]);
 
   const filtered = useMemo(
-    () => filterT3Threads(overview.threads, filter, contextConfig),
-    [overview.threads, filter, contextConfig]
+    () => filterT3Threads(overview.threads, deferredFilter, contextConfig),
+    [overview.threads, deferredFilter, contextConfig]
   );
 
   const bloatCounts = useMemo(() => {
@@ -926,8 +893,12 @@ export function T3ThreadsPane({
               {t.title || "(无标题会话)"}
             </span>
             {t.isRunning && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                <Play className="h-2.5 w-2.5 fill-current" /> 运行中
+              <span
+                title={t.activeSubagentTitle ?? undefined}
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                <Play className="h-2.5 w-2.5 fill-current" />
+                {(t.activeSubagentCount ?? 0) > 0 ? `子代理运行中 (${t.activeSubagentCount})` : "运行中"}
               </span>
             )}
             {t.isPinned && (
@@ -1059,10 +1030,11 @@ export function T3ThreadsPane({
               type="text"
               data-search-input
               value={filter.query}
+              onKeyDown={body.onKeyDown}
               onChange={(e) => setFilter((f) => ({ ...f, query: e.target.value }))}
               placeholder={
                 searchMode === "fulltext"
-                  ? "全文检索 2 万+ 条聊天正文关键词..."
+                  ? "输入关键词，短词按 Enter 搜近期正文..."
                   : "搜索会话标题、项目、分支、模型、ID..."
               }
               className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1.5 pr-24 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -1072,7 +1044,7 @@ export function T3ThreadsPane({
               onClick={() =>
                 setSearchMode((m) => (m === "title" ? "fulltext" : "title"))
               }
-              title="切换「搜标题」或「跨全部消息搜正文」"
+              title="切换标题筛选或会话检索"
               className={`absolute right-1 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
                 searchMode === "fulltext"
                   ? "bg-[var(--accent)] text-white"
@@ -1084,6 +1056,7 @@ export function T3ThreadsPane({
             </button>
           </div>
 
+          <SearchHint body={body} truncated={truncated} />
           <select
             value={filter.projectId}
             onChange={(e) => setFilter((f) => ({ ...f, projectId: e.target.value }))}
@@ -1419,16 +1392,16 @@ export function T3ThreadsPane({
         {searchMode === "fulltext" && filter.query.trim().length > 0 ? (
           ftsLoading ? (
             <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
-              正在检索全部 T3 Code 对话正文...
+              正在检索 T3 Code 会话...
             </div>
           ) : ftsHits.length === 0 ? (
             <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
-              未在聊天正文中找到包含「{filter.query.trim()}」的会话
+              未找到包含「{filter.query.trim()}」的会话
             </div>
           ) : (
             <div className="space-y-2">
               <div className="text-[11px] text-[var(--text-muted)]">
-                全文正文命中 {ftsHits.length} 个会话（点击卡片直接打开对话预览抽屉）
+                检索命中 {ftsHits.length} 个会话（点击卡片直接打开对话预览抽屉）
               </div>
               {ftsHits.map((hit) => {
                 const matchedThread = overview.threads.find(
@@ -1454,7 +1427,7 @@ export function T3ThreadsPane({
                           {hit.threadTitle}
                         </span>
                         <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                          命中 {hit.matchCount} 处
+                          {hit.role === "thread" ? "标题 / 项目 / ID" : `命中 ${hit.matchCount} 处`}
                         </span>
                       </div>
                       <span className="text-[10px] text-[var(--text-muted)]">
@@ -1463,7 +1436,7 @@ export function T3ThreadsPane({
                     </div>
                     <div className="mt-1.5 rounded-lg bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
                       <span className="mr-1.5 rounded bg-[var(--surface-subtle)] px-1 py-0.5 text-[9px] uppercase">
-                        {hit.role === "user" ? "用户" : "助手"}
+                        {hit.role === "thread" ? "会话信息" : hit.role === "user" ? "用户" : "助手"}
                       </span>
                       <HighlightSnippet text={hit.snippet} query={filter.query} />
                     </div>

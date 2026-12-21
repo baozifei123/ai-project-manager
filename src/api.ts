@@ -89,6 +89,9 @@ import type {
   T3FloatingBallSnapshot,
   T3ImportProjectsRequest,
   T3MessageSearchHit,
+  T3SearchResponse,
+  SearchOptions,
+  SearchScope,
   T3MigrationExecuteRequest,
   T3MigrationPlanItem,
   T3MigrationPlanRequest,
@@ -862,13 +865,17 @@ export const api = {
     }),
   hibernateAgentSession: (jobId: string) =>
     invoke<HibernateReport>("hibernate_agent_session", { jobId }),
+  cancelSessionSearch: (searchScope: SearchScope) =>
+    invoke<void>("cancel_session_search", { searchScope }),
   searchClaudeSessions: (
     query: string,
     limit?: number,
     fullHistory?: boolean,
-    engineFilter?: "claude" | "codex" | "agy" | "claude+agy" | null
+    engineFilter?: "claude" | "codex" | "agy" | "claude+agy" | null,
+    options?: SearchOptions
   ) =>
     invoke<SessionSearchResponse>("search_claude_sessions", {
+      ...options,
       query,
       limit: limit ?? 18,
       fullHistory: fullHistory ?? false,
@@ -1288,13 +1295,15 @@ export const api = {
     }),
   runT3NativeProjectImport: (req: T3NativeImportRequest) =>
     invoke<T3BatchActionReport>("run_t3_native_project_import", { req }),
-  searchT3Messages: (
+  searchT3Messages: <O extends SearchOptions | undefined = undefined>(
     query: string,
     projectId?: string | null,
     limit?: number,
-    homeOverride?: string | null
+    homeOverride?: string | null,
+    options?: O
   ) =>
-    invoke<T3MessageSearchHit[]>("search_t3_messages", {
+    invoke<O extends undefined ? T3MessageSearchHit[] : T3SearchResponse>("search_t3_messages", {
+      ...(options && { deepBody: false, ...options }),
       homeOverride: homeOverride ?? null,
       query,
       projectId: projectId ?? null,

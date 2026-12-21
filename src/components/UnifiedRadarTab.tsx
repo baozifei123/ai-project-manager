@@ -22,7 +22,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { engineDisplayName, engineShortTag } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
@@ -138,6 +138,7 @@ export function UnifiedRadarTab({
   const [viewMode, setViewMode] = useState<RadarViewMode>("stream");
   const [showFoldedHistory, setShowFoldedHistory] = useState(false);
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
 
   // In-place preview & quick-triage state
   const [previewT3Thread, setPreviewT3Thread] = useState<T3ThreadEntry | null>(
@@ -287,7 +288,7 @@ export function UnifiedRadarTab({
   }, [enriched, engineFilter]);
 
   const { primaryItems, foldedItems } = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const base = enriched.filter((e) => {
       const s = e.session;
       if (engineFilter !== "all" && s.engine !== engineFilter) return false;
@@ -332,7 +333,7 @@ export function UnifiedRadarTab({
       primaryItems: base.filter((e) => e.isSignal),
       foldedItems: base.filter((e) => !e.isSignal),
     };
-  }, [enriched, engineFilter, focusFilter, query]);
+  }, [enriched, engineFilter, focusFilter, deferredQuery]);
 
   const groupedByProject = useMemo(() => {
     const groups = new Map<

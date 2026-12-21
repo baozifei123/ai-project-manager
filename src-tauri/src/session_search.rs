@@ -1,5 +1,6 @@
 use crate::agent_stealth::{inspect_agent_stealth_state_at, StealthPaths};
 use crate::db::Database;
+use crate::search_control::{candidates, SearchToken, FTS_CAP};
 use crate::models::{normalize_display_path, SessionSummaryExtract};
 use rayon::prelude::*;
 use rusqlite::{params, Connection};
@@ -41,9 +42,15 @@ fn default_engine_claude() -> String {
     "claude".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSearchResponse {
+    #[serde(default)]
+    pub search_mode: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub cancelled: bool,
     pub hits: Vec<SessionSearchHit>,
     pub total_indexed: usize,
     pub newly_indexed: usize,
@@ -607,11 +614,14 @@ pub fn sync_session_search_index_with_codex(
     codex_home: Option<&Path>,
     max_days: Option<u32>,
 ) -> Result<SessionIndexStats, String> {
+    // Serialise manual and watcher syncs without holding any telemetry source locks.
+    static INDEX_SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _sync = INDEX_SYNC.lock().map_err(|e| e.to_string())?;
     let mut files = collect_project_jsonl_files(projects_dir, max_days);
     if let Some(ch) = codex_home {
         files.extend(collect_codex_jsonl_files(ch, max_days));
     }
-    let existing: HashMap<String, (String, i64)> = db.with_conn(|conn| {
+    let existing: HashMap<String, (String, i64)> = db.with_read_conn(|conn| {
         let mut stmt = conn
             .prepare("SELECT jsonl_path, mtime_ns, file_size FROM session_search_meta")
             .map_err(|e| e.to_string())?;
@@ -768,42 +778,23 @@ pub fn sync_session_search_index_at(
 
 fn build_snippet(content: &str, name: &str, terms: &[String]) -> String {
     let source = if content.is_empty() { name } else { content };
-    let chars: Vec<char> = source.chars().collect();
-    if chars.is_empty() {
-        return String::new();
-    }
-    let lower_chars: Vec<char> = source.to_lowercase().chars().collect();
-    let mut best_pos: Option<usize> = None;
-
-    for term in terms {
-        let t_chars: Vec<char> = term.to_lowercase().chars().collect();
-        if t_chars.is_empty() || t_chars.len() > lower_chars.len() {
-            continue;
-        }
-        for i in 0..=(lower_chars.len() - t_chars.len()) {
-            if lower_chars[i..i + t_chars.len()] == t_chars[..] {
-                best_pos = Some(i);
-                break;
-            }
-        }
-        if best_pos.is_some() {
-            break;
-        }
-    }
-
-    let center = best_pos.unwrap_or(0);
+    let lower = source.to_lowercase();
+    let center = terms
+        .iter()
+        .find_map(|t| lower.find(&t.to_lowercase()))
+        .map(|i| lower[..i].chars().count())
+        .unwrap_or(0);
     let start = center.saturating_sub(36);
-    let end = (start + 130).min(chars.len());
-    let mut out = String::new();
+    let mut chars = source.chars().skip(start);
+    let mut snippet = String::new();
     if start > 0 {
-        out.push('…');
+        snippet.push('…');
     }
-    let slice: String = chars[start..end].iter().collect();
-    out.push_str(&slice.replace('\n', " "));
-    if end < chars.len() {
-        out.push('…');
+    snippet.extend(chars.by_ref().take(130));
+    if chars.next().is_some() {
+        snippet.push('…');
     }
-    out
+    snippet.replace('\n', " ")
 }
 
 type RawSearchRow = (
@@ -832,171 +823,153 @@ pub fn search_sessions_at(
     } else {
         Some(DEFAULT_SYNC_DAYS)
     };
-    let stats = sync_session_search_index_with_codex(db, &paths.projects_dir, codex_home, max_days)?;
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Ok(SessionSearchResponse {
-            hits: Vec::new(),
-            total_indexed: stats.total_indexed,
-            newly_indexed: stats.newly_indexed,
-        });
-    }
+    let stats =
+        sync_session_search_index_with_codex(db, &paths.projects_dir, codex_home, max_days)?;
+    let mut result = search_index(
+        db,
+        query,
+        limit,
+        engine_filter,
+        true,
+        SearchToken::default(),
+        Some(paths),
+    )?;
+    result.newly_indexed = stats.newly_indexed;
+    Ok(result)
+}
 
-    let terms: Vec<String> = trimmed
+const SESSION_WINDOW: usize = 1000;
+
+fn search_index(
+    db: &Database,
+    query: &str,
+    limit: usize,
+    engine_filter: Option<&str>,
+    deep_body: bool,
+    token: SearchToken,
+    cli_paths: Option<&StealthPaths>,
+) -> Result<SessionSearchResponse, String> {
+    let terms: Vec<String> = query
         .split_whitespace()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
         .take(5)
+        .map(str::to_owned)
         .collect();
-    if terms.is_empty() {
-        return Ok(SessionSearchResponse {
-            hits: Vec::new(),
-            total_indexed: stats.total_indexed,
-            newly_indexed: stats.newly_indexed,
-        });
-    }
-
-    let sql_engine_only: Option<&str> = match engine_filter.map(str::trim) {
-        Some("claude") | Some("claude+agy") => Some("claude"),
+    let fts: Vec<_> = terms
+        .iter()
+        .filter(|t| t.chars().count() >= 3)
+        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .collect();
+    let metadata = fts.is_empty() && !deep_body;
+    let sql_engine_only = match engine_filter.map(str::trim) {
+        Some("claude" | "claude+agy") => Some("claude"),
         Some("codex") => Some("codex"),
-        Some("agy") => return Ok(SessionSearchResponse {
-            hits: Vec::new(),
-            total_indexed: stats.total_indexed,
-            newly_indexed: stats.newly_indexed,
-        }),
         _ => None,
     };
-
-    let capped_limit = limit.clamp(1, 60) as i64;
-    let raw_hits: Vec<RawSearchRow> = db.with_conn(|conn| {
-        // Use genuine FTS5 trigram MATCH for all terms with >= 3 chars (O(log N) inverted index!),
-        // and refine any 1-2 char terms via LIKE on the narrowed candidate set.
-        let fts_terms: Vec<String> = terms
-            .iter()
-            .filter(|t| t.chars().count() >= 3)
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        let short_terms: Vec<&String> = terms
-            .iter()
-            .filter(|t| t.chars().count() < 3)
-            .collect();
-
-        let mut sql = if !fts_terms.is_empty() {
-            String::from(
-                "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content, m.engine, m.archived
-                 FROM session_search_fts f
-                 INNER JOIN session_search_meta m ON m.rowid = f.rowid
-                 WHERE session_search_fts MATCH ?1",
-            )
+    let mut result = SessionSearchResponse {
+        search_mode: if metadata {
+            "metadata"
+        } else if fts.is_empty() {
+            "recent"
         } else {
-            String::from(
-                "SELECT m.session_id, m.short_id, m.jsonl_path, m.cwd, m.name, m.updated_ts, f.content, m.engine, m.archived
-                 FROM session_search_meta m
-                 INNER JOIN session_search_fts f ON f.rowid = m.rowid
-                 WHERE 1=1",
-            )
-        };
-
-        let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
-        if !fts_terms.is_empty() {
-            param_values.push(rusqlite::types::Value::Text(fts_terms.join(" AND ")));
+            "fts"
         }
-        if let Some(eng) = sql_engine_only {
-            let p_idx = param_values.len() + 1;
-            sql.push_str(&format!(" AND m.engine = ?{p_idx}"));
-            param_values.push(rusqlite::types::Value::Text(eng.to_string()));
-        }
-        for term in short_terms {
-            let like_val = format!("%{}%", term.to_lowercase());
-            let p_idx = param_values.len() + 1;
-            sql.push_str(&format!(
-                " AND (lower(f.name) LIKE ?{p_idx} OR lower(f.cwd) LIKE ?{p_idx} OR lower(f.content) LIKE ?{p_idx} OR lower(m.short_id) LIKE ?{p_idx})"
-            ));
-            param_values.push(rusqlite::types::Value::Text(like_val));
-        }
-        let lim_idx = param_values.len() + 1;
-        sql.push_str(&format!(" ORDER BY m.updated_ts DESC LIMIT ?{lim_idx}"));
-        param_values.push(rusqlite::types::Value::Integer(capped_limit));
-
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(param_values.iter()), |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, String>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                ))
-            })
+        .into(),
+        ..Default::default()
+    };
+    let raw_hits = db.with_read_conn(|conn| {
+        if token.cancelled() { return Ok(Vec::new()); }
+        let _guard = token.watch(conn);
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        result.total_indexed = tx.query_row("SELECT count(*) FROM session_search_meta", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for row in rows.flatten() {
-            out.push(row);
+        if terms.is_empty() || engine_filter == Some("agy") || result.total_indexed == 0 {
+            return Ok(Vec::new());
         }
-        Ok(out)
-    })?;
-
-    // Enrich Claude hits with real-time Agent View / stealth state (skip disk scan if Codex-only)
-    let mut visible_state_by_id: HashMap<String, String> = HashMap::new();
-    let mut visible_state_by_sid: HashMap<String, String> = HashMap::new();
-    let mut hidden_ids: HashSet<String> = HashSet::new();
-    let mut hidden_sids: HashSet<String> = HashSet::new();
-    if sql_engine_only != Some("codex") {
-        if let Ok(ov) = inspect_agent_stealth_state_at(paths) {
-            for a in ov.visible_agents {
-                let st = if a.state == "blocked" {
-                    "blocked"
-                } else if a.is_live && a.state == "working" {
-                    "working"
-                } else if a.is_live {
-                    "live"
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut conditions = vec!["1".to_string()];
+        if !metadata {
+            let (ids, truncated) = if fts.is_empty() {
+                candidates(&tx, "SELECT rowid FROM session_search_meta WHERE (?1 IS NULL OR engine=?1)
+                     ORDER BY updated_ts DESC LIMIT ?2", params![sql_engine_only, SESSION_WINDOW + 1], SESSION_WINDOW)?
+            } else {
+                candidates(&tx, "SELECT rowid FROM session_search_fts WHERE session_search_fts MATCH ?1
+                     ORDER BY rowid DESC LIMIT ?2", params![fts.join(" AND "), FTS_CAP + 1], FTS_CAP)?
+            };
+            result.truncated = truncated;
+            values.push(ids.into());
+            conditions.push("m.rowid IN (SELECT value FROM json_each(?1))".into());
+        }
+        if let Some(engine) = sql_engine_only {
+            values.push(engine.to_owned().into());
+            conditions.push(format!("m.engine = ?{}", values.len()));
+        }
+        for term in terms.iter().filter(|t| t.chars().count() < 3) {
+            values.push(term.to_lowercase().into());
+            let i = values.len();
+            let body = if metadata { String::new() } else {
+                let content = "(SELECT content FROM session_search_fts WHERE rowid=m.rowid)";
+                if term.bytes().any(|b| b.is_ascii_alphabetic()) {
+                    format!(" OR instr(lower({content}), ?{i})")
                 } else {
-                    "visible"
+                    format!(" OR instr({content}, ?{i})")
                 }
-                .to_string();
-                visible_state_by_id.insert(a.id.to_lowercase(), st.clone());
-                if let Some(sid) = a.session_id {
-                    visible_state_by_sid.insert(sid.to_lowercase(), st);
-                }
-            }
-            for h in ov.hidden_agents {
-                hidden_ids.insert(h.record.id.to_lowercase());
-                if let Some(sid) = h.record.session_id {
-                    hidden_sids.insert(sid.to_lowercase());
-                }
-            }
+            };
+            conditions.push(format!("(instr(lower(m.name), ?{i}) OR instr(lower(m.cwd), ?{i})
+                OR instr(lower(m.short_id), ?{i}) OR instr(lower(m.session_id), ?{i}){body})"));
         }
+        // Sort lightweight rows first. Only fetch large snippets for the final page.
+        let content = if metadata { "''" } else { "(SELECT content FROM session_search_fts WHERE rowid=m.id)" };
+        let sql = format!("WITH page AS MATERIALIZED (
+             SELECT rowid AS id, * FROM session_search_meta m WHERE {}
+             ORDER BY updated_ts DESC LIMIT {})
+             SELECT session_id, short_id, jsonl_path, cwd, name, updated_ts, {content}, engine, archived
+             FROM page m ORDER BY updated_ts DESC", conditions.join(" AND "), limit.clamp(1,60));
+        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| -> rusqlite::Result<RawSearchRow> {
+            Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))
+        }).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())
+    })?;
+    if raw_hits.is_empty() || token.cancelled() {
+        return Ok(result);
     }
 
+    let snapshot = if sql_engine_only == Some("codex") {
+        None
+    } else if let Some(paths) = cli_paths {
+        inspect_agent_stealth_state_at(paths)
+            .ok()
+            .map(|ov| crate::agent_stealth::search_states(&ov))
+    } else {
+        crate::agent_stealth::search_snapshot()
+    };
     let hits = raw_hits
         .into_iter()
+        .take_while(|_| !token.cancelled())
         .map(
-            |(session_id, short_id, jsonl_path, cwd, name, updated_ts, content, engine, archived)| {
+            |(
+                session_id,
+                short_id,
+                jsonl_path,
+                cwd,
+                name,
+                updated_ts,
+                content,
+                engine,
+                archived,
+            )| {
                 let card_state = if engine == "codex" {
                     if archived != 0 {
                         "hidden".to_string()
                     } else {
                         "visible".to_string()
                     }
+                } else if let Some(states) = &snapshot {
+                    states.get(&session_id.to_lowercase())
+                        .or_else(|| states.get(&short_id.to_lowercase()))
+                        .copied().unwrap_or("deleted").to_string()
                 } else {
-                    let sid_l = session_id.to_lowercase();
-                    let short_l = short_id.to_lowercase();
-                    visible_state_by_sid
-                        .get(&sid_l)
-                        .or_else(|| visible_state_by_id.get(&short_l))
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            if hidden_sids.contains(&sid_l) || hidden_ids.contains(&short_l) {
-                                "hidden".to_string()
-                            } else {
-                                "deleted".to_string()
-                            }
-                        })
+                    "visible".to_string()
                 };
                 let snippet = build_snippet(&content, &name, &terms);
                 SessionSearchHit {
@@ -1014,11 +987,43 @@ pub fn search_sessions_at(
         )
         .collect();
 
-    Ok(SessionSearchResponse {
-        hits,
-        total_indexed: stats.total_indexed,
-        newly_indexed: stats.newly_indexed,
-    })
+    result.hits = hits;
+    Ok(result)
+}
+
+pub(crate) fn search_desktop(
+    db: &Database,
+    query: &str,
+    limit: usize,
+    engine: Option<&str>,
+    deep: bool,
+    token: SearchToken,
+) -> Result<SessionSearchResponse, String> {
+    let result = (|| {
+        let mut res = search_index(db, query, limit, engine, deep, token, None)?;
+        if !token.cancelled()
+            && !matches!(engine, Some("claude" | "codex"))
+            && !query.trim().is_empty()
+        {
+            let desktop = db.with_read_conn(|c| Ok(c.query_row(
+                "SELECT value IN ('true','1') FROM settings WHERE key='include_agy_desktop_sessions'",
+                [], |r| r.get::<_,bool>(0)).unwrap_or(false)))?;
+            res.hits.extend(crate::antigravity::search_agy_interactive(
+                query, limit, desktop, deep, token,
+            ));
+            res.hits.sort_by_key(|h| std::cmp::Reverse(h.updated_ts));
+            res.hits.truncate(limit);
+        }
+        Ok(res)
+    })();
+    if token.cancelled() {
+        Ok(SessionSearchResponse {
+            cancelled: true,
+            ..Default::default()
+        })
+    } else {
+        result
+    }
 }
 
 pub fn search_claude_sessions_at(
@@ -1460,6 +1465,54 @@ pub fn extract_session_summary(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn desktop_metadata_uses_only_read_connection_and_never_syncs() {
+        let tmp = tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("search.db")).unwrap();
+        let run = |q| search_desktop(&db, q, 20, Some("claude"), false, Default::default()).unwrap();
+        assert!(run("项").hits.is_empty());
+        db.with_conn(|c| {
+            c.execute_batch("DROP TABLE session_search_fts;
+                INSERT INTO session_search_meta VALUES ('missing.jsonl','test-id','test','demo','项目',1,'0',0,'claude',0)")
+                .unwrap();
+            // The write mutex is held and the body table does not exist.
+            for q in ["项", "项目", "id", "de"] {
+                let r = run(q);
+                assert_eq!(r.newly_indexed, 0);
+                assert_eq!(r.search_mode, "metadata");
+                assert_eq!(r.hits.len(), 1);
+            }
+            Ok(())
+        }).unwrap();
+        let stale = SearchToken::start(Some("stealth"), false);
+        SearchToken::start(Some("stealth"), false);
+        assert!(search_desktop(&db, "项目", 20, Some("claude"), false, stale).unwrap().cancelled);
+    }
+
+    #[test]
+    fn desktop_limits_bodies_and_fts_before_fetching_snippets() {
+        let db = Database::open_in_memory().unwrap();
+        db.with_conn(|c| {
+            c.execute_batch(&format!("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<={FTS_CAP})
+                INSERT INTO session_search_meta SELECT x,x,x,'demo','title',x,'0',0,'codex',0 FROM n;
+                INSERT INTO session_search_fts(rowid,name,cwd,content)
+                    SELECT rowid,name,cwd,CASE WHEN rowid=1 THEN 'const 越界' ELSE 'const 正文' END FROM session_search_meta;"))
+                .unwrap();
+            Ok(())
+        }).unwrap();
+        let run = |q, deep| search_desktop(&db, q, 10, Some("codex"), deep, Default::default()).unwrap();
+        assert!(run("正文", false).hits.is_empty());
+        let recent = run("正文", true);
+        assert_eq!(recent.search_mode, "recent");
+        assert!(recent.truncated);
+        assert_eq!(recent.hits.len(), 10);
+        assert!(run("越界", true).hits.is_empty());
+        let fts = run("const", false);
+        assert!(fts.truncated);
+        assert_eq!(fts.hits[0].updated_ts, FTS_CAP as i64 + 1);
+        assert!(run("const 越界", false).hits.is_empty());
+    }
 
     #[test]
     fn incremental_index_and_cjk_search_work_with_card_states() {

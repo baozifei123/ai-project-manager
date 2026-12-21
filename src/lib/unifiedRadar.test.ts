@@ -19,6 +19,24 @@ const mockProject = {
 } as ProjectView;
 
 describe("buildUnifiedRadarSessions", () => {
+  it("keeps a running parent outside the recent window and hides its child", () => {
+    const t3Overview = {
+      threads: [
+        { threadId: "child", isSubagent: true, isRunning: true, latestRunStatus: "running" },
+        ...Array.from({ length: 51 }, (_, i) => ({
+          threadId: String(i), latestRunStatus: "completed", idleDays: 3,
+        })),
+        { threadId: "parent", isRunning: true, activeSubagentCount: 1, latestRunStatus: "completed" },
+      ],
+    } as unknown as T3Overview;
+    const result = buildUnifiedRadarSessions({
+      projects: [], stealthOverview: null, t3Overview, codexSessions: [], enabledEngines: ["t3"],
+    });
+    expect(result.stats.t3.running).toBe(1);
+    expect(result.sessions[0].t3ThreadId).toBe("parent");
+    expect(result.sessions.some((s) => s.t3ThreadId === "child")).toBe(false);
+  });
+
   it("merges enabled engines, matches projects, and sorts blocked/running first", () => {
     const stealth = {
       visibleAgents: [
@@ -151,6 +169,13 @@ describe("buildUnifiedRadarSessions", () => {
           isSettled: false,
           idleDays: 0,
           contextUsedTokens: 450_000,
+          activeSubagentCount: 1,
+        },
+        {
+          threadId: "child",
+          isSubagent: true,
+          latestRunStatus: "running",
+          isRunning: true,
         },
       ],
     } as unknown as T3Overview;

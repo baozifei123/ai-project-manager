@@ -156,7 +156,10 @@ export function buildUnifiedRadarSessions(params: {
   }
 
   if (enabledSet.has("t3") && t3Overview) {
-    for (const th of (t3Overview.threads ?? []).slice(0, 50)) {
+    // Delegated work may continue after the parent's timestamp leaves the recent list.
+    const threads = (t3Overview.threads ?? []).filter((t) => !t.isSubagent);
+    for (const [index, th] of threads.entries()) {
+      if (index >= 50 && !th.isRunning) continue;
       const mp = matchProject(th.workspaceRoot);
       const st = th.latestRunStatus.toLowerCase();
       const status: RadarSessionStatus = th.isRunning
@@ -341,7 +344,7 @@ export function computeCrossEngineAlertSummary(params: {
 
   if (enabled.has("t3") && t3Overview) {
     for (const th of t3Overview.threads ?? []) {
-      if (th.isArchived) continue;
+      if (th.isArchived || th.isSubagent) continue;
       const key = th.workspaceRoot ? normalizeWinPathKey(th.workspaceRoot) : "";
       const st = th.latestRunStatus.toLowerCase();
       if (th.isRunning) {

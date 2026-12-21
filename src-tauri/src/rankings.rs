@@ -583,6 +583,8 @@ pub fn compute_rankings_snapshot(
                 interaction_mode: String::new(),
                 latest_run_status: t.latest_run_status,
                 is_running: t.is_running,
+                active_subagent_count: 0,
+                active_subagent_title: None,
                 is_pinned: t.is_pinned,
                 pinned_at: None,
                 is_archived: t.is_archived,

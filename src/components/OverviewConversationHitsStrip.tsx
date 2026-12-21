@@ -1,3 +1,4 @@
+import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
   ChevronDown,
   ChevronRight,
@@ -12,8 +13,6 @@ import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
   projectTitle,
   type ProjectView,
-  type SessionSearchHit,
-  type T3MessageSearchHit,
 } from "../types";
 import { HighlightSnippet } from "./HighlightSnippet";
 
@@ -60,6 +59,7 @@ function engineBadgeStyle(engine: UnifiedHit["engine"]): {
 
 export function OverviewConversationHitsStrip({
   query,
+  body,
   projects,
   t3HomeOverride = null,
   onOpenProject,
@@ -68,6 +68,7 @@ export function OverviewConversationHitsStrip({
   onToast,
 }: {
   query: string;
+  body: ReturnType<typeof useDeepBody>;
   projects: ProjectView[];
   t3HomeOverride?: string | null;
   onOpenProject: (id: string) => void;
@@ -75,44 +76,12 @@ export function OverviewConversationHitsStrip({
   onStealthChanged?: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
-  const [t3Hits, setT3Hits] = useState<T3MessageSearchHit[]>([]);
-  const [searching, setSearching] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-
   const trimmed = query.trim();
-
-  useEffect(() => {
-    if (trimmed.length < 2) {
-      setSessionHits([]);
-      setT3Hits([]);
-      setSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setSearching(true);
-    setCollapsed(false);
-    const timer = window.setTimeout(() => {
-      Promise.allSettled([
-        api.searchClaudeSessions(trimmed, 12, false, null),
-        api.searchT3Messages(trimmed, null, 8, t3HomeOverride ?? null),
-      ])
-        .then(([sessRes, t3Res]) => {
-          if (cancelled) return;
-          setSessionHits(
-            sessRes.status === "fulfilled" ? sessRes.value.hits : []
-          );
-          setT3Hits(t3Res.status === "fulfilled" ? t3Res.value : []);
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false);
-        });
-    }, 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [trimmed, t3HomeOverride]);
+  const { sessionHits, t3Hits, searching, truncated } = useSessionSearch({
+    query, scope: "overview", deep: body.deep, sessionLimit: 12, t3Limit: 8, home: t3HomeOverride,
+  });
+  useEffect(() => { setCollapsed(false); }, [trimmed, body.deep]);
 
   const projectMatchers = useMemo(() => {
     return [...projects]
@@ -214,7 +183,7 @@ export function OverviewConversationHitsStrip({
         cwd: t.workspaceRoot || null,
         projectLabel: matched ? projectTitle(matched) : t.projectTitle,
         matchedProjectId: matched?.id ?? null,
-        timeLabel: `${t.matchCount} 处命中`,
+        timeLabel: t.role === "thread" ? "会话信息" : `${t.matchCount} 处命中`,
         sortTs,
         onOpen: () => {
           if (onOpenT3Thread) {
@@ -238,14 +207,15 @@ export function OverviewConversationHitsStrip({
     onToast,
   ]);
 
-  if (trimmed.length < 2) return null;
-  if (!searching && unifiedHits.length === 0) return null;
+  if (!trimmed) return null;
+  if (!body.short && !truncated && !searching && unifiedHits.length === 0) return null;
 
   return (
     <div
       data-testid="overview-conversation-hits"
       className="pm-card mt-4 overflow-hidden rounded-xl border border-[var(--accent-border)]"
     >
+      <SearchHint body={body} truncated={truncated} />
       <button
         type="button"
         onClick={() => setCollapsed((v) => !v)}
@@ -259,7 +229,7 @@ export function OverviewConversationHitsStrip({
           )}
           <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span>
-            对话正文命中
+            会话命中
             {!searching && (
               <span className="ml-1 font-mono text-[11px] text-[var(--accent)]">
                 ({unifiedHits.length})
@@ -269,7 +239,7 @@ export function OverviewConversationHitsStrip({
           {searching && (
             <span className="inline-flex items-center gap-1 text-[11px] font-normal text-[var(--text-muted)]">
               <Loader2 className="h-3 w-3 animate-spin" />
-              检索四引擎对话正文…
+              检索四引擎会话…
             </span>
           )}
         </div>

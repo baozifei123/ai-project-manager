@@ -237,6 +237,18 @@ describe("floatingBallUtils", () => {
     });
   });
 
+  it("shows delegated work and failures on the parent row", () => {
+    const now = Date.parse("2026-12-17T06:00:00Z");
+    const agent = mk({ id: "parent", activeSubagentCount: 1, startedAt: "2026-12-17T05:56:00Z" });
+    expect(floatingBallStatusSublabel(agent, now).label).toBe("子代理 · 4m");
+    expect(floatingBallStatusSublabel({ ...agent, activeSubagentCount: 3 }, now).label).toBe("子代理×3 · 4m");
+    expect(floatingBallStatusSublabel({ ...agent, startedAt: null }, now).label).toBe("子代理运行中");
+    const failed = mk({ id: "parent", state: "failed", isLive: false, isUnread: true, failedSubagentTitle: "Review" });
+    expect(floatingBallStatusSublabel(failed).label).toBe("子代理出错");
+    expect(floatingBallStatusSublabel({ ...failed, isUnread: false, isStickyIssue: true }).label).toBe("待重试");
+    expect(floatingBallStatusSublabel({ ...failed, state: "interrupted" }).label).toBe("子代理中断");
+  });
+
   it("formats concise 2nd-line status sublabels with elapsed time", () => {
     const now = Date.parse("2026-12-17T06:00:00Z");
     const working = mk({

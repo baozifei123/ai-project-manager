@@ -1,3 +1,4 @@
+import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
   AlertTriangle,
   Check,
@@ -27,7 +28,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { cwdMatchesProject, normalizeWinPathKey } from "../lib/stealthUtils";
@@ -410,38 +411,12 @@ export function AgentStealthPage({
       return "";
     }
   });
-  const [ftsHits, setFtsHits] = useState<
-    import("../types").SessionSearchHit[]
-  >([]);
-  const [ftsSearching, setFtsSearching] = useState(false);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setFtsHits([]);
-      setFtsSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setFtsSearching(true);
-    const timer = window.setTimeout(() => {
-      api
-        .searchClaudeSessions(q, 30, false, "claude+agy")
-        .then((res) => {
-          if (!cancelled) setFtsHits(res.hits);
-        })
-        .catch(() => {
-          if (!cancelled) setFtsHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setFtsSearching(false);
-        });
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [query]);
+  const deferredQuery = useDeferredValue(query);
+  const body = useDeepBody(query);
+  const { sessionHits: ftsHits, searching: ftsSearching, truncated } = useSessionSearch({
+    query: statusTab === "deleted" ? "" : query, deep: body.deep, sessionLimit: 30,
+    scope: "stealth", engine: "claude+agy",
+  });
 
   const ftsHitByKey = useMemo(() => {
     const map = new Map<string, import("../types").SessionSearchHit>();
@@ -917,7 +892,7 @@ export function AgentStealthPage({
   }, [projects, overview]);
 
   const visibleProjectGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return allProjectGroups.filter((g) => {
       if (g.visible.length === 0) return false;
       if (visibleProjectFilter === "live" && g.liveCount === 0) return false;
@@ -937,10 +912,10 @@ export function AgentStealthPage({
           Boolean(findFtsHit(a.id, a.sessionId))
       );
     });
-  }, [allProjectGroups, visibleProjectFilter, query, ftsHitByKey]);
+  }, [allProjectGroups, visibleProjectFilter, deferredQuery, ftsHitByKey]);
 
   const hiddenProjectGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     return allProjectGroups.filter((g) => {
       if (g.hidden.length === 0) return false;
       if (!q) return true;
@@ -958,7 +933,7 @@ export function AgentStealthPage({
           Boolean(findFtsHit(h.id, h.sessionId))
       );
     });
-  }, [allProjectGroups, query, ftsHitByKey]);
+  }, [allProjectGroups, deferredQuery, ftsHitByKey]);
 
   const visibleProjectsCount = useMemo(
     () => allProjectGroups.filter((g) => g.visible.length > 0).length,
@@ -1014,7 +989,7 @@ export function AgentStealthPage({
 
   const filteredVisibleFlat = useMemo(() => {
     if (!overview) return [];
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const nowMs = Date.now();
     const list = overview.visibleAgents.filter((a) => {
       if (visibleFilter === "active_pinned") {
@@ -1052,7 +1027,7 @@ export function AgentStealthPage({
       if (pr !== 0) return pr;
       return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
     });
-  }, [overview, visibleFilter, ageFilter, query, projectPriorityByCwd, ftsHitByKey]);
+  }, [overview, visibleFilter, ageFilter, deferredQuery, projectPriorityByCwd, ftsHitByKey]);
 
   const autoHideEnabled = overview?.autoHideEnabled ?? false;
   const autoHideHours = overview?.autoHideHours ?? 72;
@@ -1166,7 +1141,7 @@ export function AgentStealthPage({
 
   const { recentHiddenAgents, olderHiddenAgents } = useMemo(() => {
     const all = overview?.hiddenAgents ?? [];
-    const q = query.trim().toLowerCase();
+    const q = deferredQuery.trim().toLowerCase();
     const matched = q
       ? all.filter(
           (h) =>
@@ -1189,7 +1164,7 @@ export function AgentStealthPage({
       }
     }
     return { recentHiddenAgents: recent, olderHiddenAgents: older };
-  }, [overview, query]);
+  }, [overview, deferredQuery]);
 
   const handleSmartHideNow = async () => {
     setBusyId("__smart_hide__");
@@ -1467,7 +1442,7 @@ export function AgentStealthPage({
   const globalWillRestore = globalHiddenCount > 0;
 
   const extraFtsHits = useMemo(() => {
-    if (query.trim().length < 2 || ftsHits.length === 0) return [];
+    if (!deferredQuery.trim() || ftsHits.length === 0) return [];
     const shownKeys = new Set<string>();
     if (statusTab === "visible") {
       const rows =
@@ -1494,7 +1469,7 @@ export function AgentStealthPage({
         !shownKeys.has(h.shortId.toLowerCase())
     );
   }, [
-    query,
+    deferredQuery,
     ftsHits,
     statusTab,
     layoutMode,
@@ -1511,7 +1486,7 @@ export function AgentStealthPage({
   ) => {
     const st = stateDot(entry);
     const isBusy = busyId === entry.id;
-    const ftsHit = query.trim().length >= 2 ? findFtsHit(entry.id, entry.sessionId) : undefined;
+    const ftsHit = deferredQuery.trim() ? findFtsHit(entry.id, entry.sessionId) : undefined;
     return (
       <div
         key={entry.id}
@@ -1736,9 +1711,9 @@ export function AgentStealthPage({
         {ftsHit?.snippet && (
           <div className="mt-1.5 ml-4.5 line-clamp-2 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
             <span className="mr-1.5 rounded bg-[var(--accent-soft)] px-1 py-0.5 text-[9.5px] font-medium text-[var(--accent)]">
-              正文命中
+              会话命中
             </span>
-            <HighlightSnippet text={ftsHit.snippet} query={query} />
+            <HighlightSnippet text={ftsHit.snippet} query={deferredQuery} />
           </div>
         )}
       </div>
@@ -1746,7 +1721,7 @@ export function AgentStealthPage({
   };
 
   const renderHiddenSessionRow = (h: HiddenAgentEntry, showCwd: boolean) => {
-    const ftsHit = query.trim().length >= 2 ? findFtsHit(h.id, h.sessionId) : undefined;
+    const ftsHit = deferredQuery.trim() ? findFtsHit(h.id, h.sessionId) : undefined;
     return (
     <div
       key={h.id}
@@ -1822,9 +1797,9 @@ export function AgentStealthPage({
       {ftsHit?.snippet && (
         <div className="mt-1.5 ml-6 line-clamp-2 rounded-md border border-violet-500/20 bg-violet-500/[0.06] px-2 py-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
           <span className="mr-1.5 rounded bg-violet-500/15 px-1 py-0.5 text-[9.5px] font-medium text-violet-700 dark:text-violet-300">
-            正文命中
+            会话命中
           </span>
-          <HighlightSnippet text={ftsHit.snippet} query={query} />
+          <HighlightSnippet text={ftsHit.snippet} query={deferredQuery} />
         </div>
       )}
     </div>
@@ -2257,13 +2232,14 @@ export function AgentStealthPage({
                   type="text"
                   data-search-input
                   value={query}
+                  onKeyDown={body.onKeyDown}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="搜索项目、标题或对话正文..."
                   className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                 />
                 {ftsSearching && (
                   <span className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-[var(--accent)]">
-                    搜正文…
+                    检索中…
                   </span>
                 )}
               </div>
@@ -2298,6 +2274,8 @@ export function AgentStealthPage({
             </div>
           )}
         </div>
+
+        {statusTab !== "deleted" && <SearchHint body={body} truncated={truncated} />}
 
         {/* Inline Claude Trust Governance Drawer */}
         {trustDrawerOpen && (
@@ -3306,7 +3284,7 @@ export function AgentStealthPage({
           >
             <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--accent-soft)] px-4 py-2 text-[11px] font-medium text-[var(--accent)]">
               <span>
-                其他状态 / 历史记录中另有 {extraFtsHits.length} 条对话正文命中
+                其他状态 / 历史记录中另有 {extraFtsHits.length} 条会话命中
               </span>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
@@ -3340,7 +3318,7 @@ export function AgentStealthPage({
                       </div>
                       {h.snippet && (
                         <p className="line-clamp-2 text-[11px] text-[var(--text-secondary)]">
-                          <HighlightSnippet text={h.snippet} query={query} />
+                          <HighlightSnippet text={h.snippet} query={deferredQuery} />
                         </p>
                       )}
                     </div>

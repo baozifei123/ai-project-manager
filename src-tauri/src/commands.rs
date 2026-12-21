@@ -2379,21 +2379,34 @@ pub async fn hibernate_agent_session(
 }
 
 #[tauri::command]
+pub fn cancel_session_search(search_scope: String) {
+    for t3 in [false, true] {
+        crate::search_control::SearchToken::start(Some(&search_scope), t3);
+    }
+}
+
+#[tauri::command]
 pub async fn search_claude_sessions(
     db: State<'_, Database>,
     query: String,
     limit: Option<usize>,
     full_history: Option<bool>,
     engine_filter: Option<String>,
+    search_scope: Option<String>,
+    deep_body: Option<bool>,
 ) -> Result<SessionSearchResponse, String> {
+    // Kept for IPC compatibility. Only explicit rebuilds change index coverage.
+    let _ = full_history;
+    let token = crate::search_control::SearchToken::start(search_scope.as_deref(), false);
     let db = db.inner().clone();
     run_blocking(move || {
-        crate::session_search::search_claude_sessions(
+        crate::session_search::search_desktop(
             &db,
             &query,
             limit.unwrap_or(18),
-            full_history.unwrap_or(false),
             engine_filter.as_deref(),
+            deep_body.unwrap_or(false),
+            token,
         )
     })
     .await
@@ -3592,6 +3605,13 @@ pub async fn run_t3_native_project_import(
     .await
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum T3SearchPayload {
+    Legacy(Vec<crate::t3code::T3MessageSearchHit>),
+    Scoped(crate::t3code::T3SearchResponse),
+}
+
 #[tauri::command]
 pub async fn search_t3_messages(
     db: State<'_, Database>,
@@ -3599,16 +3619,26 @@ pub async fn search_t3_messages(
     query: String,
     project_id: Option<String>,
     limit: Option<usize>,
-) -> Result<Vec<crate::t3code::T3MessageSearchHit>, String> {
+    search_scope: Option<String>,
+    deep_body: Option<bool>,
+) -> Result<T3SearchPayload, String> {
+    let token = crate::search_control::SearchToken::start(search_scope.as_deref(), true);
     let db = db.inner().clone();
     run_blocking(move || {
         let eff = resolve_effective_t3_home(&db, home_override);
-        crate::t3code::search_t3_messages(
+        let response = crate::t3code::search_t3_scoped(
             eff.as_deref(),
             &query,
             project_id.as_deref(),
             limit.unwrap_or(30),
-        )
+            deep_body.unwrap_or(false),
+            token,
+        )?;
+        Ok(if search_scope.is_none() && deep_body.is_none() {
+            T3SearchPayload::Legacy(response.hits)
+        } else {
+            T3SearchPayload::Scoped(response)
+        })
     })
     .await
 }
