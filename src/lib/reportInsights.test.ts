@@ -650,16 +650,16 @@ describe("reportInsights", () => {
     expect(classifyProjectTemperature("active", 3)).toBe("hot");
     expect(classifyProjectTemperature("active", 10)).toBe("warm");
     expect(classifyProjectTemperature("inbox", 20)).toBe("sleeping");
-    expect(classifyProjectTemperature("idea", null)).toBe("frozen");
-    expect(classifyProjectTemperature("paused", 45)).toBe("paused");
+    expect(classifyProjectTemperature("inbox", null)).toBe("frozen");
+    expect(classifyProjectTemperature("standby", 45)).toBe("standby");
     expect(classifyProjectTemperature("archived", 2)).toBe("archived");
 
     const rankings = {
       projects: [
         makeRankProject({ projectId: "p-hot", projectName: "热项", stage: "active", idleDays: 1 }),
         makeRankProject({ projectId: "p-sleep", projectName: "沉睡项", stage: "inbox", idleDays: 22 }),
-        makeRankProject({ projectId: "p-frozen", projectName: "冰封项", stage: "idea", idleDays: null }),
-        makeRankProject({ projectId: "p-paused", projectName: "暂停项", stage: "paused", idleDays: 40 }),
+        makeRankProject({ projectId: "p-frozen", projectName: "冰封项", stage: "inbox", idleDays: null }),
+        makeRankProject({ projectId: "p-standby", projectName: "待命项", stage: "standby", idleDays: 40 }),
         makeRankProject({ projectId: "p-arch", projectName: "归档项", stage: "archived", idleDays: 5 }),
       ],
       sessions: [],
@@ -673,7 +673,7 @@ describe("reportInsights", () => {
     });
     const tempSummary = buildProjectTemperatureSummary(rows, false);
     expect(tempSummary.total).toBe(5);
-    expect(tempSummary.tiers.find((t) => t.tier === "paused")?.count).toBe(1);
+    expect(tempSummary.tiers.find((t) => t.tier === "standby")?.count).toBe(1);
     expect(tempSummary.tiers.find((t) => t.tier === "frozen")?.count).toBe(1);
 
     // Clicking "frozen" tier reveals zero-activity idea project that default "all" hides
@@ -736,9 +736,9 @@ describe("reportInsights", () => {
       },
       {
         id: "p-dormant",
-        folderName: "dormant-idea",
+        folderName: "dormant-inbox",
         displayName: "沉睡点子",
-        stage: "idea",
+        stage: "inbox",
         isHidden: false,
         isMissing: false,
         skipReviewCheck: false,
@@ -746,10 +746,10 @@ describe("reportInsights", () => {
         delivery: { aheadCount: 0, needsReview: false },
       },
       {
-        id: "p-paused",
-        folderName: "paused-proj",
-        displayName: "主动暂停",
-        stage: "paused",
+        id: "p-standby",
+        folderName: "standby-proj",
+        displayName: "待命项目",
+        stage: "standby",
         isHidden: false,
         isMissing: false,
         skipReviewCheck: false,
@@ -762,8 +762,8 @@ describe("reportInsights", () => {
       projects: [
         makeRankProject({ projectId: "p-snoozed-clean", projectName: "已免打扰沉睡项", stage: "inbox", idleDays: 25 }),
         makeRankProject({ projectId: "p-snoozed-woken", projectName: "新脏改动唤醒项", stage: "active", idleDays: 2 }),
-        makeRankProject({ projectId: "p-dormant", projectName: "沉睡点子", stage: "idea", idleDays: 20 }),
-        makeRankProject({ projectId: "p-paused", projectName: "主动暂停", stage: "paused", idleDays: 30 }),
+        makeRankProject({ projectId: "p-dormant", projectName: "沉睡点子", stage: "inbox", idleDays: 20 }),
+        makeRankProject({ projectId: "p-standby", projectName: "待命项目", stage: "standby", idleDays: 30 }),
       ],
       sessions: [],
       summary: {},

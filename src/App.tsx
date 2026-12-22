@@ -1,4 +1,5 @@
-import { isArchived, runArchive } from "./lib/archive";
+import { isArchived, runArchive, staleDays } from "./lib/archive";
+import { getProjectStealthStats } from "./lib/stealthUtils";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +30,7 @@ import {
   SessionToProgressModal,
   type SessionProgressTarget,
 } from "./components/SessionToProgressModal";
+import { StaleArchivePreviewModal } from "./components/StaleArchivePreviewModal";
 import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -341,6 +343,10 @@ export function App() {
     }
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [staleArchiveModal, setStaleArchiveModal] = useState<{
+    open: boolean;
+    sessionsOnly: boolean;
+  }>({ open: false, sessionsOnly: true });
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [quickCaptureProjectId, setQuickCaptureProjectId] = useState<
     string | null
@@ -956,12 +962,7 @@ export function App() {
           .then((saved) => setSettings(saved))
           .catch(() => {});
       } else if (type === "smart_hide") {
-        api
-          .smartHideStaleAgentSessions(72, true, true, 1)
-          .then(() => {
-            void scanAll(true);
-          })
-          .catch(() => {});
+        setStaleArchiveModal({ open: true, sessionsOnly: true });
       } else if (type === "sync_sessions") {
         const home = settingsRef.current.t3codeHomePath?.trim() || null;
         api
@@ -1269,16 +1270,13 @@ export function App() {
       const shouldRestoreClaude =
         nextStage === "active" &&
         !isHidden &&
-        (prevStage === "archived" ||
-          prevStage === "paused" ||
-          prevStage === "maintained");
+        (prevStage === "archived" || prevStage === "standby");
       if (settingsRef.current.autoSyncStageToSessions) {
         void runProjectSessionLinkage(projectId, true, shouldRestoreClaude);
       } else if (
         linkTarget === "archive" ||
         prevStage === "archived" ||
-        prevStage === "paused" ||
-        prevStage === "maintained"
+        prevStage === "standby"
       ) {
         const verb =
           linkTarget === "archive"
@@ -1302,7 +1300,7 @@ export function App() {
       }
       // Non-blocking dirty Git reminder when shelving/archiving a project
       if (
-        (nextStage === "paused" || nextStage === "archived") &&
+        (nextStage === "standby" || nextStage === "archived") &&
         prevStage !== nextStage
       ) {
         const proj = projects.find((p) => p.id === projectId);
@@ -1339,7 +1337,15 @@ export function App() {
   const handleQuickChangeStage = async (id: string, stage: LifecycleStage) => {
     const targetProj = projects.find((p) => p.id === id) ?? null;
     if (targetProj && (stage === "archived" || isArchived(targetProj))) {
-      await runArchive({archive:stage === "archived",projectIds:[id]},pushToast,()=>void syncFastSnapshot());
+      await runArchive(
+        {
+          archive: stage === "archived",
+          projectIds: [id],
+          restoreStage: stage === "archived" ? undefined : stage,
+        },
+        pushToast,
+        () => void syncFastSnapshot()
+      );
       return;
     }
     const prevStage: LifecycleStage | null = targetProj?.stage ?? null;
@@ -1639,7 +1645,15 @@ export function App() {
   };
 
   const handleToggleHideProject = (p: ProjectView) => {
-    void runArchive({archive:!isArchived(p),projectIds:[p.id]},pushToast,()=>void syncFastSnapshot());
+    if (!isArchived(p) && getProjectStealthStats(stealthOverview, p.path).isProtected) {
+      pushToast(`「${projectTitle(p)}」已开启项目保护，请先取消保护后再归档`, "info");
+      return;
+    }
+    void runArchive(
+      { archive: !isArchived(p), projectIds: [p.id] },
+      pushToast,
+      () => void syncFastSnapshot()
+    );
   };
 
   const handleOpenProjectInSessions = useCallback(
@@ -1731,19 +1745,8 @@ export function App() {
     }
   };
 
-  const handleSmartHideFromPalette = async () => {
-    try {
-      const rep = await api.smartHideStaleAgentSessions(
-        autoHideHours,
-        autoHideSkipPinned,
-        autoHideSkipLive,
-        autoHideKeepPerProject
-      );
-      await loadStealthOverview(true);
-      pushToast(rep.message, rep.succeeded.length > 0 ? "success" : "info");
-    } catch (err) {
-      pushToast(`智能隐身失败: ${String(err)}`, "error");
-    }
+  const handleSmartHideFromPalette = () => {
+    setStaleArchiveModal({ open: true, sessionsOnly: true });
   };
 
   const handleSyncAllSessionsFromPalette = async () => {
@@ -2112,6 +2115,16 @@ export function App() {
                       setSelectedProjectId(null);
                     }}
                     t3HomeOverride={settings.t3codeHomePath?.trim() || null}
+                    staleArchiveDays={staleDays(settings)}
+                    onSaveStaleArchiveDays={(days) => {
+                      try {
+                        localStorage.setItem("archive-days", String(days));
+                      } catch {}
+                      void api
+                        .saveSettings({ ...settings, staleArchiveDays: days })
+                        .then((saved) => setSettings(saved))
+                        .catch(() => {});
+                    }}
                     onToast={pushToast}
                   />
                 </div>
@@ -2488,6 +2501,27 @@ export function App() {
           />
         )}
       </Suspense>
+
+      <StaleArchivePreviewModal
+        open={staleArchiveModal.open}
+        initialDays={staleDays(settings)}
+        sessionsOnly={staleArchiveModal.sessionsOnly}
+        onClose={() => setStaleArchiveModal((s) => ({ ...s, open: false }))}
+        onDaysSaved={(days) => {
+          try {
+            localStorage.setItem("archive-days", String(days));
+          } catch {}
+          void api
+            .saveSettings({ ...settings, staleArchiveDays: days })
+            .then((saved) => setSettings(saved))
+            .catch(() => {});
+        }}
+        onCompleted={() => {
+          void syncFastSnapshot();
+          void loadStealthOverview(true);
+        }}
+        onToast={pushToast}
+      />
 
       {/* Refined Frosted Toast Stack — bottom-center so it never covers row right-side actions */}
       {toasts.length > 0 && (

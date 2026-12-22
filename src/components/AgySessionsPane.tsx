@@ -1,8 +1,10 @@
-import { resumeSession } from "../lib/archive";
+import { resumeSession, runArchive } from "../lib/archive";
 import {
   Archive,
+  ArchiveRestore,
   Check,
   Edit3,
+  Minimize2,
   Pin,
   PinOff,
   Search,
@@ -35,7 +37,7 @@ export function AgySessionsPane({
   onConfirm: (cfg: ConfirmState) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [filter, setFilter] = useState<"all" | "live" | "pinned">("all");
+  const [filter, setFilter] = useState<"active" | "live" | "pinned" | "archived" | "all">("active");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -66,7 +68,8 @@ export function AgySessionsPane({
     const exact = projectByPath.get(key);
     if (exact) return projectTitle(exact);
     for (const [pk, proj] of projectByPath.entries()) {
-      if (key.startsWith(`${pk}/`)) return projectTitle(proj);
+      const prefix = pk.endsWith("\\") ? pk : `${pk}\\`;
+      if (key.startsWith(prefix)) return projectTitle(proj);
     }
     return cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
   };
@@ -75,7 +78,9 @@ export function AgySessionsPane({
     const q = deferredQuery.trim().toLowerCase();
     return sessions
       .filter((s) => {
-        if (filter === "live" && !s.isLive) return false;
+        if (filter === "active" && s.isArchived) return false;
+        if (filter === "archived" && !s.isArchived) return false;
+        if (filter === "live" && (!s.isLive || s.isArchived)) return false;
         if (filter === "pinned" && !s.isPinned) return false;
         if (!q) return true;
         return (
@@ -95,7 +100,9 @@ export function AgySessionsPane({
       });
   }, [sessions, filter, deferredQuery]);
 
-  const liveCount = sessions.filter((s) => s.isLive).length;
+  const activeCount = sessions.filter((s) => !s.isArchived).length;
+  const archivedCount = sessions.filter((s) => s.isArchived).length;
+  const liveCount = sessions.filter((s) => s.isLive && !s.isArchived).length;
   const pinnedCount = sessions.filter((s) => s.isPinned).length;
 
   return (
@@ -104,9 +111,11 @@ export function AgySessionsPane({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              ["all", `全部 (${sessions.length})`],
+              ["active", `活跃 (${activeCount})`],
               ["live", `运行/待确认 (${liveCount})`],
               ["pinned", `已置顶 (${pinnedCount})`],
+              ["archived", `已归档 (${archivedCount})`],
+              ["all", `全部 (${sessions.length})`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -181,7 +190,7 @@ export function AgySessionsPane({
                       {projLabel}
                     </span>
                     <span className="truncate font-semibold text-[var(--text-primary)]">
-                      {s.isArchived && "[已收纳] "}{s.name}
+                      {s.isArchived && "[已归档] "}{s.name}
                     </span>
                     {isBlocked && (
                       <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
@@ -317,6 +326,46 @@ export function AgySessionsPane({
                     <Edit3 className="h-3.5 w-3.5" />
                   </button>
 
+                  <button
+                    type="button"
+                    disabled={busyId === s.id || (!s.isArchived && s.isLive)}
+                    onClick={async () => {
+                      setBusyId(s.id);
+                      try {
+                        await runArchive(
+                          {
+                            archive: !s.isArchived,
+                            sessions: [{ engine: "agy", id: s.id }],
+                            sessionsOnly: true,
+                          },
+                          onToast,
+                          () => void onReload(true)
+                        );
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    title={
+                      s.isArchived
+                        ? "恢复到活跃列表（不立即打开终端）"
+                        : s.isLive
+                        ? "运行中会话不可归档"
+                        : "归档该会话（可随时恢复）"
+                    }
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium disabled:opacity-40 ${
+                      s.isArchived
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                        : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:border-amber-500/40 hover:text-amber-700 dark:hover:text-amber-300"
+                    }`}
+                  >
+                    {s.isArchived ? (
+                      <ArchiveRestore className="h-3 w-3" />
+                    ) : (
+                      <Archive className="h-3 w-3" />
+                    )}
+                    {s.isArchived ? "恢复" : "归档"}
+                  </button>
+
                   {s.sourceApp !== "desktop" && (
                     <>
                       <button
@@ -334,10 +383,10 @@ export function AgySessionsPane({
                             setBusyId(null);
                           }
                         }}
-                        title="压缩空闲会话 (agy conversations compact)"
+                        title="压缩空闲会话上下文 (agy conversations compact)"
                         className="rounded-lg border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:text-[var(--accent)] disabled:opacity-40"
                       >
-                        <Archive className="h-3.5 w-3.5" />
+                        <Minimize2 className="h-3.5 w-3.5" />
                       </button>
 
                       <button

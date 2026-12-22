@@ -624,7 +624,7 @@ export function RankingsView({
                     <>
                       {target === "projects" && projectLens === "archived" ? (
                         <label className="flex cursor-pointer items-center justify-between text-[var(--text-secondary)]">
-                          <span>同时包含维护中项目</span>
+                          <span>同时包含待命项目</span>
                           <input
                             type="checkbox"
                             checked={includeMaintainedInArchived}

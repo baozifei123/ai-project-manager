@@ -104,7 +104,7 @@ export function TodayFocusStrip({
     const pinnedProjects = activeVisible.filter((p) => p.isPinned);
     const deliveryAlerts = activeVisible.filter((p) => {
       if (p.isMissing || p.projectKind === "general") return false;
-      const isActive = p.stage === "active" || p.stage === "maintained";
+      const isActive = p.stage === "active";
       if (!isActive) return false;
       const needsPush = !p.skipGithubCheck && p.delivery.githubState === "ahead";
       const verMismatch =

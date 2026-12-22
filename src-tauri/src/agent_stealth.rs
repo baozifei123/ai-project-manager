@@ -129,11 +129,7 @@ fn default_auto_hide_keep_per_project() -> u32 {
 }
 
 fn default_auto_hide_protected_stages() -> Vec<String> {
-    vec![
-        "active".to_string(),
-        "idea".to_string(),
-        "maintained".to_string(),
-    ]
+    vec!["active".to_string()]
 }
 
 fn default_auto_hide_stage_policy() -> String {
@@ -141,7 +137,7 @@ fn default_auto_hide_stage_policy() -> String {
 }
 
 fn normalize_stage_list(stages: &[String]) -> Vec<String> {
-    let valid = ["inbox", "idea", "active", "maintained", "paused", "archived"];
+    let valid = ["inbox", "active", "standby", "archived"];
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for s in stages {
@@ -2692,8 +2688,8 @@ fn resolve_cwd_stage<'a>(
 /// - `stage_policy == "skip_all"`: sessions belonging to a protected stage are never smart-hidden,
 ///   while non-protected stages/unmanaged paths have 0 keep quota (can clear cleanly to 0).
 /// - `stage_policy == "keep_recent"` (default): protected stages keep at least `keep_per_project.max(1)`
-///   newest sessions so active/idea/maintained projects never vanish while older excess still hides;
-///   non-protected stages (e.g. paused/archived/inbox) & unmanaged dirs get 0 keep quota.
+///   newest sessions so active projects never vanish while older excess still hides;
+///   non-protected stages (e.g. standby/archived/inbox) & unmanaged dirs get 0 keep quota.
 #[allow(clippy::too_many_arguments)]
 fn select_smart_hide_candidates_with_stages(
     paths: &StealthPaths,
@@ -2741,7 +2737,7 @@ fn select_smart_hide_candidates_with_stages(
         let mut by_project: HashMap<String, Vec<(&AgentSessionEntry, i64)>> = HashMap::new();
         for a in visible_agents {
             // In stage-aware keep_recent mode, ONLY protected-stage projects receive the keep quota;
-            // non-protected stages (paused/archived/inbox/unmanaged) may clear to 0 once stale.
+            // non-protected stages (standby/archived/inbox/unmanaged) may clear to 0 once stale.
             if stage_aware && !is_entry_stage_protected(a) {
                 continue;
             }
@@ -5103,21 +5099,17 @@ mod tests {
         let agents = vec![
             make("act_old", r"E:\code\ActiveProj", old_ts1),
             make("act_newer", r"E:\code\ActiveProj", old_ts2),
-            make("paused_only", r"E:\code\PausedProj", old_ts2),
+            make("standby_only", r"E:\code\StandbyProj", old_ts2),
             make("unmanaged_only", r"E:\code\RandomTmp", old_ts2),
         ];
 
         let mut stages = HashMap::new();
         stages.insert(path_key(r"E:\code\ActiveProj"), "active".to_string());
-        stages.insert(path_key(r"E:\code\PausedProj"), "paused".to_string());
-        let protected = vec![
-            "active".to_string(),
-            "idea".to_string(),
-            "maintained".to_string(),
-        ];
+        stages.insert(path_key(r"E:\code\StandbyProj"), "standby".to_string());
+        let protected = vec!["active".to_string()];
 
         // Mode A (`keep_recent`, keep=1): active project keeps newest 1 (act_newer) & hides excess (act_old);
-        // non-protected paused & unmanaged projects clear completely to 0!
+        // non-protected standby & unmanaged projects clear completely to 0!
         let keep_recent_ids: Vec<String> = select_smart_hide_candidates_with_stages(
             &paths,
             &agents,
@@ -5132,9 +5124,9 @@ mod tests {
         .into_iter()
         .map(|a| a.id)
         .collect();
-        assert_eq!(keep_recent_ids, vec!["act_old", "paused_only", "unmanaged_only"]);
+        assert_eq!(keep_recent_ids, vec!["act_old", "standby_only", "unmanaged_only"]);
 
-        // Mode B (`skip_all`): active project skips 100%; paused & unmanaged still clear to 0!
+        // Mode B (`skip_all`): active project skips 100%; standby & unmanaged still clear to 0!
         let skip_all_ids: Vec<String> = select_smart_hide_candidates_with_stages(
             &paths,
             &agents,
@@ -5149,7 +5141,7 @@ mod tests {
         .into_iter()
         .map(|a| a.id)
         .collect();
-        assert_eq!(skip_all_ids, vec!["paused_only", "unmanaged_only"]);
+        assert_eq!(skip_all_ids, vec!["standby_only", "unmanaged_only"]);
 
         let _ = fs::remove_dir_all(&root);
     }

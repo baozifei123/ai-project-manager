@@ -86,7 +86,7 @@ function sessionStateMeta(
   if (engine === "codex") {
     return state === "hidden"
       ? {
-          label: "Codex 已收纳",
+          label: "Codex 已归档",
           cls: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300",
         }
       : {
@@ -96,7 +96,7 @@ function sessionStateMeta(
   }
   if (engine === "agy") {
     return {
-      label: state==="hidden" ? "AGY 已收纳" : "反重力",
+      label: state==="hidden" ? "AGY 已归档" : "反重力",
       cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
@@ -119,7 +119,7 @@ function sessionStateMeta(
       };
     case "hidden":
       return {
-        label: "已收纳",
+        label: "已归档",
         cls: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
       };
     default:
@@ -703,7 +703,7 @@ export function CommandPalette({
             }
           },
         },
-        ...(["active", "maintained", "paused"] as LifecycleStage[])
+        ...(["active", "standby", "inbox", "archived"] as LifecycleStage[])
           .filter((st) => st !== p.stage)
           .map((st) => ({
             id: `drill:stage-${st}`,
@@ -714,6 +714,15 @@ export function CommandPalette({
               onClose();
               if (onQuickChangeStage) {
                 void onQuickChangeStage(p.id, st);
+              } else if (st === "archived" || isArchived(p)) {
+                void runArchive(
+                  {
+                    archive: st === "archived",
+                    projectIds: [p.id],
+                    restoreStage: st === "archived" ? undefined : st,
+                  },
+                  onToast ?? (() => {})
+                );
               } else {
                 api
                   .updateProject({ id: p.id, stage: st })
@@ -782,11 +791,11 @@ export function CommandPalette({
               return {
                 id: `proj:${p.id}`,
                 kind: "project",
-                title: (isArchived(p) ? "[已收纳] " : "") + projectTitle(p),
+                title: (isArchived(p) ? "[已归档] " : "") + projectTitle(p),
                 subtitle: p.groupName
                   ? `[${p.groupName}] ${subtitleCore}`
                   : subtitleCore,
-                badge: isArchived(p) ? "恢复到桌面" :
+                badge: isArchived(p) ? "已归档" :
                   pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
                 dotClass: STAGE_META[p.stage].dotClass,
                 pinned: p.isPinned,
@@ -799,9 +808,7 @@ export function CommandPalette({
                   p.health.git.initialized,
                 onSelect: () => {
                   onClose();
-                  if (isArchived(p)) {
-                    void runArchive({archive:false,projectIds:[p.id]},onToast ?? (()=>{}));
-                  } else onOpenProject(p.id);
+                  onOpenProject(p.id);
                 },
               };
             });
@@ -826,8 +833,8 @@ export function CommandPalette({
             {
               id: "act:smart-hide",
               kind: "action" as const,
-              title: "一键清理超期空闲会话",
-              subtitle: "按当前阈值将超期且非运行中的会话收纳起来（不删对话）",
+              title: "归档超期空闲会话（预览）",
+              subtitle: "按统一阈值预览并归档四引擎超期非运行中会话（不删对话）",
               onSelect: () => {
                 onClose();
                 onSmartHideStale();
@@ -840,8 +847,8 @@ export function CommandPalette({
             {
               id: "act:sync-sessions",
               kind: "action" as const,
-              title: "同步工作台与四引擎收纳状态",
-              subtitle: "补齐工作台与 T3 / Claude 的置顶与收纳/恢复状态，跳过运行中会话",
+              title: "同步工作台与四引擎归档状态",
+              subtitle: "补齐工作台与 T3 / Claude 的置顶与归档/恢复状态，跳过运行中会话",
               onSelect: () => {
                 onClose();
                 onSyncAllSessions();
@@ -972,7 +979,7 @@ export function CommandPalette({
         id: "act:sessions",
         kind: "action",
         title: "前往会话中心（T3 / Claude / Codex / 反重力）",
-        subtitle: "统一管理四引擎活跃与已收纳会话、搜索召回与引擎维护",
+        subtitle: "统一管理四引擎活跃与已归档会话、搜索召回与引擎维护",
         onSelect: () => {
           onClose();
           onSelectTab("sessions");
@@ -1046,7 +1053,7 @@ export function CommandPalette({
           ? `[Codex] ${hit.name}`
           : hit.name,
         subtitle: `[${leaf}] ${hit.snippet || hit.shortId}`,
-        badge: hit.cardState==="hidden" ? "[已收纳] 恢复并续聊" : formatRelativeTime(hit.updatedTs),
+        badge: hit.cardState==="hidden" ? "[已归档] 恢复并续聊" : formatRelativeTime(hit.updatedTs),
         sessionHit: hit,
         onSelect: () => {
           onClose();
@@ -1061,7 +1068,7 @@ export function CommandPalette({
       kind: "session",
       title: `[T3] ${hit.threadTitle}`,
       subtitle: `[${hit.projectTitle}] ${hit.snippet}`,
-      badge: hit.isArchived ? "[已收纳] 恢复并续聊" : hit.role === "thread" ? "会话信息" : `${hit.matchCount} 处命中`,
+      badge: hit.isArchived ? "[已归档] 恢复并续聊" : hit.role === "thread" ? "会话信息" : `${hit.matchCount} 处命中`,
       onSelect: () => {
         onClose();
         if (hit.isArchived) {
@@ -1821,7 +1828,7 @@ export function CommandPalette({
                   }}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={item.onSelect}
-                  style={{opacity:item.project&&isArchived(item.project)||item.badge?.includes("[已收纳]") ? 0.76:1}}
+                  style={{opacity:item.project&&isArchived(item.project)||item.badge?.includes("[已归档]") ? 0.76:1}}
                   className={`group flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition ${
                     selected
                       ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"

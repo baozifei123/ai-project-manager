@@ -60,8 +60,8 @@ interface InspectorDrawerProps {
 }
 
 const STAGE_ACTIONS: { stage: LifecycleStage; label: string }[] = [
-  { stage: "active", label: "开发中" },
-  { stage: "paused", label: "先暂停" },
+  { stage: "active", label: "进行中" },
+  { stage: "standby", label: "转待命" },
   { stage: "archived", label: "归档" },
 ];
 

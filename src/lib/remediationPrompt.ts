@@ -201,7 +201,7 @@ export function detectProjectRemediationIssues(params: {
   }
 
   // 7. Stalled active/committed project
-  if (project.stage !== "archived" && project.stage !== "paused") {
+  if (project.stage !== "archived" && project.stage !== "standby") {
     const idleDays = rank?.idleDays ?? null;
     const inProgress =
       rank?.lifetimeInProgressChanges ?? project.inProgressChangeCount ?? 0;

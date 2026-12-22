@@ -92,6 +92,8 @@ pub struct ArchiveRequest {
     pub exact: bool,
     pub stale_days: Option<u32>,
     pub sessions_only: bool,
+    pub dry_run: bool,
+    pub restore_stage: Option<LifecycleStage>,
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -256,6 +258,7 @@ fn transition(
     db: &Database,
     targets: &[&ProjectRecord],
     archive: bool,
+    restore_stage: Option<&LifecycleStage>,
     state: &mut State,
 ) -> Result<(), String> {
     for p in targets {
@@ -288,7 +291,9 @@ fn transition(
             }
             let stage = if archive {
                 LifecycleStage::Archived
-            } else if matches!(p.stage, LifecycleStage::Archived | LifecycleStage::Paused) {
+            } else if let Some(explicit_stage) = restore_stage.filter(|s| **s != LifecycleStage::Archived) {
+                explicit_stage.clone()
+            } else if p.stage == LifecycleStage::Archived {
                 state[&p.id]
                     .previous_stage
                     .clone()
@@ -386,7 +391,7 @@ fn t3_rows(ov: &T3Overview) -> impl Iterator<Item = Row> + '_ {
         cwd: Some(t.workspace_root.clone()),
         running: t.is_running || running(&t.latest_run_status),
         pinned: t.is_pinned,
-        archived: t.is_archived,
+        archived: t.is_archived || t.is_settled,
         updated: timestamp(Some(&t.updated_at)),
         ..Default::default()
     })
@@ -613,8 +618,8 @@ fn apply_inner(
     if req.project_ids.is_empty() && req.sessions.is_empty() && deadline.is_none() {
         return Ok(report);
     }
-    if deadline.is_none() && !targets.is_empty() {
-        transition(db, &targets, req.archive, &mut state)?;
+    if deadline.is_none() && !targets.is_empty() && !req.dry_run {
+        transition(db, &targets, req.archive, req.restore_stage.as_ref(), &mut state)?;
     }
     let (mut rows, protected) = inventory(db, &req, &mut report)?;
     let ov = if !targets.is_empty()
@@ -663,8 +668,8 @@ fn apply_inner(
                             || r.updated.is_none_or(|t| t >= cut))
                 })
         });
-        if !targets.is_empty() {
-            transition(db, &targets, true, &mut state)?;
+        if !targets.is_empty() && !req.dry_run {
+            transition(db, &targets, true, None, &mut state)?;
         }
     }
     report.project_ids = targets.iter().map(|p| p.id.clone()).collect();
@@ -686,6 +691,10 @@ fn apply_inner(
             choose(r, &req, snap, selected, stale, &mut report)
         })
         .collect();
+    if req.dry_run {
+        report.sessions = chosen.iter().map(|r| r.key.clone()).collect();
+        return Ok(report);
+    }
     let tids: Vec<_> = chosen
         .iter()
         .filter(|r| r.key.engine == "t3")
@@ -923,7 +932,7 @@ mod tests {
         rows[3].running = true;
         rows[4].running = true;
         assert!(set_agy(&db, &rows[2], true).unwrap());
-        transition(&db, &[&project], true, &mut state).unwrap();
+        transition(&db, &[&project], true, None, &mut state).unwrap();
         let stored = db.get_project(&project.id).unwrap().unwrap();
         assert!(stored.is_hidden && stored.stage == LifecycleStage::Archived);
         let mut report = ArchiveActionReport {
@@ -953,7 +962,7 @@ mod tests {
         remember(&mut state, &rows, &report);
         save(&db, &state).unwrap();
         let mut state = load(&db).unwrap();
-        transition(&db, &[&stored], false, &mut state).unwrap();
+        transition(&db, &[&stored], false, None, &mut state).unwrap();
         let after = db.get_project(&project.id).unwrap().unwrap();
         assert_eq!(after.stage, project.stage);
         assert!(!after.is_archived());
@@ -1011,7 +1020,7 @@ mod tests {
         let r = row("agy", "soft", &p.id);
         assert!(set_agy(&db, &r, true).unwrap());
         assert!(!set_agy(&db, &r, true).unwrap());
-        transition(&db, &[&p], true, &mut State::new()).unwrap();
+        transition(&db, &[&p], true, None, &mut State::new()).unwrap();
         let json = serde_json::to_value(db.export_backup().unwrap()).unwrap();
         let dest = Database::open_in_memory().unwrap();
         dest.import_backup(serde_json::from_value(json.clone()).unwrap())
@@ -1045,7 +1054,7 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let p = db.upsert_discovered_project("E:/demo", true).unwrap();
         let mut state = State::new();
-        transition(&db, &[&p], true, &mut state).unwrap();
+        transition(&db, &[&p], true, None, &mut state).unwrap();
         let mut report = ArchiveActionReport {
             archive: true,
             project_ids: vec![p.id.clone()],
@@ -1064,7 +1073,7 @@ mod tests {
         assert!(report.t3_offline_pending);
         assert_eq!(load(&db).unwrap()[&p.id].pending_t3_sync, Some(true));
         let archived = db.get_project(&p.id).unwrap().unwrap();
-        transition(&db, &[&archived], false, &mut state).unwrap();
+        transition(&db, &[&archived], false, None, &mut state).unwrap();
         assert_eq!(load(&db).unwrap()[&p.id].pending_t3_sync, Some(false));
         let mut online = t3code::get_t3_overview(Some("Z:/ai-pm-fixture-missing"), &[]).unwrap();
         online.env.server_online = true;
@@ -1113,18 +1122,18 @@ mod tests {
     }
 
     #[test]
-    fn paused_visibility_and_stale_safety() {
+    fn standby_visibility_and_stale_safety() {
         let db = Database::open_in_memory().unwrap();
         let mut p = db.upsert_discovered_project("E:/demo", true).unwrap();
-        p.stage = LifecycleStage::Paused;
+        p.stage = LifecycleStage::Standby;
         assert!(!p.is_archived());
         let mut state = State::new();
-        transition(&db, &[&p], true, &mut state).unwrap();
+        transition(&db, &[&p], true, None, &mut state).unwrap();
         let stored = db.get_project(&p.id).unwrap().unwrap();
-        transition(&db, &[&stored], false, &mut state).unwrap();
+        transition(&db, &[&stored], false, None, &mut state).unwrap();
         assert_eq!(
             db.get_project(&p.id).unwrap().unwrap().stage,
-            LifecycleStage::Paused
+            LifecycleStage::Standby
         );
         let req = ArchiveRequest {
             archive: true,
@@ -1142,5 +1151,83 @@ mod tests {
         r.protected = true;
         assert!(!choose(&r, &req, None, false, true, &mut rep));
         assert_eq!((rep.skipped_running, rep.skipped_protected), (1, 2));
+    }
+
+    #[test]
+    fn restore_stage_override_and_dry_run_and_settled_t3_unification() {
+        let db = Database::open_in_memory().unwrap();
+        let p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let mut state = State::new();
+        transition(&db, &[&p], true, None, &mut state).unwrap();
+        let archived = db.get_project(&p.id).unwrap().unwrap();
+        assert!(archived.is_archived());
+
+        // Restoring with explicit target stage honors Standby instead of reverting to Active/Inbox
+        transition(
+            &db,
+            &[&archived],
+            false,
+            Some(&LifecycleStage::Standby),
+            &mut state,
+        )
+        .unwrap();
+        let restored = db.get_project(&p.id).unwrap().unwrap();
+        assert_eq!(restored.stage, LifecycleStage::Standby);
+        assert!(!restored.is_hidden);
+
+        // Dry-run archive must not mutate project state
+        let dry_rep = apply(
+            &db,
+            Some("Z:/ai-pm-fixture-missing"),
+            ArchiveRequest {
+                archive: true,
+                project_ids: vec![p.id.clone()],
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(dry_rep.project_ids, vec![p.id.clone()]);
+        assert!(!db.get_project(&p.id).unwrap().unwrap().is_archived());
+
+        // Settled T3 threads are unified as archived in t3_rows
+        let mut ov = t3code::get_t3_overview(Some("Z:/ai-pm-fixture-missing"), &[]).unwrap();
+        ov.threads.push(t3code::T3ThreadEntry {
+            thread_id: "settled-1".into(),
+            project_id: "tp".into(),
+            project_title: "Demo".into(),
+            workspace_root: p.path.clone(),
+            title: "Done thread".into(),
+            provider: "claudeAgent".into(),
+            model: None,
+            runtime_mode: "full-access".into(),
+            interaction_mode: "default".into(),
+            latest_run_status: "idle".into(),
+            is_running: false,
+            is_pinned: false,
+            pinned_at: None,
+            is_archived: false,
+            is_settled: true,
+            is_snoozed: false,
+            is_subagent: false,
+            branch: None,
+            worktree_path: None,
+            item_count: 2,
+            idle_days: 5,
+            created_at: String::new(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            archived_at: None,
+            settled_at: Some("2026-12-02T00:00:00Z".into()),
+            snoozed_until: None,
+            linked_pr_url: None,
+            context_used_tokens: None,
+            context_max_tokens: None,
+            active_provider_thread_id: None,
+            active_subagent_count: 0,
+            active_subagent_title: None,
+        });
+        let rows: Vec<_> = t3_rows(&ov).collect();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].archived);
     }
 }

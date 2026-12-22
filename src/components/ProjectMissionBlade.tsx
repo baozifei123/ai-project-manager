@@ -55,10 +55,9 @@ import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 const BLADE_STAGES: LifecycleStage[] = [
   "inbox",
-  "idea",
   "active",
-  "maintained",
-  "paused",
+  "standby",
+  "archived",
 ];
 
 export interface ProjectMissionBladeProps {
@@ -132,8 +131,7 @@ export function ProjectMissionBlade({
   const [busy, setBusy] = useState(false);
   const [closeoutOpen, setCloseoutOpen] = useState(false);
   const [closeoutNote, setCloseoutNote] = useState("");
-  const [closeoutStage, setCloseoutStage] = useState<LifecycleStage>("maintained");
-  const [closeoutSync, setCloseoutSync] = useState(true);
+  const [closeoutStage, setCloseoutStage] = useState<LifecycleStage>("standby");
   const [closeoutBusy, setCloseoutBusy] = useState(false);
   const [detailTick, setDetailTick] = useState(0);
 
@@ -190,11 +188,12 @@ export function ProjectMissionBlade({
   const linkedClaudeSessions = useMemo(() => {
     if (!stealthOverview) return [];
     const pKey = normalizeWinPathKey(project.path);
+    const prefix = pKey.endsWith("\\") ? pKey : `${pKey}\\`;
     return (stealthOverview.visibleAgents ?? [])
       .filter((a) => {
         if (!a.cwd) return false;
         const k = normalizeWinPathKey(a.cwd);
-        return k === pKey || k.startsWith(pKey + "/");
+        return k === pKey || k.startsWith(prefix);
       })
       .slice(0, 3);
   }, [stealthOverview, project.path]);
@@ -202,11 +201,12 @@ export function ProjectMissionBlade({
   const linkedAgySessions = useMemo(() => {
     if (!stealthOverview?.agySessions) return [];
     const pKey = normalizeWinPathKey(project.path);
+    const prefix = pKey.endsWith("\\") ? pKey : `${pKey}\\`;
     return stealthOverview.agySessions
       .filter((a) => {
-        if (!a.cwd) return false;
+        if (!a.cwd || a.isArchived) return false;
         const k = normalizeWinPathKey(a.cwd);
-        return k === pKey || k.startsWith(pKey + "/");
+        return k === pKey || k.startsWith(prefix);
       })
       .slice(0, 2);
   }, [stealthOverview, project.path]);
@@ -426,14 +426,14 @@ export function ProjectMissionBlade({
             >
               <Pin className="h-3.5 w-3.5" />
             </button>
-            {(project.stage === "active" || project.stage === "maintained") && (
+            {(project.stage === "active" || project.stage === "standby") && (
               <button
                 type="button"
                 data-testid="mission-blade-closeout-btn"
                 onClick={() => {
                   setCloseoutNote("");
                   setCloseoutStage(
-                    project.stage === "active" ? "maintained" : "paused"
+                    project.stage === "active" ? "standby" : "archived"
                   );
                   setCloseoutOpen((v) => !v);
                 }}
@@ -470,7 +470,7 @@ export function ProjectMissionBlade({
           </div>
         </div>
 
-        {/* Clickable 5-Stage Stepper */}
+        {/* Clickable 4-Stage Stepper */}
         {closeoutOpen && (
           <div
             data-testid="mission-blade-closeout-panel"
@@ -505,7 +505,7 @@ export function ProjectMissionBlade({
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1">
-                {(["maintained", "paused", "archived"] as LifecycleStage[]).map((st) => (
+                {(["standby", "archived"] as LifecycleStage[]).map((st) => (
                   <button
                     key={st}
                     type="button"
@@ -520,15 +520,11 @@ export function ProjectMissionBlade({
                   </button>
                 ))}
               </div>
-              <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={closeoutSync}
-                  onChange={(e) => setCloseoutSync(e.target.checked)}
-                  className="rounded accent-[var(--accent-solid)]"
-                />
-                同步归档会话
-              </label>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                {closeoutStage === "archived"
+                  ? "项目与关联会话一并归档（可撤销）"
+                  : "仅切至待命，不改动关联会话"}
+              </span>
             </div>
             <button
               type="button"
@@ -541,18 +537,14 @@ export function ProjectMissionBlade({
                     await api.addProgressEntry(project.id, note);
                   }
                   await onQuickChangeStage(project.id, closeoutStage);
-                  if (
-                    closeoutSync &&
-                    (closeoutStage === "paused" || closeoutStage === "archived")
-                  ) {
-                    await api.syncProjectToSessions(project.id, null, false);
-                  }
                   setCloseoutOpen(false);
                   onProjectMutated(project.id);
-                  onToast(
-                    `已完成「${projectTitle(project)}」收尾（阶段 → ${STAGE_META[closeoutStage].label}）`,
-                    "success"
-                  );
+                  if (closeoutStage !== "archived") {
+                    onToast(
+                      `已完成「${projectTitle(project)}」收尾（阶段 → ${STAGE_META[closeoutStage].label}）`,
+                      "success"
+                    );
+                  }
                 } catch (err) {
                   onToast(`项目收尾失败: ${String(err)}`, "error");
                 } finally {
@@ -566,7 +558,7 @@ export function ProjectMissionBlade({
           </div>
         )}
 
-        <div className="mt-2.5 grid grid-cols-5 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
+        <div className="mt-2.5 grid grid-cols-4 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
           {BLADE_STAGES.map((st) => {
             const active = project.stage === st;
             return (
@@ -616,7 +608,7 @@ export function ProjectMissionBlade({
             });
           }
           if (
-            (project.stage === "active" || project.stage === "maintained") &&
+            project.stage === "active" &&
             !project.skipGithubCheck &&
             project.delivery.githubState === "ahead"
           ) {
@@ -641,7 +633,7 @@ export function ProjectMissionBlade({
             chips.push({ id: "cg-stale", label: "CodeGraph 滞后", tab: "overview" });
           }
           if (
-            (project.stage === "active" || project.stage === "maintained") &&
+            project.stage === "active" &&
             !project.skipReviewCheck &&
             project.delivery.needsReview
           ) {

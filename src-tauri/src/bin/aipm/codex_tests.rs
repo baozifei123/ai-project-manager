@@ -544,7 +544,7 @@ enabled = true
             .update_project(UpdateProjectInput {
                 id: rec_paused.id,
                 display_name: None,
-                stage: Some(LifecycleStage::Paused),
+                stage: Some(LifecycleStage::Standby),
                 project_kind: None,
                 priority: None,
                 tags: None,
@@ -667,7 +667,7 @@ enabled = true
             .update_project(UpdateProjectInput {
                 id: p2.id,
                 display_name: None,
-                stage: Some(LifecycleStage::Paused),
+                stage: Some(LifecycleStage::Archived),
                 project_kind: None,
                 priority: None,
                 tags: None,
@@ -912,7 +912,7 @@ trust_level = "trusted"
     }
 
     #[test]
-    fn adv_11_t3_3way_sync_neutral_and_paused_preservation() {
+    fn adv_11_t3_3way_sync_neutral_and_standby_preservation() {
         use ai_project_manager_lib::models::{LifecycleStage, UpdateProjectInput};
         use ai_project_manager_lib::t3code;
         use rusqlite::Connection;
@@ -924,10 +924,10 @@ trust_level = "trusted"
         ));
         let userdata = dir.join("userdata");
         let p_inbox_dir = dir.join("proj-inbox");
-        let p_paused_dir = dir.join("proj-paused");
+        let p_standby_dir = dir.join("proj-standby");
         fs::create_dir_all(&userdata).unwrap();
         fs::create_dir_all(&p_inbox_dir).unwrap();
-        fs::create_dir_all(&p_paused_dir).unwrap();
+        fs::create_dir_all(&p_standby_dir).unwrap();
 
         let db = Database::open(&dir.join("ai-pm.db")).unwrap();
         let t3_db_path = userdata.join("statev2.sqlite");
@@ -955,14 +955,14 @@ trust_level = "trusted"
             })
             .unwrap();
 
-        let p_paused_raw = db
-            .upsert_discovered_project(&p_paused_dir.to_string_lossy(), true)
+        let p_standby_raw = db
+            .upsert_discovered_project(&p_standby_dir.to_string_lossy(), true)
             .unwrap();
-        let p_paused = db
+        let p_standby = db
             .update_project(UpdateProjectInput {
-                id: p_paused_raw.id,
+                id: p_standby_raw.id,
                 display_name: None,
-                stage: Some(LifecycleStage::Paused),
+                stage: Some(LifecycleStage::Standby),
                 project_kind: None,
                 priority: None,
                 tags: None,
@@ -1030,11 +1030,11 @@ trust_level = "trusted"
                 [p_inbox_dir.to_string_lossy().to_string()],
             )
             .unwrap();
-            // proj-paused is archived in T3 -> MUST stay Paused (not clobbered to Archived)!
+            // proj-standby is archived in T3 -> archive-independent, MUST stay visible Standby!
             conn.execute(
                 "INSERT INTO projection_projects (project_id, title, workspace_root, pinned_at, archived_at, created_at, updated_at)
-                 VALUES ('t3-paused', 'proj-paused', ?1, NULL, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z')",
-                [p_paused_dir.to_string_lossy().to_string()],
+                 VALUES ('t3-standby', 'proj-standby', ?1, NULL, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+                [p_standby_dir.to_string_lossy().to_string()],
             )
             .unwrap();
         }
@@ -1047,7 +1047,7 @@ trust_level = "trusted"
             false,
         )
         .unwrap();
-        assert_eq!(pull_1.ai_pm_updated, 1, "T3 archives the visible paused project while preserving its stage: {pull_1:?}");
+        assert_eq!(pull_1.ai_pm_updated, 0, "Inbox stays neutral and visible Standby accepts T3 archive independently: {pull_1:?}");
 
         let after_1 = db.list_projects().unwrap();
         assert_eq!(
@@ -1055,12 +1055,12 @@ trust_level = "trusted"
             LifecycleStage::Inbox
         );
         assert_eq!(
-            after_1.iter().find(|x| x.id == p_paused.id).unwrap().stage,
-            LifecycleStage::Paused
+            after_1.iter().find(|x| x.id == p_standby.id).unwrap().stage,
+            LifecycleStage::Standby
         );
 
         // Now user explicitly archives proj-inbox in T3 -> pull should archive it in AI-PM
-        // And user unarchives proj-paused in T3 -> pull should restore it to Active in AI-PM
+        // And user unarchives proj-standby in T3 -> Standby remains Standby (not promoted to Active)
         {
             let conn = Connection::open(&t3_db_path).unwrap();
             conn.execute(
@@ -1069,7 +1069,7 @@ trust_level = "trusted"
             )
             .unwrap();
             conn.execute(
-                "UPDATE projection_projects SET archived_at = NULL WHERE project_id = 't3-paused'",
+                "UPDATE projection_projects SET archived_at = NULL WHERE project_id = 't3-standby'",
                 [],
             )
             .unwrap();
@@ -1082,15 +1082,15 @@ trust_level = "trusted"
             false,
         )
         .unwrap();
-        assert_eq!(pull_2.ai_pm_updated, 2, "both transitions should apply: {pull_2:?}");
+        assert_eq!(pull_2.ai_pm_updated, 1, "only inbox transitions to archived: {pull_2:?}");
         let after_2 = db.list_projects().unwrap();
         assert_eq!(
             after_2.iter().find(|x| x.id == p_inbox.id).unwrap().stage,
             LifecycleStage::Archived
         );
         assert_eq!(
-            after_2.iter().find(|x| x.id == p_paused.id).unwrap().stage,
-            LifecycleStage::Active
+            after_2.iter().find(|x| x.id == p_standby.id).unwrap().stage,
+            LifecycleStage::Standby
         );
 
         drop(db);

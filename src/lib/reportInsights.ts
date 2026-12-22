@@ -36,7 +36,7 @@ export type ProjectTemperatureTier =
   | "warm"
   | "sleeping"
   | "frozen"
-  | "paused"
+  | "standby"
   | "archived";
 
 export interface TemperatureTierStat {
@@ -325,7 +325,7 @@ export function buildAntiAmnesiaBuckets(params: {
 
   const stalled: StalledProjectReminder[] = [];
   for (const p of rankProjects) {
-    if (p.stage === "archived" || p.stage === "paused" || p.isHidden || p.isMissing) {
+    if (p.stage === "archived" || p.stage === "standby" || p.isHidden || p.isMissing) {
       continue;
     }
     if (isSandboxProject(p, p.groupName)) continue;
@@ -479,7 +479,7 @@ export function classifyProjectTemperature(
   idleDays: number | null
 ): ProjectTemperatureTier {
   if (stage === "archived") return "archived";
-  if (stage === "paused") return "paused";
+  if (stage === "standby") return "standby";
   if (idleDays !== null && idleDays <= 7) return "hot";
   if (idleDays !== null && idleDays <= 14) return "warm";
   if (idleDays !== null && idleDays <= 30) return "sleeping";
@@ -1420,7 +1420,7 @@ const TEMPERATURE_TIER_META: {
   { tier: "warm", label: "温热", hint: "闲置 8–14 天", color: "#3b82f6" },
   { tier: "sleeping", label: "沉睡", hint: "闲置 15–30 天", color: "#f59e0b" },
   { tier: "frozen", label: "冰封", hint: "超 30 天或未动过", color: "#6366f1" },
-  { tier: "paused", label: "已暂停", hint: "主动搁置可随时回看", color: "#94a3b8" },
+  { tier: "standby", label: "待命", hint: "低频维护或暂缓待命", color: "#94a3b8" },
   { tier: "archived", label: "已归档", hint: "已收官归档", color: "#cbd5e1" },
 ];
 
@@ -1524,7 +1524,7 @@ export function buildTriageQueue(params: {
     if (!pv && !rank && !rep) continue;
 
     const stage = pv?.stage ?? rank?.stage ?? rep?.stage ?? "active";
-    if (stage === "archived" || stage === "paused") continue;
+    if (stage === "archived" || stage === "standby") continue;
     if (rank?.isHidden || pv?.isHidden || rank?.isMissing || pv?.isMissing) {
       continue;
     }
@@ -1604,9 +1604,9 @@ export function buildTriageQueue(params: {
       } · 本期 0 提交`;
       urgencyRank = 3;
     }
-    // 4. Dormant undecided inbox/idea/maintained (>= 15d idle or never touched)
+    // 4. Dormant undecided inbox (>= 15d idle or never touched)
     else if (
-      (stage === "inbox" || stage === "idea" || stage === "maintained") &&
+      stage === "inbox" &&
       (idleDays === null || idleDays >= 15)
     ) {
       primaryReason = "dormant_undecided";

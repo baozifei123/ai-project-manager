@@ -3,7 +3,7 @@
 //! Aggregates 4 read-only operational dimensions without mutating any repository or external engine:
 //! 1. AI asset update radar (cached by default; optional refresh)
 //! 2. Companion CLI stale/missing alerts
-//! 3. Active / Maintained project delivery readiness alerts
+//! 3. Active project delivery readiness alerts
 //! 4. Cleanable zombie T3 worktrees
 
 use crate::db::Database;
@@ -51,7 +51,7 @@ pub(crate) fn collect_delivery_alerts_from_views(views: &[ProjectView]) -> Vec<D
         if p.is_hidden || p.is_missing {
             continue;
         }
-        if !matches!(p.stage, LifecycleStage::Active | LifecycleStage::Maintained) {
+        if p.stage != LifecycleStage::Active {
             continue;
         }
         if !v.delivery.alerts_active {

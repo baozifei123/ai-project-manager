@@ -236,7 +236,7 @@ export function CrossEngineRelayModal({
             .runT3ThreadBatch({
               homeOverride: t3HomeOverride ?? null,
               threadIds: [target.sourceT3ThreadId],
-              action: "settle",
+              action: "archive",
               skipRunning: true,
             })
             .then(() => {
@@ -255,7 +255,7 @@ export function CrossEngineRelayModal({
 
       onToast(
         `已向 ${engineDisplayName(targetEngine)} 发射跨引擎接力${
-          closedSource ? "，并已安全收纳原会话" : ""
+          closedSource ? "，并已安全归档原会话" : ""
         }`,
         "success"
       );
@@ -422,8 +422,8 @@ export function CrossEngineRelayModal({
                   className="rounded"
                 />
                 {target.sourceEngine === "t3"
-                  ? "交接后 Settle 归档原 T3 线程"
-                  : "交接后隐身收纳原 Claude 会话"}
+                  ? "交接后归档原 T3 线程"
+                  : "交接后归档原 Claude 会话"}
               </label>
             )}
           </div>

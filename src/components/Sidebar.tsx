@@ -119,7 +119,7 @@ export function Sidebar({
     }
   }
   if (stealthHiddenCount > 0) {
-    sessionTooltipParts.push(`Claude 已收纳 ${stealthHiddenCount}`);
+    sessionTooltipParts.push(`Claude 已归档 ${stealthHiddenCount}`);
   }
   const sessionTooltip =
     sessionTooltipParts.length > 0

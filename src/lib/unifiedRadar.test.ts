@@ -193,4 +193,71 @@ describe("buildUnifiedRadarSessions", () => {
     expect(matchProjectAlertStatus("E:\\code\\other-app", summary)).toBe("running");
     expect(matchProjectAlertStatus("E:\\code\\idle-app", summary)).toBeNull();
   });
+
+  it("treats settled T3 threads as archived and skips them in alerts, while matching Windows subdirectories", () => {
+    const t3 = {
+      threads: [
+        {
+          threadId: "t-settled-err",
+          projectId: "tp-1",
+          projectTitle: "Demo App",
+          workspaceRoot: "E:/code/demo-app",
+          title: "Already Settled Error",
+          provider: "anthropic",
+          model: "claude",
+          latestRunStatus: "failed",
+          isRunning: false,
+          isPinned: false,
+          isArchived: false,
+          isSettled: true,
+          isSnoozed: false,
+          isSubagent: false,
+          itemCount: 3,
+          idleDays: 2,
+          createdAt: "2026-12-16T09:00:00Z",
+          updatedAt: "2026-12-16T10:00:00Z",
+        },
+        {
+          threadId: "t-sub-running",
+          projectId: "tp-2",
+          projectTitle: "Sub",
+          workspaceRoot: "E:\\code\\sub-root\\packages\\web",
+          title: "Subdir Active",
+          provider: "anthropic",
+          model: "claude",
+          latestRunStatus: "running",
+          isRunning: true,
+          isPinned: false,
+          isArchived: false,
+          isSettled: false,
+          isSnoozed: false,
+          isSubagent: false,
+          itemCount: 2,
+          idleDays: 0,
+          createdAt: "2026-12-16T09:00:00Z",
+          updatedAt: "2026-12-16T10:00:00Z",
+        },
+      ],
+    } as unknown as T3Overview;
+
+    const radar = buildUnifiedRadarSessions({
+      projects: [mockProject],
+      stealthOverview: null,
+      t3Overview: t3,
+      codexSessions: [],
+      enabledEngines: ["t3"],
+    });
+    const settledRow = radar.sessions.find((s) => s.rawId === "t-settled-err");
+    expect(settledRow?.status).toBe("archived");
+
+    const summary = computeCrossEngineAlertSummary({
+      stealthOverview: null,
+      t3Overview: t3,
+      enabledEngines: ["t3"],
+    });
+    expect(summary.blockedCount).toBe(0);
+    expect(summary.runningCount).toBe(1);
+    expect(matchProjectAlertStatus("E:\\code\\demo-app", summary)).toBeNull();
+    expect(matchProjectAlertStatus("E:\\code\\sub-root", summary)).toBe("running");
+  });
 });

@@ -1,8 +1,6 @@
 import {
   Archive,
   Check,
-  CheckCircle2,
-  EyeOff,
   FileText,
   GitCommitHorizontal,
   ListChecks,
@@ -14,10 +12,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { invalidateT3OverviewCache } from "../lib/pageCache";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
+  type ArchiveSessionKey,
   type ChangeItem,
   type Priority,
   type ProjectView,
@@ -38,7 +38,6 @@ export interface SessionProgressTarget {
 }
 
 const CLOSE_SESSION_PREF_KEY = "ai-pm-progress-close-session-v1";
-const T3_CLOSE_MODE_PREF_KEY = "ai-pm-progress-t3-close-mode-v1";
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -83,15 +82,6 @@ export function SessionToProgressModal({
   const [closeAfterSave, setCloseAfterSave] = useState<boolean>(() =>
     readBoolPref(CLOSE_SESSION_PREF_KEY, true)
   );
-  const [t3CloseMode, setT3CloseMode] = useState<"settle" | "archive">(() => {
-    try {
-      return window.localStorage.getItem(T3_CLOSE_MODE_PREF_KEY) === "archive"
-        ? "archive"
-        : "settle";
-    } catch {
-      return "settle";
-    }
-  });
 
   const resolveProjectId = useMemo(() => {
     return (explicitId?: string | null, cwd?: string | null): string => {
@@ -106,7 +96,8 @@ export function SessionToProgressModal({
         const prefixMatch = [...projects]
           .filter((p) => {
             const pk = normalizeWinPathKey(p.path);
-            return pk.length > 0 && key.startsWith(`${pk}/`);
+            const prefix = pk.endsWith("\\") ? pk : `${pk}\\`;
+            return pk.length > 0 && key.startsWith(prefix);
           })
           .sort((a, b) => b.path.length - a.path.length)[0];
         if (prefixMatch) return prefixMatch.id;
@@ -131,6 +122,16 @@ export function SessionToProgressModal({
     setCommitMessage("");
     setGitActionBusy(null);
     setSelectedProjectId(resolveProjectId(target.projectId, target.projectPath));
+
+    if (target.engine === "agy") {
+      const seed = (target.sessionName || "").trim();
+      setSummaryText(seed);
+      setFocusText(seed.slice(0, 80));
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
 
     const extractPromise = target.t3ThreadId
       ? api.extractT3ThreadSummary(target.t3ThreadId, target.t3HomeOverride ?? null)
@@ -222,21 +223,24 @@ export function SessionToProgressModal({
         CLOSE_SESSION_PREF_KEY,
         closeAfterSave ? "1" : "0"
       );
-      window.localStorage.setItem(T3_CLOSE_MODE_PREF_KEY, t3CloseMode);
     } catch {}
-  }, [closeAfterSave, t3CloseMode]);
+  }, [closeAfterSave]);
 
   if (!target) return null;
 
   const isT3 = Boolean(target.t3ThreadId) || target.engine === "t3";
   const isAgy = target.engine === "agy";
   const isCodex = target.engine === "codex";
-  const codexTargetId = isCodex ? target.sessionId || null : null;
-  const claudeTargetId =
-    !isT3 && !isAgy && !isCodex ? target.sessionId || target.jobId || null : null;
-  const canCloseSession =
-    !target.isRunning &&
-    (Boolean(target.t3ThreadId) || Boolean(claudeTargetId) || Boolean(codexTargetId));
+  const closeSessionKey: ArchiveSessionKey | null = target.t3ThreadId
+    ? { engine: "t3", id: target.t3ThreadId }
+    : isCodex && target.sessionId
+    ? { engine: "codex", id: target.sessionId }
+    : isAgy && target.sessionId
+    ? { engine: "agy", id: target.sessionId }
+    : !isT3 && !isAgy && !isCodex && (target.jobId || target.sessionId)
+    ? { engine: "claude", id: (target.jobId || target.sessionId)! }
+    : null;
+  const canCloseSession = !target.isRunning && Boolean(closeSessionKey);
 
   const toggleChangeCheck = (id: string) => {
     setCheckedChangeIds((prev) => {
@@ -355,37 +359,22 @@ export function SessionToProgressModal({
         } catch {}
       }
 
-      // 2. Optionally close out the session (lossless Settle / Archive / Stealth Hide)
+      // 2. Optionally archive the session through the unified 4-engine archive engine
       let closedLabel = "";
-      if (closeAfterSave && canCloseSession) {
-        if (target.t3ThreadId) {
-          try {
-            const rep = await api.runT3ThreadBatch({
-              homeOverride: target.t3HomeOverride ?? null,
-              threadIds: [target.t3ThreadId],
-              action: t3CloseMode,
-              skipRunning: true,
-              skipPinned: false,
-              dryRun: false,
-            });
-            if (rep.succeeded > 0) {
-              closedLabel =
-                t3CloseMode === "settle" ? "已 Settle 线程" : "已归档线程";
-            }
-          } catch {}
-        } else if (codexTargetId) {
-          try {
-            await api.archiveCodexSession(codexTargetId, true);
-            closedLabel = "已归档该 Codex 会话";
-          } catch {}
-        } else if (claudeTargetId) {
-          try {
-            const rep = await api.hideAgentSessions([claudeTargetId], false);
-            if (rep.succeeded.length > 0) {
-              closedLabel = "已隐身该 Claude 会话";
-            }
-          } catch {}
-        }
+      if (closeAfterSave && canCloseSession && closeSessionKey) {
+        try {
+          const rep = await api.applyArchiveAction({
+            archive: true,
+            sessions: [closeSessionKey],
+            sessionsOnly: true,
+          });
+          invalidateT3OverviewCache();
+          if (rep.sessions.length > 0) {
+            closedLabel = "已归档该会话";
+          } else if (rep.errors[0]) {
+            closedLabel = `会话归档跳过：${rep.errors[0]}`;
+          }
+        } catch {}
       }
 
       const parts = [
@@ -658,8 +647,8 @@ export function SessionToProgressModal({
                 </div>
               )}
 
-              {/* Close-out session checkbox (T3 Settle/Archive, Codex Archive, or Claude Stealth Hide; AGY excluded) */}
-              {(Boolean(target.t3ThreadId) || Boolean(claudeTargetId) || Boolean(codexTargetId)) && (
+              {/* Unified 4-engine archive checkbox */}
+              {Boolean(closeSessionKey) && (
                 <div
                   data-testid="session-progress-close-box"
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2.5 text-xs"
@@ -678,59 +667,16 @@ export function SessionToProgressModal({
                       onChange={(e) => setCloseAfterSave(e.target.checked)}
                       className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
                     />
-                    {target.t3ThreadId ? (
-                      <span className="inline-flex items-center gap-1">
-                        {t3CloseMode === "settle" ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                        ) : (
-                          <Archive className="h-3.5 w-3.5 text-amber-500" />
-                        )}
-                        保存进展后顺手收口该 T3 线程
-                      </span>
-                    ) : codexTargetId ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Archive className="h-3.5 w-3.5 text-amber-500" />
-                        保存进展后归档该 Codex 会话
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1">
-                        <EyeOff className="h-3.5 w-3.5 text-violet-500" />
-                        保存进展后将该 Claude 会话收进隐身保险箱
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1">
+                      <Archive className="h-3.5 w-3.5 text-amber-500" />
+                      保存进展后顺手归档该会话（可随时恢复）
+                    </span>
                     {target.isRunning && (
                       <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
                         运行中，自动跳过
                       </span>
                     )}
                   </label>
-
-                  {target.t3ThreadId && !target.isRunning && closeAfterSave && (
-                    <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setT3CloseMode("settle")}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          t3CloseMode === "settle"
-                            ? "bg-emerald-600 text-white"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        Settle 搞定
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setT3CloseMode("archive")}
-                        className={`rounded px-2 py-0.5 font-medium transition ${
-                          t3CloseMode === "archive"
-                            ? "bg-amber-600 text-white"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        归档
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </>

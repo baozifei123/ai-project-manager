@@ -136,7 +136,8 @@ export function CodexSessionsPane({
       const exact = projectByPath.get(key);
       if (exact) return { id: exact.id, label: projectTitle(exact) };
       for (const [pk, proj] of projectByPath.entries()) {
-        if (key.startsWith(`${pk}/`)) {
+        const prefix = pk.endsWith("\\") ? pk : `${pk}\\`;
+        if (key.startsWith(prefix)) {
           return { id: proj.id, label: projectTitle(proj) };
         }
       }

@@ -320,6 +320,12 @@ impl Database {
         for sql in migrations {
             let _ = conn.execute(sql, []);
         }
+        // Idempotent stage consolidation: 6 stages -> 4 stages (inbox / active / standby / archived)
+        let _ = conn.execute("UPDATE projects SET stage = 'inbox' WHERE stage = 'idea'", []);
+        let _ = conn.execute(
+            "UPDATE projects SET stage = 'standby' WHERE stage IN ('maintained', 'paused')",
+            [],
+        );
         let _ = conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_projects_pinned_updated ON projects(is_pinned DESC, updated_at DESC)",
             [],
@@ -2742,6 +2748,11 @@ impl Database {
                 "t3_context_notify_enabled" => {
                     settings.t3_context_notify_enabled = v != "false" && v != "0";
                 }
+                "stale_archive_days" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        settings.stale_archive_days = n.clamp(1, 3650);
+                    }
+                }
                 _ => {}
             }
         }
@@ -3006,6 +3017,10 @@ impl Database {
             (
                 "t3_context_notify_enabled",
                 settings.t3_context_notify_enabled.to_string(),
+            ),
+            (
+                "stale_archive_days",
+                settings.stale_archive_days.clamp(1, 3650).to_string(),
             ),
         ];
         for (k, v) in pairs {
@@ -4812,5 +4827,67 @@ mod tests {
 
         db2.delete_retro_archive(&saved.id).unwrap();
         assert!(db2.list_retro_archives(20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_stage_consolidation_migration_and_legacy_aliases() {
+        assert_eq!(LifecycleStage::from_str("idea"), LifecycleStage::Inbox);
+        assert_eq!(LifecycleStage::from_str("maintained"), LifecycleStage::Standby);
+        assert_eq!(LifecycleStage::from_str("paused"), LifecycleStage::Standby);
+        assert_eq!(
+            serde_json::from_str::<LifecycleStage>("\"idea\"").unwrap(),
+            LifecycleStage::Inbox
+        );
+        assert_eq!(
+            serde_json::from_str::<LifecycleStage>("\"maintained\"").unwrap(),
+            LifecycleStage::Standby
+        );
+        assert_eq!(
+            serde_json::from_str::<LifecycleStage>("\"paused\"").unwrap(),
+            LifecycleStage::Standby
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "ai-pm-stage-mig-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        {
+            let db = Database::open(&db_path).unwrap();
+            let p_idea = db.upsert_discovered_project(r"E:\demo\p_idea", false).unwrap();
+            let p_maint = db.upsert_discovered_project(r"E:\demo\p_maint", false).unwrap();
+            let p_pause = db.upsert_discovered_project(r"E:\demo\p_pause", false).unwrap();
+            db.with_conn(|c| {
+                c.execute("UPDATE projects SET stage = 'idea' WHERE id = ?1", [&p_idea.id])
+                    .unwrap();
+                c.execute("UPDATE projects SET stage = 'maintained' WHERE id = ?1", [&p_maint.id])
+                    .unwrap();
+                c.execute("UPDATE projects SET stage = 'paused' WHERE id = ?1", [&p_pause.id])
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        // Re-opening runs init_schema idempotent stage consolidation
+        let db2 = Database::open(&db_path).unwrap();
+        let raw_stages: std::collections::HashMap<String, String> = db2
+            .with_conn(|c| {
+                let mut stmt = c.prepare("SELECT folder_name, stage FROM projects").unwrap();
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .unwrap();
+                Ok(rows.filter_map(Result::ok).collect())
+            })
+            .unwrap();
+        assert_eq!(raw_stages.get("p_idea").map(String::as_str), Some("inbox"));
+        assert_eq!(raw_stages.get("p_maint").map(String::as_str), Some("standby"));
+        assert_eq!(raw_stages.get("p_pause").map(String::as_str), Some("standby"));
+
+        drop(db2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

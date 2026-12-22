@@ -52,17 +52,16 @@ interface RetroTriageModalProps {
 function stageLabel(stage: string): string {
   switch (stage) {
     case "active":
-      return "开发中";
+      return "进行中";
+    case "standby":
     case "maintained":
-      return "维护中";
     case "paused":
-      return "已暂停";
+      return "待命";
     case "archived":
       return "已归档";
-    case "idea":
-      return "构想";
     case "inbox":
-      return "收件箱";
+    case "idea":
+      return "待整理";
     default:
       return stage;
   }
@@ -181,7 +180,7 @@ export function RetroTriageModal({
         } else if (decision === "pause") {
           await api.updateProject({
             id: currentItem.projectId,
-            stage: "paused",
+            stage: "standby",
           });
           mutatedProject = true;
         } else if (decision === "archive") {
@@ -684,10 +683,10 @@ export function RetroTriageModal({
                     </kbd>
                   </div>
                   <div className="font-semibold text-[var(--text-primary)]">
-                    先暂停
+                    转待命
                   </div>
                   <div className="text-[10.5px] text-[var(--text-muted)]">
-                    移入已暂停温层
+                    移入待命温层
                   </div>
                 </button>
 

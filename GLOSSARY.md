@@ -37,7 +37,7 @@ _Avoid_: Index Status、Graph State
 _Avoid_: VCS State、Repo Status
 
 **Delivery Readiness（交付就绪度）**:
-对单个 Project 的代码交付准备状态观测，涵盖 GitHub 远程推送、三源版本一致性（Git Tag / 清单版本 / 交付产物文件名）、Code Review 增量以及可清理的已合并分支；默认仅对 `Active` 与 `Maintained` 阶段主动提示，并支持单项目豁免。
+对单个 Project 的代码交付准备状态观测，涵盖 GitHub 远程推送、三源版本一致性（Git Tag / 清单版本 / 交付产物文件名）、Code Review 增量以及可清理的已合并分支；默认仅对 `Active`（进行中）阶段主动提示，并支持单项目豁免。
 _Avoid_: Release Status、Deploy Check
 
 **Release Artifact（交付产物）**:
@@ -51,7 +51,7 @@ _Avoid_: Last Commit、Review Checkpoint
 ### 进度与需求追踪
 
 **Lifecycle Stage（项目阶段）**:
-Project 当前所处的宏观推进阶段，固定为六档：`Inbox`（待整理）、`Idea`（构思中）、`Active`（开发中）、`Maintained`（维护中）、`Paused`（已暂停）、`Archived`（已归档）。
+Project 当前所处的宏观推进阶段，固定为四档：`Inbox`（待整理，兼容旧值 `idea`）、`Active`（进行中）、`Standby`（待命，合并原 `maintained` 与 `paused` 并兼容旧值）、`Archived`（已归档）。
 _Avoid_: Project Status、Phase、进度状态
 
 **Current Focus（当前焦点）**:

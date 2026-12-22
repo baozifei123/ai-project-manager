@@ -1,5 +1,6 @@
 import { isArchived, runArchive, staleDays } from "../lib/archive";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
+import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
 import { useDeepBody } from "./SessionSearch";
 import {
   AlertTriangle,
@@ -347,6 +348,8 @@ interface OverviewPageProps {
   ) => void;
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
+  staleArchiveDays?: number;
+  onSaveStaleArchiveDays?: (days: number) => void;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -373,7 +376,7 @@ function OverviewSearchInput() {
         value={search}
         onKeyDown={searchBody.onKeyDown}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="搜索项目与会话，含已收纳"
+        placeholder="搜索项目与会话，含已归档"
         className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
       />
       {search && (
@@ -454,6 +457,8 @@ const OverviewContent = memo(function OverviewContent({
   onBatchProjectsLinked,
   onOpenT3Thread,
   t3HomeOverride,
+  staleArchiveDays,
+  onSaveStaleArchiveDays,
   onToast,
 }: OverviewPageProps & {
   initialUi: Partial<OverviewUiSnapshot>;
@@ -622,6 +627,8 @@ const OverviewContent = memo(function OverviewContent({
     () => new Set()
   );
   const [archiveBusy, setArchiveBusy] = useState(false);
+  const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
+  const effectiveStaleDays = staleArchiveDays ?? staleDays();
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
     initialUi.healthFilter ?? null
   );
@@ -1732,30 +1739,17 @@ const OverviewContent = memo(function OverviewContent({
             {/* Search */}
             <OverviewSearchInput />
 
-            {/* 1-click clean stale desktop projects & idle sessions */}
+            {/* Preview & archive stale desktop projects & idle sessions */}
             <button
               type="button"
               data-testid="overview-clean-stale-btn"
               disabled={archiveBusy}
-              onClick={() => {
-                const days = staleDays();
-                const cutoff = Date.now() / 1000 - days * 86400;
-                void handleArchiveAction(
-                  projects.filter(
-                    (p) =>
-                      !isArchived(p) &&
-                      effectiveLastActiveTs(p, stealthOverview, t3ActivityMap) <
-                        cutoff
-                  ),
-                  true,
-                  days
-                );
-              }}
-              title={`一键收纳超过 ${staleDays()} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
+              onClick={() => setStalePreviewOpen(true)}
+              title={`预览并归档超过 ${effectiveStaleDays} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
             >
               <Archive className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">清理陈旧</span>
+              <span className="hidden sm:inline">清理超期 ({effectiveStaleDays}天)</span>
             </button>
 
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
@@ -1800,7 +1794,7 @@ const OverviewContent = memo(function OverviewContent({
                   onClick={() => applySavedView(v)}
                   title={
                     v.id === "builtin:dormant"
-                      ? "进行中/维护中且超过 14 天无提交且无 AI 对话的项目"
+                      ? "进行中且超过 14 天无提交且无 AI 对话的项目"
                       : v.id === "builtin:needs_attention"
                       ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
                       : undefined
@@ -2178,7 +2172,7 @@ const OverviewContent = memo(function OverviewContent({
                             [
                               ["live", "对话中", agentCounts.live],
                               ["in_agent_view", "Agent View", agentCounts.inView],
-                              ["hidden", "有已收纳会话", agentCounts.hidden],
+                              ["hidden", "有已归档会话", agentCounts.hidden],
                             ] as const
                           ).map(([id, label, count]) => {
                             const active = agentFilter === id;
@@ -2525,7 +2519,7 @@ const OverviewContent = memo(function OverviewContent({
                 <span>
                   {agentFilter === "in_agent_view"
                     ? "Agent View"
-                    : "有已收纳会话"}
+                    : "有已归档会话"}
                 </span>
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -3008,7 +3002,7 @@ const OverviewContent = memo(function OverviewContent({
                                   </span>
                                   {isArchived(p) && (
                                     <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                                      已收纳
+                                      已归档
                                     </span>
                                   )}
                                   {p.isMissing && (
@@ -3544,11 +3538,15 @@ const OverviewContent = memo(function OverviewContent({
                                     <button
                                       type="button"
                                       data-testid={`quick-archive-project-${p.id}`}
-                                      disabled={archiveBusy}
+                                      disabled={archiveBusy || stealthStats.isProtected}
                                       onClick={() =>
                                         void handleArchiveAction([p], true)
                                       }
-                                      title="一键收纳项目并连带收纳四引擎非运行中会话（可撤销）"
+                                      title={
+                                        stealthStats.isProtected
+                                          ? "项目已受保护，请先取消保护后再归档"
+                                          : "一键归档项目并连带归档四引擎非运行中会话（可撤销）"
+                                      }
                                       className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-amber-500/12 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300 ${
                                         menuOpen
                                           ? "opacity-100"
@@ -3791,7 +3789,7 @@ const OverviewContent = memo(function OverviewContent({
                                   </h3>
                                   {isArchived(p) && (
                                     <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                                      已收纳
+                                      已归档
                                     </span>
                                   )}
                                 </div>
@@ -4068,14 +4066,16 @@ const OverviewContent = memo(function OverviewContent({
                                 )}
                                 <button
                                   type="button"
-                                  disabled={archiveBusy}
+                                  disabled={archiveBusy || (!isArchived(p) && stealthStats.isProtected)}
                                   onClick={() =>
                                     void handleArchiveAction([p], !isArchived(p))
                                   }
                                   title={
                                     isArchived(p)
-                                      ? "恢复到桌面（还原上次收纳的会话快照）"
-                                      : "一键收纳项目并连带收纳四引擎非运行中会话"
+                                      ? "恢复到桌面（还原上次归档的会话快照）"
+                                      : stealthStats.isProtected
+                                      ? "项目已受保护，请先取消保护后再归档"
+                                      : "一键归档项目并连带归档四引擎非运行中会话"
                                   }
                                   className={`rounded p-1 transition disabled:opacity-50 ${
                                     isArchived(p)
@@ -4118,13 +4118,13 @@ const OverviewContent = memo(function OverviewContent({
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-amber-500/6 px-4 py-2 text-xs">
               <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
                 <Archive className="h-3.5 w-3.5" />
-                <span>已收纳项目匹配</span>
+                <span>已归档项目匹配</span>
                 <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold">
                   {matchedArchivedProjects.length}
                 </span>
               </div>
               <span className="text-[11px] text-[var(--text-muted)]">
-                点击恢复即可放回桌面并还原收纳快照
+                点击恢复即可放回桌面并还原归档快照
               </span>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]/65">
@@ -4147,7 +4147,7 @@ const OverviewContent = memo(function OverviewContent({
                           {projectTitle(p)}
                         </span>
                         <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                          已收纳
+                          已归档
                         </span>
                         {p.groupName && (
                           <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-4 text-[var(--text-muted)]">
@@ -4211,7 +4211,7 @@ const OverviewContent = memo(function OverviewContent({
                   <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 )}
                 <Archive className="h-3.5 w-3.5 shrink-0 text-amber-600/80 dark:text-amber-400/80" />
-                <span className="font-medium">已收纳项目</span>
+                <span className="font-medium">已归档项目</span>
                 <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--text-muted)]">
                   {archivedProjects.length}
                 </span>
@@ -4267,7 +4267,7 @@ const OverviewContent = memo(function OverviewContent({
                     >
                       <input
                         type="checkbox"
-                        aria-label={`选择已收纳项目 ${projectTitle(p)}`}
+                        aria-label={`选择已归档项目 ${projectTitle(p)}`}
                         checked={checked}
                         onClick={(e) => e.stopPropagation()}
                         onChange={() =>
@@ -4286,7 +4286,7 @@ const OverviewContent = memo(function OverviewContent({
                             {projectTitle(p)}
                           </span>
                           <span className="shrink-0 rounded bg-amber-500/12 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                            已收纳
+                            已归档
                           </span>
                           {p.groupName && (
                             <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-4 text-[var(--text-muted)]">
@@ -4470,7 +4470,7 @@ const OverviewContent = memo(function OverviewContent({
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
                 >
                   <Archive className="h-3.5 w-3.5" />
-                  收纳项目
+                  归档项目
                 </button>
               )}
 
@@ -5064,7 +5064,7 @@ const OverviewContent = memo(function OverviewContent({
                   {stealthStats.isProtected ? (
                     <>
                       <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-                      取消保护
+                      取消项目保护
                     </>
                   ) : (
                     <>
@@ -5078,13 +5078,19 @@ const OverviewContent = memo(function OverviewContent({
                 <button
                   type="button"
                   data-testid={`row-hide-project-${p.id}`}
+                  disabled={!isArchived(p) && stealthStats.isProtected}
+                  title={
+                    !isArchived(p) && stealthStats.isProtected
+                      ? "请先取消项目保护后再归档"
+                      : undefined
+                  }
                   onClick={() => {
                     setRowMenu(null);
                     onToggleHideProject(p);
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                    stealthStats.isProtected
-                      ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
+                    !isArchived(p) && stealthStats.isProtected
+                      ? "cursor-not-allowed text-[var(--text-muted)] opacity-55"
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -5093,36 +5099,40 @@ const OverviewContent = memo(function OverviewContent({
                   ) : (
                     <Archive className="h-3.5 w-3.5 text-amber-500" />
                   )}
-                  {isArchived(p) ? "恢复到桌面" : stealthStats.isProtected
-                    ? "已保护（不可收纳）"
-                    : "收纳项目"}
+                  {isArchived(p)
+                    ? "恢复到桌面"
+                    : stealthStats.isProtected
+                    ? "已保护（不可归档）"
+                    : "归档项目"}
                 </button>
               )}
-              {existingGroupNames.length > 0 && (
-                <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
-                  <div className="px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
-                    移入分组
-                  </div>
-                  {existingGroupNames.slice(0, 5).map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => {
-                        setRowMenu(null);
-                        onQuickChangeGroup(p.id, p.groupName === g ? null : g);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1 text-[11px] hover:bg-[var(--surface-subtle)] ${
-                        p.groupName === g
-                          ? "font-semibold text-[var(--accent)]"
-                          : "text-[var(--text-secondary)]"
-                      }`}
-                    >
-                      <span className="truncate">{g}</span>
-                      {p.groupName === g && <Check className="h-3 w-3 shrink-0" />}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const pos = {
+                    x: Math.max(8, Math.min(rowMenu.left - 36, window.innerWidth - 220)),
+                    y: Math.max(
+                      8,
+                      Math.min(
+                        rowMenu.openUp ? rowMenu.top - 200 : rowMenu.top,
+                        window.innerHeight - 240
+                      )
+                    ),
+                  };
+                  setRowMenu(null);
+                  setGroupPickerDraft("");
+                  setGroupPicker({ projectId: p.id, ...pos });
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+                设置分组
+                {p.groupName && (
+                  <span className="ml-auto max-w-[68px] truncate text-[10px] text-[var(--text-muted)]">
+                    {p.groupName}
+                  </span>
+                )}
+              </button>
               <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
                 <button
                   type="button"
@@ -5499,6 +5509,12 @@ const OverviewContent = memo(function OverviewContent({
               <button
                 type="button"
                 data-testid="ctx-hide-project-btn"
+                disabled={isProt && !isArchived(contextMenu.project)}
+                title={
+                  isProt && !isArchived(contextMenu.project)
+                    ? "请先取消项目保护后再归档"
+                    : undefined
+                }
                 onClick={() => {
                   const p = contextMenu.project;
                   setContextMenu(null);
@@ -5506,7 +5522,7 @@ const OverviewContent = memo(function OverviewContent({
                 }}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
                   isProt && !isArchived(contextMenu.project)
-                    ? "text-[var(--text-muted)] opacity-60 hover:bg-[var(--surface-subtle)]"
+                    ? "cursor-not-allowed text-[var(--text-muted)] opacity-55"
                     : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -5518,8 +5534,8 @@ const OverviewContent = memo(function OverviewContent({
                 {isArchived(contextMenu.project)
                   ? "恢复到桌面"
                   : isProt
-                  ? "已保护（不可收纳）"
-                  : "收纳项目"}
+                  ? "已保护（不可归档）"
+                  : "归档项目"}
               </button>
             );
           })()}
@@ -5733,6 +5749,20 @@ const OverviewContent = memo(function OverviewContent({
             </div>
           );
         })()}
+      <StaleArchivePreviewModal
+        open={stalePreviewOpen}
+        initialDays={effectiveStaleDays}
+        sessionsOnly={false}
+        title="归档超期项目与会话"
+        onClose={() => setStalePreviewOpen(false)}
+        onDaysSaved={(nextDays) => onSaveStaleArchiveDays?.(nextDays)}
+        onCompleted={() => {
+          setSelectedIds(new Set());
+          setArchivedSelectedIds(new Set());
+          onBatchDone(true);
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 });

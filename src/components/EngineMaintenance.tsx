@@ -1,7 +1,8 @@
 import { ArrowLeft, Database, RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
-import { Suspense, lazy, useState, useEffect } from "react";
+import { Suspense, lazy, useState, useEffect, useMemo } from "react";
 import type { AiEngine } from "../types";
 import { api } from "../api";
+import { getEnabledEngines } from "../lib/aiEngine";
 import { staleDays } from "../lib/archive";
 import type { CenterProps } from "./SessionsCenterPage";
 import { AgySessionsPane } from "./AgySessionsPane";
@@ -31,8 +32,19 @@ export function EngineMaintenance({
   onToast,
   onClose,
 }: CenterProps & { onClose: () => void }) {
-  const [activeEngine, setEngine] = useState<AiEngine>("t3");
-  const [days, setDays] = useState(staleDays);
+  const enabledEngines = useMemo(() => getEnabledEngines(settings), [settings]);
+  const [activeEngine, setEngine] = useState<AiEngine>(() =>
+    enabledEngines.includes("t3") ? "t3" : enabledEngines[0] ?? "t3"
+  );
+  const [days, setDays] = useState(() => staleDays(settings));
+  useEffect(() => {
+    setDays(staleDays(settings));
+  }, [settings.staleArchiveDays]);
+  useEffect(() => {
+    if (!enabledEngines.includes(activeEngine) && enabledEngines.length > 0) {
+      setEngine(enabledEngines[0]);
+    }
+  }, [enabledEngines, activeEngine]);
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.defaultPrevented) onClose();
@@ -56,12 +68,14 @@ export function EngineMaintenance({
           <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium">
             {(
               [
-                ["t3", "T3 工作树与迁移"],
-                ["claude", "Claude 回收站与规则"],
+                ["t3", "T3 专项维护"],
+                ["claude", "Claude 维护与回收站"],
                 ["agy", "AGY 维护"],
                 ["codex", "Codex 维护"],
               ] as const
-            ).map(([id, label]) => (
+            )
+              .filter(([id]) => enabledEngines.includes(id))
+              .map(([id, label]) => (
               <button
                 key={id}
                 type="button"
@@ -80,7 +94,7 @@ export function EngineMaintenance({
 
         <div className="flex flex-wrap items-center gap-2">
           <label className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
-            <span>超期收纳阈值</span>
+            <span>超期归档阈值</span>
             <input
               type="number"
               min={1}
@@ -88,9 +102,17 @@ export function EngineMaintenance({
               className="w-12 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 text-center font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               value={days}
               onChange={(e) => {
-                const n = Math.max(1, Math.min(3650, Math.floor(+e.target.value)));
+                const n = Math.max(1, Math.min(3650, Math.floor(+e.target.value) || 30));
                 setDays(n);
-                localStorage.setItem("archive-days", String(n));
+                try {
+                  localStorage.setItem("archive-days", String(n));
+                } catch {}
+              }}
+              onBlur={() => {
+                void api
+                  .saveSettings({ ...settings, staleArchiveDays: days })
+                  .then((saved) => onSettingsSaved(saved))
+                  .catch(() => {});
               }}
             />
             <span>天</span>

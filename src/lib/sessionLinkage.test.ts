@@ -12,16 +12,13 @@ import {
 describe("sessionLinkage", () => {
   it("maps workbench stages + hidden flag to lossless session linkage targets", () => {
     expect(stageSessionLinkageTarget("active", false)).toBe("active");
-    expect(stageSessionLinkageTarget("maintained", false)).toBeNull();
-    expect(stageSessionLinkageTarget("maintained", true)).toBe("archive");
+    expect(stageSessionLinkageTarget("standby", false)).toBeNull();
+    expect(stageSessionLinkageTarget("standby", true)).toBe("archive");
     expect(stageSessionLinkageTarget("active", true)).toBe("archive");
-    expect(stageSessionLinkageTarget("paused", false)).toBeNull();
     expect(stageSessionLinkageTarget("archived", false)).toBe("archive");
     expect(stageSessionLinkageTarget("inbox", false)).toBeNull();
-    expect(stageSessionLinkageTarget("idea", false)).toBeNull();
-    // isHidden always takes precedence over inbox/idea/maintained
+    // isHidden always takes precedence over inbox/standby
     expect(stageSessionLinkageTarget("inbox", true)).toBe("archive");
-    expect(stageSessionLinkageTarget("idea", true)).toBe("archive");
   });
 
   it("detects whether a sync report produced any actual changes", () => {

@@ -1517,8 +1517,7 @@ fn probe_delivery_status_with_bundle(
     if proj.project_kind == Some(ProjectKind::General) {
         return DeliveryStatus::default();
     }
-    let alerts_active =
-        !proj.is_missing && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+    let alerts_active = !proj.is_missing && proj.stage == LifecycleStage::Active;
 
     if proj.is_missing || !git.initialized {
         let (declared_version, manifest_files, artifacts) = if proj.is_missing {
@@ -1704,8 +1703,8 @@ fn probe_project_health_and_delivery(
         proj.last_init_checked_commit.as_deref(),
     );
     let mut ai_init = probe_ai_init(project_dir);
-    let is_active_dev = proj.project_kind != Some(ProjectKind::General)
-        && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+    let is_active_dev =
+        proj.project_kind != Some(ProjectKind::General) && proj.stage == LifecycleStage::Active;
     let (init_stale, init_stale_reason) = evaluate_ai_init_staleness(
         ai_init.initialized,
         is_active_dev,
@@ -2025,7 +2024,7 @@ pub fn build_project_view_fast(db: &Database, project_id: &str) -> Result<Projec
     };
     hit.delivery.alerts_active = !proj.is_missing
         && proj.project_kind != Some(ProjectKind::General)
-        && matches!(proj.stage, LifecycleStage::Active | LifecycleStage::Maintained);
+        && proj.stage == LifecycleStage::Active;
     let c = db.project_counts_for(&proj.id)?;
     let next_change = db.next_change_for_project(&proj.id)?;
     Ok(ProjectView {

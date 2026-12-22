@@ -1,5 +1,6 @@
 import { api } from "../api";
 import type {
+  AppSettings,
   ArchiveRequest,
   ArchiveActionReport,
   ArchiveSessionKey,
@@ -82,8 +83,29 @@ export const undoRequest = (report: ArchiveActionReport): ArchiveRequest => ({
   sessions: report.sessions,
   exact: true,
 });
-export const staleDays = () =>
-  Math.min(3650, Math.max(1, Number(localStorage.getItem("archive-days")) || 30));
+export const staleDays = (settings?: Pick<AppSettings, "staleArchiveDays"> | null) => {
+  const fromSettings = settings?.staleArchiveDays;
+  if (typeof fromSettings === "number" && Number.isFinite(fromSettings) && fromSettings >= 1) {
+    return Math.min(3650, Math.max(1, Math.round(fromSettings)));
+  }
+  try {
+    const raw = Number(localStorage.getItem("archive-days"));
+    if (Number.isFinite(raw) && raw >= 1) return Math.min(3650, Math.max(1, Math.round(raw)));
+  } catch {}
+  return 30;
+};
+
+export async function previewStaleArchive(
+  days: number,
+  sessionsOnly: boolean,
+): Promise<ArchiveActionReport> {
+  return api.applyArchiveAction({
+    archive: true,
+    staleDays: Math.min(3650, Math.max(1, Math.round(days))),
+    sessionsOnly,
+    dryRun: true,
+  });
+}
 export type ArchiveToast = (
   msg: string,
   tone?: "info" | "success" | "error",
@@ -103,7 +125,7 @@ export async function runArchive(
     const count = r.projectIds.length + r.sessions.length;
     const message = [
       (undo ? "已撤销 · " : "") +
-        (r.archive ? "收纳" : "恢复") +
+        (r.archive ? "归档" : "恢复") +
         " " +
         r.projectIds.length +
         " 个项目、" +
@@ -115,15 +137,27 @@ export async function runArchive(
     ]
       .filter(Boolean)
       .join(" · ");
+    const hasT3OfflineErr = r.errors.some((e) => e.includes("T3 离线") || e.includes("服务状态"));
     toast(
       message,
       r.errors.length ? "error" : count ? "success" : "info",
-      !undo && count
+      hasT3OfflineErr && !r.t3OfflinePending
         ? {
-            label: "撤销",
-            onClick: () => void runArchive(undoRequest(r), toast, refresh, true),
+            label: "拉起 T3",
+            onClick: () =>
+              void api
+                .launchT3App()
+                .then(() => {
+                  toast("正在拉起 T3 Code，就绪后可重试", "info");
+                })
+                .catch((e) => toast(String(e), "error")),
           }
-        : undefined,
+        : !undo && count
+          ? {
+              label: "撤销",
+              onClick: () => void runArchive(undoRequest(r), toast, refresh, true),
+            }
+          : undefined,
     );
     if (r.t3OfflinePending)
       toast("T3 待同步，上线后自动补齐", "info", {

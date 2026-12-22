@@ -2039,9 +2039,9 @@ pub fn run_t3_thread_batch(
         // State idempotency checks
         let already_reason: Option<&str> = match req.action.as_str() {
             "archive" if thread.is_archived => Some("已归档"),
-            "unarchive" if !thread.is_archived => Some("未归档"),
-            "settle" if thread.is_settled => Some("已 Settle"),
-            "unsettle" if !thread.is_settled => Some("未 Settle"),
+            "unarchive" if !thread.is_archived && !thread.is_settled => Some("未归档"),
+            "settle" if thread.is_settled => Some("已归档"),
+            "unsettle" if !thread.is_settled => Some("未归档"),
             "pin" if thread.is_pinned => Some("已置顶"),
             "unpin" if !thread.is_pinned => Some("未置顶"),
             "interrupt" if !thread.is_running => Some("当前未在运行"),
@@ -2139,45 +2139,63 @@ pub fn run_t3_thread_batch(
                 Err(e) => Err(e),
             }
         } else {
-            let payload = match req.action.as_str() {
-                "archive" => json!({ "type": "thread.archive", "threadId": tid }),
-                "unarchive" => json!({ "type": "thread.unarchive", "threadId": tid }),
-                "settle" => json!({ "type": "thread.settle", "threadId": tid }),
-                "unsettle" => json!({ "type": "thread.unsettle", "threadId": tid, "reason": "user" }),
-                "pin" => json!({ "type": "thread.pin", "threadId": tid }),
-                "unpin" => json!({ "type": "thread.unpin", "threadId": tid }),
-                "rename_prefix" | "rename_suffix" | "rename_replace" => json!({
+            let payloads: Vec<serde_json::Value> = match req.action.as_str() {
+                "archive" => vec![json!({ "type": "thread.archive", "threadId": tid })],
+                "unarchive" => {
+                    let mut cmds = Vec::new();
+                    if thread.is_archived {
+                        cmds.push(json!({ "type": "thread.unarchive", "threadId": tid }));
+                    }
+                    if thread.is_settled {
+                        cmds.push(json!({ "type": "thread.unsettle", "threadId": tid, "reason": "user" }));
+                    }
+                    cmds
+                }
+                "settle" => vec![json!({ "type": "thread.settle", "threadId": tid })],
+                "unsettle" => vec![json!({ "type": "thread.unsettle", "threadId": tid, "reason": "user" })],
+                "pin" => vec![json!({ "type": "thread.pin", "threadId": tid })],
+                "unpin" => vec![json!({ "type": "thread.unpin", "threadId": tid })],
+                "rename_prefix" | "rename_suffix" | "rename_replace" => vec![json!({
                     "type": "thread.metadata.update",
                     "threadId": tid,
                     "title": renamed_title.clone().unwrap_or_default()
-                }),
-                "delete" => json!({ "type": "thread.delete", "threadId": tid }),
-                "interrupt" => json!({ "type": "thread.stop", "threadId": tid }),
+                })],
+                "delete" => vec![json!({ "type": "thread.delete", "threadId": tid })],
+                "interrupt" => vec![json!({ "type": "thread.stop", "threadId": tid })],
                 other => {
                     return Err(format!("不支持的会话批量操作: {other}"));
                 }
             };
 
-            let dispatch = if let Some(ref mut sess) = rpc {
-                match sess.dispatch_command(payload.clone()) {
-                    Ok(_) => Ok(()),
-                    Err(first_err) => {
-                        // Retry once if the socket dropped mid-batch
-                        if first_err.contains("断开") || first_err.contains("读取") || first_err.contains("发送") {
-                            if let Ok(new_sess) = T3RpcSession::connect(&t3_home) {
-                                *sess = new_sess;
-                                sess.dispatch_command(payload).map(|_| ())
-                            } else {
-                                Err(first_err)
-                            }
-                        } else {
-                            Err(first_err)
-                        }
-                    }
-                }
+            let mut dispatch: Result<(), String> = if rpc.is_some() {
+                Ok(())
             } else {
                 Err("RPC 会话未初始化".to_string())
             };
+            if let Some(ref mut sess) = rpc {
+                for payload in payloads {
+                    let step = match sess.dispatch_command(payload.clone()) {
+                        Ok(_) => Ok(()),
+                        Err(first_err) => {
+                            // Retry once if the socket dropped mid-batch
+                            if first_err.contains("断开") || first_err.contains("读取") || first_err.contains("发送") {
+                                if let Ok(new_sess) = T3RpcSession::connect(&t3_home) {
+                                    *sess = new_sess;
+                                    sess.dispatch_command(payload).map(|_| ())
+                                } else {
+                                    Err(first_err)
+                                }
+                            } else {
+                                Err(first_err)
+                            }
+                        }
+                    };
+                    if let Err(e) = step {
+                        dispatch = Err(e);
+                        break;
+                    }
+                }
+            }
 
             dispatch.map(|_| {
                 if let Some(ref next_title) = renamed_title {
@@ -2888,7 +2906,7 @@ fn select_t3_threads_to_unarchive(
     snap_ids: &[String],
 ) -> Vec<String> {
     let ids: HashSet<_> = snap_ids.iter().collect();
-    ov.threads.iter().filter(|t| t.project_id == proj.project_id && t.is_archived
+    ov.threads.iter().filter(|t| t.project_id == proj.project_id && (t.is_archived || t.is_settled)
         && !t.is_running && ids.contains(&t.thread_id)).map(|t| t.thread_id.clone()).collect()
 }
 
@@ -8058,7 +8076,7 @@ struct AiPmT3SyncState {
     archived: bool,
     pinned: bool,
     neutral: bool,
-    /// `maintained` (when visible): preserves stage across T3 archive/unarchive and lets T3 own
+    /// `standby` (when visible): preserves stage across T3 archive/unarchive and lets T3 own
     /// archive visibility without push-side unarchive/archive ping-pong.
     archive_independent: bool,
 }
@@ -8066,8 +8084,8 @@ struct AiPmT3SyncState {
 fn compute_ai_pm_t3_state(proj: &ProjectRecord) -> AiPmT3SyncState {
     let stage = proj.stage.as_str();
     let archived = proj.is_archived();
-    let neutral = !archived && (stage == "inbox" || stage == "idea");
-    let archive_independent = !archived && stage == "maintained";
+    let neutral = !archived && stage == "inbox";
+    let archive_independent = !archived && stage == "standby";
     let pinned = !archived && proj.is_pinned;
     AiPmT3SyncState {
         archived,
@@ -8094,21 +8112,19 @@ fn apply_t3_state_to_ai_pm_project(
 
     if apply_archived {
         if t3_archived {
-            // Preserve existing `paused` / `maintained` / `is_hidden` / `archived` as-is;
-            // only transition `active` / `inbox` / `idea` projects into `archived`.
+            // Preserve existing `standby` / `is_hidden` / `archived` as-is;
+            // only transition `active` / `inbox` projects into `archived`.
             if !state.archived && !state.archive_independent {
                 new_hidden = Some(true);
-                if stage != "paused" {
-                    new_stage = Some(crate::models::LifecycleStage::Archived);
-                }
+                new_stage = Some(crate::models::LifecycleStage::Archived);
             }
             if proj.is_pinned {
                 new_pinned = Some(false);
             }
         } else if state.archived {
-            // Unarchiving in T3 restores hidden `maintained` projects back to visible `maintained`
-            // without promoting them to `active`; `paused`/`archived`/other hidden projects become `active`.
-            if stage != "maintained" {
+            // Unarchiving in T3 restores hidden `standby` projects back to visible `standby`
+            // without promoting them to `active`; `archived`/other hidden projects restore previous stage.
+            if stage != "standby" {
                 new_stage = Some(crate::archive::previous_stage(db,&proj.id)?);
             }
             if proj.is_hidden {
@@ -8433,10 +8449,10 @@ pub fn sync_projects_to_sessions(
             continue;
         }
         let stage = proj.stage.as_str();
-        // Check is_hidden BEFORE skipping inbox/idea so hiding an inbox/idea project
+        // Check is_hidden BEFORE skipping inbox so hiding an inbox project
         // still archives its T3 project & threads and hides its Claude sessions.
         let should_archive = proj.is_archived();
-        if !should_archive && (stage == "inbox" || stage == "idea") {
+        if !should_archive && stage == "inbox" {
             continue;
         }
         let pk = path_key(&proj.path);
@@ -8468,8 +8484,8 @@ pub fn sync_projects_to_sessions(
                     }
                 }
             }
-        } else if stage == "maintained" {
-            // Visible `maintained` projects respect T3's current archive state (never force-unarchive
+        } else if stage == "standby" {
+            // Visible `standby` projects respect T3's current archive state (never force-unarchive
             // or resurrect archived threads) and only sync pin/unpin when currently unarchived in T3.
             if let Some(tp) = t3_by_path.get(&pk) {
                 if !tp.is_archived {
@@ -9672,11 +9688,11 @@ mod tests {
             .unwrap()
         };
 
-        let p_m1 = make_proj(r"E:\code\maint_arch", crate::models::LifecycleStage::Maintained, false, false);
-        let p_m2 = make_proj(r"E:\code\maint_pin_arch", crate::models::LifecycleStage::Maintained, true, false);
-        let p_m3 = make_proj(r"E:\code\maint_unarch", crate::models::LifecycleStage::Maintained, false, false);
-        let p_m4 = make_proj(r"E:\code\maint_hidden_unarch", crate::models::LifecycleStage::Maintained, false, true);
-        let p_p1 = make_proj(r"E:\code\paused_arch", crate::models::LifecycleStage::Paused, false, false);
+        let p_m1 = make_proj(r"E:\code\maint_arch", crate::models::LifecycleStage::Standby, false, false);
+        let p_m2 = make_proj(r"E:\code\maint_pin_arch", crate::models::LifecycleStage::Standby, true, false);
+        let p_m3 = make_proj(r"E:\code\maint_unarch", crate::models::LifecycleStage::Standby, false, false);
+        let p_m4 = make_proj(r"E:\code\maint_hidden_unarch", crate::models::LifecycleStage::Standby, false, true);
+        let p_p1 = make_proj(r"E:\code\paused_arch", crate::models::LifecycleStage::Standby, false, false);
         let p_a1 = make_proj(r"E:\code\active_arch", crate::models::LifecycleStage::Active, false, false);
 
         let mut baselines = HashMap::new();
@@ -9700,26 +9716,26 @@ mod tests {
             .map(|p| (p.id.clone(), p))
             .collect();
 
-        // 1. Maintained archived in T3: stage stays `maintained`, no unnecessary DB update
-        assert_eq!(after[&p_m1.id].stage.as_str(), "maintained");
+        // 1. Standby archived in T3: stage stays `standby`, no unnecessary DB update
+        assert_eq!(after[&p_m1.id].stage.as_str(), "standby");
         assert!(!rep.ai_pm_updated_ids.contains(&p_m1.id));
 
-        // 2. Maintained + pinned archived in T3: stage stays `maintained`, only unpinned
-        assert_eq!(after[&p_m2.id].stage.as_str(), "maintained");
+        // 2. Standby + pinned archived in T3: stage stays `standby`, only unpinned
+        assert_eq!(after[&p_m2.id].stage.as_str(), "standby");
         assert!(!after[&p_m2.id].is_pinned);
         assert!(rep.ai_pm_updated_ids.contains(&p_m2.id));
 
-        // 3. Maintained unarchived in T3: stage stays `maintained` (not promoted to `active`)
-        assert_eq!(after[&p_m3.id].stage.as_str(), "maintained");
+        // 3. Standby unarchived in T3: stage stays `standby` (not promoted to `active`)
+        assert_eq!(after[&p_m3.id].stage.as_str(), "standby");
         assert!(!rep.ai_pm_updated_ids.contains(&p_m3.id));
 
-        // 4. Hidden maintained unarchived in T3: unhidden, stage stays `maintained`
-        assert_eq!(after[&p_m4.id].stage.as_str(), "maintained");
+        // 4. Hidden standby unarchived in T3: unhidden, stage stays `standby`
+        assert_eq!(after[&p_m4.id].stage.as_str(), "standby");
         assert!(!after[&p_m4.id].is_hidden);
         assert!(rep.ai_pm_updated_ids.contains(&p_m4.id));
 
-        // 5. Paused archived in T3: stage stays `paused`
-        assert_eq!(after[&p_p1.id].stage.as_str(), "paused");
+        // 5. Another standby archived in T3: stage stays `standby`
+        assert_eq!(after[&p_p1.id].stage.as_str(), "standby");
 
         // 6. Active archived in T3: still transitions to `archived`
         assert_eq!(after[&p_a1.id].stage.as_str(), "archived");
@@ -9805,7 +9821,7 @@ mod tests {
             db.update_project(crate::models::UpdateProjectInput {
                 id: p.id.clone(),
                 display_name: None,
-                stage: Some(crate::models::LifecycleStage::Maintained),
+                stage: Some(crate::models::LifecycleStage::Standby),
                 project_kind: None,
                 priority: None,
                 tags: None,

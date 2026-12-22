@@ -1,9 +1,7 @@
 export type LifecycleStage =
   | "inbox"
-  | "idea"
   | "active"
-  | "maintained"
-  | "paused"
+  | "standby"
   | "archived";
 
 export type ProjectKind = "dev" | "general";
@@ -1065,6 +1063,7 @@ export interface AppSettings {
   t3CodexContextCriticalTokens?: number;
   t3ContextZombieIdleDays?: number;
   t3ContextNotifyEnabled?: boolean;
+  staleArchiveDays?: number;
 }
 
 export interface T3ProjectActivitySummary {
@@ -1652,6 +1651,7 @@ export interface T3ThreadItem {
   model: string | null;
   link: string | null;
   updatedAt: string | null;
+  archived?: boolean;
   settled: boolean;
   pinned: boolean;
   itemCount: number;
@@ -1721,16 +1721,6 @@ export const STAGE_META: Record<
       "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-200",
     topBarClass: "bg-slate-400",
   },
-  idea: {
-    label: "构思中",
-    shortLabel: "构思",
-    dotClass: "bg-violet-500",
-    badgeClass:
-      "bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/30",
-    selectClass:
-      "border-violet-500/35 bg-violet-500/12 text-violet-700 dark:text-violet-300",
-    topBarClass: "bg-violet-500",
-  },
   active: {
     label: "进行中",
     shortLabel: "进行中",
@@ -1741,25 +1731,15 @@ export const STAGE_META: Record<
       "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
     topBarClass: "bg-emerald-500",
   },
-  maintained: {
-    label: "维护中",
-    shortLabel: "维护",
+  standby: {
+    label: "待命",
+    shortLabel: "待命",
     dotClass: "bg-sky-500",
     badgeClass:
       "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
     selectClass:
       "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
     topBarClass: "bg-sky-500",
-  },
-  paused: {
-    label: "已暂停",
-    shortLabel: "暂停",
-    dotClass: "bg-amber-500",
-    badgeClass:
-      "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30",
-    selectClass:
-      "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300",
-    topBarClass: "bg-amber-500",
   },
   archived: {
     label: "已归档",
@@ -1791,10 +1771,8 @@ export const PROJECT_KIND_META: Record<
 
 export const STAGE_ORDER: LifecycleStage[] = [
   "inbox",
-  "idea",
   "active",
-  "maintained",
-  "paused",
+  "standby",
   "archived",
 ];
 
@@ -2550,8 +2528,7 @@ export interface GroupRankRecord {
   groupLabel: string;
   projectCount: number;
   activeCount: number;
-  maintainedCount: number;
-  pausedCount: number;
+  standbyCount: number;
   archivedCount: number;
   otherCount: number;
   totalTokens: number;
@@ -2804,6 +2781,8 @@ export interface ArchiveRequest {
   exact?: boolean;
   staleDays?: number;
   sessionsOnly?: boolean;
+  dryRun?: boolean;
+  restoreStage?: LifecycleStage;
 }
 export interface ArchiveActionReport {
   t3ProjectIds: string[];

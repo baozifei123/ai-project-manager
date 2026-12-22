@@ -230,14 +230,12 @@ pub fn require_project<'a>(
 
 pub fn parse_stage(s: &str) -> Result<LifecycleStage, String> {
     match s.trim().to_lowercase().as_str() {
+        "inbox" | "idea" => Ok(LifecycleStage::Inbox),
         "active" => Ok(LifecycleStage::Active),
-        "idea" => Ok(LifecycleStage::Idea),
-        "maintained" => Ok(LifecycleStage::Maintained),
-        "inbox" => Ok(LifecycleStage::Inbox),
-        "paused" => Ok(LifecycleStage::Paused),
+        "standby" | "maintained" | "paused" => Ok(LifecycleStage::Standby),
         "archived" => Ok(LifecycleStage::Archived),
         other => Err(format!(
-            "无效阶段：{other}（可选：active, idea, maintained, inbox, paused, archived）"
+            "无效阶段：{other}（可选：inbox, active, standby, archived；兼容旧值：idea, maintained, paused）"
         )),
     }
 }

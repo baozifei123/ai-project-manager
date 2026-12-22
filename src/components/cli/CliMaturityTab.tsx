@@ -94,7 +94,7 @@ export function CliMaturityTab({
           !p.isHidden &&
           !p.companionCli &&
           !discoveryIds.has(p.id) &&
-          (p.stage === "active" || p.stage === "maintained")
+          (p.stage === "active" || p.stage === "standby")
       )
       .filter((p) => {
         if (!q) return true;

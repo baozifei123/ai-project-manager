@@ -1429,9 +1429,9 @@ export function OverviewView({
                                   {row.attentionReason ?? "需关注"}
                                 </span>
                               </span>
-                            ) : row.temperatureTier === "paused" ? (
+                            ) : row.temperatureTier === "standby" ? (
                               <span className="text-[11px] text-[var(--text-muted)]">
-                                已暂停
+                                待命
                                 {row.idleDays !== null ? ` · ${row.idleDays}d` : ""}
                               </span>
                             ) : temperatureFilter === "sleeping" ||

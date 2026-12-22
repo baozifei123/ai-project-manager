@@ -62,6 +62,7 @@ import type {
 } from "../types";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
+import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
 import { T3ThreadPreviewDrawer } from "./t3code/T3ThreadPreviewDrawer";
 
 const HEARTBEAT_MS = 12_000;
@@ -86,11 +87,11 @@ const STATUS_BADGE: Record<RadarSessionStatus, { label: string; cls: string; pul
     cls: "bg-zinc-500/10 text-[var(--text-muted)] border-[var(--border-hairline)]",
   },
   hidden: {
-    label: "[已收纳]",
+    label: "已归档",
     cls: "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
   },
   archived: {
-    label: "[已收纳]",
+    label: "已归档",
     cls: "bg-zinc-500/10 text-[var(--text-muted)] border-[var(--border-hairline)]",
   },
 };
@@ -101,6 +102,7 @@ export interface UnifiedRadarTabProps {
   enabledEngines: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   onReloadStealth: (silent?: boolean) => Promise<void>;
+  onSettingsSaved?: (s: AppSettings) => void;
   onMaintenance: () => void;
   initialProjectFilter?: SessionsProjectFilter | null;
   onClearInitialProjectFilter?: () => void;
@@ -122,6 +124,7 @@ export function UnifiedRadarTab({
   enabledEngines,
   stealthOverview,
   onReloadStealth,
+  onSettingsSaved,
   onMaintenance,
   initialProjectFilter,
   onClearInitialProjectFilter,
@@ -305,6 +308,7 @@ export function UnifiedRadarTab({
   );
   const chosen = filtered.filter((s) => selected.has(s.id));
   const [busy, setBusy] = useState(false);
+  const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
   const act = async (list: UnifiedRadarSession[], archive: boolean, days?: number) => {
     setBusy(true);
     await runArchive(
@@ -334,7 +338,19 @@ export function UnifiedRadarTab({
       );
       if (sessionArchived(s)) void refreshAll(true);
     } catch (e) {
-      onToast(String(e), "error");
+      const msg = String(e);
+      if (s.engine === "t3" && (msg.includes("T3 离线") || msg.includes("服务状态"))) {
+        onToast(msg, "error", {
+          label: "拉起 T3",
+          onClick: () =>
+            void api
+              .launchT3App()
+              .then(() => onToast("正在拉起 T3 Code，就绪后可重试", "info"))
+              .catch((err) => onToast(String(err), "error")),
+        });
+      } else {
+        onToast(msg, "error");
+      }
     }
   };
   const handleQuickPreview = async (s: UnifiedRadarSession) => {
@@ -496,7 +512,7 @@ export function UnifiedRadarTab({
                       }}
                       title={
                         ctxStatus === "zombie_bloated"
-                          ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 闲置 ${s.idleDays ?? 0} 天，建议零成本 Settle 归档`
+                          ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 闲置 ${s.idleDays ?? 0} 天，建议零成本归档`
                           : ctxStatus === "active_critical"
                             ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 已超红线，点击直跳 T3 执行 /compact 或 handoff`
                             : ctxStatus === "active_warn"
@@ -563,10 +579,10 @@ export function UnifiedRadarTab({
               onClick={() => void act([s], !saved)}
               title={
                 s.status === "running"
-                  ? "运行中的会话不可收纳"
+                  ? "运行中的会话不可归档"
                   : saved
                   ? "恢复到活跃桌面"
-                  : "收纳会话（不删对话记录）"
+                  : "归档会话（不删对话记录）"
               }
               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition disabled:opacity-45 ${
                 saved
@@ -579,7 +595,7 @@ export function UnifiedRadarTab({
               ) : (
                 <Archive className="h-3.5 w-3.5" />
               )}
-              <span>{saved ? "恢复" : "收纳"}</span>
+              <span>{saved ? "恢复" : "归档"}</span>
             </button>
             {s.projectId && onInspectProject && (
               <button
@@ -601,7 +617,10 @@ export function UnifiedRadarTab({
               <div className="pm-popover absolute right-0 z-20 mt-1 grid w-32 gap-1 rounded-xl p-1.5 shadow-xl">
                 <button
                   type="button"
-                  onClick={() => void handleQuickPreview(s)}
+                  onClick={(e) => {
+                    e.currentTarget.closest("details")?.removeAttribute("open");
+                    void handleQuickPreview(s);
+                  }}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                 >
                   <Eye className="h-3 w-3" />
@@ -616,7 +635,8 @@ export function UnifiedRadarTab({
                       <button
                         type="button"
                         title="跨引擎一键接力：提取此会话摘要与脏文件交给另一引擎继续"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.currentTarget.closest("details")?.removeAttribute("open");
                           onStartRelay({
                             project: targetProj,
                             sourceEngine: s.engine,
@@ -627,8 +647,8 @@ export function UnifiedRadarTab({
                             sourceCodexRolloutPath: s.codexRolloutPath,
                             sourcePreviewFallback: s.preview,
                             isSourceRunning: s.status === "running" || s.status === "blocked",
-                          })
-                        }
+                          });
+                        }}
                         className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                       >
                         <ArrowLeftRight className="h-3 w-3" />
@@ -640,7 +660,8 @@ export function UnifiedRadarTab({
                   <button
                     type="button"
                     title="一键沉淀此会话为项目进展"
-                    onClick={() =>
+                    onClick={(e) => {
+                      e.currentTarget.closest("details")?.removeAttribute("open");
                       onRecordSessionProgress({
                         sessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
                         jobId: s.jobId,
@@ -652,8 +673,8 @@ export function UnifiedRadarTab({
                         projectId: s.projectId,
                         engine: s.engine,
                         isRunning: s.status === "running" || s.status === "blocked",
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   >
                     <Sparkles className="h-3 w-3" />
@@ -703,7 +724,7 @@ export function UnifiedRadarTab({
     );
   };
 
-  const days = staleDays();
+  const days = staleDays(settings);
   const attentionCount = useMemo(
     () =>
       sessions.filter((s) => s.status === "running" || s.status === "blocked")
@@ -774,7 +795,7 @@ export function UnifiedRadarTab({
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={body.onKeyDown}
                 className="h-7 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                placeholder="搜四引擎会话（含已收纳）..."
+                placeholder="搜四引擎会话（含已归档）..."
               />
               {query && (
                 <button
@@ -791,12 +812,12 @@ export function UnifiedRadarTab({
             <button
               type="button"
               disabled={busy}
-              title={`一键收纳超过 ${days} 天未活跃的非运行中空闲会话（全部引擎）`}
-              onClick={() => void act([], true, days)}
+              title={`预览并归档超过 ${days} 天未活跃的非运行中空闲会话（全部引擎）`}
+              onClick={() => setStalePreviewOpen(true)}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
             >
               <Archive className="h-3.5 w-3.5" />
-              <span>收纳空闲</span>
+              <span>归档空闲 ({days}天)</span>
             </button>
 
             <button
@@ -818,7 +839,7 @@ export function UnifiedRadarTab({
                 [
                   ["attention", "待处理/运行中", attentionCount],
                   ["desktop", "活跃桌面", desktopCount],
-                  ["archived", "已收纳", archivedCount],
+                  ["archived", "已归档", archivedCount],
                 ] as const
               ).map(([v, label, cnt]) => {
                 const active = view === v && !query.trim();
@@ -984,7 +1005,7 @@ export function UnifiedRadarTab({
                   : view === "attention"
                   ? "当前没有待处理或运行中的会话"
                   : view === "archived"
-                  ? "还没有已收纳的会话"
+                  ? "还没有已归档的会话"
                   : "活跃桌面已清空，可通过搜索随时召回历史会话"}
               </div>
             )}
@@ -1035,7 +1056,7 @@ export function UnifiedRadarTab({
                   className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 font-medium text-amber-700 transition hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
                 >
                   <Archive className="h-3.5 w-3.5" />
-                  批量收纳
+                  批量归档
                 </button>
               )}
               {chosen.some(sessionArchived) && (
@@ -1074,6 +1095,25 @@ export function UnifiedRadarTab({
               }
             : undefined
         }
+        onToast={onToast}
+      />
+      <StaleArchivePreviewModal
+        open={stalePreviewOpen}
+        initialDays={days}
+        sessionsOnly
+        title="归档超期空闲会话"
+        onClose={() => setStalePreviewOpen(false)}
+        onDaysSaved={(nextDays) => {
+          localStorage.setItem("archive-days", String(nextDays));
+          void api
+            .saveSettings({ ...settings, staleArchiveDays: nextDays })
+            .then((saved) => onSettingsSaved?.(saved))
+            .catch(() => {});
+        }}
+        onCompleted={() => {
+          setSelected(new Set());
+          void refreshAll(true);
+        }}
         onToast={onToast}
       />
     </div>

@@ -142,8 +142,8 @@ export function buildUnifiedRadarSessions(params: {
         id: `claude-hidden:${h.id}`,
         rawId: h.sessionId || h.id,
         engine: "claude",
-        title: h.name?.trim() || h.note?.trim() || `已收纳会话 ${h.id.slice(0, 8)}`,
-        preview: h.detail?.trim() || "已迁入隐身保险箱（原始对话完好）",
+        title: h.name?.trim() || h.note?.trim() || `已归档会话 ${h.id.slice(0, 8)}`,
+        preview: h.detail?.trim() || "已归档（原始对话完好）",
         projectPath: h.cwd,
         projectName: mp ? projectTitle(mp) : null,
         projectId: mp?.id ?? null,
@@ -162,7 +162,10 @@ export function buildUnifiedRadarSessions(params: {
     for (const th of threads) {
       const mp = matchProject(th.workspaceRoot);
       const st = th.latestRunStatus.toLowerCase();
-      const status: RadarSessionStatus = th.isArchived ? "archived" : th.isRunning
+      const status: RadarSessionStatus =
+        th.isArchived || th.isSettled
+          ? "archived"
+          : th.isRunning
         ? "running"
         : st.includes("error") ||
           st.includes("fail") ||
@@ -345,7 +348,7 @@ export function computeCrossEngineAlertSummary(params: {
 
   if (enabled.has("t3") && t3Overview) {
     for (const th of t3Overview.threads ?? []) {
-      if (th.isArchived || th.isSubagent) continue;
+      if (th.isArchived || th.isSettled || th.isSubagent) continue;
       const key = th.workspaceRoot ? normalizeWinPathKey(th.workspaceRoot) : "";
       const st = th.latestRunStatus.toLowerCase();
       if (th.isRunning) {
@@ -411,7 +414,7 @@ export function computeCrossEngineAlertSummary(params: {
 function setMatchesProjectPath(keys: Set<string>, projectKey: string): boolean {
   if (keys.size === 0 || !projectKey) return false;
   if (keys.has(projectKey)) return true;
-  const prefix = `${projectKey}/`;
+  const prefix = projectKey.endsWith("\\") ? projectKey : `${projectKey}\\`;
   for (const k of keys) {
     if (k.startsWith(prefix)) return true;
   }

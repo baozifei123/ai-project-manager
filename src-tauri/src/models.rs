@@ -3,11 +3,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleStage {
+    #[serde(alias = "idea")]
     Inbox,
-    Idea,
     Active,
-    Maintained,
-    Paused,
+    #[serde(alias = "maintained", alias = "paused")]
+    Standby,
     Archived,
 }
 
@@ -15,10 +15,8 @@ impl LifecycleStage {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Inbox => "inbox",
-            Self::Idea => "idea",
             Self::Active => "active",
-            Self::Maintained => "maintained",
-            Self::Paused => "paused",
+            Self::Standby => "standby",
             Self::Archived => "archived",
         }
     }
@@ -26,10 +24,8 @@ impl LifecycleStage {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
-            "idea" => Self::Idea,
             "active" => Self::Active,
-            "maintained" => Self::Maintained,
-            "paused" => Self::Paused,
+            "standby" | "maintained" | "paused" => Self::Standby,
             "archived" => Self::Archived,
             _ => Self::Inbox,
         }
@@ -1510,6 +1506,9 @@ pub struct AppSettings {
     /// Enable single-fire debounced desktop notification when an active T3 session crosses critical context threshold.
     #[serde(default = "default_true")]
     pub t3_context_notify_enabled: bool,
+    /// Unified stale idle days threshold for archiving inactive projects/sessions across all 4 engines (default 30).
+    #[serde(default = "default_stale_archive_days")]
+    pub stale_archive_days: u32,
 }
 
 fn default_enabled_ai_engines() -> Vec<String> {
@@ -1585,6 +1584,10 @@ fn default_t3_context_zombie_idle_days() -> u32 {
     3
 }
 
+fn default_stale_archive_days() -> u32 {
+    30
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -1633,6 +1636,7 @@ impl Default for AppSettings {
             t3_codex_context_critical_tokens: default_t3_codex_context_critical_tokens(),
             t3_context_zombie_idle_days: default_t3_context_zombie_idle_days(),
             t3_context_notify_enabled: true,
+            stale_archive_days: default_stale_archive_days(),
         }
     }
 }
@@ -2220,6 +2224,8 @@ pub struct T3ThreadItem {
     pub model: Option<String>,
     pub link: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
     pub settled: bool,
     pub pinned: bool,
     pub item_count: u32,

@@ -352,7 +352,7 @@ export function filterAndSortProjects(
 
     if (opts.lens === "archived") {
       if (opts.includeMaintainedInArchived) {
-        if (p.stage !== "archived" && p.stage !== "maintained") return false;
+        if (p.stage !== "archived" && p.stage !== "standby") return false;
       } else if (p.stage !== "archived") {
         return false;
       }
@@ -530,8 +530,7 @@ export function buildGroupRankings(
     }
 
     let activeCount = 0;
-    let maintainedCount = 0;
-    let pausedCount = 0;
+    let standbyCount = 0;
     let archivedCount = 0;
     let otherCount = 0;
     let totalTokens = 0;
@@ -551,8 +550,7 @@ export function buildGroupRankings(
 
     for (const p of members) {
       if (p.stage === "active") activeCount++;
-      else if (p.stage === "maintained") maintainedCount++;
-      else if (p.stage === "paused") pausedCount++;
+      else if (p.stage === "standby") standbyCount++;
       else if (p.stage === "archived") archivedCount++;
       else otherCount++;
 
@@ -651,8 +649,7 @@ export function buildGroupRankings(
       groupLabel,
       projectCount: members.length,
       activeCount,
-      maintainedCount,
-      pausedCount,
+      standbyCount,
       archivedCount,
       otherCount,
       totalTokens,

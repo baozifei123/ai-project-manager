@@ -222,6 +222,13 @@ export interface ThreadProjectGroup {
   runningCount: number;
 }
 
+export function isT3ThreadArchived(thread: {
+  isArchived?: boolean;
+  isSettled?: boolean;
+}): boolean {
+  return Boolean(thread.isArchived || thread.isSettled);
+}
+
 export function filterT3Threads(
   threads: T3ThreadEntry[],
   filter: ThreadFilterState,
@@ -245,7 +252,7 @@ export function filterT3Threads(
         if (t.isArchived || t.isSettled) return false;
         break;
       case "archived":
-        if (!t.isArchived) return false;
+        if (!t.isArchived && !t.isSettled) return false;
         break;
       case "settled":
         if (t.isArchived || !t.isSettled) return false;
@@ -469,6 +476,7 @@ export function computeSmartCleanupBuckets(
     .filter(
       (t) =>
         !t.isArchived &&
+        !t.isSettled &&
         !t.isRunning &&
         !t.isPinned &&
         t.itemCount <= config.tinyMaxItems &&

@@ -12,7 +12,7 @@ export function stageSessionLinkageTarget(
   isHidden: boolean
 ): "archive" | "active" | null {
   if (isHidden || stage === "archived") return "archive";
-  if (stage === "paused" || stage === "inbox" || stage === "idea" || stage === "maintained") return null;
+  if (stage === "standby" || stage === "inbox") return null;
   return "active";
 }
 

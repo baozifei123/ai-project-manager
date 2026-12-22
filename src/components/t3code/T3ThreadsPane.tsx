@@ -2,7 +2,6 @@ import { SearchHint, useDeepBody, useSessionSearch } from "../SessionSearch";
 import {
   Archive,
   ArchiveRestore,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -20,7 +19,6 @@ import {
   PinOff,
   Play,
   PlusCircle,
-  RotateCcw,
   Search,
   Send,
   Shield,
@@ -40,6 +38,7 @@ import {
   filterT3Threads,
   formatContextTokensCompact,
   groupT3ThreadsByProject,
+  isT3ThreadArchived,
   providerDisplayLabel,
   type T3ContextThresholdConfig,
   type ThreadFilterState,
@@ -65,8 +64,6 @@ const LIGHTWEIGHT_UNDO_MAP: Partial<
 > = {
   archive: { undo: "unarchive", verb: "归档" },
   unarchive: { undo: "archive", verb: "恢复" },
-  settle: { undo: "unsettle", verb: "Settle" },
-  unsettle: { undo: "settle", verb: "取消 Settle" },
   pin: { undo: "unpin", verb: "置顶" },
   unpin: { undo: "pin", verb: "取消置顶" },
 };
@@ -80,7 +77,7 @@ export function T3ThreadsPane({
   initialPreviewThreadId,
   onClearInitialPreviewThread,
   onRecordSessionProgress,
-  promptProgressOnSessionClose = true,
+  promptProgressOnSessionClose: _promptProgressOnSessionClose = true,
   onAiPmProjectsChanged,
   onRunProjectCleanup,
   busy,
@@ -472,40 +469,21 @@ export function T3ThreadsPane({
           });
           onToast(finalReport.summary, "error");
         } else if (okIds.length > 0 && meta) {
-          const singleClosedThread =
-            okIds.length === 1 &&
-            (action === "settle" || action === "archive") &&
-            promptProgressOnSessionClose &&
-            onRecordSessionProgress
-              ? overview.threads.find((t) => t.threadId === okIds[0]) ?? null
-              : null;
-
-          if (singleClosedThread && singleClosedThread.itemCount > 0) {
-            onToast(
-              `已${meta.verb}「${singleClosedThread.title}」`,
-              "success",
-              {
-                label: "记入项目进展",
-                onClick: () => triggerRecordProgress(singleClosedThread),
-              }
-            );
-          } else {
-            onToast(
-              `已${meta.verb} ${okIds.length} 条会话${
-                finalReport.skipped > 0 ? `（跳过 ${finalReport.skipped} 条）` : ""
-              }`,
-              "success",
-              {
-                label: "撤销",
-                onClick: () => {
-                  executeThreadAction(okIds, meta.undo, `撤销${meta.verb}`, {
-                    forceSkipGuard: true,
-                    skipDryRun: true,
-                  });
-                },
-              }
-            );
-          }
+          onToast(
+            `已${meta.verb} ${okIds.length} 条会话${
+              finalReport.skipped > 0 ? `（跳过 ${finalReport.skipped} 条）` : ""
+            }`,
+            "success",
+            {
+              label: "撤销",
+              onClick: () => {
+                executeThreadAction(okIds, meta.undo, `撤销${meta.verb}`, {
+                  forceSkipGuard: true,
+                  skipDryRun: true,
+                });
+              },
+            }
+          );
         } else {
           onToast(finalReport.summary, "info");
         }
@@ -588,18 +566,6 @@ export function T3ThreadsPane({
           onClick: () => void handleImportThreadAsChange(t),
         },
         { id: "d1", divider: true },
-          {
-            id: "b-settle",
-            label: "批量 Settle",
-            icon: <CheckCircle2 className="h-3.5 w-3.5" />,
-            onClick: () => executeThreadAction(ids, "settle", "批量 Settle 会话"),
-          },
-          {
-            id: "b-unsettle",
-            label: "批量取消 Settle",
-            icon: <RotateCcw className="h-3.5 w-3.5" />,
-            onClick: () => executeThreadAction(ids, "unsettle", "批量取消 Settle"),
-          },
           {
             id: "b-archive",
             label: "批量归档",
@@ -727,24 +693,9 @@ export function T3ThreadsPane({
             ),
         },
         {
-          id: "s-settle",
-          label: t.isSettled ? "取消 Settle（移回活跃）" : "标记 Settle",
-          icon: t.isSettled ? (
-            <RotateCcw className="h-3.5 w-3.5" />
-          ) : (
-            <CheckCircle2 className="h-3.5 w-3.5" />
-          ),
-          onClick: () =>
-            executeThreadAction(
-              [t.threadId],
-              t.isSettled ? "unsettle" : "settle",
-              t.isSettled ? "取消 Settle" : "标记 Settle"
-            ),
-        },
-        {
           id: "s-archive",
-          label: t.isArchived ? "恢复归档" : "归档会话",
-          icon: t.isArchived ? (
+          label: isT3ThreadArchived(t) ? "恢复归档" : "归档会话",
+          icon: isT3ThreadArchived(t) ? (
             <ArchiveRestore className="h-3.5 w-3.5" />
           ) : (
             <Archive className="h-3.5 w-3.5" />
@@ -752,8 +703,8 @@ export function T3ThreadsPane({
           onClick: () =>
             executeThreadAction(
               [t.threadId],
-              t.isArchived ? "unarchive" : "archive",
-              t.isArchived ? "恢复归档" : "归档会话"
+              isT3ThreadArchived(t) ? "unarchive" : "archive",
+              isT3ThreadArchived(t) ? "恢复归档" : "归档会话"
             ),
         },
         {
@@ -906,12 +857,7 @@ export function T3ThreadsPane({
                 已置顶
               </span>
             )}
-            {t.isSettled && (
-              <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
-                Settled
-              </span>
-            )}
-            {t.isArchived && (
+            {isT3ThreadArchived(t) && (
               <span className="rounded-full bg-zinc-500/15 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:text-zinc-400">
                 已归档
               </span>
@@ -933,7 +879,7 @@ export function T3ThreadsPane({
                 }}
                 title={
                   ctxStatus === "zombie_bloated"
-                    ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 闲置 ${t.idleDays} 天，建议零成本 Settle 归档（点击在 T3 中打开）`
+                    ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 闲置 ${t.idleDays} 天，建议零成本归档（点击在 T3 中打开）`
                     : ctxStatus === "active_critical"
                     ? `当前上下文 ${ctxUsedLabel}${ctxMaxLabel !== "—" ? ` / ${ctxMaxLabel}` : ""} · 已超红线，点击直跳 T3 执行 /compact 或 handoff`
                     : ctxStatus === "active_warn"
@@ -1156,10 +1102,9 @@ export function T3ThreadsPane({
                 ["active", `活跃 (${overview.activeThreads})`],
                 ["bloated_active", `活跃膨胀 (${bloatCounts.active})`],
                 ["bloated_zombie", `僵尸膨胀 (${bloatCounts.zombie})`],
-                ["settled", `已 Settle (${overview.settledThreads})`],
                 ["running", `运行中 (${overview.runningThreads})`],
                 ["pinned", "已置顶"],
-                ["archived", `已归档 (${overview.archivedThreads})`],
+                ["archived", `已归档 (${overview.archivedThreads + overview.settledThreads})`],
                 ["all", `全部 (${overview.totalThreads})`],
               ] as const
             ).map(([val, label]) => (
@@ -1297,26 +1242,6 @@ export function T3ThreadsPane({
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] disabled:opacity-40"
           >
             <ArchiveRestore className="h-3.5 w-3.5" /> 恢复
-          </button>
-          <button
-            type="button"
-            disabled={busy || selectedCount === 0}
-            onClick={() =>
-              executeThreadAction(effectiveSelectedIds, "settle", "批量 Settle 会话")
-            }
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] disabled:opacity-40"
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" /> Settle
-          </button>
-          <button
-            type="button"
-            disabled={busy || selectedCount === 0}
-            onClick={() =>
-              executeThreadAction(effectiveSelectedIds, "unsettle", "批量取消 Settle")
-            }
-            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] disabled:opacity-40"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> 取消 Settle
           </button>
           <button
             type="button"

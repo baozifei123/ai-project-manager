@@ -218,13 +218,13 @@ pub fn module_help(module: &str) -> &'static str {
 
 说明:
   汇总 AI 资产更新雷达（默认读 24h 缓存，--refresh 实时检测）、伴生 CLI 过时/缺失、
-  Active/Maintained 项目交付就绪度提醒与可安全回收的空闲 T3 Worktree。"#
+  进行中（active）项目交付就绪度提醒与可安全回收的空闲 T3 Worktree。"#
         }
         "batch" => {
             r#"aipm batch - 跨项目受控批量命令执行器
 
 用法:
-  aipm batch run --cmd "<命令>" [--stage active,maintained] [--group <赛道>]
+  aipm batch run --cmd "<命令>" [--stage active,standby] [--group <赛道>]
                  [--projects id1,name2] [--concurrency 3] [--timeout 30]
                  [--dry-run] [--json]
 

@@ -4497,15 +4497,18 @@ pub async fn delete_retro_archive(
 #[tauri::command]
 pub async fn apply_archive_action(app: AppHandle, db: State<'_, Database>, request: crate::archive::ArchiveRequest) -> Result<crate::archive::ArchiveActionReport,String> {
     let db=db.inner().clone();
+    let is_dry_run = request.dry_run;
     let report=run_blocking(move || {
         let home=resolve_effective_t3_home(&db,None);
         crate::archive::apply(&db,home.as_deref(),request)
     }).await?;
-    let _=app.emit("agent-stealth-changed", ());
-    if !report.t3_offline_pending && (!report.project_ids.is_empty() || report.sessions.iter().any(|s|s.engine=="t3")) {
-        let _=app.emit("t3-state-changed", ());
+    if !is_dry_run {
+        let _=app.emit("agent-stealth-changed", ());
+        if !report.t3_offline_pending && (!report.project_ids.is_empty() || report.sessions.iter().any(|s|s.engine=="t3")) {
+            let _=app.emit("t3-state-changed", ());
+        }
+        let _=app.emit("archive-changed", ());
     }
-    let _=app.emit("archive-changed", ());
     Ok(report)
 }
 

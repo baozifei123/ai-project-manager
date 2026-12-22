@@ -1538,7 +1538,7 @@ export function FloatingBallPage() {
                         : rowUi.kind === "needs_reply"
                         ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
                         : rowUi.kind === "pending_decision"
-                        ? "你已查看过此提问，暂未回复 · 发出新消息 / Settle 或点右侧完成按钮即可清除"
+                        ? "你已查看过此提问，暂未回复 · 发出新消息 / 归档或点右侧完成按钮即可清除"
                         : elapsed
                         ? `运行中（已耗时 ${elapsed}）· 点击直达 T3 Code 该具体会话`
                         : "点击直达 T3 Code 该具体会话（自动消红点）"

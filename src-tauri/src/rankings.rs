@@ -1687,7 +1687,7 @@ fn score_project_value(
         }
         if matches!(
             pv.project.stage,
-            LifecycleStage::Active | LifecycleStage::Maintained | LifecycleStage::Archived
+            LifecycleStage::Active | LifecycleStage::Standby | LifecycleStage::Archived
         ) && (lifetime_done > 0 || lifetime_progress >= 2 || total_sessions_all >= 5)
         {
             p += 15;
@@ -1741,11 +1741,24 @@ fn score_project_value(
         if deliv_pts >= 20 { "positive" } else { "neutral" },
     ));
 
-    // 2. Sustained Compound Evolution (25) — Active & Maintained treated equally!
+    // 2. Sustained Compound Evolution (25) — Mature standby tools keep full stage score via objective delivery signals
+    let standby_mature = if kind == ProjectKind::General {
+        !pv.health.planning_artifacts.is_empty()
+            || lifetime_done > 0
+            || lifetime_progress >= 2
+            || total_sessions_all >= 5
+    } else {
+        !pv.delivery.artifacts.is_empty()
+            || pv.delivery.latest_tag.is_some()
+            || pv.delivery.declared_version.is_some()
+            || pv.project.companion_cli.is_some()
+            || pv.delivery.total_commits >= 20
+    };
     let stage_pts = match pv.project.stage {
-        LifecycleStage::Active | LifecycleStage::Maintained => 10,
+        LifecycleStage::Active => 10,
+        LifecycleStage::Standby if standby_mature => 10,
         LifecycleStage::Archived if lifetime_done >= 3 || !pv.delivery.artifacts.is_empty() => 9,
-        LifecycleStage::Paused if pv.delivery.total_commits >= 10 => 5,
+        LifecycleStage::Standby => 5,
         _ => 2,
     };
     let depth_signal = pv.delivery.total_commits + lifetime_progress * 2 + total_sessions_all;
@@ -1939,14 +1952,15 @@ fn score_project_potential(
 
     let stage_ok = matches!(
         pv.project.stage,
-        LifecycleStage::Inbox
-            | LifecycleStage::Idea
-            | LifecycleStage::Paused
-            | LifecycleStage::Active
+        LifecycleStage::Inbox | LifecycleStage::Standby | LifecycleStage::Active
     );
-    let already_mature = pv.project.stage == LifecycleStage::Active
+    let already_mature = (pv.project.stage == LifecycleStage::Active
         && lifetime_done >= 12
-        && !pv.delivery.artifacts.is_empty();
+        && !pv.delivery.artifacts.is_empty())
+        || (pv.project.stage == LifecycleStage::Standby
+            && (!pv.delivery.artifacts.is_empty()
+                || pv.delivery.latest_tag.is_some()
+                || pv.project.companion_cli.is_some()));
     let eligible = !pv.project.is_missing && stage_ok && !already_mature && signals >= 2;
 
     if !eligible {
@@ -1954,8 +1968,8 @@ fn score_project_potential(
             "目录已离线"
         } else if pv.project.stage == LifecycleStage::Archived {
             "已归档项目不入潜力池"
-        } else if pv.project.stage == LifecycleStage::Maintained || already_mature {
-            "已是成熟维护/成品项目"
+        } else if already_mature {
+            "已是成熟交付/成品项目"
         } else {
             "启动信号不足 2 项（防空壳目录混入）"
         };
@@ -2061,9 +2075,9 @@ fn score_project_potential(
 
     // 4. Sleeping gem bonus (20)
     let mut gem_pts = 0;
-    if pv.project.stage == LifecycleStage::Paused {
+    if pv.project.stage == LifecycleStage::Standby {
         gem_pts += 12;
-    } else if pv.project.stage == LifecycleStage::Idea {
+    } else if pv.project.stage == LifecycleStage::Inbox {
         gem_pts += 8;
     }
     if idle_days.unwrap_or(0) >= 14 && (early_output > 0 || bp_pts >= 15) {
@@ -3498,8 +3512,7 @@ pub struct GroupRankRecord {
     pub group_label: String,
     pub project_count: u32,
     pub active_count: u32,
-    pub maintained_count: u32,
-    pub paused_count: u32,
+    pub standby_count: u32,
     pub archived_count: u32,
     pub other_count: u32,
     pub total_tokens: u64,
@@ -3553,8 +3566,7 @@ pub fn build_group_rankings(
     for (group_key, (group_label, mut members)) in by_group {
         let project_count = members.len() as u32;
         let mut active_count = 0u32;
-        let mut maintained_count = 0u32;
-        let mut paused_count = 0u32;
+        let mut standby_count = 0u32;
         let mut archived_count = 0u32;
         let mut other_count = 0u32;
         let mut total_tokens = 0u64;
@@ -3575,8 +3587,7 @@ pub fn build_group_rankings(
         for p in &members {
             match p.stage {
                 LifecycleStage::Active => active_count += 1,
-                LifecycleStage::Maintained => maintained_count += 1,
-                LifecycleStage::Paused => paused_count += 1,
+                LifecycleStage::Standby => standby_count += 1,
                 LifecycleStage::Archived => archived_count += 1,
                 _ => other_count += 1,
             }
@@ -3710,8 +3721,7 @@ pub fn build_group_rankings(
             group_label,
             project_count,
             active_count,
-            maintained_count,
-            paused_count,
+            standby_count,
             archived_count,
             other_count,
             total_tokens,
@@ -3856,7 +3866,7 @@ mod tests {
 
     #[test]
     fn value_tier_calibration_lifts_small_core_tool_and_downweights_experimental() {
-        let mut small_tool = make_project_view("p1", "tiny-helper", LifecycleStage::Maintained, ProjectKind::Dev);
+        let mut small_tool = make_project_view("p1", "tiny-helper", LifecycleStage::Standby, ProjectKind::Dev);
         small_tool.project.value_tier = Some("core".to_string());
         small_tool.project.companion_cli = Some(CompanionCliConfig {
             command: "tiny".to_string(),
@@ -3877,12 +3887,12 @@ mod tests {
 
     #[test]
     fn potential_lens_filters_empty_shell_and_ranks_sleeping_gem() {
-        let empty_idea = make_project_view("p-empty", "empty-idea", LifecycleStage::Idea, ProjectKind::Dev);
+        let empty_idea = make_project_view("p-empty", "empty-idea", LifecycleStage::Inbox, ProjectKind::Dev);
         let (empty_score, empty_ok, _) = score_project_potential(&empty_idea, 0, 0, 0, 0, 0, 0, Some(30));
         assert!(!empty_ok);
         assert_eq!(empty_score.score, 0);
 
-        let mut gem = make_project_view("p-gem", "sleeping-gem", LifecycleStage::Paused, ProjectKind::Dev);
+        let mut gem = make_project_view("p-gem", "sleeping-gem", LifecycleStage::Standby, ProjectKind::Dev);
         gem.project.current_focus = "完成离线导出引擎".to_string();
         gem.health.ai_init.initialized = true;
         gem.health.planning_artifacts.push(PlanningArtifactInfo {
@@ -3901,7 +3911,7 @@ mod tests {
 
     #[test]
     fn general_project_uses_lightweight_health_rubric_without_git_penalty() {
-        let mut doc = make_project_view("p-doc", "audit-kb", LifecycleStage::Maintained, ProjectKind::General);
+        let mut doc = make_project_view("p-doc", "audit-kb", LifecycleStage::Standby, ProjectKind::General);
         doc.health.ai_init.initialized = true;
         doc.claude_activity.memory_count = 3;
         doc.health.planning_artifacts.push(PlanningArtifactInfo {

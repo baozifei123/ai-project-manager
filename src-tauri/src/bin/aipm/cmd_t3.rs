@@ -28,13 +28,12 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                 as_json,
                 &val,
                 &format!(
-                    "T3 Code：{} 个项目 · {} 条线程（活跃 {} / 运行中 {} / 已结束 {} / 已归档 {}）",
+                    "T3 Code：{} 个项目 · {} 条线程（活跃 {} / 运行中 {} / 已归档 {}）",
                     ov.total_projects,
                     ov.total_threads,
                     ov.active_threads,
                     ov.running_threads,
-                    ov.settled_threads,
-                    ov.archived_threads
+                    ov.archived_threads + ov.settled_threads
                 ),
             );
             Ok(())
@@ -141,7 +140,7 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                         "active" => !t.is_archived && !t.is_settled,
                         "running" => t.is_running,
                         "settled" => t.is_settled && !t.is_archived,
-                        "archived" => t.is_archived,
+                        "archived" => t.is_archived || t.is_settled,
                         "all" => true,
                         _ => !t.is_archived && !t.is_settled,
                     }
@@ -186,7 +185,7 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                             match *ctx_status {
                                 "active_critical" => format!(" · ctx {sz} [超红线]"),
                                 "active_warn" => format!(" · ctx {sz} [预警]"),
-                                "zombie_bloated" => format!(" · ctx {sz} [僵尸/建议Settle]"),
+                                "zombie_bloated" => format!(" · ctx {sz} [僵尸/建议归档]"),
                                 _ => format!(" · ctx {sz}"),
                             }
                         }
@@ -196,10 +195,8 @@ pub fn handle_t3(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                         "[{}] {} · {}{}  (id: {})",
                         if t.is_running {
                             "running"
-                        } else if t.is_archived {
+                        } else if t.is_archived || t.is_settled {
                             "archived"
-                        } else if t.is_settled {
-                            "settled"
                         } else {
                             "active"
                         },

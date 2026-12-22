@@ -609,7 +609,7 @@ export function SettingsPage({
                     T3 会话上下文水位预警与防膨胀提醒
                   </p>
                   <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                    零 Token 直读 T3 实时上下文大小，超预警线高亮、超红线单次桌面提醒，闲置超期归为僵尸膨胀建议零成本 Settle。
+                    零 Token 直读 T3 实时上下文大小，超预警线高亮、超红线单次桌面提醒，闲置超期归为僵尸膨胀建议零成本归档。
                   </p>
                 </div>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -912,7 +912,7 @@ export function SettingsPage({
                 工作台 ↔ 会话中心联动
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
-                收纳项目时，四引擎会话随项目一起收纳，运行中会话会跳过。恢复时只还原随项目收纳的会话。
+                归档项目时，四引擎会话随项目一起归档，运行中会话会跳过。恢复时只还原随项目归档的会话。
               </p>
             </div>
             <button
@@ -970,7 +970,7 @@ export function SettingsPage({
                   自动同步 T3 项目状态与置顶
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  开启后，T3 项目的置顶和收纳变更会同步到工作台。「维护中」项目保留独立的 T3 收纳状态。暂停项目仍留在桌上。手动收纳和恢复始终联动四引擎。
+                  开启后，T3 项目的置顶和收纳变更会同步到工作台。「待命」项目保留独立的 T3 收纳状态并留在桌上；手动收纳/归档和恢复始终联动四引擎。
                 </div>
               </div>
             </label>
@@ -994,7 +994,7 @@ export function SettingsPage({
                   自动发现并纳管新项目（默认开启）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  自动扫描已启用 AI 引擎（Claude / T3 / Codex / AGY）近 14 天活跃会话目录并直接入库为「开发中」（扫描根目录下的纯本地仓库仍入「待整理」）。自动排除系统/容器根、Worktree 与已忽略目录，并将 Git 子目录自动归并至仓库根；误收项目可在提示条一键「撤销并忽略」。关闭后改为手动兜底导入。
+                  自动扫描已启用 AI 引擎（Claude / T3 / Codex / AGY）近 14 天活跃会话目录并直接入库为「进行中」（扫描根目录下的纯本地仓库仍入「待整理」）。自动排除系统/容器根、Worktree 与已忽略目录，并将 Git 子目录自动归并至仓库根；误收项目可在提示条一键「撤销并忽略」。关闭后改为手动兜底导入。
                 </div>
               </div>
             </label>
@@ -1015,13 +1015,43 @@ export function SettingsPage({
               />
               <div>
                 <div className="font-medium text-[var(--text-primary)]">
-                  会话收口（T3 Settle / 归档、Claude 隐身）后 Toast 提示「记入项目进展」
+                  会话归档后 Toast 提示「记入项目进展」
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  单条会话收口时提供低打扰快捷入口直达进展摘要与待改项勾选闭环，不弹窗打断操作流。
+                  单条会话归档时提供低打扰快捷入口直达进展摘要与待改项勾选闭环，不弹窗打断操作流。
                 </div>
               </div>
             </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3.5 py-2.5">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  四引擎超期空闲归档阈值（天）
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  工作台「清理超期」、会话中心「归档空闲」及命令面板统一使用此阈值，执行前均先预览数量。
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={draft.staleArchiveDays ?? 30}
+                  onChange={(e) => {
+                    const days = Math.max(1, Math.min(3650, Math.floor(Number(e.target.value) || 30)));
+                    const next: AppSettings = { ...draft, staleArchiveDays: days };
+                    setDraft(next);
+                    try {
+                      localStorage.setItem("archive-days", String(days));
+                    } catch {}
+                  }}
+                  onBlur={() => handleSaveSettings(draft)}
+                  className="w-20 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-center font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+                <span className="text-xs text-[var(--text-muted)]">天</span>
+              </div>
+            </div>
           </div>
         </section>
         )}

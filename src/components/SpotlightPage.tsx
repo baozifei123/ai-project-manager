@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { isArchived } from "../lib/archive";
 import { getEnabledEngines } from "../lib/aiEngine";
 import { applyDocumentTheme } from "../lib/themeSync";
 import type { AppSettings, ProjectView } from "../types";
@@ -152,8 +153,16 @@ export function SpotlightPage() {
           api.listProjectsFast().then(setProjects).catch(() => {});
         }}
         onQuickChangeStage={async (projectId, stage) => {
-          if (stage==="archived") await api.applyArchiveAction({archive:true,projectIds:[projectId]});
-          else await api.updateProject({ id: projectId, stage });
+          const target = projects.find((p) => p.id === projectId);
+          if (stage === "archived" || (target && isArchived(target))) {
+            await api.applyArchiveAction({
+              archive: stage === "archived",
+              projectIds: [projectId],
+              restoreStage: stage === "archived" ? undefined : stage,
+            });
+          } else {
+            await api.updateProject({ id: projectId, stage });
+          }
           api.listProjectsFast().then(setProjects).catch(() => {});
         }}
         onTogglePin={async (p) => {

@@ -142,7 +142,7 @@ describe("t3codeUtils", () => {
       hideSubagents: false,
       query: "",
     });
-    expect(archived.map((t) => t.threadId)).toEqual(["t3"]);
+    expect(archived.map((t) => t.threadId)).toEqual(["t3", "t2"]);
   });
 
   it("sorts threads and groups by project cleanly", () => {

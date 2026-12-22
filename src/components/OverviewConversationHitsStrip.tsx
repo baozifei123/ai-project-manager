@@ -235,7 +235,7 @@ export function OverviewConversationHitsStrip({
                       {badge.label}
                     </span>
                     <span className="truncate font-medium text-[var(--text-primary)]">
-                      {hit.archived && "[已收纳] "}{hit.title}
+                      {hit.archived && "[已归档] "}{hit.title}
                     </span>
                     <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                       {hit.projectLabel}

@@ -268,7 +268,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     is_hidden=None;
                 } else if !archive {
                     is_hidden=Some(false);
-                    if stage.is_none() && matches!(p.stage,LifecycleStage::Archived|LifecycleStage::Paused) {
+                    if stage.is_none() && p.stage == LifecycleStage::Archived {
                         stage=Some(ai_project_manager_lib::archive::previous_stage(db,&p.id)?);
                     }
                 }

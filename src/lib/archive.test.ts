@@ -18,7 +18,7 @@ const p = {
   folderName: "demo",
   path: "E:/demo",
   tags: [],
-  stage: "paused",
+  stage: "standby",
 } as unknown as ProjectView;
 const row = (
   id: string,
@@ -38,7 +38,7 @@ const row = (
   isPinned: false,
 });
 describe("desktop and archive", () => {
-  it("keeps paused projects on the desk, even without visible cards", () => {
+  it("keeps standby projects on the desk, even without visible cards", () => {
     expect(isArchived(p)).toBe(false);
     expect(matchesDesktop(p, false, " ")).toBe(true);
     for (const saved of [

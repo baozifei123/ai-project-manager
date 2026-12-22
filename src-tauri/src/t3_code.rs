@@ -214,14 +214,16 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
     let mut stmt = conn
         .prepare(
             "SELECT t.thread_id, t.title, t.default_provider, t.provider_instance_id,
-                    t.updated_at, t.payload_json,
+                    t.updated_at, t.archived_at, t.payload_json,
                     COALESCE(c.item_count, 0)
              FROM orchestration_v2_projection_threads t
              LEFT JOIN orchestration_v2_projection_thread_item_counts c ON c.thread_id = t.thread_id
-             WHERE t.project_id = ?1 AND t.deleted_at IS NULL AND t.archived_at IS NULL
+             WHERE t.project_id = ?1 AND t.deleted_at IS NULL
                AND t.thread_id NOT IN (SELECT value FROM json_each(?2))
-             ORDER BY t.thread_id IN (SELECT value FROM json_each(?3)) DESC, t.updated_at DESC
-             LIMIT 20",
+             ORDER BY (t.archived_at IS NOT NULL) ASC,
+                      t.thread_id IN (SELECT value FROM json_each(?3)) DESC,
+                      t.updated_at DESC
+             LIMIT 60",
         )
         .ok()?;
     let rows = stmt
@@ -238,8 +240,9 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
                 ))
             },
         )
@@ -252,6 +255,7 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
         default_provider,
         provider_instance_id,
         updated_at,
+        archived_at_col,
         payload_json,
         item_count,
     ) in rows.flatten()
@@ -275,8 +279,24 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
             .map(ToString::to_string);
         let pinned = payload.get("pinnedAt").map(|v| !v.is_null()).unwrap_or(false)
             || payload.get("pinned").and_then(Value::as_bool).unwrap_or(false);
-        let settled = payload.get("settledAt").map(|v| !v.is_null()).unwrap_or(false)
-            || payload.get("settled").and_then(Value::as_bool).unwrap_or(false);
+        let settled_at = payload
+            .get("settledAt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let unsettled_at = payload
+            .get("unsettledAt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let settled = match (settled_at, unsettled_at) {
+            (Some(s), Some(u)) => s > u,
+            (Some(_), None) => true,
+            _ => payload.get("settled").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let archived = archived_at_col.as_deref().is_some_and(|s| !s.is_empty())
+            || payload
+                .get("archivedAt")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
         out.push(T3ThreadItem {
             thread_id,
             title,
@@ -285,6 +305,7 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
             model,
             link: None,
             updated_at: Some(updated_at),
+            archived,
             settled,
             pinned,
             item_count: item_count.max(0) as u32,
@@ -446,6 +467,14 @@ pub fn parse_t3_thread_list_json(raw: &str) -> Result<Vec<T3ThreadItem>, String>
             .get("updatedAt")
             .and_then(Value::as_str)
             .map(ToString::to_string);
+        let archived = item
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                item.get("archivedAt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            });
         let settled = item
             .get("settled")
             .and_then(Value::as_bool)
@@ -467,6 +496,7 @@ pub fn parse_t3_thread_list_json(raw: &str) -> Result<Vec<T3ThreadItem>, String>
             model,
             link,
             updated_at,
+            archived,
             settled,
             pinned,
             item_count,

@@ -329,7 +329,11 @@ export function ProjectDetailPage({
       detail?.view.path
         ? api
             .listT3ProjectThreads(detail.view.path)
-            .then((rows) => setResumeT3Threads(rows.slice(0, 5)))
+            .then((rows) =>
+              setResumeT3Threads(
+                rows.filter((t) => !t.archived && !t.settled).slice(0, 5)
+              )
+            )
             .catch(() => setResumeT3Threads([]))
         : Promise.resolve(setResumeT3Threads([])),
     ]).finally(() => setResumeSessionsLoading(false));
@@ -509,7 +513,22 @@ export function ProjectDetailPage({
 
   const changeStage = async (stage: LifecycleStage) => {
     const prevStage = view.stage;
-    if (stage === prevStage) return;
+    if (stage === prevStage && !(stage !== "archived" && isArchived(view))) return;
+    if (stage === "archived" || isArchived(view)) {
+      await runArchive(
+        {
+          archive: stage === "archived",
+          projectIds: [view.id],
+          restoreStage: stage === "archived" ? undefined : stage,
+        },
+        onToast,
+        () => {
+          void loadDetail(true);
+          onProjectUpdated();
+        }
+      );
+      return;
+    }
     try {
       const updated = await api.updateProject({ id: view.id, stage });
       setDetail((d) => (d ? { ...d, view: updated } : d));
@@ -1365,7 +1384,7 @@ export function ProjectDetailPage({
                 ) : (
                   <Archive className="h-3.5 w-3.5" />
                 )}
-                <span>{isArchived(view) ? "恢复到桌面" : "收纳项目"}</span>
+                <span>{isArchived(view) ? "恢复到桌面" : "归档项目"}</span>
               </button>
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">

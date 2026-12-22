@@ -83,10 +83,8 @@ function formatShortTime(iso: string): string {
 
 const ALL_STAGES: LifecycleStage[] = [
   "active",
-  "idea",
-  "maintained",
+  "standby",
   "inbox",
-  "paused",
   "archived",
 ];
 
@@ -102,7 +100,8 @@ function resolveCwdStage(
   let bestLen = -1;
   let best: LifecycleStage | null = null;
   for (const [pk, st] of stageByPath.entries()) {
-    if (key.length > pk.length && key.startsWith(`${pk}/`) && pk.length > bestLen) {
+    const prefix = pk.endsWith("\\") ? pk : `${pk}\\`;
+    if (key.length > pk.length && key.startsWith(prefix) && pk.length > bestLen) {
       bestLen = pk.length;
       best = st;
     }
@@ -1035,7 +1034,7 @@ export function AgentStealthPage({
   const autoHideSkipLive = overview?.autoHideSkipLive ?? true;
   const autoHideKeepPerProject = overview?.autoHideKeepPerProject ?? 1;
   const autoHideProtectedStages: LifecycleStage[] =
-    overview?.autoHideProtectedStages ?? ["active", "idea", "maintained"];
+    overview?.autoHideProtectedStages ?? ["active"];
   const autoHideStagePolicy: "keep_recent" | "skip_all" =
     overview?.autoHideStagePolicy === "skip_all" ? "skip_all" : "keep_recent";
   const autoHibernateEnabled = overview?.autoHibernateEnabled ?? true;

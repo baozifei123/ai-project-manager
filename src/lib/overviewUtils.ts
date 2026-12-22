@@ -128,7 +128,7 @@ export function summarizeProjectHealthAlert(
   if (p.health.codegraph.state === "stale") {
     reasons.push("CodeGraph 索引滞后");
   }
-  if (p.stage === "active" || p.stage === "maintained") {
+  if (p.stage === "active") {
     if (!p.skipGithubCheck && p.delivery.githubState === "ahead") {
       reasons.push(`待推送 ${Math.max(1, p.delivery.aheadCount)} 次提交`);
     }
@@ -549,7 +549,7 @@ export function isProjectDormant(
   t3ActivityMap?: Record<string, T3ProjectActivitySummary> | null
 ): boolean {
   if (isArchived(p) || p.isMissing) return false;
-  if (p.stage !== "active" && p.stage !== "maintained") return false;
+  if (p.stage !== "active") return false;
   const desc = describeProjectActivity(p, stealthOverview, t3ActivityMap);
   if (desc.liveTier > 0) return false;
   const cutoff = nowSec - thresholdDays * 86400;
@@ -715,7 +715,7 @@ const TEMP_META: Record<
   warm: { label: "温热", hint: "闲置 8–14 天", dotColor: "#3b82f6" },
   sleeping: { label: "沉睡", hint: "闲置 15–30 天", dotColor: "#f59e0b" },
   frozen: { label: "冰封", hint: "超 30 天或未动过", dotColor: "#6366f1" },
-  paused: { label: "已暂停", hint: "主动搁置", dotColor: "#94a3b8" },
+  standby: { label: "待命", hint: "低频维护或暂缓待命", dotColor: "#94a3b8" },
   archived: { label: "已归档", hint: "已收官归档", dotColor: "#cbd5e1" },
 };
 

@@ -196,9 +196,9 @@ fn pull_t3_three_way_sync_converges_without_ping_pong_and_protects_conflicts() {
     // Repo B: active + unpinned in AI-PM; baseline was (archived=false, pinned=false).
     // T3 pinned it -> should pull pin=true into AI-PM.
     update_stage_and_flags(&db, &pb.id, LifecycleStage::Active, false, false);
-    // Repo C: AI-PM changed to paused (ai_arch=true) relative to baseline (archived=false).
-    // T3 still has archived=false -> conflict! Must NOT overwrite AI-PM back to active.
-    update_stage_and_flags(&db, &pc.id, LifecycleStage::Paused, false, false);
+    // Repo C: AI-PM changed to standby relative to baseline (archived=false).
+    // T3 still has archived=false -> must NOT overwrite AI-PM back to active.
+    update_stage_and_flags(&db, &pc.id, LifecycleStage::Standby, false, false);
     // Repo D: inbox (neutral) with NO baseline, T3 has newer updated_at and is NOT archived ->
     // neutral stage must not be overwritten by T3 unarchived state.
     update_stage_and_flags(&db, &pd.id, LifecycleStage::Inbox, false, false);
@@ -298,8 +298,8 @@ fn pull_t3_three_way_sync_converges_without_ping_pong_and_protects_conflicts() {
     let pc_after = db.get_project(&pc.id).unwrap().unwrap();
     assert_eq!(
         pc_after.stage,
-        LifecycleStage::Paused,
-        "AI-PM local pause must not be overwritten by T3 active state"
+        LifecycleStage::Standby,
+        "AI-PM local standby must not be overwritten by T3 active state"
     );
 
     let pd_after = db.get_project(&pd.id).unwrap().unwrap();

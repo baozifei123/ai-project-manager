@@ -267,7 +267,7 @@ describe("buildProjectGroups", () => {
     const b = makeProj("b", {
       projectKind: "general",
       priority: "low",
-      stage: "paused",
+      stage: "standby",
       groupName: null,
     });
     const c = makeProj("c", {
@@ -296,7 +296,7 @@ describe("buildProjectGroups", () => {
     ]);
 
     const byStage = buildProjectGroups([a, b, c], "stage");
-    expect(byStage.map((g) => g.key)).toEqual(["stage:active", "stage:paused"]);
+    expect(byStage.map((g) => g.key)).toEqual(["stage:active", "stage:standby"]);
   });
 });
 
@@ -341,8 +341,8 @@ describe("saved views, attention, dormancy & tags", () => {
         memoryCount: 0,
       },
     });
-    const pausedOld = makeProj("paused", {
-      stage: "paused",
+    const standbyOld = makeProj("standby", {
+      stage: "standby",
       claudeActivity: {
         lastActiveTs: now - 40 * 86400,
         lastPromptPreview: null,
@@ -352,7 +352,7 @@ describe("saved views, attention, dormancy & tags", () => {
     });
     expect(isProjectDormant(oldProj, null, now, 14)).toBe(true);
     expect(isProjectDormant(freshProj, null, now, 14)).toBe(false);
-    expect(isProjectDormant(pausedOld, null, now, 14)).toBe(false);
+    expect(isProjectDormant(standbyOld, null, now, 14)).toBe(false);
   });
 
   it("matches built-in and custom saved views deterministically and gives stable tag colors", () => {
@@ -610,7 +610,7 @@ describe("saved views, attention, dormancy & tags", () => {
 
     // Unified 6-tier temperature matches reportInsights classification
     const frozenProj = makeProj("frozen-1", {
-      stage: "idea",
+      stage: "inbox",
       claudeActivity: {
         lastActiveTs: null,
         lastPromptPreview: null,
@@ -629,8 +629,8 @@ describe("saved views, attention, dormancy & tags", () => {
       },
     });
     expect(describeProjectTemperature(sleepingProj, null, now).tier).toBe("sleeping");
-    const pausedProj = makeProj("pause-1", {
-      stage: "paused",
+    const standbyProj = makeProj("standby-1", {
+      stage: "standby",
       claudeActivity: {
         lastActiveTs: now - 40 * 86400,
         lastPromptPreview: null,
@@ -638,6 +638,6 @@ describe("saved views, attention, dormancy & tags", () => {
         memoryCount: 0,
       },
     });
-    expect(describeProjectTemperature(pausedProj, null, now).tier).toBe("paused");
+    expect(describeProjectTemperature(standbyProj, null, now).tier).toBe("standby");
   });
 });

@@ -710,7 +710,7 @@ export function summarizeProjectHealth(
 
     const { delivery, stage, skipGithubCheck, skipVersionCheck, skipReviewCheck } =
       project;
-    const isActive = stage === "active" || stage === "maintained";
+    const isActive = stage === "active";
     const needsPush = delivery.githubState === "ahead";
     const showPushWarn =
       needsPush &&

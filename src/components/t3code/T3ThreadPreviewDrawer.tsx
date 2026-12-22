@@ -2,7 +2,6 @@ import {
   Archive,
   ArchiveRestore,
   Bot,
-  CheckCircle2,
   Copy,
   Download,
   ExternalLink,
@@ -11,7 +10,6 @@ import {
   MessageSquare,
   Pin,
   PinOff,
-  RotateCcw,
   Trash2,
   User,
   X,
@@ -19,6 +17,7 @@ import {
 import { useEffect, useState } from "react";
 import { api, copyTextToClipboard } from "../../api";
 import { formatRelativeTime } from "../../lib/promptBundle";
+import { isT3ThreadArchived } from "../../lib/t3codeUtils";
 import type { T3ThreadBatchAction, T3ThreadEntry, T3ThreadPreview } from "../../types";
 
 export function T3ThreadPreviewDrawer({
@@ -216,30 +215,16 @@ export function T3ThreadPreviewDrawer({
             <button
               type="button"
               onClick={() =>
-                onQuickAction(thread.isSettled ? "unsettle" : "settle", thread)
+                onQuickAction(isT3ThreadArchived(thread) ? "unarchive" : "archive", thread)
               }
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
             >
-              {thread.isSettled ? (
-                <RotateCcw className="h-3 w-3" />
-              ) : (
-                <CheckCircle2 className="h-3 w-3" />
-              )}
-              {thread.isSettled ? "取消 Settle" : "Settle"}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onQuickAction(thread.isArchived ? "unarchive" : "archive", thread)
-              }
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]"
-            >
-              {thread.isArchived ? (
+              {isT3ThreadArchived(thread) ? (
                 <ArchiveRestore className="h-3 w-3" />
               ) : (
                 <Archive className="h-3 w-3" />
               )}
-              {thread.isArchived ? "恢复" : "归档"}
+              {isT3ThreadArchived(thread) ? "恢复" : "归档"}
             </button>
             <button
               type="button"
