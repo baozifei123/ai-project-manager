@@ -3,7 +3,7 @@ import { OverviewProjectCard } from "./overview/OverviewProjectCard";
 import { useItemHandler } from "./overview/overviewProjectProps";
 import { isArchived, runArchive, staleDays } from "../lib/archive";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
-import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { useDeepBody } from "./SessionSearch";
 import {
   Archive,
@@ -24,6 +24,7 @@ import {
   FolderPlus,
   Layers,
   LayoutGrid,
+  MoreHorizontal,
   Network,
   Pin,
   Play,
@@ -109,10 +110,8 @@ import {
   matchesHealthFilter,
   type HealthFilter,
 } from "../lib/promptBundle";
-import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
-import { TodayFocusStrip } from "./TodayFocusStrip";
 import { OverviewConversationHitsStrip } from "./OverviewConversationHitsStrip";
 import { detectBatchRemediationPlans } from "../lib/remediationPrompt";
 import { RemediationPromptModal } from "./report/RemediationPromptModal";
@@ -307,15 +306,10 @@ export interface OverviewPageProps {
   onToggleProtectProject?: (p: ProjectView) => void;
   onToggleHideProject?: (p: ProjectView) => void;
   onCompleteNextChange?: (p: ProjectView) => void;
-  onQuickAddChange?: (
-    projectId: string,
-    title: string,
-    priority?: Priority
-  ) => Promise<void> | void;
   onNewProject: () => void;
   onAddManualProject: () => void;
   onOpenChangePool: () => void;
-  onOpenReport?: () => void;
+  onOpenStaleArchive?: () => void;
   onQuickCaptureForProject?: (projectId: string) => void;
   onRemoveProject: (p: ProjectView) => void;
   onOpenExplorer: (path: string) => void;
@@ -331,7 +325,6 @@ export interface OverviewPageProps {
   onOpenT3Thread?: (threadId: string) => void;
   t3HomeOverride?: string | null;
   staleArchiveDays?: number;
-  onSaveStaleArchiveDays?: (days: number) => void;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -421,11 +414,10 @@ const OverviewContent = memo(function OverviewContent({
   onToggleProtectProject,
   onToggleHideProject,
   onCompleteNextChange,
-  onQuickAddChange,
   onNewProject,
   onAddManualProject,
   onOpenChangePool,
-  onOpenReport,
+  onOpenStaleArchive,
   onQuickCaptureForProject,
   onRemoveProject,
   onOpenExplorer,
@@ -438,7 +430,6 @@ const OverviewContent = memo(function OverviewContent({
   onOpenT3Thread,
   t3HomeOverride,
   staleArchiveDays,
-  onSaveStaleArchiveDays,
   onToast,
 }: OverviewPageProps & {
   initialUi: Partial<OverviewUiSnapshot>;
@@ -453,21 +444,6 @@ const OverviewContent = memo(function OverviewContent({
     (id) => onOpenProject(id),
     (id) => (onDeepOpenProject ?? onOpenProject)(id)
   );
-  const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        "ai-pm-overview-compact-health-v1",
-        compactHealthMode ? "1" : "0"
-      );
-    } catch {}
-  }, [compactHealthMode]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tableHeaderScrollRef = useRef<HTMLDivElement | null>(null);
   const tableBodyScrollRef = useRef<HTMLDivElement | null>(null);
@@ -482,18 +458,19 @@ const OverviewContent = memo(function OverviewContent({
   const filterRef = useRef<HTMLDivElement | null>(null);
   const [displayOpen, setDisplayOpen] = useState(false);
   const displayRef = useRef<HTMLDivElement | null>(null);
-  const [rowMenu, setRowMenu] = useState<{
-    projectId: string;
-    top: number;
-    left: number;
-    openUp: boolean;
-  } | null>(null);
-  const [claudeMenu, setClaudeMenu] = useState<{
+  const [projectMenu, setProjectMenu] = useState<{
     project: ProjectView;
-    top: number;
-    left: number;
-    openUp: boolean;
+    x: number;
+    y: number;
   } | null>(null);
+  const openProjectMenu = useCallback(
+    (project: ProjectView, x: number, y: number) => {
+      setFilterOpen(false);
+      setDisplayOpen(false);
+      setProjectMenu({ project, x, y });
+    },
+    []
+  );
   const [groupPicker, setGroupPicker] = useState<{
     projectId: string;
     x: number;
@@ -510,24 +487,17 @@ const OverviewContent = memo(function OverviewContent({
     useState<OverviewSavedView[]>(loadSavedViews);
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [saveViewName, setSaveViewName] = useState("");
-  const [contextMenu, setContextMenu] = useState<{
-    project: ProjectView;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [quickAddTarget, setQuickAddTarget] = useState<ProjectView | null>(null);
-  const [quickAddTitle, setQuickAddTitle] = useState("");
-  const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
-  const [quickAddBusy, setQuickAddBusy] = useState(false);
+  const [batchPicker, setBatchPicker] = useState<
+    "stage" | "priority" | "more" | null
+  >(null);
 
   useEffect(() => {
     if (
       !filterOpen &&
       !displayOpen &&
-      !rowMenu &&
-      !contextMenu &&
       !groupPicker &&
-      !tagPicker
+      !tagPicker &&
+      !batchPicker
     )
       return;
     const onDocClick = (e: MouseEvent) => {
@@ -542,18 +512,6 @@ const OverviewContent = memo(function OverviewContent({
       ) {
         setDisplayOpen(false);
       }
-      if (rowMenu) {
-        const el = e.target as HTMLElement | null;
-        if (!el?.closest("[data-row-action-menu]")) {
-          setRowMenu(null);
-        }
-      }
-      if (contextMenu) {
-        const el = e.target as HTMLElement | null;
-        if (!el?.closest("[data-context-menu]")) {
-          setContextMenu(null);
-        }
-      }
       if (groupPicker) {
         const el = e.target as HTMLElement | null;
         if (!el?.closest("[data-group-picker]")) {
@@ -566,15 +524,20 @@ const OverviewContent = memo(function OverviewContent({
           setTagPicker(null);
         }
       }
+      if (batchPicker) {
+        const el = e.target as HTMLElement | null;
+        if (!el?.closest("[data-batch-picker]")) {
+          setBatchPicker(null);
+        }
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setFilterOpen(false);
         setDisplayOpen(false);
-        setRowMenu(null);
-        setContextMenu(null);
         setGroupPicker(null);
         setTagPicker(null);
+        setBatchPicker(null);
       }
     };
     document.addEventListener("mousedown", onDocClick);
@@ -586,10 +549,9 @@ const OverviewContent = memo(function OverviewContent({
   }, [
     filterOpen,
     displayOpen,
-    rowMenu,
-    contextMenu,
     groupPicker,
     tagPicker,
+    batchPicker,
   ]);
 
   const [viewMode, setViewMode] = useState<"table" | "card">(() =>
@@ -607,7 +569,6 @@ const OverviewContent = memo(function OverviewContent({
     () => new Set()
   );
   const [archiveBusy, setArchiveBusy] = useState(false);
-  const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
   const [showArchivedInMain, setShowArchivedInMain] = useState(false);
   const effectiveStaleDays = staleArchiveDays ?? staleDays();
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
@@ -641,8 +602,6 @@ const OverviewContent = memo(function OverviewContent({
   );
   const [draggingProjectId, setDraggingProjectId] = useState<string | null>(null);
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null);
-  const [batchStage, setBatchStage] = useState<LifecycleStage>("active");
-  const [batchPriority, setBatchPriority] = useState<Priority>("high");
   const [batchGroupInput, setBatchGroupInput] = useState("");
   const [batchPresetOpen, setBatchPresetOpen] = useState(false);
   const [batchMissionOpen, setBatchMissionOpen] = useState(false);
@@ -755,8 +714,8 @@ const OverviewContent = memo(function OverviewContent({
     const nextTop = e.currentTarget.scrollTop;
     const nextStuck = nextTop > 2;
     setTableHeaderStuck((prev) => (prev === nextStuck ? prev : nextStuck));
-    if (rowMenu && Math.abs(nextTop - scrollTopRef.current) > 4) {
-      setRowMenu(null);
+    if (projectMenu && Math.abs(nextTop - scrollTopRef.current) > 4) {
+      setProjectMenu(null);
     }
     scrollTopRef.current = nextTop;
     if (scrollSaveTimerRef.current !== null) {
@@ -825,7 +784,6 @@ const OverviewContent = memo(function OverviewContent({
 
   const isColVisible = (key: ColKey): boolean => {
     if (key === "project" || key === "actions") return true;
-    if (key === "delivery" && compactHealthMode) return false;
     return visibleCols[key];
   };
 
@@ -836,7 +794,7 @@ const OverviewContent = memo(function OverviewContent({
           ["project", "项目", "text-left"],
           ["priority", "优先级", "text-center"],
           ["stage", "阶段", "text-left"],
-          ["health", compactHealthMode ? "状态" : "环境", "text-left"],
+          ["health", "环境", "text-left"],
           ["delivery", "交付", "text-left"],
           ["focus", "下一步", "text-left"],
           ["active", "活跃", "text-left"],
@@ -844,7 +802,7 @@ const OverviewContent = memo(function OverviewContent({
           ["actions", "", "text-right"],
         ] as const
       ).filter(([key]) => isColVisible(key)),
-    [visibleCols, compactHealthMode]
+    [visibleCols]
   );
 
   const hasCustomColWidths = Object.keys(colOverrides).length > 0;
@@ -1255,12 +1213,11 @@ const OverviewContent = memo(function OverviewContent({
       if (
         filterOpen ||
         displayOpen ||
-        rowMenu ||
-        contextMenu ||
+        projectMenu ||
         groupPicker ||
         tagPicker ||
         saveViewOpen ||
-        quickAddTarget
+        batchPicker
       ) {
         return;
       }
@@ -1337,12 +1294,11 @@ const OverviewContent = memo(function OverviewContent({
     onQuickCaptureForProject,
     filterOpen,
     displayOpen,
-    rowMenu,
-    contextMenu,
+    projectMenu,
     groupPicker,
     tagPicker,
     saveViewOpen,
-    quickAddTarget,
+    batchPicker,
   ]);
 
   useEffect(() => {
@@ -1352,12 +1308,11 @@ const OverviewContent = memo(function OverviewContent({
       if (
         filterOpen ||
         displayOpen ||
-        rowMenu ||
-        contextMenu ||
+        projectMenu ||
         groupPicker ||
         tagPicker ||
         saveViewOpen ||
-        quickAddTarget
+        batchPicker
       ) {
         return;
       }
@@ -1370,12 +1325,11 @@ const OverviewContent = memo(function OverviewContent({
     batchMode,
     filterOpen,
     displayOpen,
-    rowMenu,
-    contextMenu,
+    projectMenu,
     groupPicker,
     tagPicker,
     saveViewOpen,
-    quickAddTarget,
+    batchPicker,
   ]);
 
   const toggleBatchMode = () => {
@@ -1537,41 +1491,83 @@ const OverviewContent = memo(function OverviewContent({
     });
   };
 
-  const handleBatchStage = async () => {
+  const handleBatchStage = async (nextStage: LifecycleStage) => {
     if (selectedList.length === 0) return;
+    setBatchPicker(null);
     const ids = selectedList.map((p) => p.id);
-    if (batchStage === "archived") {
-      await runArchive({archive:true,projectIds:ids},onToast,()=>{setSelectedIds(new Set());onBatchDone(true);});
+    if (nextStage === "archived") {
+      await runArchive({ archive: true, projectIds: ids }, onToast, () => {
+        setSelectedIds(new Set());
+        onBatchDone(true);
+      });
       return;
     }
+    const prevSnapshots = selectedList.map((p) => ({ id: p.id, stage: p.stage }));
     try {
-      const rep = await api.batchUpdateStage(ids, batchStage);
+      const rep = await api.batchUpdateStage(ids, nextStage);
       setSelectedIds(new Set());
       onBatchDone(true);
       onToast(
-        `批量修改阶段完成：成功 ${rep.succeeded} 个（${STAGE_META[batchStage].label}）`,
-        "success"
+        `批量修改阶段完成：成功 ${rep.succeeded} 个（${STAGE_META[nextStage].label}）`,
+        "success",
+        {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              await Promise.all(
+                prevSnapshots.map((s) =>
+                  api.updateProject({ id: s.id, stage: s.stage })
+                )
+              );
+              onBatchDone(true);
+              onToast("已撤销批量阶段修改", "info");
+            } catch (err) {
+              onToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        }
       );
       if (rep.succeeded > 0) {
-        onBatchProjectsLinked?.(ids, { stage: batchStage });
+        onBatchProjectsLinked?.(ids, { stage: nextStage });
       }
     } catch (err) {
       onToast(`批量改阶段失败: ${String(err)}`, "error");
     }
   };
 
-  const handleBatchPriority = async () => {
+  const handleBatchPriority = async (nextPriority: Priority) => {
     if (selectedList.length === 0) return;
+    setBatchPicker(null);
+    const prevSnapshots = selectedList.map((p) => ({
+      id: p.id,
+      priority: p.priority,
+    }));
     try {
       const count = await api.batchUpdatePriority(
         selectedList.map((p) => p.id),
-        batchPriority
+        nextPriority
       );
       setSelectedIds(new Set());
       onBatchDone(true);
       onToast(
-        `批量设置优先级完成：${count} 个项目设为「${PRIORITY_META[batchPriority].label}」`,
-        "success"
+        `批量设置优先级完成：${count} 个项目设为「${PRIORITY_META[nextPriority].label}」`,
+        "success",
+        {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              await Promise.all(
+                prevSnapshots.map((s) =>
+                  api.updateProject({ id: s.id, priority: s.priority })
+                )
+              );
+              onBatchDone(true);
+              onToast("已撤销批量优先级修改", "info");
+            } catch (err) {
+              onToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        }
       );
     } catch (err) {
       onToast(`批量设优先级失败: ${String(err)}`, "error");
@@ -1677,15 +1673,15 @@ const OverviewContent = memo(function OverviewContent({
     stealthOverview, crossEngineAlerts, t3ActivityMap, onOpenProject, onQuickChangePriority,
     onCompleteNextChange, onBatchDone, onToast, onOpenEditor, onOpenTerminal, onRemoveProject,
     canManualReorder, draggingProjectId, rowGesture, setDraggingProjectId, setDragOverProjectId,
-    setContextMenu, batchMode, sortKey, groupBy, tagFilter, setTagFilter, compactHealthMode,
+    openProjectMenu, batchMode, sortKey, groupBy, tagFilter, setTagFilter,
     claudeEnabled, t3Enabled, archiveBusy, handleArchiveAction,
     handleProjectDrop: useItemHandler(handleProjectDrop),
     toggleOne: useItemHandler(toggleOne),
   };
   const rowProps = {
-    onStealthChanged, onOpenProjectInSessions, onQuickChangeStage, onQuickAddChange,
-    onContinueClaude, visibleCols, setRowMenu, setClaudeMenu, setGroupPicker,
-    setQuickAddTitle, setQuickAddPriority, setQuickAddTarget,
+    onStealthChanged, onOpenProjectInSessions, onQuickChangeStage, onQuickCaptureForProject,
+    visibleCols,
+    onContinueProject: useItemHandler(continueProject),
   };
 
   return (
@@ -1746,19 +1742,6 @@ const OverviewContent = memo(function OverviewContent({
             )}
             {/* Search */}
             <OverviewSearchInput />
-
-            {/* Preview & archive stale desktop projects & idle sessions */}
-            <button
-              type="button"
-              data-testid="overview-clean-stale-btn"
-              disabled={archiveBusy}
-              onClick={() => setStalePreviewOpen(true)}
-              title={`预览并归档超过 ${effectiveStaleDays} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
-            >
-              <Archive className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">归档超期 ({effectiveStaleDays}天)</span>
-            </button>
 
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
             <button
@@ -2356,26 +2339,6 @@ const OverviewContent = memo(function OverviewContent({
                         </select>
                       </div>
 
-                      {/* Compact vs Expanded Engineering Health Mode */}
-                      <div className="border-t border-[var(--border-hairline)] pt-2.5">
-                        <button
-                          type="button"
-                          data-testid="overview-compact-health-toggle"
-                          onClick={() => setCompactHealthMode((v) => !v)}
-                          title="默认直接展示环境图标与交付列（正常态静默、异常高亮）；开启极简模式后折叠为单点悬停浮层"
-                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] transition ${
-                            compactHealthMode
-                              ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                              : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span>极简单点状态模式</span>
-                          <span className="font-mono text-[10px]">
-                            {compactHealthMode ? "已开启" : "图标直显"}
-                          </span>
-                        </button>
-                      </div>
-
                       {/* Table Columns (Table mode only) */}
                       {viewMode === "table" && (
                         <div className="border-t border-[var(--border-hairline)] pt-2.5">
@@ -2383,31 +2346,15 @@ const OverviewContent = memo(function OverviewContent({
                             <span className="text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                               显示列
                             </span>
-                            <div className="flex items-center gap-1.5">
+                            {hasCustomColWidths && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setVisibleCols({ ...FOCUS_VISIBLE_COLS });
-                                  setColOverrides({});
-                                }}
+                                onClick={() => setColOverrides({})}
                                 className="text-[11px] text-[var(--accent)] hover:underline"
                               >
-                                精简 5 列
+                                重置列宽
                               </button>
-                              <span className="text-[var(--border-strong)]">
-                                ·
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setVisibleCols({ ...GOVERNANCE_VISIBLE_COLS });
-                                  setColOverrides({});
-                                }}
-                                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              >
-                                完整全列
-                              </button>
-                            </div>
+                            )}
                           </div>
                           <div className="flex flex-wrap gap-1">
                             {TOGGLEABLE_COLS.map(({ key, label }) => {
@@ -2433,6 +2380,30 @@ const OverviewContent = memo(function OverviewContent({
                               );
                             })}
                           </div>
+                        </div>
+                      )}
+
+                      {onOpenStaleArchive && (
+                        <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                          <button
+                            type="button"
+                            data-testid="overview-clean-stale-btn"
+                            disabled={archiveBusy}
+                            onClick={() => {
+                              setDisplayOpen(false);
+                              onOpenStaleArchive();
+                            }}
+                            title={`预览并归档超过 ${effectiveStaleDays} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
+                            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-amber-500/10 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
+                          >
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <Archive className="h-3.5 w-3.5 text-amber-500" />
+                              归档超期项目与会话
+                            </span>
+                            <span className="font-mono text-[10.5px] opacity-70">
+                              &gt;{effectiveStaleDays}天
+                            </span>
+                          </button>
                         </div>
                       )}
 
@@ -2556,20 +2527,6 @@ const OverviewContent = memo(function OverviewContent({
           settings={{ defaultAiEngine, enabledAiEngines }} enabledAiEngines={enabledAiEngines} onOpenT3Thread={onOpenT3Thread}
           onClose={() => setBatchPlans([])} onToast={onToast} />
       )}
-
-      {/* Collapsible 1-line Today Focus Strip */}
-      <TodayFocusStrip
-        projects={projects}
-        defaultAiEngine={defaultAiEngine}
-        enabledAiEngines={enabledAiEngines}
-        onOpenProject={onOpenProject}
-        onOpenChangePool={onOpenChangePool}
-        onOpenReport={onOpenReport}
-        onQuickCaptureForProject={onQuickCaptureForProject}
-        onContinueEngine={continueProject}
-        onDataChanged={() => onBatchDone(true)}
-        onToast={onToast}
-      />
 
       {/* Main Content */}
       <div
@@ -2844,8 +2801,7 @@ const OverviewContent = memo(function OverviewContent({
                           <OverviewProjectRow key={p.id} p={p} {...itemProps}
                             checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
                             dragOver={dragOverProjectId === p.id}
-                            {...rowProps} menuOpen={rowMenu?.projectId === p.id}
-                            engineMenuOpen={claudeMenu?.project.id === p.id}
+                            {...rowProps} menuOpen={projectMenu?.project.id === p.id}
                           />
                         ))}
                     </Fragment>
@@ -3160,46 +3116,67 @@ const OverviewContent = memo(function OverviewContent({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
-                <select
-                  value={batchStage}
-                  onChange={(e) =>
-                    setBatchStage(e.target.value as LifecycleStage)
-                  }
-                  className="bg-transparent px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
-                >
-                  {STAGE_ORDER.map((s) => (
-                    <option key={s} value={s}>
-                      {STAGE_META[s].label}
-                    </option>
-                  ))}
-                </select>
+              {/* 1-Click Batch Stage Popover */}
+              <div className="relative" data-batch-picker>
                 <button
-                  onClick={handleBatchStage}
-                  className="pm-btn-primary rounded-md px-2 py-1 font-medium"
+                  type="button"
+                  data-testid="overview-batch-stage-btn"
+                  onClick={() =>
+                    setBatchPicker((prev) => (prev === "stage" ? null : "stage"))
+                  }
+                  className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 font-medium"
                 >
-                  改阶段
+                  <span>改阶段</span>
+                  <ChevronDown className="h-3 w-3 opacity-80" />
                 </button>
+                {batchPicker === "stage" && (
+                  <div className="pm-popover absolute right-0 bottom-full z-40 mb-1.5 w-36 rounded-xl p-1 shadow-xl">
+                    {STAGE_ORDER.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => void handleBatchStage(s)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${STAGE_META[s].dotClass}`}
+                        />
+                        <span>{STAGE_META[s].label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
-                <select
-                  value={batchPriority}
-                  onChange={(e) => setBatchPriority(e.target.value as Priority)}
-                  className="bg-transparent px-1.5 py-0.5 text-xs text-[var(--text-primary)] focus:outline-none"
-                >
-                  {PRIORITY_ORDER.map((pr) => (
-                    <option key={pr} value={pr}>
-                      {PRIORITY_META[pr].label}优先级
-                    </option>
-                  ))}
-                </select>
+              {/* 1-Click Batch Priority Popover */}
+              <div className="relative" data-batch-picker>
                 <button
-                  onClick={handleBatchPriority}
-                  className="rounded-md bg-[var(--surface-subtle)] px-2 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                  type="button"
+                  data-testid="overview-batch-priority-btn"
+                  onClick={() =>
+                    setBatchPicker((prev) =>
+                      prev === "priority" ? null : "priority"
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
                 >
-                  设优先级
+                  <span>设优先级</span>
+                  <ChevronDown className="h-3 w-3 opacity-70" />
                 </button>
+                {batchPicker === "priority" && (
+                  <div className="pm-popover absolute right-0 bottom-full z-40 mb-1.5 w-32 rounded-xl p-1 shadow-xl">
+                    {PRIORITY_ORDER.map((pr) => (
+                      <button
+                        key={pr}
+                        type="button"
+                        onClick={() => void handleBatchPriority(pr)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      >
+                        <span>{PRIORITY_META[pr].label}优先级</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
@@ -3236,57 +3213,6 @@ const OverviewContent = memo(function OverviewContent({
                 批量派发
               </button>
 
-              <button
-                onClick={async () => {
-                  try {
-                    const [added] = await api.batchAddProtectedProjects(
-                      selectedList.map((p) => p.path)
-                    );
-                    onToast(
-                      added > 0
-                        ? `已将 ${added} 个项目加入防自动清理保护名单`
-                        : "所选项目均已在保护名单中",
-                      "success"
-                    );
-                    onStealthChanged();
-                    setSelectedIds(new Set());
-                  } catch (err) {
-                    onToast(`加入保护名单失败: ${String(err)}`, "error");
-                  }
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-                加保护
-              </button>
-
-              <button
-                onClick={() => setBatchPresetOpen(true)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-primary)] transition hover:bg-[var(--surface-subtle)]"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                AI 预设
-              </button>
-
-              <button
-                onClick={handleBatchBgIsolation}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1.5 font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                写 bg:none
-              </button>
-
-              {selectedList.some((p) => !isArchived(p)) && (
-                <button
-                  disabled={archiveBusy}
-                  onClick={() => void handleArchiveAction(selectedList, true)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-                >
-                  <Archive className="h-3.5 w-3.5" />
-                  归档项目
-                </button>
-              )}
-
               {selectedList.some(isArchived) && (
                 <button
                   disabled={archiveBusy}
@@ -3298,13 +3224,82 @@ const OverviewContent = memo(function OverviewContent({
                 </button>
               )}
 
-              <button
-                onClick={handleBatchCodegraph}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-              >
-                <Network className="h-3.5 w-3.5" />
-                CodeGraph
-              </button>
+              {/* Overflow Batch Governance Actions */}
+              <div className="relative" data-batch-picker>
+                <button
+                  type="button"
+                  data-testid="overview-batch-more-btn"
+                  onClick={() =>
+                    setBatchPicker((prev) => (prev === "more" ? null : "more"))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  <span>更多</span>
+                </button>
+                {batchPicker === "more" && (
+                  <div className="pm-popover absolute right-0 bottom-full z-40 mb-1.5 w-44 rounded-xl p-1 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setBatchPicker(null);
+                        try {
+                          const [added] = await api.batchAddProtectedProjects(
+                            selectedList.map((p) => p.path)
+                          );
+                          onToast(
+                            added > 0
+                              ? `已将 ${added} 个项目加入防自动清理保护名单`
+                              : "所选项目均已在保护名单中",
+                            "success"
+                          );
+                          onStealthChanged();
+                          setSelectedIds(new Set());
+                        } catch (err) {
+                          onToast(`加入保护名单失败: ${String(err)}`, "error");
+                        }
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                      加入保护名单
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchPicker(null);
+                        setBatchPresetOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      应用 AI 预设
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchPicker(null);
+                        handleBatchBgIsolation();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      批量写 bg:none
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBatchPicker(null);
+                        handleBatchCodegraph();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
+                    >
+                      <Network className="h-3.5 w-3.5" />
+                      批量初始化 CodeGraph
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -3340,1033 +3335,376 @@ const OverviewContent = memo(function OverviewContent({
         </Suspense>
       )}
 
-      {/* Quick Add Change Item Modal */}
-      {quickAddTarget && onQuickAddChange && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
-          onClick={() => !quickAddBusy && setQuickAddTarget(null)}
-        >
-          <form
-            data-testid="quick-add-change-modal"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!quickAddTitle.trim() || quickAddBusy) return;
-              setQuickAddBusy(true);
-              try {
-                await onQuickAddChange(
-                  quickAddTarget.id,
-                  quickAddTitle.trim(),
-                  quickAddPriority
-                );
-                setQuickAddTarget(null);
-                setQuickAddTitle("");
-              } finally {
-                setQuickAddBusy(false);
-              }
-            }}
-            className="w-full max-w-md rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                快速记待改 · {projectTitle(quickAddTarget)}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setQuickAddTarget(null)}
-                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <input
-              type="text"
-              autoFocus
-              data-testid="quick-add-change-input"
-              value={quickAddTitle}
-              onChange={(e) => setQuickAddTitle(e.target.value)}
-              placeholder="输入下一步要改的内容，回车立即保存..."
-              className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 text-[11px]">
-                <span className="text-[var(--text-muted)]">优先级：</span>
-                {PRIORITY_ORDER.map((pr) => (
-                  <button
-                    key={pr}
-                    type="button"
-                    onClick={() => setQuickAddPriority(pr)}
-                    className={`rounded-md border px-2 py-0.5 font-medium transition-colors ${
-                      quickAddPriority === pr
-                        ? PRIORITY_META[pr].badgeClass
-                        : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {PRIORITY_META[pr].label}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setQuickAddTarget(null)}
-                  className="rounded-md border border-[var(--border-hairline)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  data-testid="quick-add-change-submit"
-                  disabled={!quickAddTitle.trim() || quickAddBusy}
-                  className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-50"
-                >
-                  {quickAddBusy ? "保存中..." : "添加"}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Multi-Engine Quick Resume Popover (Overview row Play button) */}
-      {claudeMenu && (() => {
-        const p = claudeMenu.project;
-        const st = getProjectStealthStats(stealthOverview, p.path);
-        const t3Act = t3Enabled
-          ? lookupT3ActivityForProject(t3ActivityMap, p.path)
-          : null;
-        const effEngine = resolveEffectiveEngine(p, {
-          defaultAiEngine,
-          enabledAiEngines,
-        });
-        const notable = [
-          ...st.blockedSessions.map((s) => ({ s, kind: "blocked" as const })),
-          ...st.unreadSessions.map((s) => ({ s, kind: "unread" as const })),
-        ].slice(0, 4);
-        const latestVisible = st.visible[0] ?? null;
-        return (
-          <div
-            className="fixed inset-0 z-50"
-            onClick={() => setClaudeMenu(null)}
-          >
-            <div
-              data-testid={`overview-claude-menu-${p.id}`}
-              onClick={(e) => e.stopPropagation()}
-              style={
-                claudeMenu.openUp
-                  ? {
-                      left: claudeMenu.left,
-                      bottom: Math.max(8, window.innerHeight - claudeMenu.top),
-                    }
-                  : {
-                      left: claudeMenu.left,
-                      top: claudeMenu.top,
-                    }
-              }
-              className="pm-popover fixed z-50 w-[248px] overflow-hidden rounded-xl p-1.5 text-left text-xs shadow-xl"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-2 py-1 text-[11px] font-semibold text-[var(--text-primary)]">
-                <span className="truncate">{projectTitle(p)}</span>
-                <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]">
-                  默认 {engineShortTag(effEngine)}
-                </span>
-              </div>
-
-              {/* Primary 1-Click Default Engine Launch + Jump to Project Sessions */}
-              <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
-                {onContinueClaude && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaudeMenu(null);
-                      continueProject(p);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg bg-[var(--accent-soft)] px-2 py-1.5 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Play className="h-3.5 w-3.5" />
-                      默认引擎直达
-                    </span>
-                    <span className="font-mono text-[10px] opacity-85">
-                      {engineShortTag(effEngine)}
-                    </span>
-                  </button>
-                )}
-                {onOpenProjectInSessions && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaudeMenu(null);
-                      onOpenProjectInSessions(p);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      查看该项目全部会话
-                    </span>
-                    {t3Act && t3Act.activeThreads > 0 && (
-                      <span className="font-mono text-[10px] text-cyan-600 dark:text-cyan-400">
-                        T3·{t3Act.activeThreads}
-                      </span>
-                    )}
-                  </button>
-                )}
-              </div>
-
-              {(t3Enabled || agyEnabled || codexEnabled) && (
-                <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
-                  {t3Enabled && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setClaudeMenu(null);
-                        api
-                          .openT3Project(p.path, projectTitle(p))
-                          .then(() =>
-                            onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
-                          )
-                          .catch((err) => onToast(String(err), "error"));
-                      }}
-                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
-                    >
-                      <span className="inline-flex items-center gap-1.5 font-medium">
-                        <Layers className="h-3.5 w-3.5" />
-                        在 T3 Code 打开
-                      </span>
-                      <span className="font-mono text-[10px] opacity-70">t3 app</span>
-                    </button>
-                  )}
-                  {agyEnabled && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClaudeMenu(null);
-                          api
-                            .openAgyInitTerminal(p.path)
-                            .then(() =>
-                              onToast(`已打开「${projectTitle(p)}」Antigravity 新对话 (agy)`, "success")
-                            )
-                            .catch((err) => onToast(String(err), "error"));
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Sparkles className="h-3.5 w-3.5" />
-                          Antigravity 新对话
-                        </span>
-                        <span className="font-mono text-[10px] opacity-70">agy</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClaudeMenu(null);
-                          api
-                            .openAgyContinueTerminal(p.path)
-                            .then(() =>
-                              onToast(`已续聊「${projectTitle(p)}」Antigravity 对话 (agy -c)`, "success")
-                            )
-                            .catch((err) => onToast(String(err), "error"));
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Play className="h-3.5 w-3.5" />
-                          Antigravity 续聊最新
-                        </span>
-                        <span className="font-mono text-[10px] opacity-70">agy -c</span>
-                      </button>
-                    </>
-                  )}
-                  {codexEnabled && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClaudeMenu(null);
-                          api
-                            .openCodexInitTerminal(p.path)
-                            .then(() =>
-                              onToast(`已打开「${projectTitle(p)}」Codex 新对话`, "success")
-                            )
-                            .catch((err) => onToast(String(err), "error"));
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Terminal className="h-3.5 w-3.5" />
-                          Codex 新对话
-                        </span>
-                        <span className="font-mono text-[10px] opacity-70">codex</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClaudeMenu(null);
-                          api
-                            .openCodexContinueTerminal(p.path)
-                            .then(() =>
-                              onToast(`已续聊「${projectTitle(p)}」Codex 对话`, "success")
-                            )
-                            .catch((err) => onToast(String(err), "error"));
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-amber-600 hover:bg-amber-500/10 dark:text-amber-300"
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Play className="h-3.5 w-3.5" />
-                          Codex 续聊最新
-                        </span>
-                        <span className="font-mono text-[10px] opacity-70">resume</span>
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {claudeEnabled && notable.length > 0 && (
-                <div className="my-1 space-y-0.5 border-b border-[var(--border-hairline)] pb-1">
-                  {notable.map(({ s, kind }) => (
-                    <div
-                      key={s.id}
-                      className="flex items-center justify-between gap-1 rounded-lg px-2 py-1 hover:bg-[var(--surface-subtle)]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setClaudeMenu(null);
-                          api
-                            .openClaudeAttachTerminal(s.cwd ?? p.path, s.id, s.sessionId)
-                            .then(() => {
-                              onStealthChanged();
-                              onToast(`已接入「${s.name || s.id}」`, "success");
-                            })
-                            .catch((err) => onToast(String(err), "error"));
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            kind === "blocked"
-                              ? "bg-amber-500"
-                              : "bg-rose-500"
-                          }`}
-                        />
-                        <span className="truncate font-medium text-[var(--text-primary)]">
-                          {s.name || s.id}
-                        </span>
-                      </button>
-                      {kind === "unread" && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await api.markAgentSessionsRead([s.id]);
-                              onStealthChanged();
-                            } catch {}
-                          }}
-                          title="标为已读"
-                          className="shrink-0 rounded px-1 py-0.5 text-[10px] text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
-                        >
-                          已读
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {claudeEnabled && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaudeMenu(null);
-                      api
-                        .openClaudeInitTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                  >
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Plus className="h-3.5 w-3.5" />
-                      打开新对话
-                    </span>
-                    <span className="font-mono text-[10px] opacity-70">claude</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaudeMenu(null);
-                      if (latestVisible) {
-                        api
-                          .openClaudeAttachTerminal(
-                            latestVisible.cwd ?? p.path,
-                            latestVisible.id,
-                            latestVisible.sessionId
-                          )
-                          .then(() => {
-                            onStealthChanged();
-                            onToast(
-                              `已接入最新会话「${latestVisible.name || latestVisible.id}」`,
-                              "success"
-                            );
-                          })
-                          .catch((err) => onToast(String(err), "error"));
-                      } else if (onContinueClaude) {
-                        onContinueClaude(p.path);
-                      }
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Play className="h-3.5 w-3.5" />
-                      续聊最新会话
-                    </span>
-                    <span className="font-mono text-[10px] opacity-70">
-                      {latestVisible ? "attach" : "--continue"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClaudeMenu(null);
-                      api
-                        .openClaudeResumePickerTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <span className="inline-flex items-center gap-1.5 font-medium">
-                      <Layers className="h-3.5 w-3.5" />
-                      Claude 会话选择器
-                    </span>
-                    <span className="font-mono text-[10px] opacity-70">--resume</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Viewport-Fixed Row Action ("...") Menu — immune to sticky-cell stacking & overflow clipping */}
-      {rowMenu &&
+      {/* Unified Project Context Menu (shared by Row "..." button and Row/Card right-click) */}
+      {projectMenu &&
         (() => {
-          const p = projects.find((item) => item.id === rowMenu.projectId);
-          if (!p) return null;
-          const stealthStats = getProjectStealthStats(stealthOverview, p.path);
+          const p = projects.find((item) => item.id === projectMenu.project.id) ?? projectMenu.project;
+          const st = getProjectStealthStats(stealthOverview, p.path);
           const effEngine = resolveEffectiveEngine(p, {
             defaultAiEngine,
             enabledAiEngines,
           });
-          return (
-            <div
-              data-row-action-menu
-              data-testid="overview-row-action-menu"
-              data-open-up={rowMenu.openUp ? "1" : "0"}
-              style={
-                rowMenu.openUp
-                  ? {
-                      left: rowMenu.left,
-                      bottom: Math.max(8, window.innerHeight - rowMenu.top),
-                    }
-                  : {
-                      left: rowMenu.left,
-                      top: rowMenu.top,
-                    }
-              }
-              className="pm-popover fixed z-50 max-h-[75vh] w-[188px] overflow-y-auto rounded-xl p-1 text-left text-xs shadow-xl"
-            >
-              {!p.isMissing && onContinueClaude && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRowMenu(null);
-                    continueProject(p);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  默认引擎直达 ({engineShortTag(effEngine)})
-                </button>
-              )}
-              {onOpenProjectInSessions && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRowMenu(null);
-                    onOpenProjectInSessions(p);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  查看项目会话
-                </button>
-              )}
-              {!p.isMissing && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRowMenu(null);
-                    onOpenExplorer(p.path);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  打开目录
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid={`row-pin-project-${p.id}`}
-                onClick={() => {
-                  setRowMenu(null);
-                  onTogglePin(p);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Pin className="h-3.5 w-3.5 text-amber-500" />
-                {p.isPinned ? "取消置顶" : "置顶项目"}
-              </button>
-              <button
-                type="button"
-                data-testid={`row-tags-project-${p.id}`}
-                onClick={() => {
-                  const pos = {
-                    x: Math.max(8, Math.min(rowMenu.left - 36, window.innerWidth - 248)),
-                    y: Math.max(
-                      8,
-                      Math.min(
-                        rowMenu.openUp ? rowMenu.top - 210 : rowMenu.top,
-                        window.innerHeight - 250
-                      )
-                    ),
-                  };
-                  setRowMenu(null);
-                  setTagPickerDraft("");
-                  setTagPicker({ projectId: p.id, ...pos });
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />
-                管理标签
-                {p.tags.length > 0 && (
-                  <span className="ml-auto font-mono text-[10px] text-[var(--text-muted)]">
-                    {p.tags.length}
-                  </span>
-                )}
-              </button>
-              {onToggleProtectProject && (
-                <button
-                  type="button"
-                  data-testid={`row-protect-project-${p.id}`}
-                  onClick={() => {
-                    setRowMenu(null);
-                    onToggleProtectProject(p);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  {stealthStats.isProtected ? (
-                    <>
-                      <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-                      取消项目保护
-                    </>
-                  ) : (
-                    <>
-                      <Shield className="h-3.5 w-3.5 text-violet-500" />
-                      保护项目（防自动清理）
-                    </>
-                  )}
-                </button>
-              )}
-              {onToggleHideProject && (
-                <button
-                  type="button"
-                  data-testid={`row-hide-project-${p.id}`}
-                  disabled={!isArchived(p) && stealthStats.isProtected}
-                  title={
-                    !isArchived(p) && stealthStats.isProtected
-                      ? "请先取消项目保护后再归档"
-                      : undefined
-                  }
-                  onClick={() => {
-                    setRowMenu(null);
-                    onToggleHideProject(p);
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                    !isArchived(p) && stealthStats.isProtected
-                      ? "cursor-not-allowed text-[var(--text-muted)] opacity-55"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {isArchived(p) ? (
-                    <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Archive className="h-3.5 w-3.5 text-amber-500" />
-                  )}
-                  {isArchived(p)
-                    ? "取消归档"
-                    : stealthStats.isProtected
-                    ? "已保护（不可归档）"
-                    : "归档项目"}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  const pos = {
-                    x: Math.max(8, Math.min(rowMenu.left - 36, window.innerWidth - 220)),
-                    y: Math.max(
-                      8,
-                      Math.min(
-                        rowMenu.openUp ? rowMenu.top - 200 : rowMenu.top,
-                        window.innerHeight - 240
-                      )
-                    ),
-                  };
-                  setRowMenu(null);
-                  setGroupPickerDraft("");
-                  setGroupPicker({ projectId: p.id, ...pos });
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
-                设置分组
-                {p.groupName && (
-                  <span className="ml-auto max-w-[68px] truncate text-[10px] text-[var(--text-muted)]">
-                    {p.groupName}
-                  </span>
-                )}
-              </button>
-              <div className="my-1 border-t border-[var(--border-hairline)] pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRowMenu(null);
-                    onRemoveProject(p);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-500 hover:bg-rose-500/10"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  从管理器移除
-                </button>
-              </div>
-            </div>
-          );
-        })()}
+          const latestVisible = st.visible[0] ?? null;
+          const notable = [
+            ...st.blockedSessions.map((s) => ({ s, kind: "blocked" as const })),
+            ...st.unreadSessions.map((s) => ({ s, kind: "unread" as const })),
+          ].slice(0, 3);
 
-      {/* Right-click Context Menu for Project Row / Card */}
-      {contextMenu && (
-        <div
-          data-context-menu
-          data-testid="overview-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          className="pm-popover fixed z-50 w-48 rounded-xl p-1 text-xs"
-        >
-          <div className="truncate border-b border-[var(--border-hairline)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
-            {projectTitle(contextMenu.project)}
-          </div>
-          {!contextMenu.project.isMissing && onContinueClaude && (
-            <>
-              {claudeEnabled && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = contextMenu.project;
-                      setContextMenu(null);
-                      api
-                        .openClaudeInitTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」新对话`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="mt-0.5 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    打开新对话 (claude)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = contextMenu.project;
-                      setContextMenu(null);
-                      api
-                        .openClaudeResumePickerTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」会话选择器`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <Layers className="h-3.5 w-3.5" />
-                    选择历史会话 (--resume)
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  continueProject(p);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-              >
-                <Play className="h-3.5 w-3.5" />
-                默认引擎直达 ({engineShortTag(resolveEffectiveEngine(contextMenu.project, { defaultAiEngine, enabledAiEngines }))})
-              </button>
-              {t3Enabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = contextMenu.project;
-                    setContextMenu(null);
+          const engineSubItems: ContextMenuEntry[] = [];
+          if (!p.isMissing) {
+            if (claudeEnabled) {
+              for (const { s, kind } of notable) {
+                engineSubItems.push({
+                  type: "item",
+                  label: `接入${kind === "blocked" ? "阻塞" : "未读"}：${s.name || s.id}`,
+                  icon: <Play className="h-3.5 w-3.5" />,
+                  tone: kind === "blocked" ? "warning" : "accent",
+                  onSelect: () => {
                     api
-                      .openT3Project(p.path, projectTitle(p))
-                      .then(() =>
-                        onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success")
-                      )
+                      .openClaudeAttachTerminal(s.cwd ?? p.path, s.id, s.sessionId)
+                      .then(() => {
+                        onStealthChanged();
+                        onToast(`已接入「${s.name || s.id}」`, "success");
+                      })
                       .catch((err) => onToast(String(err), "error"));
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  在 T3 Code 打开 (t3 app)
-                </button>
-              )}
-              {agyEnabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const p = contextMenu.project;
-                    setContextMenu(null);
-                    api
-                      .openAgyInitTerminal(p.path)
-                      .then(() =>
-                        onToast(`已打开「${projectTitle(p)}」Antigravity (agy)`, "success")
-                      )
-                      .catch((err) => onToast(String(err), "error"));
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  打开 Antigravity (agy)
-                </button>
-              )}
-              {codexEnabled && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = contextMenu.project;
-                      setContextMenu(null);
-                      api
-                        .openCodexContinueTerminal(p.path)
-                        .then(() =>
-                          onToast(`已打开「${projectTitle(p)}」Codex CLI`, "success")
-                        )
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-                  >
-                    <Terminal className="h-3.5 w-3.5" />
-                    打开 Codex CLI (codex)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const p = contextMenu.project;
-                      setContextMenu(null);
-                      api
-                        .openCodexApp(p.path)
-                        .then((msg) => onToast(msg, "success"))
-                        .catch((err) => onToast(String(err), "error"));
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-                  >
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                    在 Codex App 中打开
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  Promise.all([
-                    api.trustClaudeDirectories([p.path]),
-                    api.trustAgyDirectories([p.path]).catch(() => null),
-                    api.trustCodexDirectories([p.path]).catch(() => null),
-                  ])
-                    .then(([rep]) =>
-                      onToast(`${rep.message}（已同步 Antigravity 与 Codex 信任）`, "success")
-                    )
+                  },
+                });
+              }
+              if (notable.length > 0) engineSubItems.push({ type: "separator" });
+              engineSubItems.push({
+                type: "item",
+                label: "Claude 新对话",
+                icon: <Plus className="h-3.5 w-3.5" />,
+                badge: "claude",
+                onSelect: () => {
+                  api
+                    .openClaudeInitTerminal(p.path)
+                    .then(() => onToast(`已打开「${projectTitle(p)}」新对话`, "success"))
                     .catch((err) => onToast(String(err), "error"));
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                信任此目录 (Claude + AGY + Codex)
-              </button>
-            </>
-          )}
-          {!contextMenu.project.isMissing && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onOpenEditor(p.path);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                在编辑器中打开
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onOpenTerminal(p.path);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                打开终端
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onOpenExplorer(p.path);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-                打开目录
-              </button>
-            </>
-          )}
-          <div className="my-1 border-t border-[var(--border-hairline)]" />
-          {onQuickAddChange && (
-            <button
-              type="button"
-              onClick={() => {
-                const p = contextMenu.project;
-                setContextMenu(null);
-                setQuickAddTarget(p);
-                setQuickAddTitle("");
-                setQuickAddPriority("medium");
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            >
-              <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
-              快速记待改
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="ctx-group-project-btn"
-            onClick={() => {
-              const p = contextMenu.project;
-              const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - 220));
-              const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - 240));
-              setContextMenu(null);
+                },
+              });
+              engineSubItems.push({
+                type: "item",
+                label: "Claude 续聊最新",
+                icon: <Play className="h-3.5 w-3.5" />,
+                badge: latestVisible ? "attach" : "-c",
+                onSelect: () => {
+                  if (latestVisible) {
+                    api
+                      .openClaudeAttachTerminal(
+                        latestVisible.cwd ?? p.path,
+                        latestVisible.id,
+                        latestVisible.sessionId
+                      )
+                      .then(() => {
+                        onStealthChanged();
+                        onToast(
+                          `已接入最新会话「${latestVisible.name || latestVisible.id}」`,
+                          "success"
+                        );
+                      })
+                      .catch((err) => onToast(String(err), "error"));
+                  } else if (onContinueClaude) {
+                    onContinueClaude(p.path);
+                  }
+                },
+              });
+              engineSubItems.push({
+                type: "item",
+                label: "Claude 会话选择器",
+                icon: <Layers className="h-3.5 w-3.5" />,
+                badge: "--resume",
+                onSelect: () => {
+                  api
+                    .openClaudeResumePickerTerminal(p.path)
+                    .then(() => onToast(`已打开「${projectTitle(p)}」会话选择器`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+            }
+            if (t3Enabled) {
+              if (engineSubItems.length > 0) engineSubItems.push({ type: "separator" });
+              engineSubItems.push({
+                type: "item",
+                label: "在 T3 Code 打开",
+                icon: <Layers className="h-3.5 w-3.5" />,
+                badge: "t3",
+                onSelect: () => {
+                  api
+                    .openT3Project(p.path, projectTitle(p))
+                    .then(() => onToast(`已在 T3 Code 打开「${projectTitle(p)}」`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+            }
+            if (agyEnabled) {
+              if (engineSubItems.length > 0) engineSubItems.push({ type: "separator" });
+              engineSubItems.push({
+                type: "item",
+                label: "Antigravity 新对话",
+                icon: <Sparkles className="h-3.5 w-3.5" />,
+                badge: "agy",
+                onSelect: () => {
+                  api
+                    .openAgyInitTerminal(p.path)
+                    .then(() => onToast(`已打开「${projectTitle(p)}」Antigravity (agy)`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+              engineSubItems.push({
+                type: "item",
+                label: "Antigravity 续聊最新",
+                icon: <Play className="h-3.5 w-3.5" />,
+                badge: "agy -c",
+                onSelect: () => {
+                  api
+                    .openAgyContinueTerminal(p.path)
+                    .then(() => onToast(`已续聊「${projectTitle(p)}」Antigravity`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+            }
+            if (codexEnabled) {
+              if (engineSubItems.length > 0) engineSubItems.push({ type: "separator" });
+              engineSubItems.push({
+                type: "item",
+                label: "Codex 新对话",
+                icon: <Terminal className="h-3.5 w-3.5" />,
+                badge: "codex",
+                onSelect: () => {
+                  api
+                    .openCodexInitTerminal(p.path)
+                    .then(() => onToast(`已打开「${projectTitle(p)}」Codex 新对话`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+              engineSubItems.push({
+                type: "item",
+                label: "Codex 续聊最新",
+                icon: <Play className="h-3.5 w-3.5" />,
+                badge: "resume",
+                onSelect: () => {
+                  api
+                    .openCodexContinueTerminal(p.path)
+                    .then(() => onToast(`已续聊「${projectTitle(p)}」Codex 对话`, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+              engineSubItems.push({
+                type: "item",
+                label: "在 Codex App 中打开",
+                icon: <ArrowUpRight className="h-3.5 w-3.5" />,
+                onSelect: () => {
+                  api
+                    .openCodexApp(p.path)
+                    .then((msg) => onToast(msg, "success"))
+                    .catch((err) => onToast(String(err), "error"));
+                },
+              });
+            }
+            if (engineSubItems.length > 0) engineSubItems.push({ type: "separator" });
+            engineSubItems.push({
+              type: "item",
+              label: "信任此目录 (Claude + AGY + Codex)",
+              icon: <ShieldCheck className="h-3.5 w-3.5" />,
+              tone: "warning",
+              onSelect: () => {
+                Promise.all([
+                  api.trustClaudeDirectories([p.path]),
+                  api.trustAgyDirectories([p.path]).catch(() => null),
+                  api.trustCodexDirectories([p.path]).catch(() => null),
+                ])
+                  .then(([rep]) =>
+                    onToast(`${rep.message}（已同步 Antigravity 与 Codex 信任）`, "success")
+                  )
+                  .catch((err) => onToast(String(err), "error"));
+              },
+            });
+          }
+
+          const items: ContextMenuEntry[] = [
+            {
+              type: "header",
+              label: projectTitle(p),
+              badge: `默认 ${engineShortTag(effEngine)}`,
+            },
+          ];
+
+          if (!p.isMissing) {
+            items.push({
+              type: "item",
+              label: `默认引擎直达 (${engineShortTag(effEngine)})`,
+              icon: <Play className="h-3.5 w-3.5" />,
+              tone: "accent",
+              onSelect: () => continueProject(p),
+            });
+          }
+          if (onOpenProjectInSessions) {
+            items.push({
+              type: "item",
+              label: "查看项目会话",
+              icon: <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />,
+              onSelect: () => onOpenProjectInSessions(p),
+            });
+          }
+          if (!p.isMissing && engineSubItems.length > 0) {
+            items.push({
+              type: "submenu",
+              label: "切换其他 AI 引擎",
+              icon: <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />,
+              items: engineSubItems,
+            });
+          }
+
+          if (!p.isMissing) {
+            items.push({ type: "separator" });
+            items.push({
+              type: "item",
+              label: "在编辑器中打开",
+              icon: <Code2 className="h-3.5 w-3.5" />,
+              onSelect: () => onOpenEditor(p.path),
+            });
+            items.push({
+              type: "item",
+              label: "打开终端",
+              icon: <Terminal className="h-3.5 w-3.5" />,
+              onSelect: () => onOpenTerminal(p.path),
+            });
+            items.push({
+              type: "item",
+              label: "打开目录",
+              icon: <FolderOpen className="h-3.5 w-3.5" />,
+              onSelect: () => onOpenExplorer(p.path),
+            });
+          }
+
+          items.push({ type: "separator" });
+          if (onQuickCaptureForProject) {
+            items.push({
+              type: "item",
+              label: "快速记待改",
+              icon: <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />,
+              shortcut: "N",
+              onSelect: () => onQuickCaptureForProject(p.id),
+            });
+          }
+          items.push({
+            type: "item",
+            label: "设置分组",
+            icon: <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />,
+            badge: p.groupName || undefined,
+            onSelect: () => {
+              const x = Math.max(8, Math.min(projectMenu.x, window.innerWidth - 220));
+              const y = Math.max(8, Math.min(projectMenu.y, window.innerHeight - 240));
               setGroupPickerDraft("");
               setGroupPicker({ projectId: p.id, x, y });
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
-            设置分组
-            {contextMenu.project.groupName && (
-              <span className="ml-auto max-w-[68px] truncate text-[10px] text-[var(--text-muted)]">
-                {contextMenu.project.groupName}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="ctx-tags-project-btn"
-            onClick={() => {
-              const p = contextMenu.project;
-              const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - 248));
-              const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - 250));
-              setContextMenu(null);
+            },
+          });
+          items.push({
+            type: "item",
+            label: "管理标签",
+            icon: <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />,
+            badge: p.tags.length > 0 ? String(p.tags.length) : undefined,
+            onSelect: () => {
+              const x = Math.max(8, Math.min(projectMenu.x, window.innerWidth - 248));
+              const y = Math.max(8, Math.min(projectMenu.y, window.innerHeight - 250));
               setTagPickerDraft("");
               setTagPicker({ projectId: p.id, x, y });
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <Tag className="h-3.5 w-3.5 text-[var(--accent)]" />
-            管理标签
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const p = contextMenu.project;
-              setContextMenu(null);
-              onTogglePin(p);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <Pin className="h-3.5 w-3.5 text-amber-500" />
-            {contextMenu.project.isPinned ? "取消置顶" : "置顶项目"}
-          </button>
-          {canManualReorder &&
-            !isArchived(contextMenu.project) &&
-            (() => {
-              const p = contextMenu.project;
-              const sameTier = filtered.filter(
-                (item) => item.isPinned === p.isPinned
-              );
-              const tierIdx = sameTier.findIndex((item) => item.id === p.id);
-              if (tierIdx < 0 || sameTier.length <= 1) return null;
-              const atTop = tierIdx === 0;
-              const atBottom = tierIdx === sameTier.length - 1;
-              return (
-                <>
-                  <button
-                    type="button"
-                    data-testid="ctx-move-top-btn"
-                    disabled={atTop}
-                    onClick={() => {
-                      setContextMenu(null);
-                      void handleMoveProject(p, "top");
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ArrowUpToLine className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    移至顶部
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="ctx-move-up-btn"
-                    disabled={atTop}
-                    onClick={() => {
-                      setContextMenu(null);
-                      void handleMoveProject(p, "up");
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    上移一位
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="ctx-move-down-btn"
-                    disabled={atBottom}
-                    onClick={() => {
-                      setContextMenu(null);
-                      void handleMoveProject(p, "down");
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ArrowDown className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    下移一位
-                  </button>
-                </>
-              );
-            })()}
-          {onToggleProtectProject && (() => {
-            const isProt = getProjectStealthStats(
-              stealthOverview,
-              contextMenu.project.path
-            ).isProtected;
-            return (
-              <button
-                type="button"
-                data-testid="ctx-protect-project-btn"
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onToggleProtectProject(p);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                {isProt ? (
-                  <>
-                    <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
-                    取消项目保护
-                  </>
-                ) : (
-                  <>
-                    <Shield className="h-3.5 w-3.5 text-violet-500" />
-                    保护项目（防自动清理）
-                  </>
-                )}
-              </button>
-            );
-          })()}
-          {onToggleHideProject && (() => {
-            const isProt = getProjectStealthStats(
-              stealthOverview,
-              contextMenu.project.path
-            ).isProtected;
-            return (
-              <button
-                type="button"
-                data-testid="ctx-hide-project-btn"
-                disabled={isProt && !isArchived(contextMenu.project)}
-                title={
-                  isProt && !isArchived(contextMenu.project)
-                    ? "请先取消项目保护后再归档"
-                    : undefined
-                }
-                onClick={() => {
-                  const p = contextMenu.project;
-                  setContextMenu(null);
-                  onToggleHideProject(p);
-                }}
-                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 ${
-                  isProt && !isArchived(contextMenu.project)
-                    ? "cursor-not-allowed text-[var(--text-muted)] opacity-55"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {isArchived(contextMenu.project) ? (
-                  <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5 text-amber-500" />
-                )}
-                {isArchived(contextMenu.project)
-                  ? "取消归档"
-                  : isProt
-                  ? "已保护（不可归档）"
-                  : "归档项目"}
-              </button>
-            );
-          })()}
-          <div className="my-1 border-t border-[var(--border-hairline)]" />
-          <button
-            type="button"
-            onClick={() => {
-              const p = contextMenu.project;
-              setContextMenu(null);
-              onRemoveProject(p);
-            }}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            从管理器移除
-          </button>
-        </div>
-      )}
+            },
+          });
+          items.push({
+            type: "item",
+            label: p.isPinned ? "取消置顶" : "置顶项目",
+            icon: <Pin className="h-3.5 w-3.5 text-amber-500" />,
+            shortcut: "P",
+            onSelect: () => onTogglePin(p),
+          });
+
+          if (canManualReorder && !isArchived(p)) {
+            const sameTier = filtered.filter((item) => item.isPinned === p.isPinned);
+            const tierIdx = sameTier.findIndex((item) => item.id === p.id);
+            if (tierIdx >= 0 && sameTier.length > 1) {
+              items.push({
+                type: "submenu",
+                label: "手动调整排序",
+                icon: <ArrowUpDown className="h-3.5 w-3.5 text-[var(--accent)]" />,
+                items: [
+                  {
+                    type: "item",
+                    label: "移至顶部",
+                    icon: <ArrowUpToLine className="h-3.5 w-3.5" />,
+                    disabled: tierIdx === 0,
+                    onSelect: () => void handleMoveProject(p, "top"),
+                  },
+                  {
+                    type: "item",
+                    label: "上移一位",
+                    icon: <ArrowUp className="h-3.5 w-3.5" />,
+                    disabled: tierIdx === 0,
+                    onSelect: () => void handleMoveProject(p, "up"),
+                  },
+                  {
+                    type: "item",
+                    label: "下移一位",
+                    icon: <ArrowDown className="h-3.5 w-3.5" />,
+                    disabled: tierIdx === sameTier.length - 1,
+                    onSelect: () => void handleMoveProject(p, "down"),
+                  },
+                ],
+              });
+            }
+          }
+
+          if (onToggleProtectProject) {
+            items.push({
+              type: "item",
+              label: st.isProtected ? "取消项目保护" : "保护项目（防自动清理）",
+              icon: st.isProtected ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+              ) : (
+                <Shield className="h-3.5 w-3.5 text-violet-500" />
+              ),
+              onSelect: () => onToggleProtectProject(p),
+            });
+          }
+
+          if (onToggleHideProject) {
+            const blockedByProtect = !isArchived(p) && st.isProtected;
+            items.push({
+              type: "item",
+              label: isArchived(p)
+                ? "取消归档"
+                : blockedByProtect
+                ? "已保护（不可归档）"
+                : "归档项目",
+              icon: isArchived(p) ? (
+                <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <Archive className="h-3.5 w-3.5 text-amber-500" />
+              ),
+              disabled: blockedByProtect,
+              onSelect: () => onToggleHideProject(p),
+            });
+          }
+
+          items.push({ type: "separator" });
+          items.push({
+            type: "item",
+            label: "从管理器移除",
+            icon: <Trash2 className="h-3.5 w-3.5" />,
+            tone: "danger",
+            onSelect: () => onRemoveProject(p),
+          });
+
+          return (
+            <ContextMenu
+              x={projectMenu.x}
+              y={projectMenu.y}
+              items={items}
+              onClose={() => setProjectMenu(null)}
+            />
+          );
+        })()}
 
       {/* Inline 1-Click Group Picker Popover */}
       {groupPicker && (
@@ -4562,20 +3900,6 @@ const OverviewContent = memo(function OverviewContent({
             </div>
           );
         })()}
-      <StaleArchivePreviewModal
-        open={stalePreviewOpen}
-        initialDays={effectiveStaleDays}
-        sessionsOnly={false}
-        title="归档超期项目与会话"
-        onClose={() => setStalePreviewOpen(false)}
-        onDaysSaved={(nextDays) => onSaveStaleArchiveDays?.(nextDays)}
-        onCompleted={() => {
-          setSelectedIds(new Set());
-          setArchivedSelectedIds(new Set());
-          onBatchDone(true);
-        }}
-        onToast={onToast}
-      />
     </div>
   );
 });

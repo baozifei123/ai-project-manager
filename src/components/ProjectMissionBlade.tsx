@@ -1,8 +1,6 @@
 import { PromptTemplatePicker } from "./PromptTemplatePicker";
 import { renderProjectPrompt } from "../lib/promptTemplates";
 import {
-  AlertTriangle,
-  Archive,
   ArrowLeftRight,
   BookOpen,
   CheckCircle2,
@@ -51,7 +49,7 @@ import {
   type ProjectView,
   type T3ProjectActivitySummary,
 } from "../types";
-import { BladeSessionsSection } from "./BladeSessionsSection";
+import { ProjectSessionsStrip } from "./ProjectSessionsStrip";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { DetailTab } from "./ProjectDetailPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
@@ -134,10 +132,6 @@ export function ProjectMissionBlade({
   const [newTodoPriority, setNewTodoPriority] = useState<Priority>("medium");
   const [newLogText, setNewLogText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [closeoutOpen, setCloseoutOpen] = useState(false);
-  const [closeoutNote, setCloseoutNote] = useState("");
-  const [closeoutStage, setCloseoutStage] = useState<LifecycleStage>("standby");
-  const [closeoutBusy, setCloseoutBusy] = useState(false);
   const [detailTick, setDetailTick] = useState(0);
 
   const todoInputRef = useRef<HTMLInputElement | null>(null);
@@ -418,28 +412,6 @@ export function ProjectMissionBlade({
             >
               <Pin className="h-3.5 w-3.5" />
             </button>
-            {(project.stage === "active" || project.stage === "standby") && (
-              <button
-                type="button"
-                data-testid="mission-blade-closeout-btn"
-                onClick={() => {
-                  setCloseoutNote("");
-                  setCloseoutStage(
-                    project.stage === "active" ? "standby" : "archived"
-                  );
-                  setCloseoutOpen((v) => !v);
-                }}
-                title="项目收尾向导：检查脏工作区、记收尾进展并流转阶段/归档会话"
-                className={`flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition ${
-                  closeoutOpen
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Archive className="h-3 w-3" />
-                <span>收尾</span>
-              </button>
-            )}
             <button
               type="button"
               data-testid="mission-blade-deep-dive"
@@ -463,93 +435,6 @@ export function ProjectMissionBlade({
         </div>
 
         {/* Clickable 4-Stage Stepper */}
-        {closeoutOpen && (
-          <div
-            data-testid="mission-blade-closeout-panel"
-            className="mt-2.5 space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[var(--text-primary)]">
-                一键项目收尾（Playbook）
-              </span>
-              <button
-                type="button"
-                onClick={() => setCloseoutOpen(false)}
-                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                收起
-              </button>
-            </div>
-            {project.health.git.state === "dirty" && (
-              <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/12 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>
-                  检测到 {project.health.git.dirtyCount} 处未提交 Git 改动（不会静默提交或 stash，建议先在 Git 页手工收尾）。
-                </span>
-              </div>
-            )}
-            <input
-              type="text"
-              value={closeoutNote}
-              onChange={(e) => setCloseoutNote(e.target.value)}
-              placeholder="可选：记一条收尾总结进展..."
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                {(["standby", "archived"] as LifecycleStage[]).map((st) => (
-                  <button
-                    key={st}
-                    type="button"
-                    onClick={() => setCloseoutStage(st)}
-                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
-                      closeoutStage === st
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)]"
-                    }`}
-                  >
-                    {STAGE_META[st].label}
-                  </button>
-                ))}
-              </div>
-              <span className="text-[11px] text-[var(--text-muted)]">
-                {closeoutStage === "archived"
-                  ? "项目与关联会话一并归档（可撤销）"
-                  : "仅切至待命，不改动关联会话"}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={closeoutBusy}
-              onClick={async () => {
-                setCloseoutBusy(true);
-                try {
-                  const note = closeoutNote.trim();
-                  if (note) {
-                    await api.addProgressEntry(project.id, note);
-                  }
-                  await onQuickChangeStage(project.id, closeoutStage);
-                  setCloseoutOpen(false);
-                  onProjectMutated(project.id);
-                  if (closeoutStage !== "archived") {
-                    onToast(
-                      `已完成「${projectTitle(project)}」收尾（阶段 → ${STAGE_META[closeoutStage].label}）`,
-                      "success"
-                    );
-                  }
-                } catch (err) {
-                  onToast(`项目收尾失败: ${String(err)}`, "error");
-                } finally {
-                  setCloseoutBusy(false);
-                }
-              }}
-              className="pm-btn-primary w-full rounded-lg py-1.5 text-xs font-medium disabled:opacity-40"
-            >
-              {closeoutBusy ? "收尾执行中..." : `确认收尾（切至${STAGE_META[closeoutStage].label}）`}
-            </button>
-          </div>
-        )}
-
         <div className="mt-2.5 grid grid-cols-4 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
           {BLADE_STAGES.map((st) => {
             const active = project.stage === st;
@@ -572,86 +457,18 @@ export function ProjectMissionBlade({
           })}
         </div>
 
-        {/* Quiet-when-healthy clickable Health & Delivery Alerts -> deep-jump to exact Detail Tab */}
-        {(() => {
-          if (project.isMissing) {
-            return (
-              <div className="mt-2 flex flex-wrap gap-1">
-                <button
-                  type="button"
-                  data-testid="mission-blade-alert-missing"
-                  onClick={() => onOpenFullDetail(project.id, "overview")}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-medium text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
-                >
-                  目录路径失效 · 点击重定位
-                </button>
-              </div>
-            );
-          }
-          if (project.projectKind === "general") return null;
-          const chips: { id: string; label: string; tab: DetailTab }[] = [];
-          if (!project.health.git.initialized) {
-            chips.push({ id: "git-init", label: "缺 Git", tab: "git_workflow" });
-          } else if (project.health.git.state === "dirty") {
-            chips.push({
-              id: "git-dirty",
-              label: `Git ${Math.max(1, project.health.git.dirtyCount)} 处未提交`,
-              tab: "git_workflow",
-            });
-          }
-          if (
-            project.stage === "active" &&
-            !project.skipGithubCheck &&
-            project.delivery.githubState === "ahead"
-          ) {
-            chips.push({
-              id: "git-ahead",
-              label: `待推送 ${Math.max(1, project.delivery.aheadCount)} 次`,
-              tab: "git_workflow",
-            });
-          }
-          if (!project.health.aiInit.initialized) {
-            chips.push({ id: "ai-init", label: "缺 AI Init", tab: "docs_memory" });
-          } else if (project.health.aiInit.stale) {
-            chips.push({ id: "ai-stale", label: "AI Init 滞后", tab: "docs_memory" });
-          }
-          if (
-            enabledAiEngines.includes("claude") &&
-            !project.health.aiInit.bgIsolationNone
-          ) {
-            chips.push({ id: "bg-none", label: "未配 bg:none", tab: "ai_profile" });
-          }
-          if (project.health.codegraph.state === "stale") {
-            chips.push({ id: "cg-stale", label: "CodeGraph 滞后", tab: "overview" });
-          }
-          if (
-            project.stage === "active" &&
-            !project.skipReviewCheck &&
-            project.delivery.needsReview
-          ) {
-            chips.push({ id: "review", label: "待 Review", tab: "overview" });
-          }
-          if (chips.length === 0) return null;
-          return (
-            <div
-              data-testid="mission-blade-alerts-strip"
-              className="mt-2 flex flex-wrap gap-1"
+        {project.isMissing && (
+          <div className="mt-2 flex flex-wrap gap-1">
+            <button
+              type="button"
+              data-testid="mission-blade-alert-missing"
+              onClick={() => onOpenFullDetail(project.id, "overview")}
+              className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-medium text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
             >
-              {chips.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => onOpenFullDetail(project.id, c.tab)}
-                  title={`点击直达项目详情「${c.label}」对应工作区`}
-                  className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
-                >
-                  <span className="h-1 w-1 rounded-full bg-amber-500" />
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+              目录路径失效 · 点击重定位
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 3-Line Resume Context Card (3 秒恢复现场 + 一键跨引擎接力) */}
@@ -868,7 +685,16 @@ export function ProjectMissionBlade({
           <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
             REMOTE
           </div>
-          <div className="mt-0.5 truncate font-mono text-[11px] font-semibold text-[var(--text-primary)]">
+          <div
+            className={`mt-0.5 truncate font-mono text-[11px] font-semibold ${
+              project.delivery.aheadCount > 0 ||
+              (project.stage === "active" &&
+                !project.skipReviewCheck &&
+                project.delivery.needsReview)
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-[var(--text-primary)]"
+            }`}
+          >
             {project.delivery.aheadCount > 0
               ? `↑${project.delivery.aheadCount} 待推`
               : project.delivery.githubState === "synced"
@@ -876,7 +702,11 @@ export function ProjectMissionBlade({
               : "本地"}
           </div>
           <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-            {project.delivery.latestTag || "无 Tag"}
+            {project.stage === "active" &&
+            !project.skipReviewCheck &&
+            project.delivery.needsReview
+              ? "待 Review"
+              : project.delivery.latestTag || "无 Tag"}
           </div>
         </button>
 
@@ -891,7 +721,9 @@ export function ProjectMissionBlade({
           </div>
           <div
             className={`mt-0.5 font-mono text-[11px] font-semibold ${
-              project.health.aiInit.stale
+              project.health.aiInit.stale ||
+              (enabledAiEngines.includes("claude") &&
+                !project.health.aiInit.bgIsolationNone)
                 ? "text-amber-600 dark:text-amber-400"
                 : project.health.aiInit.initialized
                 ? "text-emerald-600 dark:text-emerald-400"
@@ -905,7 +737,10 @@ export function ProjectMissionBlade({
               : "未初始化"}
           </div>
           <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
-            {project.health.aiInit.hasAgentsMd
+            {enabledAiEngines.includes("claude") &&
+            !project.health.aiInit.bgIsolationNone
+              ? "未配 bg:none"
+              : project.health.aiInit.hasAgentsMd
               ? "AGENTS.md"
               : project.health.aiInit.hasClaudeMd
               ? "CLAUDE.md"
@@ -944,7 +779,8 @@ export function ProjectMissionBlade({
       </div>
 
       {/* Collapsible 4-Engine Linked Sessions (Active + Archived with 1-Click Restore) */}
-      <BladeSessionsSection
+      <ProjectSessionsStrip
+        variant="blade"
         projectId={project.id}
         projectName={projectTitle(project)}
         projectPath={project.path}

@@ -11,7 +11,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
     title: "视图导航",
     items: [
       { keys: ["Ctrl", "K"], desc: "打开全局命令面板 / 快速跳转项目" },
-      { keys: ["Ctrl", "1 ~ 6"], desc: "切换项目 / 待办 / 会话 / 复盘与统计 / 扩展与工具 / 设置" },
+      { keys: ["Ctrl", "1 ~ 5"], desc: "切换项目 / 会话 / 复盘与统计 / 扩展与工具 / 设置" },
       { keys: ["Alt", "1 / 2 / 3"], desc: "在复盘与统计页秒切：工作总览 / 排行榜 / AI 用量" },
       { keys: ["Ctrl", "B"], desc: "折叠或展开左侧导航栏" },
       { keys: ["Alt", "← / →"], desc: "页面与项目访问历史后退 / 前进" },
@@ -29,6 +29,7 @@ const GROUPS: { title: string; items: ShortcutItem[] }[] = [
       { keys: ["Ctrl", "Z"], desc: "5 秒内一键撤销最近一次阶段/置顶/隐藏/勾选操作" },
       { keys: ["P / N"], desc: "项目列表锁定项目后：P 快捷置顶，N 为该项目速记待办" },
       { keys: ["Tab"], desc: "命令面板/轻浮窗中原地展开选中项目的专属动作" },
+      { keys: ["@ / # / ?"], desc: "命令面板或轻浮窗输入 @项目 发 Prompt、# 记进展、? 四引擎全文搜" },
       { keys: ["+ / >"], desc: "命令面板输入 + @项目 内容 !高 速记待改，> 过滤全局命令" },
       { keys: ["Ctrl", "Enter"], desc: "命令面板中按项目默认引擎直接续聊" },
       { keys: ["Alt", "Enter"], desc: "命令面板中直接在编辑器打开选中项目" },

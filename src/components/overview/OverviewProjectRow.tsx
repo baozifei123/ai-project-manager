@@ -9,7 +9,7 @@ import { isArchived } from "../../lib/archive";
 import { summarizeProjectHealthAlert, tagChipClass, describeProjectActivity, describeProjectTemperature } from "../../lib/overviewUtils";
 import { api } from "../../api";
 import { lookupT3ActivityForProject } from "../../lib/sessionLinkage";
-import { CompactHealthDot, HealthIconStrip, DeliveryCompactIndicator } from "../HealthBadges";
+import { HealthIconStrip, DeliveryCompactIndicator } from "../HealthBadges";
 import { InlineSelectPopover } from "../InlineSelectPopover";
 import { NextChangeSwitcher } from "../NextChangePopover";
 
@@ -27,14 +27,14 @@ const STAGE_SELECT_OPTIONS = STAGE_ORDER.map((s) => ({
 
 export const OverviewProjectRow = memo(function OverviewProjectRow({
   p, checked, inspected, dragOver, menuOpen,
-  engineMenuOpen, stealthOverview, draggingProjectId, crossEngineAlerts, canManualReorder,
-  rowGesture, setDraggingProjectId, setDragOverProjectId, handleProjectDrop, setRowMenu,
-  setGroupPicker, setContextMenu, batchMode, toggleOne, sortKey,
+  stealthOverview, draggingProjectId, crossEngineAlerts, canManualReorder,
+  rowGesture, setDraggingProjectId, setDragOverProjectId, handleProjectDrop,
+  openProjectMenu, batchMode, toggleOne, sortKey,
   visibleCols, claudeEnabled, onStealthChanged, onToast, onOpenProjectInSessions,
   t3Enabled, t3ActivityMap, groupBy, setTagFilter, tagFilter,
-  onQuickChangePriority, onQuickChangeStage, compactHealthMode, onCompleteNextChange, onOpenProject,
-  onBatchDone, onQuickAddChange, setQuickAddTarget, setQuickAddTitle, setQuickAddPriority,
-  onContinueClaude, setClaudeMenu, onOpenEditor, onOpenTerminal, archiveBusy,
+  onQuickChangePriority, onQuickChangeStage, onCompleteNextChange, onOpenProject,
+  onBatchDone, onQuickCaptureForProject,
+  onContinueProject, onOpenEditor, onOpenTerminal, archiveBusy,
   handleArchiveAction,
 }: OverviewRowProps) {
   const title = projectTitle(p);
@@ -97,17 +97,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
       onContextMenu={(e) => {
         rowGesture.cancel();
         e.preventDefault();
-        setRowMenu(null);
-        setGroupPicker(null);
-        const x = Math.min(
-          e.clientX,
-          window.innerWidth - 210
-        );
-        const y = Math.min(
-          e.clientY,
-          window.innerHeight - 400
-        );
-        setContextMenu({ project: p, x, y });
+        openProjectMenu(p, e.clientX, e.clientY);
       }}
       className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
         alertStatus === "blocked"
@@ -397,21 +387,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
       {/* Health */}
       {visibleCols.health && (
         <td className="overflow-hidden px-1.5 py-2.5">
-          {compactHealthMode ? (
-            <CompactHealthDot
-              project={p}
-              sessionInfo={
-                claudeEnabled
-                  ? {
-                      liveCount: stealthStats.liveCount,
-                      hiddenCount: stealthStats.hidden.length,
-                      unreadCount: stealthStats.unreadCount,
-                      isProtected: stealthStats.isProtected,
-                    }
-                  : null
-              }
-            />
-          ) : p.isMissing ? (
+          {p.isMissing ? (
             <span className="text-xs text-[var(--text-muted)]/50">
               —
             </span>
@@ -432,7 +408,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
       )}
 
       {/* Delivery */}
-      {!compactHealthMode && visibleCols.delivery && (
+      {visibleCols.delivery && (
         <td className="overflow-hidden px-1.5 py-2.5">
           {p.projectKind === "general" ? (
             <span className="text-xs text-[var(--text-muted)]/50">
@@ -487,15 +463,13 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                 onDataChanged={() => onBatchDone(true)}
                 onToast={onToast}
               />
-              {onQuickAddChange && (
+              {onQuickCaptureForProject && (
                 <button
                   type="button"
                   data-testid={`quick-add-change-trigger-${p.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setQuickAddTarget(p);
-                    setQuickAddTitle("");
-                    setQuickAddPriority("medium");
+                    onQuickCaptureForProject(p.id);
                   }}
                   title="快速新增一条待改项"
                   className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
@@ -509,15 +483,13 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
               <span className="text-xs text-[var(--text-muted)]/40">
                 —
               </span>
-              {onQuickAddChange && (
+              {onQuickCaptureForProject && (
                 <button
                   type="button"
                   data-testid={`quick-add-change-trigger-${p.id}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setQuickAddTarget(p);
-                    setQuickAddTitle("");
-                    setQuickAddPriority("medium");
+                    onQuickCaptureForProject(p.id);
                   }}
                   title="快速记一条待改项"
                   className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
@@ -611,45 +583,21 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
         <div
           data-row-action-menu
           className={`inline-flex items-center justify-end gap-0.5 transition-opacity duration-150 ${
-            inspected ||
-            menuOpen ||
-            engineMenuOpen
+            inspected || menuOpen
               ? "opacity-100"
               : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
           }`}
         >
           {!p.isMissing && (
             <>
-              {onContinueClaude && (
+              {onContinueProject && (
                 <button
                   type="button"
                   data-testid={`quick-continue-claude-${p.id}`}
-                  onClick={(e) => {
-                    if (engineMenuOpen) {
-                      setClaudeMenu(null);
-                      return;
-                    }
-                    setRowMenu(null);
-                    const rect =
-                      e.currentTarget.getBoundingClientRect();
-                    const openUp =
-                      window.innerHeight - rect.bottom < 250;
-                    setClaudeMenu({
-                      project: p,
-                      top: openUp
-                        ? rect.top - 4
-                        : rect.bottom + 4,
-                      left: Math.min(
-                        window.innerWidth - 244,
-                        Math.max(8, rect.right - 236)
-                      ),
-                      openUp,
-                    });
-                  }}
-                  title="多引擎快捷续聊（默认引擎直达 / 活跃会话 / 切换引擎）"
+                  onClick={() => onContinueProject(p)}
+                  title="一键按默认引擎续聊（右键可切换其他引擎）"
                   className={`shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
-                    menuOpen ||
-                    engineMenuOpen
+                    menuOpen
                       ? "text-emerald-600 opacity-100"
                       : "text-[var(--text-muted)] opacity-55 group-hover:opacity-100"
                   }`}
@@ -723,38 +671,8 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
             type="button"
             data-testid={`row-more-btn-${p.id}`}
             onClick={(e) => {
-              if (menuOpen) {
-                setRowMenu(null);
-                return;
-              }
-              setContextMenu(null);
-              setGroupPicker(null);
-              const rect =
-                e.currentTarget.getBoundingClientRect();
-              const menuWidth = 188;
-              const estHeight = 320;
-              const openUp =
-                rect.bottom + estHeight >
-                  window.innerHeight && rect.top > 200;
-              const left = Math.max(
-                8,
-                Math.min(
-                  rect.right - menuWidth,
-                  window.innerWidth - menuWidth - 8
-                )
-              );
-              const top = openUp
-                ? Math.max(8, rect.top - 6)
-                : Math.min(
-                    rect.bottom + 6,
-                    window.innerHeight - 24
-                  );
-              setRowMenu({
-                projectId: p.id,
-                top,
-                left,
-                openUp,
-              });
+              const rect = e.currentTarget.getBoundingClientRect();
+              openProjectMenu(p, rect.right, rect.bottom + 4);
             }}
             title="更多操作"
             className={`shrink-0 rounded-md p-1 transition ${

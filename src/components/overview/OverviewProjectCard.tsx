@@ -6,7 +6,7 @@ import { matchProjectAlertStatus } from "../../lib/unifiedRadar";
 import { preventDoubleClickSelection } from "../../lib/clickVsDoubleClick";
 import { GripVertical, ShieldCheck, EyeOff, AlertTriangle, Check, Code2, Terminal, ArchiveRestore, Archive, Trash2 } from "lucide-react";
 import { isArchived } from "../../lib/archive";
-import { StageBadge, CompactHealthDot, HealthIconStrip, DeliveryCompactIndicator } from "../HealthBadges";
+import { StageBadge, HealthIconStrip, DeliveryCompactIndicator } from "../HealthBadges";
 import { lookupT3ActivityForProject } from "../../lib/sessionLinkage";
 import { tagChipClass, describeProjectActivity, describeProjectTemperature } from "../../lib/overviewUtils";
 import { InlineSelectPopover } from "../InlineSelectPopover";
@@ -21,9 +21,9 @@ const CARD_PRIORITY_OPTIONS = PRIORITY_ORDER.map((pr) => ({
 export const OverviewProjectCard = memo(function OverviewProjectCard({
   p, checked, inspected, dragOver, stealthOverview,
   draggingProjectId, crossEngineAlerts, canManualReorder, rowGesture, setDraggingProjectId,
-  setDragOverProjectId, handleProjectDrop, setContextMenu, batchMode, toggleOne,
+  setDragOverProjectId, handleProjectDrop, openProjectMenu, batchMode, toggleOne,
   sortKey, onQuickChangePriority, groupBy, t3Enabled, t3ActivityMap,
-  setTagFilter, tagFilter, compactHealthMode, claudeEnabled, onCompleteNextChange,
+  setTagFilter, tagFilter, claudeEnabled, onCompleteNextChange,
   onOpenProject, onBatchDone, onToast, onOpenEditor, onOpenTerminal,
   archiveBusy, handleArchiveAction, onRemoveProject,
 }: OverviewProjectProps) {
@@ -84,15 +84,7 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
       onContextMenu={(e) => {
         rowGesture.cancel();
         e.preventDefault();
-        const x = Math.min(
-          e.clientX,
-          window.innerWidth - 210
-        );
-        const y = Math.min(
-          e.clientY,
-          window.innerHeight - 400
-        );
-        setContextMenu({ project: p, x, y });
+        openProjectMenu(p, e.clientX, e.clientY);
       }}
       className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
         alertStatus === "blocked"
@@ -248,22 +240,6 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
           <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
             <AlertTriangle className="h-3.5 w-3.5" />
             路径不可访问
-          </div>
-        ) : compactHealthMode ? (
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <CompactHealthDot
-              project={p}
-              sessionInfo={
-                claudeEnabled
-                  ? {
-                      liveCount: stealthStats.liveCount,
-                      hiddenCount: stealthStats.hidden.length,
-                      unreadCount: stealthStats.unreadCount,
-                      isProtected: stealthStats.isProtected,
-                    }
-                  : null
-              }
-            />
           </div>
         ) : (
           <div className="mt-3 flex items-center justify-between gap-2">

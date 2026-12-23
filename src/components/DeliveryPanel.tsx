@@ -146,24 +146,17 @@ export function DeliveryPanel({
     }
   };
 
-  const handleGitPush = () => {
-    onConfirm({
-      title: "推送提交到远程仓库",
-      description: `将在以下目录执行 \`git push\`：\n${view.path}`,
-      confirmLabel: "确认推送",
-      onConfirm: async () => {
-        setBusyAction("push");
-        try {
-          const [msg, updated] = await api.runGitPush(view.id);
-          onViewUpdated(updated);
-          onToast(msg, "success");
-        } catch (err) {
-          onToast(`推送失败: ${String(err)}`, "error");
-        } finally {
-          setBusyAction(null);
-        }
-      },
-    });
+  const handleGitPush = async () => {
+    setBusyAction("push");
+    try {
+      const [msg, updated] = await api.runGitPush(view.id);
+      onViewUpdated(updated);
+      onToast(msg, "success");
+    } catch (err) {
+      onToast(`推送失败: ${String(err)}`, "error");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleToggleGithubVisibility = async () => {
@@ -255,27 +248,18 @@ export function DeliveryPanel({
     }
   };
 
-  const handleSyncProjectPolicy = () => {
-    onConfirm({
-      title: delivery.releasePolicyInClaudeMd
-        ? "更新本项目 CLAUDE.md 发布规范"
-        : "写入发布规范到本项目 CLAUDE.md",
-      description: `将在 ${view.path}\\CLAUDE.md 中以独立标记区块写入你的统一版本与发布规范（不影响文件内其他内容），仅对当前项目生效。`,
-      confirmLabel: delivery.releasePolicyInClaudeMd ? "更新规范" : "写入项目 CLAUDE.md",
-      onConfirm: async () => {
-        setBusyAction("policy");
-        try {
-          const [msg, updated] =
-            await api.syncReleasePolicyToProjectClaudeMd(view.id);
-          onViewUpdated(updated);
-          onToast(msg, "success");
-        } catch (err) {
-          onToast(`写入失败: ${String(err)}`, "error");
-        } finally {
-          setBusyAction(null);
-        }
-      },
-    });
+  const handleSyncProjectPolicy = async () => {
+    setBusyAction("policy");
+    try {
+      const [msg, updated] =
+        await api.syncReleasePolicyToProjectClaudeMd(view.id);
+      onViewUpdated(updated);
+      onToast(msg, "success");
+    } catch (err) {
+      onToast(`写入失败: ${String(err)}`, "error");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleRemoveProjectPolicy = () => {
@@ -430,15 +414,43 @@ export function DeliveryPanel({
 
   const newestArtifact = delivery.artifacts[0] ?? null;
 
+  // Highest-priority 1-click contextual action exposed directly on collapsed bar
+  const quickAction =
+    delivery.githubState === "ahead"
+      ? {
+          label:
+            busyAction === "push"
+              ? "推送中..."
+              : `一键推送${delivery.aheadCount > 0 ? ` ↑${delivery.aheadCount}` : ""}`,
+          onClick: () => void handleGitPush(),
+          className:
+            "bg-[var(--accent-solid)] text-white hover:bg-[var(--accent-solid-hover)]",
+        }
+      : delivery.needsGitignoreReleaseRule
+      ? {
+          label: busyAction === "gitignore" ? "处理中..." : "补 .gitignore",
+          onClick: () => void handleEnsureGitignore(),
+          className:
+            "border border-amber-500/35 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300",
+        }
+      : !view.skipReviewCheck && health.git.initialized && delivery.needsReview
+      ? {
+          label: "标记已审",
+          onClick: () => void handleMarkReviewed(),
+          className:
+            "border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300",
+        }
+      : null;
+
   return (
     <section className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-      {/* Compact readiness summary; keep all actions in the expandable panel */}
-      <button
-        type="button"
-        onClick={() => setDetailsExpanded((v) => !v)}
-        className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
-      >
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Compact readiness summary with contextual 1-click primary action */}
+      <div className="flex w-full flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setDetailsExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-3 text-left"
+        >
           <h2 className="text-xs font-semibold text-[var(--text-secondary)]">
             交付就绪
           </h2>
@@ -471,16 +483,33 @@ export function DeliveryPanel({
               </span>
             ))}
           </div>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {quickAction && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={quickAction.onClick}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${quickAction.className}`}
+            >
+              {quickAction.label}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setDetailsExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            {detailsExpanded ? "收起" : "查看详情"}
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${
+                detailsExpanded ? "rotate-180" : ""
+              }`}
+            />
+          </button>
         </div>
-        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-          {detailsExpanded ? "收起" : "查看详情"}
-          <ChevronDown
-            className={`h-3.5 w-3.5 transition-transform ${
-              detailsExpanded ? "rotate-180" : ""
-            }`}
-          />
-        </span>
-      </button>
+      </div>
 
       {/* 3 Delivery Cards */}
       {detailsExpanded && (

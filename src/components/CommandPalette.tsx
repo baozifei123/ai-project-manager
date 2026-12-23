@@ -226,7 +226,6 @@ export function CommandPalette({
   onToast,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState(initialQuery);
-  const [mode, setMode] = useState<"all" | "sessions">("all");
   const [drilledProject, setDrilledProject] = useState<ProjectView | null>(null);
   const [captureProjectOverrideId, setCaptureProjectOverrideId] = useState<
     string | null
@@ -256,7 +255,6 @@ export function CommandPalette({
   useEffect(() => {
     if (open) {
       setQuery(initialQuery);
-      setMode("all");
       setDrilledProject(null);
       setCaptureProjectOverrideId(null);
       setPromptEngineOverride(null);
@@ -273,9 +271,10 @@ export function CommandPalette({
     }
   }, [open, initialQuery, focusNonce]);
 
-  // Lightweight live four-engine pulse & quota fetch when Spotlight / Palette opens
+  // Lightweight live four-engine pulse & quota fetch only for standalone Spotlight window
+  // (Main window TitleBar already displays the live pulse pill right above Ctrl+K)
   useEffect(() => {
-    if (!open) return;
+    if (!open || !standalone) return;
     let cancelled = false;
     const t3On = enabledAiEngines.includes("t3");
     const claudeOn = enabledAiEngines.includes("claude");
@@ -350,7 +349,7 @@ export function CommandPalette({
     return () => {
       cancelled = true;
     };
-  }, [open, focusNonce, enabledAiEngines, t3HomeOverride]);
+  }, [open, standalone, focusNonce, enabledAiEngines, t3HomeOverride]);
 
   const inputModeInfo = useMemo(
     () =>
@@ -528,7 +527,7 @@ export function CommandPalette({
   }, [parsedProgress, progressSubmitting, progressUpdateFocus, onToast, onClose]);
 
   const direct = inputModeInfo.mode === "sessions";
-  const sessionsOnly = direct || mode === "sessions";
+  const sessionsOnly = direct;
   const sessionQuery = open && !drilledProject && (direct || inputModeInfo.mode === "all")
     ? inputModeInfo.body.trim() : "";
   const body = useDeepBody(sessionQuery);
@@ -931,7 +930,7 @@ export function CommandPalette({
               id: "act:assets",
               kind: "action" as const,
               title: "前往扩展与工具（插件、Skills、MCP、CLI 与更新雷达）",
-              subtitle: "Ctrl+5 · 统一查看全局 AI 扩展资产与版本更新状态",
+              subtitle: "Ctrl+4 · 统一查看全局 AI 扩展资产与版本更新状态",
               onSelect: () => {
                 onClose();
                 onOpenAiAssets();
@@ -970,8 +969,8 @@ export function CommandPalette({
       {
         id: "act:overview",
         kind: "action",
-        title: "前往项目（项目列表 & 今日聚焦）",
-        subtitle: "查看全部项目、今日聚焦条与一键启动",
+        title: "前往项目",
+        subtitle: "Ctrl+1 · 查看全部项目、状态筛选与一键启动",
         onSelect: () => {
           onClose();
           onSelectTab("overview");
@@ -1143,7 +1142,7 @@ export function CommandPalette({
 
     const combinedSessions = [...bookmarkItems, ...sessionItems, ...t3SessionItems];
 
-    if (mode === "sessions" || deferredMode.mode === "sessions") {
+    if (deferredMode.mode === "sessions") {
       return combinedSessions;
     }
     return [...projectItems, ...combinedSessions, ...actions];
@@ -1152,7 +1151,6 @@ export function CommandPalette({
     deferredMode,
     projects,
     deferredQuery,
-    mode,
     bookmarks,
     onOpenBookmarkedSession,
     onOpenFavorites,
@@ -1353,7 +1351,8 @@ export function CommandPalette({
       onClick={(e) => e.stopPropagation()}
       onKeyDown={handleKeyDown}
     >
-      {/* Top Live Four-Engine Pulse & Quota Capsule Bar */}
+      {/* Top Live Four-Engine Pulse & Quota Capsule Bar (standalone Spotlight only) */}
+      {standalone && (
       <div
         data-testid="palette-live-pulse-bar"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)]/80 bg-[var(--surface-base)]/75 px-4 py-1.5 text-[11px]"
@@ -1465,6 +1464,7 @@ export function CommandPalette({
           </button>
         </div>
       </div>
+      )}
 
       {/* Input Bar with Optional Project Drill-Down Breadcrumb Chip */}
       <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-4 py-3">
@@ -1522,7 +1522,7 @@ export function CommandPalette({
           placeholder={
             drilledProject
               ? `搜索「${projectTitle(drilledProject)}」的专属动作...`
-              : mode === "sessions" || inputModeInfo.mode === "sessions"
+              : inputModeInfo.mode === "sessions"
               ? "搜索四引擎会话，短词按 Enter 搜近期正文"
               : "搜项目/会话 · @ 发Prompt · # 记进展 · ? 搜全文 · + 待改 · > 命令"
           }
@@ -1533,65 +1533,40 @@ export function CommandPalette({
         </kbd>
       </div>
 
-      {/* Mode Switcher Bar (hidden while drilled or in + / > prefix modes) */}
+      {/* Session search status & full-index rebuild (only shown in ? sessions mode) */}
       <SearchHint body={body} truncated={truncated} buttonOnly={!sessionsOnly} />
-      {!drilledProject && inputModeInfo.mode === "all" && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)]/70 bg-[var(--surface-base)]/60 px-4 py-1.5 text-[11px]">
-          <div className="inline-flex rounded-md bg-[var(--surface-panel)] p-0.5">
-            <button
-              type="button"
-              onClick={() => setMode("all")}
-              className={`rounded px-2 py-0.5 font-medium transition ${
-                mode === "all"
-                  ? "pm-pill-active"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              data-testid="palette-mode-sessions"
-              onClick={() => setMode("sessions")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition ${
-                mode === "sessions"
-                  ? "pm-pill-active"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <MessageSquare className="h-3 w-3" />
-              四引擎全文搜
-            </button>
-          </div>
-          <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
-            {sessionSearching && <span>检索中...</span>}
-            {!sessionSearching && totalIndexed !== null && (
-              <span>已索引 {totalIndexed} 条</span>
-            )}
-            <button
-              type="button"
-              disabled={indexingFull}
-              onClick={async () => {
-                setIndexingFull(true);
-                try {
-                  const st = await api.rebuildSessionSearchIndex(true);
-                  setTotalIndexed(st.totalIndexed);
-                  onToast?.(
-                    `已完成全量历史会话索引（共 ${st.totalIndexed} 条，新增 ${st.newlyIndexed} 条）`,
-                    "success"
-                  );
-                } catch (e) {
-                  onToast?.(`建索引失败: ${String(e)}`, "error");
-                } finally {
-                  setIndexingFull(false);
-                }
-              }}
-              title="默认增量索引近 90 天；点击可覆盖全部历史 .jsonl 会话"
-              className="text-[var(--accent)] hover:underline disabled:opacity-40"
-            >
-              {indexingFull ? "建全量索引中..." : "建全量索引"}
-            </button>
-          </div>
+      {!drilledProject && inputModeInfo.mode === "sessions" && (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)]/70 bg-[var(--surface-base)]/60 px-4 py-1.5 text-[10.5px] text-[var(--text-muted)]">
+          <span>
+            {sessionSearching
+              ? "正在跨四引擎检索历史会话..."
+              : totalIndexed !== null
+              ? `已索引 ${totalIndexed} 条会话`
+              : "四引擎全文检索"}
+          </span>
+          <button
+            type="button"
+            disabled={indexingFull}
+            onClick={async () => {
+              setIndexingFull(true);
+              try {
+                const st = await api.rebuildSessionSearchIndex(true);
+                setTotalIndexed(st.totalIndexed);
+                onToast?.(
+                  `已完成全量历史会话索引（共 ${st.totalIndexed} 条，新增 ${st.newlyIndexed} 条）`,
+                  "success"
+                );
+              } catch (e) {
+                onToast?.(`建索引失败: ${String(e)}`, "error");
+              } finally {
+                setIndexingFull(false);
+              }
+            }}
+            title="默认增量索引近 90 天；点击可覆盖全部历史 .jsonl 会话"
+            className="text-[var(--accent)] hover:underline disabled:opacity-40"
+          >
+            {indexingFull ? "建全量索引中..." : "建全量索引"}
+          </button>
         </div>
       )}
 
@@ -1875,12 +1850,12 @@ export function CommandPalette({
         >
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-              {mode === "sessions" || inputModeInfo.mode === "sessions"
+              {inputModeInfo.mode === "sessions"
                 ? inputModeInfo.body.length === 0
                   ? "输入任意中文或英文关键词，即可跨项目检索四引擎历史会话"
                   : sessionSearching
                   ? "正在检索历史会话..."
-                  : "没有匹配的历史会话（可点右上角「建全量索引」覆盖 90 天前的记录）"
+                  : "没有匹配的历史会话（可点上方「建全量索引」覆盖 90 天前的记录）"
                 : "没有匹配的项目、会话或命令"}
             </div>
           ) : (

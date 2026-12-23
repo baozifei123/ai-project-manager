@@ -1,7 +1,6 @@
 import { isArchived, runArchive } from "../lib/archive";
 import {
   AlertTriangle,
-  Archive,
   ArchiveRestore,
   ArrowDown,
   ArrowLeft,
@@ -54,6 +53,7 @@ import {
 } from "../lib/sessionLinkage";
 import { ProjectSessionsStrip } from "./ProjectSessionsStrip";
 import { ProjectTokenStrip } from "./ProjectTokenStrip";
+import { InlineSelectPopover } from "./InlineSelectPopover";
 import {
   engineDisplayName,
   launchEngineBackground,
@@ -823,21 +823,14 @@ export function ProjectDetailPage({
     }
   };
 
-  const handleCodegraphAction = (mode: "init" | "index") => {
+  const handleCodegraphAction = async (mode: "init" | "index") => {
     const cmdText = mode === "init" ? "codegraph init" : "codegraph index";
-    onConfirm({
-      title: mode === "init" ? "建立 CodeGraph 索引" : "重建 CodeGraph 索引",
-      description: `将在后台执行 \`${cmdText}\`，目录：\n${view.path}\n\n执行期间可继续浏览其他项目，右下角可查看实时日志。`,
-      confirmLabel: `执行 ${cmdText}`,
-      onConfirm: async () => {
-        try {
-          await api.startCodegraphJob(view.id, mode);
-          onToast(`已启动后台任务：${cmdText}`, "info");
-        } catch (err) {
-          onToast(`启动 CodeGraph 失败: ${String(err)}`, "error");
-        }
-      },
-    });
+    try {
+      await api.startCodegraphJob(view.id, mode);
+      onToast(`已启动后台任务：${cmdText}`, "info");
+    } catch (err) {
+      onToast(`启动 CodeGraph 失败: ${String(err)}`, "error");
+    }
   };
 
   const handleAddChangeItem = async (e?: React.FormEvent) => {
@@ -1302,32 +1295,43 @@ export function ProjectDetailPage({
                 </h1>
               )}
 
-              <button
-                type="button"
-                data-testid="project-detail-archive-btn"
-                onClick={() =>
-                  void runArchive(
-                    { archive: !isArchived(view), projectIds: [view.id] },
-                    onToast,
-                    () => {
-                      void loadDetail(true);
-                      onProjectUpdated();
-                    }
-                  )
-                }
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                  isArchived(view)
-                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                    : "border-amber-500/35 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                }`}
-              >
-                {isArchived(view) ? (
+              <InlineSelectPopover
+                value={view.stage}
+                options={STAGE_ORDER.map((s) => ({
+                  value: s,
+                  label: STAGE_META[s].label,
+                  dotClass: STAGE_META[s].dotClass,
+                }))}
+                onChange={(next) => void changeStage(next)}
+                ariaLabel="切换项目阶段"
+                title="点击一键切换项目阶段（含归档/恢复）"
+                testId="project-detail-stage-select"
+                showChevron
+                align="left"
+                menuWidth={112}
+                triggerClassName={`group/select inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${STAGE_META[view.stage].selectClass}`}
+              />
+
+              {isArchived(view) && (
+                <button
+                  type="button"
+                  data-testid="project-detail-archive-btn"
+                  onClick={() =>
+                    void runArchive(
+                      { archive: false, projectIds: [view.id] },
+                      onToast,
+                      () => {
+                        void loadDetail(true);
+                        onProjectUpdated();
+                      }
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                >
                   <ArchiveRestore className="h-3.5 w-3.5" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5" />
-                )}
-                <span>{isArchived(view) ? "取消归档" : "归档项目"}</span>
-              </button>
+                  <span>恢复项目</span>
+                </button>
+              )}
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">
                 <button
@@ -1365,28 +1369,6 @@ export function ProjectDetailPage({
 
                 {metaMenuOpen && (
                   <div className="pm-popover absolute top-full left-0 z-40 mt-1.5 w-80 space-y-3 rounded-xl p-3.5 text-xs">
-              {!isArchived(view) && <div
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 ${STAGE_META[view.stage].selectClass}`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[view.stage].dotClass}`}
-                />
-                <select
-                  value={view.stage}
-                  onChange={(e) => changeStage(e.target.value as LifecycleStage)}
-                  className="cursor-pointer bg-transparent text-[11.5px] font-medium focus:outline-none"
-                >
-                  {STAGE_ORDER.filter(s=>s!=="archived").map((s) => (
-                    <option
-                      key={s}
-                      value={s}
-                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                    >
-                      {STAGE_META[s].label}
-                    </option>
-                  ))}
-                </select>
-              </div>}
                     <div>
                       <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
                         项目路径

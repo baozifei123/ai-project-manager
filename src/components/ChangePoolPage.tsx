@@ -53,16 +53,20 @@ import { ChangeStatusBadge } from "./HealthBadges";
 
 export function ChangePoolPage({
   projects,
+  refreshNonce = 0,
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3"],
   onOpenProject,
+  onQuickCapture,
   onDataChanged,
   onToast,
 }: {
   projects: ProjectView[];
+  refreshNonce?: number;
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
   onOpenProject: (projectId: string) => void;
+  onQuickCapture?: () => void;
   onDataChanged: () => void;
   onToast: (
     msg: string,
@@ -94,7 +98,6 @@ export function ChangePoolPage({
     status: ChangeStatus;
     tagsStr: string;
   } | null>(null);
-  const [captureOpen, setCaptureOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [dispatchMenuOpen, setDispatchMenuOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement>(null);
@@ -168,25 +171,8 @@ export function ChangePoolPage({
     } catch {}
   }, [includeClosed, search, projectFilter, priorityFilter, kindFilter]);
 
-  // Quick capture
-  const [newProjectId, setNewProjectId] = useState<string>("");
-  const [newTitle, setNewTitle] = useState("");
-  const [newKind, setNewKind] = useState<ChangeKind>("polish");
-  const [newPriority, setNewPriority] = useState<Priority>("medium");
-
   // Selection for Prompt Bundle
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-
-  const activeProjects = useMemo(
-    () => projects.filter((p) => p.stage !== "archived"),
-    [projects]
-  );
-
-  useEffect(() => {
-    if (!newProjectId && activeProjects.length > 0) {
-      setNewProjectId(activeProjects[0].id);
-    }
-  }, [activeProjects, newProjectId]);
 
   const loadPool = async (silent = false) => {
     const cached = getCachedChangePool(includeClosed);
@@ -203,8 +189,8 @@ export function ChangePoolPage({
   };
 
   useEffect(() => {
-    loadPool();
-  }, [includeClosed]);
+    loadPool(refreshNonce > 0);
+  }, [includeClosed, refreshNonce]);
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -242,25 +228,6 @@ export function ChangePoolPage({
     () => Array.from(new Set(selectedItems.map((i) => i.projectId))),
     [selectedItems]
   );
-
-  const handleQuickAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim() || !newProjectId) return;
-    try {
-      await api.createChangeItem({
-        projectId: newProjectId,
-        title: newTitle.trim(),
-        kind: newKind,
-        priority: newPriority,
-      });
-      setNewTitle("");
-      await loadPool(true);
-      onDataChanged();
-      onToast("已加入待改清单", "success");
-    } catch (err) {
-      onToast(`添加失败: ${String(err)}`, "error");
-    }
-  };
 
   const handleCopyBundle = async (markInProgress: boolean) => {
     if (selectedItems.length === 0) return;
@@ -580,78 +547,18 @@ export function ChangePoolPage({
               {batchMode ? "退出批量" : "批量"}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setCaptureOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                captureOpen
-                  ? "pm-pill-active border"
-                  : "pm-btn-primary"
-              }`}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              快速记录
-              <ChevronDown className={`h-3 w-3 transition-transform ${captureOpen ? "rotate-180" : ""}`} />
-            </button>
+            {onQuickCapture && (
+              <button
+                type="button"
+                onClick={onQuickCapture}
+                className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                快速记录
+              </button>
+            )}
           </div>
         </div>
-
-        {/* Quick Global Capture (on demand) */}
-        {captureOpen && (
-        <form
-          onSubmit={handleQuickAdd}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2"
-        >
-          <Plus className="ml-1 h-4 w-4 text-[var(--text-muted)]" />
-          <select
-            value={newProjectId}
-            onChange={(e) => setNewProjectId(e.target.value)}
-            className="max-w-[180px] rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs font-medium text-[var(--text-primary)]"
-          >
-            {activeProjects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {projectTitle(p)}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="随手记一条待改需求到指定项目，回车即保存..."
-            className="min-w-[220px] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          />
-          <select
-            value={newKind}
-            onChange={(e) => setNewKind(e.target.value as ChangeKind)}
-            className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
-          >
-            {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
-              <option key={k} value={k}>
-                {KIND_META[k].label}
-              </option>
-            ))}
-          </select>
-          <select
-            value={newPriority}
-            onChange={(e) => setNewPriority(e.target.value as Priority)}
-            className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
-          >
-            {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
-              <option key={p} value={p}>
-                {PRIORITY_META[p].label}优
-              </option>
-            ))}
-          </select>
-          <button
-            type="submit"
-            disabled={!newTitle.trim() || !newProjectId}
-            className="rounded-md bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
-          >
-            添加
-          </button>
-        </form>
-        )}
       </div>
 
       {/* Body */}

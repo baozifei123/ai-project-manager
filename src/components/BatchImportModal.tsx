@@ -54,13 +54,14 @@ export function BatchImportModal({
   onImported: () => Promise<void>;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
-  const [tab, setTab] = useState<ImportTab>("agent_view");
+  const [tab, setTab] = useState<ImportTab>("local");
   const [query, setQuery] = useState("");
   const [showUserHome, setShowUserHome] = useState(false);
   const [showManagedChildren, setShowManagedChildren] = useState(false);
 
-  // Tab 1: Discovered from Claude Agent View + T3 Code
+  // Tab 2 (lazy): Discovered from Claude Agent View + T3 Code
   const [agentDirs, setAgentDirs] = useState<DiscoveredDirRow[]>([]);
+  const [agentDirsLoaded, setAgentDirsLoaded] = useState(false);
   const [loadingAgentDirs, setLoadingAgentDirs] = useState(false);
   const [selectedAgentPaths, setSelectedAgentPaths] = useState<Set<string>>(
     new Set()
@@ -151,6 +152,7 @@ export function BatchImportModal({
         }
       }
       setAgentDirs(Array.from(byKey.values()));
+      setAgentDirsLoaded(true);
     } catch (err) {
       onToast(`扫描会话目录失败: ${String(err)}`, "error");
     } finally {
@@ -160,15 +162,22 @@ export function BatchImportModal({
 
   useEffect(() => {
     if (open) {
+      setTab("local");
       setQuery("");
       setShowManagedChildren(false);
+      setAgentDirsLoaded(false);
       setSelectedAgentPaths(new Set());
       setLocalCandidates([]);
       setSelectedLocalPaths(new Set());
       setParentLoadedPath(null);
-      loadAgentDirs();
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && tab === "agent_view" && !agentDirsLoaded && !loadingAgentDirs) {
+      void loadAgentDirs();
+    }
+  }, [open, tab, agentDirsLoaded, loadingAgentDirs]);
 
   const filteredAgentDirs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -535,22 +544,6 @@ export function BatchImportModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-5 py-2.5">
           <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-0.5 text-xs">
             <button
-              onClick={() => setTab("agent_view")}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
-                tab === "agent_view"
-                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              四引擎历史会话 ({agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})
-              {agentDirs.some((d) => !d.isUserHome && d.managedParent) && (
-                <span className="ml-1 text-[10px] opacity-65">
-                  + {agentDirs.filter((d) => !d.isUserHome && d.managedParent).length} 内含
-                </span>
-              )}
-            </button>
-            <button
               onClick={() => setTab("local")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
                 tab === "local"
@@ -561,6 +554,22 @@ export function BatchImportModal({
               <FolderTree className="h-3.5 w-3.5" />
               本地多选 / 父目录勾选
               {localCandidates.length > 0 && ` (${localCandidates.length})`}
+            </button>
+            <button
+              onClick={() => setTab("agent_view")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                tab === "agent_view"
+                  ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              四引擎历史会话{agentDirsLoaded ? ` (${agentDirs.filter((d) => !d.isUserHome && !d.managedParent).length})` : ""}
+              {agentDirsLoaded && agentDirs.some((d) => !d.isUserHome && d.managedParent) && (
+                <span className="ml-1 text-[10px] opacity-65">
+                  + {agentDirs.filter((d) => !d.isUserHome && d.managedParent).length} 内含
+                </span>
+              )}
             </button>
           </div>
 

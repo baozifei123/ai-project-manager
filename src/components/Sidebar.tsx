@@ -5,9 +5,7 @@ import {
   ChevronRight,
   FileBarChart2,
   FolderKanban,
-  Keyboard,
   Layers,
-  ListTodo,
   Pin,
   RefreshCw,
   Settings,
@@ -51,7 +49,6 @@ export function Sidebar({
   bookmarkedSessions = [],
   onOpenBookmarkedSession,
   onOpenFavorites,
-  onOpenShortcuts,
   updateRadarOutdatedCount = 0,
   projects,
   stealthOverview = null,
@@ -75,7 +72,6 @@ export function Sidebar({
   bookmarkedSessions?: BookmarkRecord[];
   onOpenBookmarkedSession?: (bookmark: BookmarkRecord) => void;
   onOpenFavorites?: () => void;
-  onOpenShortcuts?: () => void;
   updateRadarOutdatedCount?: number;
   projects: ProjectView[];
   stealthOverview?: AgentStealthOverview | null;
@@ -124,14 +120,6 @@ export function Sidebar({
 
   const nonArchivedProjects = projects.filter((p) => !isArchived(p));
   const nonArchivedCount = nonArchivedProjects.length;
-  const pendingChangeCount = nonArchivedProjects.reduce(
-    (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
-    0
-  );
-  const highPriorityChangeCount = nonArchivedProjects.reduce(
-    (sum, p) => sum + p.highPriorityCount,
-    0
-  );
   const claudeEnabled = enabledAiEngines.includes("claude");
   const sessionAlertCount = crossEngineAlerts
     ? crossEngineAlerts.blockedCount + crossEngineAlerts.redlineCount
@@ -177,24 +165,6 @@ export function Sidebar({
         nonArchivedCount > 0
           ? `项目 · 活跃 ${nonArchivedCount} 个`
           : "项目",
-    },
-    {
-      id: "pool",
-      label: "待办",
-      icon: ListTodo,
-      badge: pendingChangeCount > 0 ? pendingChangeCount : undefined,
-      badgeTone:
-        highPriorityChangeCount > 0
-          ? "bg-rose-500/18 text-rose-600 dark:text-rose-300 font-semibold"
-          : undefined,
-      tooltip:
-        pendingChangeCount > 0
-          ? `待办 · ${pendingChangeCount} 项未完成${
-              highPriorityChangeCount > 0
-                ? `（含 ${highPriorityChangeCount} 项高优）`
-                : ""
-            }`
-          : "待办（跨项目待改清单）",
     },
     {
       id: "sessions",
@@ -580,18 +550,6 @@ export function Sidebar({
               }`}
             />
           </button>
-          {onOpenShortcuts && (
-            <button
-              type="button"
-              data-testid="sidebar-shortcuts-btn"
-              onClick={onOpenShortcuts}
-              title="快捷键速查表 (?)"
-              aria-label="快捷键速查表"
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       ) : (
         <div className="flex items-center gap-1 border-t border-[var(--border-hairline)] px-2.5 py-2">
@@ -618,18 +576,6 @@ export function Sidebar({
               {lastScannedAt ? formatRelativeTime(lastScannedAt) : ""}
             </span>
           </button>
-          {onOpenShortcuts && (
-            <button
-              type="button"
-              data-testid="sidebar-shortcuts-btn"
-              onClick={onOpenShortcuts}
-              title="快捷键速查表 (?)"
-              aria-label="快捷键速查表"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
       )}
     </aside>

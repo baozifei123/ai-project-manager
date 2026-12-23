@@ -775,11 +775,10 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [refreshCliBadgeStats]);
 
-  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..6 tabs, / search
+  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..5 tabs, / search
   useEffect(() => {
     const NAV_ORDER: NavTab[] = [
       "overview",
-      "pool",
       "sessions",
       "report",
       "assets",
@@ -832,7 +831,7 @@ export function App() {
           return;
         }
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-5]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
         const targetTab = NAV_ORDER[idx];
         if (targetTab) {
@@ -1907,13 +1906,6 @@ export function App() {
         tmpCleaning={tmpCleaning}
         onRequestCleanTmp={handleRequestCleanTmp}
         onSnoozeTmpWarn={handleSnoozeTmpWarn}
-        updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
-        onOpenAiAssets={() => handleSelectTab("assets")}
-        cliAlertCount={cliBadgeStats.alertCount}
-        onOpenCliToolbox={() => {
-          setOpenCli(true);
-          handleSelectTab("assets");
-        }}
         spotlightConflictMessage={spotlightStatus?.conflictMessage ?? null}
         onOpenDesktopSettings={() => {
           try {
@@ -1949,7 +1941,6 @@ export function App() {
           bookmarkedSessions={sessionBookmarks}
           onOpenBookmarkedSession={handleOpenBookmarkedSession}
           onOpenFavorites={handleOpenFavoritesTab}
-          onOpenShortcuts={() => setShortcutHelpOpen(true)}
           updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
           projects={projects}
           stealthOverview={stealthOverview}
@@ -2075,11 +2066,12 @@ export function App() {
                     onToggleProtectProject={handleToggleProtectProject}
                     onToggleHideProject={handleToggleHideProject}
                     onCompleteNextChange={handleCompleteNextChange}
-                    onQuickAddChange={handleQuickAddChange}
                     onNewProject={() => setNewProjectOpen(true)}
                     onAddManualProject={handleOpenBatchImport}
                     onOpenChangePool={() => setActiveTab("pool")}
-                    onOpenReport={() => setActiveTab("report")}
+                    onOpenStaleArchive={() =>
+                      setStaleArchiveModal({ open: true, sessionsOnly: false })
+                    }
                     onQuickCaptureForProject={(projectId) => {
                       setQuickCaptureProjectId(projectId);
                       setQuickCaptureOpen(true);
@@ -2107,15 +2099,6 @@ export function App() {
                     }}
                     t3HomeOverride={settings.t3codeHomePath?.trim() || null}
                     staleArchiveDays={staleDays(settings)}
-                    onSaveStaleArchiveDays={(days) => {
-                      try {
-                        localStorage.setItem("archive-days", String(days));
-                      } catch {}
-                      void api
-                        .saveSettings({ ...settings, staleArchiveDays: days })
-                        .then((saved) => setSettings(saved))
-                        .catch(() => {});
-                    }}
                     onToast={pushToast}
                   />
                 </div>
@@ -2203,10 +2186,15 @@ export function App() {
             ) : activeTab === "pool" ? (
               <ChangePoolPage
                 projects={projects}
+                refreshNonce={refreshNonce}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                 enabledAiEngines={getEnabledEngines(settings)}
                 onOpenProject={(id) => {
                   setSelectedProjectId(id);
+                }}
+                onQuickCapture={() => {
+                  setQuickCaptureProjectId(null);
+                  setQuickCaptureOpen(true);
                 }}
                 onDataChanged={() => syncFastSnapshot()}
                 onToast={pushToast}

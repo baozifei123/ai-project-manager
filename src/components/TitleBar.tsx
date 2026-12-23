@@ -3,7 +3,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowUpRight,
   Bell,
-  Blocks,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -70,10 +69,6 @@ export interface TitleBarProps {
   tmpCleaning: boolean;
   onRequestCleanTmp: () => void;
   onSnoozeTmpWarn: () => void;
-  updateRadarOutdatedCount: number;
-  onOpenAiAssets: () => void;
-  cliAlertCount: number;
-  onOpenCliToolbox: () => void;
   spotlightConflictMessage?: string | null;
   onOpenDesktopSettings?: () => void;
   globalDigest?: GlobalDigestReport | null;
@@ -105,10 +100,6 @@ export function TitleBar({
   tmpCleaning,
   onRequestCleanTmp,
   onSnoozeTmpWarn,
-  updateRadarOutdatedCount,
-  onOpenAiAssets,
-  cliAlertCount,
-  onOpenCliToolbox,
   spotlightConflictMessage = null,
   onOpenDesktopSettings,
   globalDigest = null,
@@ -245,8 +236,6 @@ export function TitleBar({
     (showT3Notice ? 1 : 0) +
     (tmpWarnStats ? 1 : 0) +
     (spotlightConflictMessage ? 1 : 0) +
-    (updateRadarOutdatedCount > 0 ? 1 : 0) +
-    (cliAlertCount > 0 ? 1 : 0) +
     (hasDigestExtras ? 1 : 0);
 
   const tabLabel = TAB_LABELS[activeTab];
@@ -758,50 +747,6 @@ export function TitleBar({
                           </button>
                         </div>
                       )}
-                    </div>
-                  )}
-
-                  {updateRadarOutdatedCount > 0 && (
-                    <div className="flex items-center justify-between gap-2 p-3.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        <Blocks className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        <span className="text-[var(--text-primary)]">
-                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项扩展与工具可更新
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifOpen(false);
-                          onOpenAiAssets();
-                        }}
-                        className="inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                      >
-                        查看
-                        <ArrowUpRight className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
-
-                  {cliAlertCount > 0 && (
-                    <div className="flex items-center justify-between gap-2 p-3.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        <span className="text-[var(--text-primary)]">
-                          有 <strong className="font-mono">{cliAlertCount}</strong> 个伴生 CLI 需更新或重装
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifOpen(false);
-                          onOpenCliToolbox();
-                        }}
-                        className="inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                      >
-                        前往
-                        <ArrowUpRight className="h-3 w-3" />
-                      </button>
                     </div>
                   )}
                 </div>
