@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::ProjectRecord;
-use crate::token_usage::{match_managed_project, norm_path_lower, DailyTokenBucket};
+use crate::token_usage_range::{match_managed_project, norm_path_lower, DailyTokenBucket};
 use crate::token_usage_range::{
     collect_files, get_token_usage_range_at, has_bytes, TokenRangeCoverage,
 };

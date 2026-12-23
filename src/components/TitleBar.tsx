@@ -23,8 +23,11 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
-import type { GlobalDigestReport, UnmanagedT3ProjectCandidate } from "../types";
-import type { JobRecord } from "./ActionJobDrawer";
+import type {
+  GlobalDigestReport,
+  JobRecord,
+  UnmanagedT3ProjectCandidate,
+} from "../types";
 import { BrandLogo } from "./BrandLogo";
 import type { NavTab } from "./Sidebar";
 

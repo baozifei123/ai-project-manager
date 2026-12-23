@@ -12,12 +12,10 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { getCachedT3Overview, setCachedT3Overview } from "../lib/pageCache";
-import { normalizeWinPathKey } from "../lib/stealthUtils";
 import { formatBytesCompact, resolveT3ContextThresholds } from "../lib/t3codeUtils";
-import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type {
   AppSettings,
   T3BatchActionReport,
@@ -52,20 +50,12 @@ export type T3ToastFn = (
 export function T3CodePage({
   settings,
   onSettingsSaved,
-  initialPreviewThreadId,
-  onClearInitialPreviewThread,
-  initialProjectFilter,
-  onClearInitialProjectFilter,
   onRecordSessionProgress,
   onAiPmProjectsChanged,
   onToast,
 }: {
   settings: AppSettings;
   onSettingsSaved: (next: AppSettings) => void;
-  initialPreviewThreadId?: string | null;
-  onClearInitialPreviewThread?: () => void;
-  initialProjectFilter?: SessionsProjectFilter | null;
-  onClearInitialProjectFilter?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onAiPmProjectsChanged?: () => Promise<void>;
   onToast: T3ToastFn;
@@ -119,32 +109,6 @@ export function T3CodePage({
       void loadOverview(false);
     }
   }, [homeOverride, loadOverview]);
-
-  useEffect(() => {
-    if (!initialProjectFilter || !overview) return;
-    const targetKey = normalizeWinPathKey(initialProjectFilter.projectPath);
-    const matched = overview.projects.find(
-      (p) => normalizeWinPathKey(p.workspaceRoot) === targetKey
-    );
-    if (matched) {
-      setSubTab("threads");
-      setFocusProjectId(matched.projectId);
-    } else if (!loading) {
-      onToast(
-        `T3 Code 中暂无「${initialProjectFilter.projectName}」的关联项目`,
-        "info"
-      );
-    }
-    if (matched || !loading) {
-      onClearInitialProjectFilter?.();
-    }
-  }, [
-    initialProjectFilter,
-    overview,
-    loading,
-    onClearInitialProjectFilter,
-    onToast,
-  ]);
 
   useEffect(() => {
     const unlistenPromise = listen<T3BatchProgressEvent>(
@@ -212,21 +176,6 @@ export function T3CodePage({
       .then(() => onToast("已请求中止当前批量任务（将在当前条完成后停止）", "info"))
       .catch((err) => onToast(String(err), "error"));
   };
-
-  const retriedPreviewThreadRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!initialPreviewThreadId) return;
-    setSubTab("threads");
-    if (
-      overview &&
-      !overview.threads.some((t) => t.threadId === initialPreviewThreadId) &&
-      retriedPreviewThreadRef.current !== initialPreviewThreadId
-    ) {
-      retriedPreviewThreadRef.current = initialPreviewThreadId;
-      loadOverview();
-    }
-  }, [initialPreviewThreadId, overview, loadOverview]);
 
   const handleRunProjectCleanup = async (
     ids: string[],
@@ -558,14 +507,6 @@ export function T3CodePage({
                 homeOverride={homeOverride}
                 initialProjectId={focusProjectId}
                 onClearInitialProject={() => setFocusProjectId(null)}
-                initialPreviewThreadId={
-                  initialPreviewThreadId &&
-                  (overview.threads.some((t) => t.threadId === initialPreviewThreadId) ||
-                    (!loading && retriedPreviewThreadRef.current === initialPreviewThreadId))
-                    ? initialPreviewThreadId
-                    : null
-                }
-                onClearInitialPreviewThread={onClearInitialPreviewThread}
                 onRecordSessionProgress={onRecordSessionProgress}
                 promptProgressOnSessionClose={
                   settings.promptProgressOnSessionClose ?? true

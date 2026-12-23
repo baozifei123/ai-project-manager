@@ -13,6 +13,16 @@ export type ChangeStatus = "open" | "in_progress" | "done" | "dropped";
 export type GitState = "none" | "clean" | "dirty";
 export type CodeGraphState = "missing" | "indexed" | "stale" | "indexed_no_git";
 
+export interface JobRecord {
+  jobId: string;
+  projectId: string;
+  projectName: string;
+  action: string;
+  status: "running" | "succeeded" | "failed";
+  lines: string[];
+  message: string | null;
+}
+
 export interface ScanRoot {
   id: string;
   path: string;
@@ -187,40 +197,6 @@ export interface CliMaturityCheck {
   label: string;
   passed: boolean;
   detail: string;
-}
-
-export interface CliRecipe {
-  id: string;
-  command: string;
-  label: string;
-  args: string[];
-  cwd?: string | null;
-  dryRunDefault?: boolean;
-}
-
-export interface CliSubcommandInfo {
-  name: string;
-  description: string;
-}
-
-export interface CliCommandTree {
-  command: string;
-  binaryPath: string;
-  rawHelp: string;
-  subcommands: CliSubcommandInfo[];
-  supportsJson: boolean;
-  supportsDryRun: boolean;
-}
-
-export interface CliRunResult {
-  ok: boolean;
-  exitCode: number | null;
-  durationMs: number;
-  stdout: string;
-  stderr: string;
-  isJson: boolean;
-  resolvedBinary: string;
-  executedPreview: string;
 }
 
 export interface SkillSyncReport {
@@ -787,42 +763,6 @@ export interface TokenCacheStats {
   legacyBytes: number;
 }
 
-export interface DailyTokenUsage {
-  date: string;
-  totalTokens: number;
-  billedTokens: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheCreationTokens: number;
-  cacheReadTokens: number;
-  messages: number;
-}
-
-export interface ProjectTokenRank {
-  projectId: string | null;
-  projectName: string;
-  projectPath: string | null;
-  totalTokens: number;
-  billedTokens: number;
-  messages: number;
-}
-
-export interface TokenUsageOverview {
-  days: DailyTokenUsage[];
-  todayTokens: number;
-  todayBilledTokens: number;
-  last7dTokens: number;
-  last7dBilledTokens: number;
-  last30dTokens: number;
-  last30dBilledTokens: number;
-  cacheHitRate: number;
-  activeDays30d: number;
-  topProjects7d: ProjectTokenRank[];
-  scannedFiles: number;
-  parsedFiles: number;
-  elapsedMs: number;
-}
-
 export interface TokenRangeRow {
   date: string;
   projectId: string | null;
@@ -1067,7 +1007,6 @@ export interface AppSettings {
   autoImportT3Projects?: boolean;
   promptProgressOnSessionClose?: boolean;
   ignoredCliCommands?: string[];
-  cliRecipes?: CliRecipe[];
   t3ContextWarnTokens?: number;
   t3ContextCriticalTokens?: number;
   t3CodexContextWarnTokens?: number;
@@ -1107,22 +1046,6 @@ export interface DiscoveryCandidateItem {
   rolledUpFrom?: string | null;
   managedParent?: string | null;
   isUserHome?: boolean;
-}
-
-export interface DiscoverySkipItem {
-  path: string;
-  sources: string[];
-  reason: string;
-}
-
-export interface ProjectDiscoveryReport {
-  autoDiscoverEnabled: boolean;
-  dryRun: boolean;
-  lookbackDays: number;
-  ingested: AutoDiscoveredProject[];
-  wouldIngest: DiscoveryCandidateItem[];
-  skipped: DiscoverySkipItem[];
-  message: string;
 }
 
 export interface DigestDeliveryAlert {
@@ -2027,8 +1950,6 @@ export interface T3BatchActionReport {
 export type T3ThreadBatchAction =
   | "archive"
   | "unarchive"
-  | "settle"
-  | "unsettle"
   | "pin"
   | "unpin"
   | "rename_prefix"

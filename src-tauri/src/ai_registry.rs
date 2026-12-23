@@ -265,15 +265,6 @@ pub fn scan_skills_dir_cached(skills_root: &Path) -> Arc<Vec<CachedSkillMeta>> {
     arc
 }
 
-/// Fast directory-name-only listing without reading any `SKILL.md` contents (used for
-/// shadow-copy detection and deduplication before opening files).
-pub fn list_skill_dir_names(skills_root: &Path) -> Vec<String> {
-    scan_skills_dir_cached(skills_root)
-        .iter()
-        .map(|m| m.dir_name.clone())
-        .collect()
-}
-
 // ============================================================================
 // 2. Cached `~/.claude.json` DOM (validated by FileStamp)
 // ============================================================================

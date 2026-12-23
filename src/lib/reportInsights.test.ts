@@ -21,7 +21,6 @@ import {
   computeFocusRhythmSummary,
   computeOverviewHeroKpis,
   filterAndSortOverviewProjects,
-  filterAndSortUsageSessions,
   formatAgyQuotaCompact,
   formatAntiAmnesiaMarkdown,
   getLastMonthRange,
@@ -312,88 +311,7 @@ describe("reportInsights", () => {
     expect(series[1].shortLabel).toBe("12/18");
   });
 
-  it("sorts usage sessions and formats compact AGY quota summary", () => {
-    const sessions: SessionRankRecord[] = [
-      {
-        id: "s1",
-        engine: "claude",
-        title: "长会话",
-        projectId: "p1",
-        projectName: "主项目",
-        projectPath: "E:/code/p1",
-        isUnassigned: false,
-        metricTokens: 3_000_000,
-        isContextWindowOnly: false,
-        billedTokens: 500_000,
-        cacheHitRate: 0.85,
-        messages: 40,
-        activityUnits: 40,
-        activityUnitLabel: "轮",
-        lastActiveTs: 1000,
-        isArchived: false,
-        isSettled: false,
-        isPinned: false,
-        hasNote: false,
-        notePreview: null,
-        isGem: false,
-        contextStatus: "warning",
-        provider: null,
-        model: "claude-sonnet",
-        sessionId: "abc",
-        t3ThreadId: null,
-        burnSharePct: 60,
-        discipline: { score: 80, grade: "A", verdict: "良好", factors: [] },
-        bloat: { score: 75, grade: "高危", verdict: "偏长", factors: [] },
-      },
-      {
-        id: "s2",
-        engine: "t3",
-        title: "短修复",
-        projectId: "p1",
-        projectName: "主项目",
-        projectPath: "E:/code/p1",
-        isUnassigned: false,
-        metricTokens: 400_000,
-        isContextWindowOnly: false,
-        billedTokens: 100_000,
-        cacheHitRate: 0.9,
-        messages: 8,
-        activityUnits: 8,
-        activityUnitLabel: "轮",
-        lastActiveTs: 2000,
-        isArchived: false,
-        isSettled: true,
-        isPinned: false,
-        hasNote: false,
-        notePreview: null,
-        isGem: true,
-        contextStatus: null,
-        provider: null,
-        model: null,
-        sessionId: null,
-        t3ThreadId: "th-1",
-        burnSharePct: 10,
-        discipline: { score: 90, grade: "S", verdict: "优秀", factors: [] },
-        bloat: { score: 15, grade: "正常", verdict: "健康", factors: [] },
-      },
-    ];
-
-    const byRecent = filterAndSortUsageSessions(sessions, {
-      engine: "all",
-      search: "",
-      sortKey: "recent",
-      sortDir: "desc",
-    });
-    expect(byRecent.map((s) => s.id)).toEqual(["s2", "s1"]);
-
-    const claudeOnly = filterAndSortUsageSessions(sessions, {
-      engine: "claude",
-      search: "长",
-      sortKey: "tokens",
-      sortDir: "desc",
-    });
-    expect(claudeOnly.map((s) => s.id)).toEqual(["s1"]);
-
+  it("formats compact AGY quota summary", () => {
     const agyOk: AgyUsageReport = {
       available: true,
       signedIn: true,

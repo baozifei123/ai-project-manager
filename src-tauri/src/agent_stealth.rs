@@ -2529,16 +2529,6 @@ pub fn restore_recent_project_agent_sessions_at(
     restore_agent_sessions_at(paths, &chosen, pin_after)
 }
 
-pub fn restore_recent_project_agent_sessions(
-    project_path: &str,
-    preferred_ids: &[String],
-    max_count: usize,
-    pin_after: Option<bool>,
-) -> Result<StealthActionReport, String> {
-    let paths = StealthPaths::default_user()?;
-    restore_recent_project_agent_sessions_at(&paths, project_path, preferred_ids, max_count, pin_after)
-}
-
 pub fn batch_hide_project_agent_sessions_at(
     paths: &StealthPaths,
     project_paths: &[String],
@@ -2928,22 +2918,6 @@ pub fn smart_hide_stale_sessions_with_stages(
     }
 
     hide_agent_sessions_with_policy(&paths, &ids, false, false, skip_live)
-}
-
-pub fn smart_hide_stale_sessions(
-    older_than_hours: u32,
-    skip_pinned: bool,
-    skip_live: bool,
-    keep_per_project: u32,
-) -> Result<StealthActionReport, String> {
-    let paths = StealthPaths::default_user()?;
-    smart_hide_stale_sessions_at(
-        &paths,
-        older_than_hours,
-        skip_pinned,
-        skip_live,
-        keep_per_project,
-    )
 }
 
 pub fn set_session_note_at(

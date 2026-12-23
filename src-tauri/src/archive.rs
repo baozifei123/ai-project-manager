@@ -1021,34 +1021,6 @@ pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
     Ok(changed)
 }
 
-pub fn archive_agy_sessions(
-    db: &Database,
-    ids: Vec<String>,
-) -> Result<ArchiveActionReport, String> {
-    agy_action(db, ids, true)
-}
-pub fn restore_agy_sessions(
-    db: &Database,
-    ids: Vec<String>,
-) -> Result<ArchiveActionReport, String> {
-    agy_action(db, ids, false)
-}
-fn agy_action(
-    db: &Database,
-    ids: Vec<String>,
-    archive: bool,
-) -> Result<ArchiveActionReport, String> {
-    apply(
-        db,
-        None,
-        ArchiveRequest {
-            archive,
-            sessions: ids.iter().map(|id| key("agy", id)).collect(),
-            ..Default::default()
-        },
-    )
-}
-
 pub fn previous_stage(db: &Database, id: &str) -> Result<LifecycleStage, String> {
     Ok(load(db)?
         .get(id)

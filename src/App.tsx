@@ -12,7 +12,6 @@ import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { McpMonitorBanner } from "./components/ai-config/McpMonitorBanner";
-import { type JobRecord } from "./components/ActionJobDrawer";
 import { PageViewSkeleton } from "./components/Skeletons";
 import { TitleBar } from "./components/TitleBar";
 import {
@@ -123,9 +122,9 @@ import {
   type BookmarkRecord,
   type ChangeKind,
   type GlobalDigestReport,
+  type JobRecord,
   type LifecycleStage,
   type Priority,
-  type ProjectKind,
   type ProjectView,
   type SpotlightShortcutStatus,
   type StealthActionReport,
@@ -570,23 +569,24 @@ export function App() {
           pullingT3StateRef.current = false;
         }
       }
+      const autoDiscoverOn = curSettings.autoDiscoverProjects ?? true;
       const [actMap, unmanaged, t3Ov] = await Promise.all([
         api.listT3ProjectActivityMap(home).catch(() => ({})),
-        api.listUnmanagedT3Projects(home).catch(() => []),
+        autoDiscoverOn
+          ? Promise.resolve([])
+          : api.listUnmanagedT3Projects(home).catch(() => []),
         api.getT3Overview(home).catch(() => null),
       ]);
       setT3ActivityMap(actMap);
       setT3Overview(t3Ov);
-      const autoDiscoverOn = curSettings.autoDiscoverProjects ?? true;
-      const cleanCandidates = unmanaged.filter(
-        (c) => !c.isUserHome && !c.managedParent
-      );
       if (autoDiscoverOn) {
         // Unified auto-discovery handles recent 4-engine sessions automatically;
         // suppress the persistent TitleBar T3 banner to keep the workspace clean.
         setUnmanagedT3Projects([]);
       } else {
-        setUnmanagedT3Projects(cleanCandidates);
+        setUnmanagedT3Projects(
+          unmanaged.filter((c) => !c.isUserHome && !c.managedParent)
+        );
       }
     } catch {
       // ignore transient T3 SQLite errors
@@ -1447,28 +1447,6 @@ export function App() {
     }
   };
 
-  const handleQuickChangeProjectKind = async (
-    id: string,
-    projectKind: ProjectKind
-  ) => {
-    const existing = projects.find((p) => p.id === id);
-    const prevKind = existing ? existing.projectKind : undefined;
-    setProjects((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, projectKind } : p))
-    );
-    try {
-      const updated = await api.updateProject({ id, projectKind });
-      setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
-    } catch (err) {
-      if (prevKind !== undefined) {
-        setProjects((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, projectKind: prevKind } : p))
-        );
-      }
-      pushToast(`切换项目类型失败: ${String(err)}`, "error");
-    }
-  };
-
   const handleTogglePin = async (p: ProjectView) => {
     const nextPinned = !p.isPinned;
     setProjects((prev) =>
@@ -2082,10 +2060,6 @@ export function App() {
                     stealthOverview={stealthOverview}
                     t3ActivityMap={t3ActivityMap}
                     crossEngineAlerts={crossEngineAlerts}
-                    onOpenSessionsRadar={() => {
-                      setSessionsProjectFilter(null);
-                      handleSelectTab("sessions");
-                    }}
                     onStealthChanged={() => loadStealthOverview(true)}
                     inspectedProjectId={inspectedProjectId}
                     onOpenProject={(id) => setInspectedProjectId(id)}
@@ -2097,7 +2071,6 @@ export function App() {
                     onQuickChangeStage={handleQuickChangeStage}
                     onQuickChangePriority={handleQuickChangePriority}
                     onQuickChangeGroup={handleQuickChangeGroup}
-                    onQuickChangeProjectKind={handleQuickChangeProjectKind}
                     onTogglePin={handleTogglePin}
                     onToggleProtectProject={handleToggleProtectProject}
                     onToggleHideProject={handleToggleHideProject}

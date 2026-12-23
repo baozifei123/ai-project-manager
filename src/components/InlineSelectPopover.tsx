@@ -17,7 +17,6 @@ export interface InlineSelectPopoverProps<T extends string> {
   title?: string;
   testId?: string;
   triggerClassName: string;
-  dotClass?: string;
   showChevron?: boolean;
   align?: "left" | "center" | "right";
   menuWidth?: number;
@@ -31,7 +30,6 @@ export function InlineSelectPopover<T extends string>({
   title,
   testId,
   triggerClassName,
-  dotClass,
   showChevron = false,
   align = "center",
   menuWidth = 118,
@@ -110,11 +108,9 @@ export function InlineSelectPopover<T extends string>({
         }}
         className={triggerClassName}
       >
-        {(dotClass ?? current?.dotClass) && (
+        {current?.dotClass && (
           <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              dotClass ?? current?.dotClass
-            }`}
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${current.dotClass}`}
           />
         )}
         <span className="truncate">{current?.label ?? value}</span>

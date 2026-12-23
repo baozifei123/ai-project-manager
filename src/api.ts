@@ -6,7 +6,6 @@ import type {
   AgyCliStatus,
   AgyMarketplacePluginItem,
   AgyMcpSyncSelection,
-  AgySessionEntry,
   AgySyncReport,
   AgyTrustOverview,
   AgyUsageReport,
@@ -25,8 +24,6 @@ import type {
   ClaudeTrustFixReport,
   ClaudeTrustOverview,
   CleanTmpReport,
-  CliCommandTree,
-  CliRunResult,
   CliToolboxOverview,
   CodexCliStatus,
   CodexSessionEntry,
@@ -38,7 +35,6 @@ import type {
   DiscoveryCandidateItem,
   ExternalLocalSkillItem,
   FloatingBallDisplayMode,
-  FloatingBallThemeMode,
   GitMergeResult,
   GitWorkflowSnapshot,
   GithubRepoVisibilityInfo,
@@ -63,7 +59,6 @@ import type {
   McpMonitorNotice,
   McpProbeResult,
   ProjectDetail,
-  ProjectDiscoveryReport,
   DirectoryReport,
   ProjectResidue,
   ProjectDocsAndMemory,
@@ -79,18 +74,15 @@ import type {
   RunbookCommand,
   ScanRoot,
   SessionLinkageSyncReport,
-  SkillItemInfo,
   SpotlightShortcutStatus,
   StealthActionReport,
   T3BatchActionReport,
   T3BatchStartThreadsRequest,
   T3CliStatus,
-  T3EnvironmentStatus,
   T3ExportMarkdownReport,
   T3ExportMarkdownRequest,
   T3FloatingBallSnapshot,
   T3ImportProjectsRequest,
-  T3MessageSearchHit,
   T3SearchResponse,
   SearchOptions,
   SearchScope,
@@ -111,7 +103,6 @@ import type {
   UnmanagedT3ProjectCandidate,
   ExternalSessionItem,
   TokenCacheStats,
-  TokenUsageOverview,
   TokenUsageSeriesOverview,
   TokenUsageSeriesQuery,
   TokenRangeOverview,
@@ -139,8 +130,6 @@ import type {
 
 export const api = {
   applyArchiveAction: (request: ArchiveRequest) => invoke<ArchiveActionReport>("apply_archive_action", { request }),
-  archiveAgySessions: (ids: string[]) => invoke<ArchiveActionReport>("archive_agy_sessions", { ids }),
-  restoreAgySessions: (ids: string[]) => invoke<ArchiveActionReport>("restore_agy_sessions", { ids }),
   retryPendingArchives: () => invoke<boolean>("retry_pending_archives"),
   listProjectsFast: () => invoke<ProjectView[]>("list_projects_fast"),
   scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
@@ -158,8 +147,6 @@ export const api = {
     invoke<DiscoveredAgentDir[]>("list_unmanaged_agent_view_dirs"),
   listUnmanagedSessionDirs: () =>
     invoke<DiscoveryCandidateItem[]>("list_unmanaged_session_dirs"),
-  runProjectDiscovery: (dryRun = false) =>
-    invoke<ProjectDiscoveryReport>("run_project_discovery", { dryRun }),
   getGlobalDigest: (refreshUpdates = false) =>
     invoke<GlobalDigestReport>("get_global_digest", { refreshUpdates }),
   runBatchCommandOnProjects: (
@@ -205,8 +192,6 @@ export const api = {
   }) => invoke<ProjectView>("update_project", { input }),
   relocateProject: (projectId: string, newPath: string) =>
     invoke<ProjectView>("relocate_project", { projectId, newPath }),
-  ignoreProject: (projectId: string, reason?: string) =>
-    invoke<void>("ignore_project", { projectId, reason: reason ?? null }),
   deleteProject: (projectId: string) =>
     invoke<void>("delete_project", { projectId }),
   removeProjectFromManager: (projectId: string) =>
@@ -311,11 +296,6 @@ export const api = {
       message,
       pushToRemote,
     }),
-  syncManifestVersions: (projectId: string, version: string) =>
-    invoke<[string, ProjectView]>("sync_manifest_versions", {
-      projectId,
-      version,
-    }),
   archiveReleaseArtifact: (input: {
     projectId: string;
     sourcePath: string | null;
@@ -388,8 +368,6 @@ export const api = {
     invoke<number>("batch_update_priority", { projectIds, priority }),
   batchUpdateGroup: (projectIds: string[], groupName: string | null) =>
     invoke<number>("batch_update_group", { projectIds, groupName }),
-  batchUpdateHidden: (projectIds: string[], isHidden: boolean) =>
-    invoke<number>("batch_update_hidden", { projectIds, isHidden }),
   renameProjectGroup: (oldName: string, newName: string) =>
     invoke<number>("rename_project_group", { oldName, newName }),
   batchSetBgIsolationNone: (
@@ -406,11 +384,6 @@ export const api = {
   // AI Profile: Skills, MCP, Docs & Memory
   getProjectAiProfile: (projectId: string) =>
     invoke<ProjectAiProfile>("get_project_ai_profile", { projectId }),
-  listGlobalSkills: () => invoke<SkillItemInfo[]>("list_global_skills"),
-  importGlobalSkill: (projectId: string, skillDirName: string) =>
-    invoke<string>("import_global_skill", { projectId, skillDirName }),
-  removeProjectSkill: (projectId: string, skillDirName: string) =>
-    invoke<string>("remove_project_skill", { projectId, skillDirName }),
   setProjectDisabledMcpServers: (
     projectId: string,
     disabledNames: string[]
@@ -740,8 +713,6 @@ export const api = {
       startDate: range?.startDate ?? null,
       endDate: range?.endDate ?? null,
     }),
-  getTokenUsageOverview: (days = 84) =>
-    invoke<TokenUsageOverview>("get_token_usage_overview", { days }),
   getTokenUsageRange: (startDate: string, endDate: string) =>
     invoke<TokenRangeOverview>("get_token_usage_range", { startDate, endDate }),
   getTokenUsageSeries: (query: TokenUsageSeriesQuery) =>
@@ -802,22 +773,6 @@ export const api = {
   ) =>
     invoke<StealthActionReport>("restore_project_agent_sessions", {
       projectPath,
-      pinAfter: pinAfter ?? null,
-    }),
-  batchHideProjectAgentSessions: (
-    projectPaths: string[],
-    forceWorking: boolean
-  ) =>
-    invoke<StealthActionReport>("batch_hide_project_agent_sessions", {
-      projectPaths,
-      forceWorking,
-    }),
-  batchRestoreProjectAgentSessions: (
-    projectPaths: string[],
-    pinAfter?: boolean | null
-  ) =>
-    invoke<StealthActionReport>("batch_restore_project_agent_sessions", {
-      projectPaths,
       pinAfter: pinAfter ?? null,
     }),
   batchAddProtectedProjects: (projectPaths: string[]) =>
@@ -889,7 +844,6 @@ export const api = {
   searchClaudeSessions: (
     query: string,
     limit?: number,
-    fullHistory?: boolean,
     engineFilter?: "claude" | "codex" | "agy" | "claude+agy" | null,
     options?: SearchOptions
   ) =>
@@ -897,7 +851,6 @@ export const api = {
       ...options,
       query,
       limit: limit ?? 18,
-      fullHistory: fullHistory ?? false,
       engineFilter: engineFilter ?? null,
     }),
   rebuildSessionSearchIndex: (fullHistory: boolean) =>
@@ -956,8 +909,6 @@ export const api = {
   hideSpotlightWindow: () => invoke<void>("hide_spotlight_window"),
   spotlightDispatchMainAction: (payload: Record<string, unknown>) =>
     invoke<void>("spotlight_dispatch_main_action", { payload }),
-  snapAndSaveFloatingBallPos: () =>
-    invoke<string>("snap_and_save_floating_ball_pos"),
   beginFloatingBallDrag: () => invoke<void>("begin_floating_ball_drag"),
   moveFloatingBallBy: (dxPx: number, dyPx: number) =>
     invoke<void>("move_floating_ball_by", { dxPx, dyPx }),
@@ -975,25 +926,13 @@ export const api = {
   sendDesktopNotification: (title: string, body: string) =>
     invoke<void>("send_desktop_notification", { title, body }),
   getFloatingBallEdge: () => invoke<string>("get_floating_ball_edge"),
-  floatingBallQuickCapture: () => invoke<void>("floating_ball_quick_capture"),
-  floatingBallToggleStealth: () => invoke<void>("floating_ball_toggle_stealth"),
   showFloatingBallMenu: () => invoke<void>("show_floating_ball_menu"),
   getFloatingBallDisplayMode: () =>
     invoke<FloatingBallDisplayMode>("get_floating_ball_display_mode"),
-  setFloatingBallDisplayMode: (mode: FloatingBallDisplayMode) =>
-    invoke<FloatingBallDisplayMode>("set_floating_ball_display_mode", { mode }),
-  getFloatingBallTheme: () =>
-    invoke<FloatingBallThemeMode>("get_floating_ball_theme"),
-  setFloatingBallTheme: (theme: FloatingBallThemeMode) =>
-    invoke<FloatingBallThemeMode>("set_floating_ball_theme", { theme }),
   getFloatingBallTwoLine: () =>
     invoke<boolean>("get_floating_ball_two_line"),
-  setFloatingBallTwoLine: (enabled: boolean) =>
-    invoke<boolean>("set_floating_ball_two_line", { enabled }),
   getFloatingBallMaxItems: () =>
     invoke<number>("get_floating_ball_max_items"),
-  setFloatingBallMaxItems: (maxItems: number) =>
-    invoke<number>("set_floating_ball_max_items", { maxItems }),
   extractSessionSummary: (sessionId?: string | null, jobId?: string | null) =>
     invoke<SessionSummaryExtract>("extract_session_summary", {
       sessionId: sessionId ?? null,
@@ -1036,7 +975,6 @@ export const api = {
     invoke<ClaudeTrustFixReport>("trust_all_managed_agy_directories", {
       extraExternalPaths: extraExternalPaths ?? null,
     }),
-  listAgySessions: () => invoke<AgySessionEntry[]>("list_agy_sessions_cmd"),
   setAgySessionPin: (conversationId: string, pinned: boolean) =>
     invoke<void>("set_agy_session_pin", { conversationId, pinned }),
   setAgySessionNote: (conversationId: string, note: string) =>
@@ -1096,8 +1034,6 @@ export const api = {
     }),
   syncClaudeSkillsToAgy: (projectPath: string) =>
     invoke<AgySyncReport>("sync_claude_skills_to_agy", { projectPath }),
-  syncClaudeMcpsToAgy: (projectPath: string, scope: "project" | "global") =>
-    invoke<AgySyncReport>("sync_claude_mcps_to_agy", { projectPath, scope }),
   migrateLegacyAgyProjectMcps: (projectPath: string) =>
     invoke<AgySyncReport>("migrate_legacy_agy_project_mcps", { projectPath }),
   syncSelectedClaudeMcpsToAgy: (
@@ -1241,11 +1177,6 @@ export const api = {
   getT3CliStatus: () => invoke<T3CliStatus>("get_t3_cli_status"),
   openT3Project: (projectPath: string, title?: string | null) =>
     invoke<void>("open_t3_project", { projectPath, title: title ?? null }),
-  syncT3ProjectRegistration: (projectPath: string, title?: string | null) =>
-    invoke<string>("sync_t3_project_registration", {
-      projectPath,
-      title: title ?? null,
-    }),
   listT3ProjectThreads: (projectPath: string) =>
     invoke<T3ThreadItem[]>("list_t3_project_threads", { projectPath }),
   startT3Thread: (
@@ -1262,10 +1193,6 @@ export const api = {
     }),
 
   // T3 Code Batch Management APIs
-  getT3EnvironmentStatus: (homeOverride?: string | null) =>
-    invoke<T3EnvironmentStatus>("get_t3_environment_status", {
-      homeOverride: homeOverride ?? null,
-    }),
   getT3Overview: (homeOverride?: string | null) =>
     invoke<T3Overview>("get_t3_overview", {
       homeOverride: homeOverride ?? null,
@@ -1314,14 +1241,14 @@ export const api = {
     }),
   runT3NativeProjectImport: (req: T3NativeImportRequest) =>
     invoke<T3BatchActionReport>("run_t3_native_project_import", { req }),
-  searchT3Messages: <O extends SearchOptions | undefined = undefined>(
+  searchT3Messages: (
     query: string,
     projectId?: string | null,
     limit?: number,
     homeOverride?: string | null,
-    options?: O
+    options?: SearchOptions
   ) =>
-    invoke<O extends undefined ? T3MessageSearchHit[] : T3SearchResponse>("search_t3_messages", {
+    invoke<T3SearchResponse>("search_t3_messages", {
       ...(options && { deepBody: false, ...options }),
       homeOverride: homeOverride ?? null,
       query,
@@ -1358,8 +1285,6 @@ export const api = {
   floatingBallOpenSessionProgress: (payload: Record<string, unknown>) =>
     invoke<void>("floating_ball_open_session_progress", { payload }),
   getFloatingBallShowT3: () => invoke<boolean>("get_floating_ball_show_t3"),
-  setFloatingBallShowT3: (enabled: boolean) =>
-    invoke<boolean>("set_floating_ball_show_t3", { enabled }),
   listT3ProjectActivityMap: (homeOverride?: string | null) =>
     invoke<Record<string, T3ProjectActivitySummary>>(
       "list_t3_project_activity_map",
@@ -1397,14 +1322,6 @@ export const api = {
     }),
   pullT3StateToProjects: (homeOverride?: string | null) =>
     invoke<SessionLinkageSyncReport>("pull_t3_state_to_projects", {
-      homeOverride: homeOverride ?? null,
-    }),
-  restoreProjectSessions: (
-    projectId: string,
-    homeOverride?: string | null
-  ) =>
-    invoke<SessionLinkageSyncReport>("restore_project_sessions", {
-      projectId,
       homeOverride: homeOverride ?? null,
     }),
 
@@ -1536,20 +1453,6 @@ export const api = {
     invoke<SkillSyncReport>("sync_cli_skill_to_engines", {
       skillName,
       targetEngines,
-    }),
-  inspectCliCommands: (command: string) =>
-    invoke<CliCommandTree>("inspect_cli_commands", { command }),
-  runCliCommand: (
-    command: string,
-    args: string[],
-    cwd?: string | null,
-    timeoutSecs?: number | null
-  ) =>
-    invoke<CliRunResult>("run_cli_command", {
-      command,
-      args,
-      cwd: cwd ?? null,
-      timeoutSecs: timeoutSecs ?? null,
     }),
   getGlobalAiAssetsInventory: () =>
     invoke<GlobalAiAssetsInventory>("get_global_ai_assets_inventory"),

@@ -25,7 +25,6 @@ import {
   type SessionSearchHit,
 } from "../types";
 import { HighlightSnippet } from "./HighlightSnippet";
-import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 function formatTokens(n: number): string {
@@ -37,14 +36,10 @@ function formatTokens(n: number): string {
 
 export function CodexSessionsPane({
   projects,
-  initialProjectFilter = null,
-  onClearInitialProjectFilter,
   onRecordSessionProgress,
   onToast,
 }: {
   projects: ProjectView[];
-  initialProjectFilter?: SessionsProjectFilter | null;
-  onClearInitialProjectFilter?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
@@ -111,15 +106,6 @@ export function CodexSessionsPane({
     window.addEventListener("codex-sessions-changed", onChanged);
     return () => window.removeEventListener("codex-sessions-changed", onChanged);
   }, [includeArchived, loadSessions]);
-
-  useEffect(() => {
-    if (!initialProjectFilter) return;
-    const leaf =
-      initialProjectFilter.projectPath.split(/[\\/]/).filter(Boolean).pop() ||
-      initialProjectFilter.projectName;
-    setQuery(leaf);
-    onClearInitialProjectFilter?.();
-  }, [initialProjectFilter, onClearInitialProjectFilter]);
 
   const projectByPath = useMemo(() => {
     const map = new Map<string, ProjectView>();

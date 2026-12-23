@@ -30,12 +30,12 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
-chrono = { version = "0.4", features = ["serde"] }
+chrono = "0.4"
 dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 rayon = "1.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 tungstenite = { version = "0.24", default-features = false, features = ["native-tls", "handshake"] }
 url = "2"
 memchr = "2"

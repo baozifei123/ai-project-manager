@@ -250,7 +250,6 @@ export interface UsageTopProjectItem {
   messages: number;
 }
 
-export type UsageSessionSortKey = "tokens" | "messages" | "bloat" | "recent";
 
 function isSandboxProject(
   rank?: ProjectRankRecord,
@@ -1026,51 +1025,6 @@ export function buildUsageTopProjects(params: {
     .filter((i) => i.metricTokens > 0)
     .sort((a, b) => b.metricTokens - a.metricTokens)
     .slice(0, limit);
-}
-
-export function filterAndSortUsageSessions(
-  sessions: SessionRankRecord[],
-  opts: {
-    engine: "all" | "claude" | "codex" | "t3" | "agy";
-    search: string;
-    sortKey: UsageSessionSortKey;
-    sortDir: SortDirection;
-    limit?: number;
-  }
-): SessionRankRecord[] {
-  const q = opts.search.trim().toLowerCase();
-  const filtered = sessions.filter((s) => {
-    if (opts.engine !== "all" && s.engine !== opts.engine) return false;
-    if (q) {
-      const hay = `${s.title} ${s.projectName} ${s.model ?? ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  const dir = opts.sortDir === "asc" ? 1 : -1;
-  const sorted = [...filtered].sort((a, b) => {
-    let cmp = 0;
-    switch (opts.sortKey) {
-      case "messages":
-        cmp = a.messages - b.messages || a.activityUnits - b.activityUnits;
-        break;
-      case "bloat":
-        cmp = (a.bloat?.score ?? 0) - (b.bloat?.score ?? 0);
-        break;
-      case "recent":
-        cmp = a.lastActiveTs - b.lastActiveTs;
-        break;
-      case "tokens":
-      default:
-        cmp = a.metricTokens - b.metricTokens || a.messages - b.messages;
-        break;
-    }
-    if (cmp !== 0) return cmp * dir;
-    return b.lastActiveTs - a.lastActiveTs;
-  });
-
-  return opts.limit ? sorted.slice(0, opts.limit) : sorted;
 }
 
 export function formatAgyQuotaCompact(report: AgyUsageReport | null): {

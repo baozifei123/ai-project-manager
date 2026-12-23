@@ -74,8 +74,6 @@ export function T3ThreadsPane({
   homeOverride,
   initialProjectId,
   onClearInitialProject,
-  initialPreviewThreadId,
-  onClearInitialPreviewThread,
   onRecordSessionProgress,
   promptProgressOnSessionClose: _promptProgressOnSessionClose = true,
   onAiPmProjectsChanged,
@@ -90,8 +88,6 @@ export function T3ThreadsPane({
   homeOverride: string | null;
   initialProjectId?: string | null;
   onClearInitialProject?: () => void;
-  initialPreviewThreadId?: string | null;
-  onClearInitialPreviewThread?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   promptProgressOnSessionClose?: boolean;
   onAiPmProjectsChanged?: () => Promise<void>;
@@ -166,18 +162,6 @@ export function T3ThreadsPane({
       onClearInitialProject?.();
     }
   }, [initialProjectId, onClearInitialProject]);
-
-  useEffect(() => {
-    if (initialPreviewThreadId) {
-      const found = overview.threads.find(
-        (t) => t.threadId === initialPreviewThreadId
-      );
-      if (found) {
-        setPreviewThread(found);
-      }
-      onClearInitialPreviewThread?.();
-    }
-  }, [initialPreviewThreadId, overview.threads, onClearInitialPreviewThread]);
 
   const deferredFilter = useDeferredValue(filter);
   const fullQuery = searchMode === "fulltext" ? filter.query : "";

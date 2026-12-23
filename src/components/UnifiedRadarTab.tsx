@@ -833,11 +833,15 @@ export function UnifiedRadarTab({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void handleWakeSession(s);
+                        if (ctxStatus === "zombie_bloated") {
+                          void act([s], true);
+                        } else {
+                          void handleWakeSession(s);
+                        }
                       }}
                       title={
                         ctxStatus === "zombie_bloated"
-                          ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 闲置 ${s.idleDays ?? 0} 天，建议零成本归档`
+                          ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 闲置 ${s.idleDays ?? 0} 天，点击零成本归档`
                           : ctxStatus === "active_critical"
                             ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 已超红线，点击直跳 T3 执行 /compact 或 handoff`
                             : ctxStatus === "active_warn"

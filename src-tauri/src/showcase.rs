@@ -1167,14 +1167,6 @@ struct CachedShowcaseEnv {
 const SHOWCASE_ENV_CACHE_TTL: StdDuration = StdDuration::from_secs(180);
 static SHOWCASE_ENV_CACHE: OnceLock<Mutex<Option<CachedShowcaseEnv>>> = OnceLock::new();
 
-pub fn invalidate_showcase_env_cache() {
-    if let Some(lock) = SHOWCASE_ENV_CACHE.get() {
-        if let Ok(mut guard) = lock.lock() {
-            *guard = None;
-        }
-    }
-}
-
 fn load_or_refresh_showcase_env(
     db: &Database,
     visible_projects: &[&ProjectView],

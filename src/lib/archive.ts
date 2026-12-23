@@ -15,20 +15,6 @@ import type { UnifiedRadarSession as Session } from "./unifiedRadar";
 export const isArchived = (p: Pick<ProjectView, "stage" | "isHidden">) =>
   Boolean(p.isHidden) || p.stage === "archived";
 
-export function matchesDesktop(p: ProjectView, archived: boolean, query: string) {
-  const q = query.trim().toLowerCase();
-  if (!q) return isArchived(p) === archived;
-  return [
-    p.displayName,
-    p.folderName,
-    p.path,
-    p.currentFocus,
-    p.groupName,
-    p.nextChange?.title,
-    ...p.tags,
-  ].some((x) => x?.toLowerCase().includes(q));
-}
-
 export type SessionView = "all" | "attention" | "desktop" | "archived" | "favorites";
 export const sessionArchived = (s: Session) => s.status === "archived" || s.status === "hidden";
 export const sessionKey = (s: Session): ArchiveSessionKey => ({

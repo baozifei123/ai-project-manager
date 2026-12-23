@@ -1,6 +1,7 @@
 use crate::antigravity;
 use crate::models::{
     normalize_display_path, path_key, AppSettings, ProjectRecord, SessionSummaryExtract,
+    T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags};
@@ -809,9 +810,7 @@ pub fn launch_t3_app(
     }
 
     if let Some(cli) = env.cli_path {
-        let mut cmd = Command::new(&cli);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut cmd = build_t3_cli_command(Path::new(&cli), Path::new(&env.t3_home));
         cmd.arg("--base-dir").arg(&env.t3_home);
         if let Some(proj) = project_path {
             cmd.arg("app").arg(proj);
@@ -828,16 +827,86 @@ pub fn launch_t3_app(
 // Official `t3` CLI Runner & Scoped Bearer Token + Effect-RPC Client
 // ============================================================================
 
+/// Extract `(electron_exe, bin_mjs, t3_home_opt)` from `t3.cmd` so Windows launches
+/// directly via Win32 Unicode argv without `cmd.exe` codepage mangling of Chinese paths.
+pub fn parse_t3_cmd_launcher(raw: &str) -> Option<(PathBuf, PathBuf, Option<String>)> {
+    let mut t3_home: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("if not defined T3CODE_HOME set \"T3CODE_HOME=") {
+            if let Some(val) = rest.strip_suffix('"') {
+                t3_home = Some(val.to_string());
+            }
+        }
+        if trimmed.starts_with('"') && trimmed.contains("bin.mjs") {
+            let mut quoted: Vec<&str> = Vec::new();
+            let mut in_q = false;
+            let mut start = 0usize;
+            for (idx, ch) in trimmed.char_indices() {
+                if ch == '"' {
+                    if in_q {
+                        quoted.push(&trimmed[start..idx]);
+                        in_q = false;
+                    } else {
+                        in_q = true;
+                        start = idx + 1;
+                    }
+                }
+            }
+            if quoted.len() >= 2 {
+                return Some((PathBuf::from(quoted[0]), PathBuf::from(quoted[1]), t3_home));
+            }
+        }
+    }
+    None
+}
+
+fn build_t3_cli_command(cli_path: &Path, t3_home: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        let cli_str = cli_path.to_string_lossy();
+        if cli_str.to_lowercase().ends_with(".cmd") {
+            if let Ok(raw) = fs::read_to_string(cli_path) {
+                if let Some((exe, entry, _)) = parse_t3_cmd_launcher(&raw) {
+                    if exe.is_file() {
+                        let mut cmd = Command::new(exe);
+                        cmd.arg(entry);
+                        cmd.env("ELECTRON_RUN_AS_NODE", "1");
+                        cmd.env("T3CODE_DESKTOP_CLI_LAUNCHER", "1");
+                        cmd.env("T3CODE_CLI_PATH", cli_path);
+                        cmd.env("T3CODE_HOME", t3_home);
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        return cmd;
+                    }
+                }
+            }
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", &cli_str]);
+            cmd.env("T3CODE_HOME", t3_home);
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            return cmd;
+        }
+        let mut cmd = Command::new(cli_path);
+        cmd.env("T3CODE_HOME", t3_home);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(cli_path);
+        cmd.env("T3CODE_HOME", t3_home);
+        cmd
+    }
+}
+
 fn run_t3_cli_raw(
     cli_path: &Path,
     t3_home: &Path,
     args: &[&str],
     stdin_text: Option<&str>,
 ) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new(cli_path);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.env("T3CODE_HOME", t3_home);
+    let mut cmd = build_t3_cli_command(cli_path, t3_home);
     cmd.args(args);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_text.is_some() {
@@ -852,13 +921,530 @@ fn run_t3_cli_raw(
 
     if let Some(input) = stdin_text {
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(input.as_bytes());
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|e| format!("向 T3 Code CLI 写入提示词失败: {e}"))?;
         }
     }
 
     child
         .wait_with_output()
         .map_err(|e| format!("等待 t3 CLI 执行失败: {e}"))
+}
+
+fn run_t3_cli_args(
+    home_override: Option<&str>,
+    args: &[String],
+    stdin_text: Option<&str>,
+) -> Result<(bool, String, String), String> {
+    let t3_home = resolve_t3_home(home_override);
+    let cli_path = require_t3_cli(&t3_home)?;
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_t3_cli_raw(&cli_path, &t3_home, &arg_refs, stdin_text)?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok((output.status.success(), stdout, stderr))
+}
+
+fn find_t3_project_id_in_sqlite(t3_home: &Path, project_path: &str) -> Option<String> {
+    let target_key = path_key(project_path);
+    let conn = open_state_db_readonly(t3_home).ok()?;
+    let mut stmt = conn
+        .prepare("SELECT project_id, workspace_root FROM projection_projects WHERE deleted_at IS NULL")
+        .ok()?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .ok()?;
+    for row in rows.flatten() {
+        if path_key(&row.1) == target_key {
+            return Some(row.0);
+        }
+    }
+    None
+}
+
+pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Option<Vec<T3ThreadItem>> {
+    let (running, waiting, children) = t3_project_thread_activity(conn);
+    let active: Vec<&String> = running.iter().chain(waiting.iter()).collect();
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.thread_id, t.title, t.default_provider, t.provider_instance_id,
+                    t.updated_at, t.archived_at, t.payload_json,
+                    COALESCE(c.item_count, 0)
+             FROM orchestration_v2_projection_threads t
+             LEFT JOIN orchestration_v2_projection_thread_item_counts c ON c.thread_id = t.thread_id
+             WHERE t.project_id = ?1 AND t.deleted_at IS NULL
+               AND t.thread_id NOT IN (SELECT value FROM json_each(?2))
+             ORDER BY (t.archived_at IS NOT NULL) ASC,
+                      t.thread_id IN (SELECT value FROM json_each(?3)) DESC,
+                      t.updated_at DESC
+             LIMIT 60",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![
+                project_id,
+                serde_json::json!(children).to_string(),
+                serde_json::json!(active).to_string()
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .ok()?;
+
+    let mut out = Vec::new();
+    for (
+        thread_id,
+        title,
+        default_provider,
+        provider_instance_id,
+        updated_at,
+        archived_at_col,
+        payload_json,
+        item_count,
+    ) in rows.flatten()
+    {
+        let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+        let status = if running.contains(&thread_id) {
+            "running".to_owned()
+        } else if waiting.contains(&thread_id) {
+            "waiting".to_owned()
+        } else {
+            payload
+                .get("status")
+                .or_else(|| payload.get("state"))
+                .and_then(Value::as_str)
+                .unwrap_or("idle")
+                .to_string()
+        };
+        let model = payload
+            .get("modelSelection")
+            .and_then(|m| m.get("model"))
+            .or_else(|| payload.get("model"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let pinned = payload.get("pinnedAt").map(|v| !v.is_null()).unwrap_or(false)
+            || payload.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+        let settled_at = payload
+            .get("settledAt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let unsettled_at = payload
+            .get("unsettledAt")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let settled = match (settled_at, unsettled_at) {
+            (Some(s), Some(u)) => s > u,
+            (Some(_), None) => true,
+            _ => payload.get("settled").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let archived = archived_at_col.as_deref().is_some_and(|s| !s.is_empty())
+            || payload
+                .get("archivedAt")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+        out.push(T3ThreadItem {
+            thread_id,
+            title,
+            status,
+            provider: provider_instance_id.or(Some(default_provider)),
+            model,
+            link: None,
+            updated_at: Some(updated_at),
+            archived,
+            settled,
+            pinned,
+            item_count: item_count.max(0) as u32,
+        });
+    }
+    Some(out)
+}
+
+pub fn get_t3_cli_status(home_override: Option<&str>) -> T3CliStatus {
+    static T3_CLI_CACHE: OnceLock<Mutex<Option<(String, u128, T3CliStatus)>>> = OnceLock::new();
+
+    let t3_home = resolve_t3_home(home_override);
+    let Some(bin_path) = resolve_t3_cli(&t3_home) else {
+        return T3CliStatus {
+            available: false,
+            binary_path: None,
+            version: None,
+        };
+    };
+    let bin = bin_path.to_string_lossy().to_string();
+    let mtime_ns = fs::metadata(&bin_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let cache = T3_CLI_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_bin, cached_mtime, status)) = guard.as_ref() {
+            if cached_bin == &bin && *cached_mtime == mtime_ns {
+                return status.clone();
+            }
+        }
+    }
+
+    let version = run_t3_cli_raw(&bin_path, &t3_home, &["--version"], None)
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty());
+
+    let status = T3CliStatus {
+        available: true,
+        binary_path: Some(bin.clone()),
+        version,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((bin, mtime_ns, status.clone()));
+    }
+    status
+}
+
+/// Idempotently register a workspace root in T3 Code (`t3 project add <path> [--title ...]`).
+/// Fast-paths via read-only `statev2.sqlite` lookup (<1ms) to skip spawning Electron when already registered.
+pub fn ensure_t3_project_registered(
+    home_override: Option<&str>,
+    project_path: &str,
+    title: Option<&str>,
+) -> Result<String, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let t3_home = resolve_t3_home(home_override);
+    if find_t3_project_id_in_sqlite(&t3_home, project_path).is_some() {
+        return Ok("项目已在 T3 Code 中注册".to_string());
+    }
+    let mut args = vec!["project".to_string(), "add".to_string()];
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--title".to_string());
+        args.push(t.to_string());
+    }
+    args.push(project_path.to_string());
+
+    let (ok, stdout, stderr) = run_t3_cli_args(home_override, &args, None)?;
+    if ok {
+        return Ok(if !stdout.is_empty() {
+            stdout
+        } else {
+            "已注册到 T3 Code".to_string()
+        });
+    }
+    let combined = format!("{stdout}\n{stderr}").to_lowercase();
+    if combined.contains("already")
+        || combined.contains("exists")
+        || combined.contains("registered")
+    {
+        return Ok("项目已在 T3 Code 中注册".to_string());
+    }
+    Err(if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        "注册项目到 T3 Code 失败".to_string()
+    })
+}
+
+/// Open and focus a project inside the running T3 Code desktop app (`t3 app <path>`).
+pub fn open_t3_app_project(
+    home_override: Option<&str>,
+    project_path: &str,
+    title: Option<&str>,
+) -> Result<(), String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let _ = ensure_t3_project_registered(home_override, project_path, title);
+
+    let t3_home = resolve_t3_home(home_override);
+    let cli_path = require_t3_cli(&t3_home)?;
+    let mut cmd = build_t3_cli_command(&cli_path, &t3_home);
+    cmd.args(["app", project_path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map_err(|e| format!("唤起 T3 Code 打开项目失败: {e}"))?;
+    Ok(())
+}
+
+pub fn parse_t3_thread_list_json(raw: &str) -> Result<Vec<T3ThreadItem>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let val: Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("解析 T3 线程列表 JSON 失败: {e}"))?;
+    let arr = val
+        .as_array()
+        .or_else(|| val.get("threads").and_then(Value::as_array))
+        .ok_or_else(|| "T3 线程列表返回格式不是数组".to_string())?;
+
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(thread_id) = item
+            .get("threadId")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("未命名线程")
+            .to_string();
+        let status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("idle")
+            .to_string();
+        let provider = item
+            .get("providerInstanceId")
+            .or_else(|| item.get("provider"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let model = item
+            .get("model")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let link = item
+            .get("link")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let updated_at = item
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let archived = item
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                item.get("archivedAt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+            });
+        let settled = item
+            .get("settled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let pinned = item
+            .get("pinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let item_count = item
+            .get("itemCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+
+        out.push(T3ThreadItem {
+            thread_id,
+            title,
+            status,
+            provider,
+            model,
+            link,
+            updated_at,
+            archived,
+            settled,
+            pinned,
+            item_count,
+        });
+    }
+    Ok(out)
+}
+
+pub fn list_t3_project_threads(
+    home_override: Option<&str>,
+    project_path: &str,
+) -> Result<Vec<T3ThreadItem>, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let t3_home = resolve_t3_home(home_override);
+    if let Ok(conn) = open_state_db_readonly(&t3_home) {
+        let target_key = path_key(project_path);
+        let mut pid: Option<String> = None;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT project_id, workspace_root FROM projection_projects WHERE deleted_at IS NULL",
+        ) {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            {
+                for row in rows.flatten() {
+                    if path_key(&row.1) == target_key {
+                        pid = Some(row.0);
+                        break;
+                    }
+                }
+            }
+        }
+        match pid {
+            None => return Ok(Vec::new()),
+            Some(project_id) => {
+                if let Some(threads) = query_project_threads(&conn, &project_id) {
+                    return Ok(threads);
+                }
+            }
+        }
+    }
+    let args = vec![
+        "thread".to_string(),
+        "list".to_string(),
+        "--project".to_string(),
+        project_path.to_string(),
+        "--json".to_string(),
+    ];
+    let (ok, stdout, stderr) = run_t3_cli_args(home_override, &args, None)?;
+    if !ok {
+        let combined = format!("{stdout}\n{stderr}").to_lowercase();
+        if combined.contains("not found") || combined.contains("no project") {
+            return Ok(Vec::new());
+        }
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "查询 T3 Code 项目线程失败（请确认 T3 Code 正在运行）".to_string()
+        });
+    }
+    parse_t3_thread_list_json(&stdout)
+}
+
+pub fn build_t3_thread_start_args(
+    project_path: &str,
+    title: Option<&str>,
+    worktree_base: Option<&str>,
+    settings: &AppSettings,
+) -> Vec<String> {
+    let mut args = vec!["thread".to_string(), "start".to_string()];
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--title".to_string());
+        args.push(t.to_string());
+    } else {
+        args.push("--generate-title".to_string());
+    }
+    let provider = settings.t3_default_provider.trim();
+    let model = settings.t3_default_model.trim();
+    if !provider.is_empty() && !model.is_empty() {
+        args.push("--provider".to_string());
+        args.push(provider.to_string());
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    } else if !model.is_empty() {
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
+    if let Some(base) = worktree_base.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--worktree".to_string());
+        args.push(base.to_string());
+    }
+    args.push("--json".to_string());
+    args.push(project_path.to_string());
+    args.push("-".to_string());
+    args
+}
+
+pub fn parse_t3_thread_start_json(raw: &str, fallback_title: Option<&str>) -> T3ThreadLaunchReport {
+    let trimmed = raw.trim();
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        let thread_id = val
+            .get("threadId")
+            .or_else(|| val.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let title = val
+            .get("title")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .or_else(|| fallback_title.map(ToString::to_string))
+            .unwrap_or_else(|| "T3 新线程".to_string());
+        let link = val
+            .get("link")
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        let status = val
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("starting")
+            .to_string();
+        return T3ThreadLaunchReport {
+            thread_id,
+            title,
+            link,
+            status,
+            message: "已在 T3 Code 启动新线程".to_string(),
+        };
+    }
+    T3ThreadLaunchReport {
+        thread_id: trimmed.lines().next().unwrap_or("").trim().to_string(),
+        title: fallback_title.unwrap_or("T3 新线程").to_string(),
+        link: None,
+        status: "starting".to_string(),
+        message: if trimmed.is_empty() {
+            "已在 T3 Code 启动新线程".to_string()
+        } else {
+            trimmed.to_string()
+        },
+    }
+}
+
+/// Start a new T3 Code thread in `project_path` with prompt passed losslessly via stdin.
+pub fn start_t3_thread(
+    home_override: Option<&str>,
+    project_path: &str,
+    prompt: &str,
+    title: Option<&str>,
+    worktree_base: Option<&str>,
+    settings: &AppSettings,
+) -> Result<T3ThreadLaunchReport, String> {
+    if !Path::new(project_path).is_dir() {
+        return Err("项目目录不存在".to_string());
+    }
+    let clean_prompt = prompt.trim();
+    if clean_prompt.is_empty() {
+        return Err("任务提示词不能为空".to_string());
+    }
+    let _ = ensure_t3_project_registered(home_override, project_path, None);
+
+    let args = build_t3_thread_start_args(project_path, title, worktree_base, settings);
+    let (ok, stdout, stderr) = run_t3_cli_args(home_override, &args, Some(clean_prompt))?;
+    if !ok {
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "启动 T3 Code 线程失败（请确认 T3 Code 桌面端正在运行）".to_string()
+        });
+    }
+    Ok(parse_t3_thread_start_json(&stdout, title))
 }
 
 fn require_t3_cli(t3_home: &Path) -> Result<PathBuf, String> {
@@ -9779,7 +10365,7 @@ mod tests {
             INSERT INTO orchestration_v2_projection_subagents VALUES ('parent','second','app_owned','pending',NULL,NULL,NULL,'{}');").unwrap();
         conn.execute_batch("ALTER TABLE orchestration_v2_projection_threads ADD COLUMN provider_instance_id TEXT;
             CREATE TABLE orchestration_v2_projection_thread_item_counts (thread_id TEXT, item_count INTEGER);").unwrap();
-        let strip = crate::t3_code::query_project_threads(&conn, "p").unwrap();
+        let strip = query_project_threads(&conn, "p").unwrap();
         assert_eq!(strip.len(), 1);
         assert_eq!(strip[0].thread_id, "parent");
         assert_eq!(strip[0].status, "running");
@@ -10698,7 +11284,7 @@ mod tests {
         assert_eq!((offline.live_count, offline.waiting_count), (0, 0));
 
         // Project strip reflects `waiting` status for awaited threads.
-        let strip = crate::t3_code::query_project_threads(&conn, "p1").unwrap();
+        let strip = query_project_threads(&conn, "p1").unwrap();
         assert_eq!(
             strip
                 .iter()
@@ -10770,5 +11356,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!((report.skipped, report.succeeded, report.failed), (1, 1, 0));
+    }
+
+    #[test]
+    fn test_parse_t3_cmd_launcher_extracts_electron_exe_and_entry() {
+        let sample = r#"@echo off
+set "T3CODE_CLI_PATH=C:\Users\demo\.t3\bin\t3.cmd"
+if not defined T3CODE_HOME set "T3CODE_HOME=C:\Users\demo\.t3"
+set "ELECTRON_RUN_AS_NODE=1"
+"C:\Users\demo\AppData\Local\Programs\t3code\T3 Code (Beta).exe" "C:\Users\demo\AppData\Local\Programs\t3code\resources\server.asar\apps\server\dist\bin.mjs" %*
+"#;
+        let (exe, entry, home) = parse_t3_cmd_launcher(sample).expect("should parse t3.cmd");
+        assert!(exe.to_string_lossy().ends_with("T3 Code (Beta).exe"));
+        assert!(entry.to_string_lossy().ends_with("bin.mjs"));
+        assert_eq!(home.as_deref(), Some(r"C:\Users\demo\.t3"));
+    }
+
+    #[test]
+    fn test_parse_t3_thread_list_json() {
+        let sample = r#"[{"threadId":"t-1","title":"重构认证","status":"running","providerInstanceId":"antigravity","model":"gemini-4-neon","settled":false,"pinned":true,"itemCount":42,"updatedAt":"2026-12-08T00:00:00Z","link":"https://app.t3.codes/threads/e/t-1"}]"#;
+        let items = parse_t3_thread_list_json(sample).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].thread_id, "t-1");
+        assert_eq!(items[0].status, "running");
+        assert!(items[0].pinned);
+        assert_eq!(items[0].item_count, 42);
+    }
+
+    #[test]
+    fn test_build_t3_thread_start_args_handles_provider_model_and_worktree() {
+        let settings = AppSettings {
+            t3_default_provider: "antigravity".to_string(),
+            t3_default_model: "gemini-4-neon".to_string(),
+            ..Default::default()
+        };
+        let args = build_t3_thread_start_args(
+            r"E:\code\AI项目管理器",
+            Some("修复登录"),
+            Some("main"),
+            &settings,
+        );
+        assert!(args.contains(&"--title".to_string()));
+        assert!(args.contains(&"--provider".to_string()));
+        assert!(args.contains(&"--model".to_string()));
+        assert!(args.contains(&"--worktree".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some("-"));
+    }
+
+    #[test]
+    fn test_parse_t3_thread_start_json() {
+        let sample = r#"{"threadId":"abc-123","title":"测试任务","status":"starting","link":"https://app.t3.codes/threads/e/abc-123"}"#;
+        let rep = parse_t3_thread_start_json(sample, None);
+        assert_eq!(rep.thread_id, "abc-123");
+        assert_eq!(rep.title, "测试任务");
+        assert!(rep.link.is_some());
     }
 }

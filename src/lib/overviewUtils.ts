@@ -343,31 +343,6 @@ export function describeProjectActivity(
   };
 }
 
-export function isStealthHiddenProject(
-  project: ProjectView,
-  stealthOverview?: AgentStealthOverview | null
-): boolean {
-  if (!stealthOverview) return false;
-  const stats = getProjectStealthStats(stealthOverview, project.path);
-  return stats.hidden.length > 0 && stats.visible.length === 0;
-}
-
-/**
- * True when a non-pinned project previously had Claude sessions (`.jsonl` history)
- * but currently has 0 visible AND 0 stealth-hidden Agent View cards (all deleted via Ctrl+X or cleanup).
- * Never matches brand-new / never-chatted repositories (`sessionCount === 0`) or pinned projects.
- */
-export function isDeletedSessionsProject(
-  project: ProjectView,
-  stealthOverview?: AgentStealthOverview | null
-): boolean {
-  if (!stealthOverview) return false;
-  if (project.isPinned) return false;
-  if ((project.claudeActivity?.sessionCount ?? 0) <= 0) return false;
-  const stats = getProjectStealthStats(stealthOverview, project.path);
-  return stats.visible.length === 0 && stats.hidden.length === 0;
-}
-
 export function sortProjects(
   list: ProjectView[],
   sortKey: SortKey,
@@ -586,7 +561,6 @@ export interface OverviewSavedView {
   includeArchived?: boolean;
   healthFilter?: HealthFilter | null;
   attentionOnly?: boolean;
-  dormantOnly?: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter?: "live" | "in_agent_view" | "hidden" | null;
   tagFilter?: string | null;
@@ -604,7 +578,6 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
-    dormantOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -616,7 +589,6 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
-    dormantOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -628,7 +600,6 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
-    dormantOnly: false,
     agentFilter: "live",
     tagFilter: null,
   },
@@ -640,7 +611,6 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     includeArchived: false,
     healthFilter: null,
     attentionOnly: true,
-    dormantOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -652,7 +622,6 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     includeArchived: true,
     healthFilter: null,
     attentionOnly: false,
-    dormantOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -664,7 +633,6 @@ export interface OverviewFilterSnapshot {
   includeArchived?: boolean;
   healthFilter: HealthFilter | null;
   attentionOnly: boolean;
-  dormantOnly: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter: "live" | "in_agent_view" | "hidden" | null;
   tagFilter: string | null;
@@ -691,7 +659,6 @@ export function matchesSavedView(
     return false;
   }
   if (Boolean(view.attentionOnly) !== cur.attentionOnly) return false;
-  if (Boolean(view.dormantOnly) !== cur.dormantOnly) return false;
   if ((view.temperatureFilter ?? null) !== (cur.temperatureFilter ?? null)) {
     return false;
   }

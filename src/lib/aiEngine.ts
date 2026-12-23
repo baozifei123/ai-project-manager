@@ -28,12 +28,35 @@ export function getEnabledEngines(
   return clean.length > 0 ? clean : [...ALL_AI_ENGINES];
 }
 
-export function isEngineEnabled(
-  engine: AiEngine,
-  settings?: Pick<AppSettings, "enabledAiEngines"> | null
-): boolean {
-  return getEnabledEngines(settings).includes(engine);
-}
+export const ENGINE_UI_META: Record<
+  AiEngine,
+  { label: string; shortLabel: string; badgeClass: string; chipClass: string }
+> = {
+  t3: {
+    label: "T3",
+    shortLabel: "T3",
+    badgeClass: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
+    chipClass: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300",
+  },
+  claude: {
+    label: "Claude",
+    shortLabel: "CC",
+    badgeClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    chipClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  },
+  agy: {
+    label: "AGY",
+    shortLabel: "AGY",
+    badgeClass: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
+    chipClass: "bg-[var(--accent-soft)] text-[var(--accent)]",
+  },
+  codex: {
+    label: "Codex",
+    shortLabel: "CDX",
+    badgeClass: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    chipClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  },
+};
 
 export function resolveEffectiveEngine(
   project?: Pick<ProjectView, "preferredAiEngine"> | null,

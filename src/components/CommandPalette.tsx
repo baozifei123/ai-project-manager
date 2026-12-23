@@ -917,7 +917,7 @@ export function CommandPalette({
               id: "act:cli-toolbox",
               kind: "action" as const,
               title: "前往 CLI 工具箱（项目伴生 CLI 与本机工具台账）",
-              subtitle: "Ctrl+5 · 检查伴生 CLI 是否落后源码、一键重装与 --help 预览",
+              subtitle: "扩展与工具 → CLI · 检查伴生 CLI 是否落后源码、一键重装与 --help 预览",
               onSelect: () => {
                 onClose();
                 onOpenCliToolbox();
@@ -930,8 +930,8 @@ export function CommandPalette({
             {
               id: "act:assets",
               kind: "action" as const,
-              title: "前往 AI 资产（插件、Skills、MCP 与更新雷达）",
-              subtitle: "Ctrl+6 · 统一查看全局 AI 扩展资产与版本更新状态",
+              title: "前往扩展与工具（插件、Skills、MCP、CLI 与更新雷达）",
+              subtitle: "Ctrl+5 · 统一查看全局 AI 扩展资产与版本更新状态",
               onSelect: () => {
                 onClose();
                 onOpenAiAssets();

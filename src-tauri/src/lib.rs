@@ -25,10 +25,8 @@ mod search_control;
 pub mod session_search;
 pub mod showcase;
 pub mod skill_security;
-pub mod t3_code;
 pub mod t3code;
 pub mod telemetry;
-pub mod token_usage;
 pub mod token_usage_range;
 pub mod token_usage_series;
 
@@ -477,10 +475,6 @@ pub fn trigger_floating_ball_quick_capture(app: &tauri::AppHandle) {
         show_and_focus_main(app);
         let _ = app.emit("open-quick-capture", ());
     }
-}
-
-pub fn trigger_floating_ball_stealth(app: &tauri::AppHandle) {
-    trigger_stealth_toggle_async(app.clone());
 }
 
 pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
@@ -2099,12 +2093,10 @@ pub fn run() {
             commands::list_child_directories,
             commands::list_unmanaged_agent_view_dirs,
             commands::list_unmanaged_session_dirs,
-            commands::run_project_discovery,
             commands::get_global_digest,
             commands::run_batch_command_on_projects,
             commands::update_project,
             commands::relocate_project,
-            commands::ignore_project,
             commands::delete_project,
             commands::remove_project_from_manager,
             commands::inspect_project_dirs,
@@ -2140,7 +2132,6 @@ pub fn run() {
             commands::run_git_push,
             commands::create_github_repo,
             commands::create_git_tag,
-            commands::sync_manifest_versions,
             commands::archive_release_artifact,
             commands::trash_release_artifacts,
             commands::ensure_release_gitignore,
@@ -2157,14 +2148,10 @@ pub fn run() {
             commands::batch_update_stage,
             commands::batch_update_priority,
             commands::batch_update_group,
-            commands::batch_update_hidden,
             commands::rename_project_group,
             commands::batch_set_bg_isolation_none,
             commands::start_batch_codegraph_job,
             commands::get_project_ai_profile,
-            commands::list_global_skills,
-            commands::import_global_skill,
-            commands::remove_project_skill,
             commands::set_project_disabled_mcp_servers,
             commands::upsert_project_mcp_server,
             commands::remove_project_mcp_server,
@@ -2227,7 +2214,6 @@ pub fn run() {
             commands::get_github_repo_visibility,
             commands::set_github_repo_visibility,
             commands::generate_period_report,
-            commands::get_token_usage_overview,
             commands::get_token_usage_range,
             commands::get_token_usage_series,
             commands::get_token_session_leaderboard,
@@ -2243,8 +2229,6 @@ pub fn run() {
             commands::restore_agent_sessions,
             commands::hide_project_agent_sessions,
             commands::restore_project_agent_sessions,
-            commands::batch_hide_project_agent_sessions,
-            commands::batch_restore_project_agent_sessions,
             commands::batch_add_protected_projects,
             commands::set_agent_session_pins,
             commands::unpin_stopped_agent_sessions,
@@ -2278,24 +2262,16 @@ pub fn run() {
             commands::open_spotlight_window,
             commands::hide_spotlight_window,
             commands::spotlight_dispatch_main_action,
-            commands::snap_and_save_floating_ball_pos,
             commands::begin_floating_ball_drag,
             commands::move_floating_ball_by,
             commands::end_floating_ball_drag,
             commands::set_floating_ball_expanded,
             commands::send_desktop_notification,
             commands::get_floating_ball_edge,
-            commands::floating_ball_quick_capture,
-            commands::floating_ball_toggle_stealth,
             commands::show_floating_ball_menu,
             commands::get_floating_ball_display_mode,
-            commands::set_floating_ball_display_mode,
-            commands::get_floating_ball_theme,
-            commands::set_floating_ball_theme,
             commands::get_floating_ball_two_line,
-            commands::set_floating_ball_two_line,
             commands::get_floating_ball_max_items,
-            commands::set_floating_ball_max_items,
             commands::extract_session_summary,
             commands::get_claude_trust_overview,
             commands::trust_claude_directories,
@@ -2310,7 +2286,6 @@ pub fn run() {
             commands::get_agy_trust_overview,
             commands::trust_agy_directories,
             commands::trust_all_managed_agy_directories,
-            commands::list_agy_sessions_cmd,
             commands::set_agy_session_pin,
             commands::set_agy_session_note,
             commands::compact_agy_conversation,
@@ -2324,7 +2299,6 @@ pub fn run() {
             commands::remove_agy_mcp_server,
             commands::toggle_agy_mcp_server,
             commands::sync_claude_skills_to_agy,
-            commands::sync_claude_mcps_to_agy,
             commands::migrate_legacy_agy_project_mcps,
             commands::sync_selected_claude_mcps_to_agy,
             commands::toggle_agy_global_skill_exclude,
@@ -2345,10 +2319,8 @@ pub fn run() {
             commands::get_agy_usage,
             commands::get_t3_cli_status,
             commands::open_t3_project,
-            commands::sync_t3_project_registration,
             commands::list_t3_project_threads,
             commands::start_t3_thread,
-            commands::get_t3_environment_status,
             commands::get_t3_overview,
             commands::launch_t3_app,
             commands::cancel_t3_batch_operation,
@@ -2374,7 +2346,6 @@ pub fn run() {
             commands::floating_ball_open_t3_thread_preview,
             commands::floating_ball_open_session_progress,
             commands::get_floating_ball_show_t3,
-            commands::set_floating_ball_show_t3,
             commands::list_t3_project_activity_map,
             commands::list_unmanaged_t3_projects,
             commands::adopt_t3_projects_as_active,
@@ -2382,7 +2353,6 @@ pub fn run() {
             commands::sync_projects_batch_to_sessions,
             commands::sync_all_projects_to_sessions,
             commands::pull_t3_state_to_projects,
-            commands::restore_project_sessions,
             commands::get_codex_cli_status,
             commands::open_codex_init_terminal,
             commands::open_codex_continue_terminal,
@@ -2393,8 +2363,6 @@ pub fn run() {
             commands::list_codex_sessions_cmd,
             commands::archive_codex_session_cmd,
             commands::apply_archive_action,
-            commands::archive_agy_sessions,
-            commands::restore_agy_sessions,
             commands::retry_pending_archives,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
@@ -2414,8 +2382,6 @@ pub fn run() {
             commands::read_cli_skill_doc,
             commands::batch_reinstall_companion_clis,
             commands::sync_cli_skill_to_engines,
-            commands::inspect_cli_commands,
-            commands::run_cli_command,
             commands::get_global_ai_assets_inventory,
             commands::get_cached_ai_update_radar,
             commands::check_ai_asset_updates,

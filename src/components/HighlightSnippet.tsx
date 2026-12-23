@@ -63,11 +63,9 @@ export function splitHighlightSegments(
 export function HighlightSnippet({
   text,
   query,
-  className,
 }: {
   text: string;
   query: string;
-  className?: string;
 }) {
   const segments = useMemo(
     () => splitHighlightSegments(text, query),
@@ -75,7 +73,7 @@ export function HighlightSnippet({
   );
 
   return (
-    <span className={className}>
+    <span>
       {segments.map((seg, idx) =>
         seg.hit ? (
           <mark

@@ -49,7 +49,6 @@ import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
 import { HighlightSnippet } from "./HighlightSnippet";
-import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 
 type StealthStatusTab = "visible" | "hidden" | "deleted";
@@ -249,8 +248,6 @@ export function AgentStealthPage({
   overview,
   loading,
   lastAutoHideRun = null,
-  initialProjectFilter = null,
-  onClearInitialProjectFilter,
   onReloadOverview,
   onRecordSessionProgress,
   promptProgressOnSessionClose = true,
@@ -261,8 +258,6 @@ export function AgentStealthPage({
   overview: AgentStealthOverview | null;
   loading: boolean;
   lastAutoHideRun?: AutoHideRunInfo | null;
-  initialProjectFilter?: SessionsProjectFilter | null;
-  onClearInitialProjectFilter?: () => void;
   onReloadOverview: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   promptProgressOnSessionClose?: boolean;
@@ -285,8 +280,6 @@ export function AgentStealthPage({
     try {
       const v = window.localStorage.getItem("ai-pm-stealth-layout-mode-v1");
       if (v === "projects" || v === "sessions") return v;
-      const legacy = window.localStorage.getItem("ai-pm-stealth-view-mode-v1");
-      if (legacy === "projects" || legacy === "sessions") return legacy;
     } catch {}
     return "projects";
   });
@@ -467,31 +460,6 @@ export function AgentStealthPage({
     } catch {}
   }, [statusTab, layoutMode, visibleFilter, ageFilter, query]);
 
-  useEffect(() => {
-    if (!initialProjectFilter) return;
-    const targetKey = normalizeWinPathKey(initialProjectFilter.projectPath);
-    const leaf =
-      initialProjectFilter.projectPath.split(/[\\/]/).filter(Boolean).pop() ||
-      initialProjectFilter.projectName;
-    const hasVisible = (overview?.visibleAgents ?? []).some((a) =>
-      cwdMatchesProject(a.cwd, initialProjectFilter.projectPath)
-    );
-    const hasHidden = (overview?.hiddenAgents ?? []).some((h) =>
-      cwdMatchesProject(h.cwd, initialProjectFilter.projectPath)
-    );
-    setStatusTab(!hasVisible && hasHidden ? "hidden" : "visible");
-    setLayoutMode("projects");
-    setVisibleProjectFilter("all");
-    setQuery(leaf);
-    if (targetKey) {
-      setExpandedProjects((prev) => {
-        const next = new Set(prev);
-        next.add(targetKey);
-        return next;
-      });
-    }
-    onClearInitialProjectFilter?.();
-  }, [initialProjectFilter, overview, onClearInitialProjectFilter]);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastSkippedMsg, setLastSkippedMsg] = useState<string | null>(null);

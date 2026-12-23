@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { ProjectRankRecord, RankingsSnapshot, SessionRankRecord } from "../types";
 import {
   buildGroupRankings,
-  buildPortfolioQuadrants,
   filterAndSortProjects,
   filterAndSortSessions,
   formatGroupRankingMarkdown,
@@ -250,10 +249,6 @@ describe("rankingMarkdown helpers", () => {
 
     expect(formatTokenDeltaBadge(core)?.label).toBe("↑48%");
     expect(formatTokenDeltaBadge(sandbox)?.label).toBe("新进");
-
-    const quads = buildPortfolioQuadrants([core, sandbox, risky], true);
-    expect(quads.stars[0].projectId).toBe("core");
-    expect(quads.watch.map((p) => p.projectId)).toEqual(["rk"]);
   });
 
   it("aggregates projects into category tracks with shares and top champions", () => {
@@ -351,10 +346,6 @@ describe("rankingMarkdown helpers", () => {
         archiveMode: "exclude",
       }).map((p) => p.projectId)
     ).toEqual(["r"]);
-
-    const quads = buildPortfolioQuadrants([healthy, hidden, risky], false);
-    expect(quads.stars.map((p) => p.projectId)).toEqual(["r"]);
-    expect(quads.watch.map((p) => p.projectId)).toEqual(["r"]);
 
     const opusSession = makeSession({
       id: "opus1",

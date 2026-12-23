@@ -17,7 +17,7 @@ use crate::codex::{self, CodexSessionEntry};
 use crate::db::Database;
 use crate::git_ops::is_lock_or_generated_path;
 use crate::models::{normalize_display_path, AgySessionEntry, ProjectRecord};
-use crate::token_usage::DailyTokenBucket;
+use crate::token_usage_range::DailyTokenBucket;
 use crate::token_usage_range::{clean_claude_prompt_candidate, has_bytes, timezone_key};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use rayon::prelude::*;
@@ -455,8 +455,8 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
         .optional()
         .unwrap_or(None);
     if cleaned_legacy.as_deref() != Some(TELEMETRY_SCHEMA_VERSION) {
-        let _ = conn.execute("DELETE FROM jsonl_token_cache", []);
-        let _ = conn.execute("DELETE FROM jsonl_token_range_cache", []);
+        let _ = conn.execute("DROP TABLE IF EXISTS jsonl_token_cache", []);
+        let _ = conn.execute("DROP TABLE IF EXISTS jsonl_token_range_cache", []);
         let _ = conn.execute(
             "INSERT INTO telemetry_meta (key, value) VALUES ('legacy_token_tables_purged', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",

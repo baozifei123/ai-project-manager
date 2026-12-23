@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
+import { ENGINE_UI_META } from "../lib/aiEngine";
 import {
   ARCHIVE_CHANGED_EVENT,
   resumeSession,
@@ -58,26 +59,10 @@ export const ENGINE_BADGE: Record<
   AiEngine,
   { label: string; shortLabel: string; cls: string }
 > = {
-  t3: {
-    label: "T3",
-    shortLabel: "T3",
-    cls: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
-  },
-  claude: {
-    label: "Claude",
-    shortLabel: "CC",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  },
-  agy: {
-    label: "AGY",
-    shortLabel: "AGY",
-    cls: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
-  },
-  codex: {
-    label: "Codex",
-    shortLabel: "CDX",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  },
+  t3: { label: ENGINE_UI_META.t3.label, shortLabel: ENGINE_UI_META.t3.shortLabel, cls: ENGINE_UI_META.t3.badgeClass },
+  claude: { label: ENGINE_UI_META.claude.label, shortLabel: ENGINE_UI_META.claude.shortLabel, cls: ENGINE_UI_META.claude.badgeClass },
+  agy: { label: ENGINE_UI_META.agy.label, shortLabel: ENGINE_UI_META.agy.shortLabel, cls: ENGINE_UI_META.agy.badgeClass },
+  codex: { label: ENGINE_UI_META.codex.label, shortLabel: ENGINE_UI_META.codex.shortLabel, cls: ENGINE_UI_META.codex.badgeClass },
 };
 
 function parseIsoEpochSecs(iso: string | null | undefined): number | null {

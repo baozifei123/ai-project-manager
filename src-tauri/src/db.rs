@@ -75,17 +75,6 @@ pub struct AssetTrashRow {
 pub type ProjectStringListMap = HashMap<String, Vec<String>>;
 pub type PeriodDoneAndProgressMaps = (ProjectStringListMap, ProjectStringListMap);
 
-pub type LegacyTokenCacheRow = (i64, i64, Option<String>, String);
-
-#[derive(Debug, Clone)]
-pub struct TokenRangeCacheEntry {
-    pub file_path: String,
-    pub mtime_nanos: String,
-    pub file_size: i64,
-    pub timezone_key: String,
-    pub summary_json: String,
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenCacheStats {
@@ -254,22 +243,6 @@ impl Database {
             CREATE TABLE IF NOT EXISTS session_read_watermarks (
                 job_id TEXT PRIMARY KEY,
                 seen_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS jsonl_token_cache (
-                file_path TEXT PRIMARY KEY,
-                mtime_secs INTEGER NOT NULL,
-                file_size INTEGER NOT NULL,
-                cwd TEXT,
-                daily_json TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS jsonl_token_range_cache (
-                file_path TEXT PRIMARY KEY,
-                mtime_nanos TEXT NOT NULL,
-                file_size INTEGER NOT NULL,
-                timezone_key TEXT NOT NULL,
-                summary_json TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS skill_custom_tags (
@@ -856,15 +829,6 @@ impl Database {
             created_at: now.clone(),
             updated_at: now,
         })
-    }
-
-    /// Batch upsert discovered directories inside a single SQLite transaction (eliminates O(D) autocommit overhead).
-    pub fn upsert_discovered_projects_batch(&self, raw_paths: &[String]) -> Result<(), String> {
-        let items: Vec<(String, LifecycleStage)> = raw_paths
-            .iter()
-            .map(|p| (p.clone(), LifecycleStage::Inbox))
-            .collect();
-        self.upsert_discovered_projects_with_stage(&items).map(|_| ())
     }
 
     /// Upsert discovered projects with explicit initial stage for newly inserted records.
@@ -1898,13 +1862,6 @@ impl Database {
             }
         }
         Ok(out)
-    }
-
-    pub fn list_period_done_changes_and_progress(
-        &self,
-        cutoff_iso: &str,
-    ) -> Result<PeriodDoneAndProgressMaps, String> {
-        self.list_period_done_changes_and_progress_range(cutoff_iso, None)
     }
 
     pub fn list_period_done_changes_and_progress_range(
@@ -3276,165 +3233,9 @@ impl Database {
         Ok(())
     }
 
-    // --- JSONL Token Usage Cache ---
-
-    pub fn load_jsonl_token_cache(
-        &self,
-    ) -> Result<HashMap<String, LegacyTokenCacheRow>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT file_path, mtime_secs, file_size, cwd, daily_json FROM jsonl_token_cache")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        let mut map = std::collections::HashMap::new();
-        for row in rows {
-            let (fp, mtime, size, cwd, json) = row.map_err(|e| e.to_string())?;
-            map.insert(fp, (mtime, size, cwd, json));
-        }
-        Ok(map)
-    }
-
-    pub fn upsert_jsonl_token_cache_batch(
-        &self,
-        entries: &[(String, i64, i64, Option<String>, String)],
-    ) -> Result<(), String> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT INTO jsonl_token_cache (file_path, mtime_secs, file_size, cwd, daily_json)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
-                     ON CONFLICT(file_path) DO UPDATE SET
-                       mtime_secs = excluded.mtime_secs,
-                       file_size = excluded.file_size,
-                       cwd = excluded.cwd,
-                       daily_json = excluded.daily_json",
-                )
-                .map_err(|e| e.to_string())?;
-            for (fp, mtime, size, cwd, json) in entries {
-                stmt.execute(params![fp, mtime, size, cwd, json])
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
-    }
-
-    pub fn load_token_range_cache(&self) -> Result<HashMap<String, TokenRangeCacheEntry>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare(
-            "SELECT file_path, mtime_nanos, file_size, timezone_key, summary_json FROM jsonl_token_range_cache",
-        ).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map([], |row| {
-            Ok(TokenRangeCacheEntry {
-                file_path: row.get(0)?,
-                mtime_nanos: row.get(1)?,
-                file_size: row.get(2)?,
-                timezone_key: row.get(3)?,
-                summary_json: row.get(4)?,
-            })
-        }).map_err(|e| e.to_string())?;
-        let mut entries = HashMap::new();
-        for row in rows {
-            let entry = row.map_err(|e| e.to_string())?;
-            entries.insert(entry.file_path.clone(), entry);
-        }
-        Ok(entries)
-    }
-
-    pub fn upsert_token_range_cache(&self, entries: &[TokenRangeCacheEntry]) -> Result<(), String> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO jsonl_token_range_cache (file_path, mtime_nanos, file_size, timezone_key, summary_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(file_path) DO UPDATE SET mtime_nanos = excluded.mtime_nanos,
-                   file_size = excluded.file_size, timezone_key = excluded.timezone_key,
-                   summary_json = excluded.summary_json",
-            ).map_err(|e| e.to_string())?;
-            for entry in entries {
-                stmt.execute(params![
-                    entry.file_path, entry.mtime_nanos, entry.file_size,
-                    entry.timezone_key, entry.summary_json
-                ]).map_err(|e| e.to_string())?;
-            }
-        }
-        tx.commit().map_err(|e| e.to_string())
-    }
-
-    pub fn prune_token_range_cache(&self, valid_paths: &HashSet<String>) -> Result<usize, String> {
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let existing: Vec<String> = {
-            let mut stmt = conn
-                .prepare("SELECT file_path FROM jsonl_token_range_cache")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|e| e.to_string())?;
-            let mut list = Vec::new();
-            for r in rows {
-                list.push(r.map_err(|e| e.to_string())?);
-            }
-            list
-        };
-        let stale: Vec<String> = existing
-            .into_iter()
-            .filter(|fp| !valid_paths.contains(fp))
-            .collect();
-        if stale.is_empty() {
-            return Ok(0);
-        }
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let mut removed = 0usize;
-        {
-            let mut stmt = tx
-                .prepare("DELETE FROM jsonl_token_range_cache WHERE file_path = ?1")
-                .map_err(|e| e.to_string())?;
-            for fp in &stale {
-                removed += stmt.execute(params![fp]).map_err(|e| e.to_string())?;
-            }
-        }
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(removed)
-    }
+    // --- ULTE Telemetry & Token Cache Stats ---
 
     pub fn get_token_cache_stats(&self) -> Result<TokenCacheStats, String> {
-        let (legacy_range_count, legacy_range_bytes, legacy_entry_count, legacy_bytes) = {
-            let conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let (lrc, lrb): (i64, i64) = conn
-                .query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(summary_json)), 0) FROM jsonl_token_range_cache",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| e.to_string())?;
-            let (lec, lb): (i64, i64) = conn
-                .query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(LENGTH(daily_json)), 0) FROM jsonl_token_cache",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| e.to_string())?;
-            (lrc.max(0) as u64, lrb.max(0) as u64, lec.max(0) as u64, lb.max(0) as u64)
-        };
         let ulte = crate::telemetry::get_telemetry_status(self).unwrap_or_default();
         let ulte_total_entries = ulte
             .git_commits_indexed
@@ -3444,28 +3245,15 @@ impl Database {
             .saturating_add(ulte.agy_sessions_indexed)
             .saturating_add(ulte.cc_switch_hourly_rows);
         Ok(TokenCacheStats {
-            range_entry_count: legacy_range_count.saturating_add(ulte_total_entries),
-            range_bytes: legacy_range_bytes.saturating_add(ulte.estimated_bytes),
-            legacy_entry_count,
-            legacy_bytes,
+            range_entry_count: ulte_total_entries,
+            range_bytes: ulte.estimated_bytes,
+            legacy_entry_count: 0,
+            legacy_bytes: 0,
         })
     }
 
     pub fn clear_token_usage_cache(&self) -> Result<u64, String> {
-        let cleared_legacy = {
-            let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let a = tx
-                .execute("DELETE FROM jsonl_token_range_cache", [])
-                .map_err(|e| e.to_string())? as u64;
-            let b = tx
-                .execute("DELETE FROM jsonl_token_cache", [])
-                .map_err(|e| e.to_string())? as u64;
-            tx.commit().map_err(|e| e.to_string())?;
-            a + b
-        };
-        let cleared_ulte = crate::telemetry::clear_telemetry_locked(self)?;
-        Ok(cleared_legacy.saturating_add(cleared_ulte))
+        crate::telemetry::clear_telemetry_locked(self)
     }
 
     pub fn get_window_geometry(&self) -> Option<WindowGeometry> {

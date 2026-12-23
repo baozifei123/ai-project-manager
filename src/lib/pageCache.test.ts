@@ -11,14 +11,10 @@ import {
   getCachedChangePool,
   getCachedCliToolboxOverview,
   getCachedT3Overview,
-  getCachedTodayHighChanges,
-  invalidateAiAssetsInventoryCache,
-  invalidateCliToolboxOverviewCache,
   setCachedAiAssetsInventory,
   setCachedChangePool,
   setCachedCliToolboxOverview,
   setCachedT3Overview,
-  setCachedTodayHighChanges,
 } from "./pageCache";
 
 describe("pageCache", () => {
@@ -26,7 +22,7 @@ describe("pageCache", () => {
     clearAllPageCaches();
   });
 
-  it("caches and clears T3 overview (case-insensitive home override), Today high changes, and Change Pool buckets", () => {
+  it("caches and clears T3 overview (case-insensitive home override) and Change Pool buckets", () => {
     const mockOverview = { totalProjects: 3 } as unknown as T3Overview;
     const mockOpen = [{ id: "1" }] as unknown as GlobalChangeItem[];
     const mockAll = [{ id: "1" }, { id: "2" }] as unknown as GlobalChangeItem[];
@@ -38,9 +34,6 @@ describe("pageCache", () => {
     setCachedT3Overview("C:\\Users\\Demo\\.t3", mockOverview);
     expect(getCachedT3Overview("c:\\users\\demo\\.t3")).toBe(mockOverview);
 
-    setCachedTodayHighChanges(mockOpen);
-    expect(getCachedTodayHighChanges()).toBe(mockOpen);
-
     setCachedChangePool(false, mockOpen);
     setCachedChangePool(true, mockAll);
     expect(getCachedChangePool(false)).toBe(mockOpen);
@@ -48,11 +41,10 @@ describe("pageCache", () => {
 
     clearAllPageCaches();
     expect(getCachedT3Overview(null)).toBeNull();
-    expect(getCachedTodayHighChanges()).toBeNull();
     expect(getCachedChangePool(false)).toBeNull();
   });
 
-  it("caches and invalidates AI Assets inventory and CLI Toolbox overview", () => {
+  it("caches and clears AI Assets inventory and CLI Toolbox overview", () => {
     const mockAssets = {
       plugins: [],
       marketplaces: [],
@@ -70,15 +62,6 @@ describe("pageCache", () => {
     expect(getCachedAiAssetsInventory()).toBe(mockAssets);
     expect(getCachedCliToolboxOverview()).toBe(mockCli);
 
-    invalidateAiAssetsInventoryCache();
-    expect(getCachedAiAssetsInventory()).toBeNull();
-    expect(getCachedCliToolboxOverview()).toBe(mockCli);
-
-    invalidateCliToolboxOverviewCache();
-    expect(getCachedCliToolboxOverview()).toBeNull();
-
-    setCachedAiAssetsInventory(mockAssets);
-    setCachedCliToolboxOverview(mockCli);
     clearAllPageCaches();
     expect(getCachedAiAssetsInventory()).toBeNull();
     expect(getCachedCliToolboxOverview()).toBeNull();

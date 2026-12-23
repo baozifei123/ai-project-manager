@@ -7,6 +7,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { ENGINE_UI_META } from "../lib/aiEngine";
 import { resumeSession } from "../lib/archive";
 import { formatRelativeTime } from "../lib/promptBundle";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
@@ -34,28 +35,8 @@ function engineBadgeStyle(engine: UnifiedHit["engine"]): {
   label: string;
   cls: string;
 } {
-  switch (engine) {
-    case "t3":
-      return {
-        label: "T3",
-        cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-      };
-    case "codex":
-      return {
-        label: "Codex",
-        cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-      };
-    case "agy":
-      return {
-        label: "AGY",
-        cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
-      };
-    default:
-      return {
-        label: "Claude",
-        cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
-      };
-  }
+  const meta = ENGINE_UI_META[engine];
+  return { label: meta.label, cls: meta.chipClass };
 }
 
 export function OverviewConversationHitsStrip({

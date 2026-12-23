@@ -12,7 +12,6 @@ import type {
 // while revalidating silently in the background.
 
 const t3OverviewCache = new Map<string, T3Overview>();
-let todayHighChangesCache: GlobalChangeItem[] | null = null;
 const changePoolCache = new Map<string, GlobalChangeItem[]>();
 let aiAssetsInventoryCache: GlobalAiAssetsInventory | null = null;
 let cliToolboxOverviewCache: CliToolboxOverview | null = null;
@@ -39,14 +38,6 @@ export function invalidateT3OverviewCache(): void {
   t3OverviewCache.clear();
 }
 
-export function getCachedTodayHighChanges(): GlobalChangeItem[] | null {
-  return todayHighChangesCache;
-}
-
-export function setCachedTodayHighChanges(items: GlobalChangeItem[]): void {
-  todayHighChangesCache = items;
-}
-
 export function getCachedChangePool(includeClosed: boolean): GlobalChangeItem[] | null {
   return changePoolCache.get(includeClosed ? "all" : "open") ?? null;
 }
@@ -66,20 +57,12 @@ export function setCachedAiAssetsInventory(inv: GlobalAiAssetsInventory): void {
   aiAssetsInventoryCache = inv;
 }
 
-export function invalidateAiAssetsInventoryCache(): void {
-  aiAssetsInventoryCache = null;
-}
-
 export function getCachedCliToolboxOverview(): CliToolboxOverview | null {
   return cliToolboxOverviewCache;
 }
 
 export function setCachedCliToolboxOverview(ov: CliToolboxOverview): void {
   cliToolboxOverviewCache = ov;
-}
-
-export function invalidateCliToolboxOverviewCache(): void {
-  cliToolboxOverviewCache = null;
 }
 
 export function getCachedPeriodReport(rangeKey: string): PeriodReport | null {
@@ -140,7 +123,6 @@ export function invalidateShowcaseSnapshotCache(): void {
 
 export function clearAllPageCaches(): void {
   t3OverviewCache.clear();
-  todayHighChangesCache = null;
   changePoolCache.clear();
   aiAssetsInventoryCache = null;
   cliToolboxOverviewCache = null;

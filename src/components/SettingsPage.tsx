@@ -890,8 +890,8 @@ export function SettingsPage({
         </section>
         )}
 
-        {/* Claude Folder Trust Governance (Tab 1: AI Engines) */}
-        {settingsTab === "engines" && (claudeEnabled || agyEnabled) && (
+        {/* Folder Trust Governance (Tab 1: AI Engines) */}
+        {settingsTab === "engines" && (claudeEnabled || agyEnabled || codexEnabled) && (
         <ClaudeTrustCard
           autoTrustEnabled={draft.autoTrustManagedProjects ?? true}
           onToggleAutoTrust={(enabled) => {

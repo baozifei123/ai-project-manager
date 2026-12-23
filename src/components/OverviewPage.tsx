@@ -58,10 +58,7 @@ import { api } from "../api";
 import {
   useClickVsDoubleClick,
 } from "../lib/clickVsDoubleClick";
-import {
-  matchProjectAlertStatus,
-  type CrossEngineAlertSummary,
-} from "../lib/unifiedRadar";
+import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
 const BatchApplyPresetModal = lazy(() =>
   import("./ai-config/BatchApplyPresetModal").then((m) => ({
     default: m.BatchApplyPresetModal,
@@ -82,7 +79,6 @@ import {
   type AiEngine,
   type LifecycleStage,
   type Priority,
-  type ProjectKind,
   type ProjectView,
   type T3ProjectActivitySummary,
 } from "../types";
@@ -100,7 +96,6 @@ import {
   describeProjectTemperature,
   hasAnyHealthAttention,
   isGovernanceColsActive,
-  isProjectDormant,
   matchesSavedView,
   sortProjects,
   tagChipClass,
@@ -234,7 +229,6 @@ interface OverviewUiSnapshot {
   stageFilter: LifecycleStage | "all";
   healthFilter: HealthFilter | null;
   attentionOnly?: boolean;
-  dormantOnly?: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
   agentFilter: "live" | "in_agent_view" | "hidden" | null;
   tagFilter?: string | null;
@@ -301,7 +295,6 @@ export interface OverviewPageProps {
   stealthOverview: AgentStealthOverview | null;
   t3ActivityMap?: Record<string, T3ProjectActivitySummary>;
   crossEngineAlerts?: CrossEngineAlertSummary | null;
-  onOpenSessionsRadar?: () => void;
   onStealthChanged: () => void;
   inspectedProjectId?: string | null;
   onOpenProject: (id: string) => void;
@@ -310,7 +303,6 @@ export interface OverviewPageProps {
   onQuickChangeStage: (id: string, stage: LifecycleStage) => void;
   onQuickChangePriority: (id: string, priority: Priority) => void;
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
-  onQuickChangeProjectKind: (id: string, kind: ProjectKind) => void;
   onTogglePin: (p: ProjectView) => void;
   onToggleProtectProject?: (p: ProjectView) => void;
   onToggleHideProject?: (p: ProjectView) => void;
@@ -417,7 +409,6 @@ const OverviewContent = memo(function OverviewContent({
   stealthOverview,
   t3ActivityMap,
   crossEngineAlerts = null,
-  onOpenSessionsRadar,
   onStealthChanged,
   inspectedProjectId = null,
   onOpenProject,
@@ -426,7 +417,6 @@ const OverviewContent = memo(function OverviewContent({
   onQuickChangeStage,
   onQuickChangePriority,
   onQuickChangeGroup,
-  onQuickChangeProjectKind: _onQuickChangeProjectKind,
   onTogglePin,
   onToggleProtectProject,
   onToggleHideProject,
@@ -463,7 +453,6 @@ const OverviewContent = memo(function OverviewContent({
     (id) => onOpenProject(id),
     (id) => (onDeepOpenProject ?? onOpenProject)(id)
   );
-  const [activeAiOnly, setActiveAiOnly] = useState(false);
   const [compactHealthMode, setCompactHealthMode] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("ai-pm-overview-compact-health-v1") === "1";
@@ -627,9 +616,6 @@ const OverviewContent = memo(function OverviewContent({
   const [attentionOnly, setAttentionOnly] = useState<boolean>(
     initialUi.attentionOnly ?? false
   );
-  const [dormantOnly, setDormantOnly] = useState<boolean>(
-    initialUi.dormantOnly ?? false
-  );
   const [temperatureFilter, setTemperatureFilter] =
     useState<ProjectTemperatureTier | null>(
       initialUi.temperatureFilter ?? null
@@ -707,7 +693,6 @@ const OverviewContent = memo(function OverviewContent({
         stageFilter,
         healthFilter,
         attentionOnly,
-        dormantOnly,
         temperatureFilter,
         agentFilter,
         tagFilter,
@@ -732,7 +717,6 @@ const OverviewContent = memo(function OverviewContent({
     stageFilter,
     healthFilter,
     attentionOnly,
-    dormantOnly,
     temperatureFilter,
     agentFilter,
     tagFilter,
@@ -943,21 +927,19 @@ const OverviewContent = memo(function OverviewContent({
   }, [projects, stealthOverview]);
 
 
-  const includeArchived = stageFilter === "archived";
-
   const agentCounts = useMemo(() => {
     let live = 0;
     let inView = 0;
     let hidden = 0;
     for (const p of projects) {
-      if (isArchived(p) !== includeArchived) continue;
+      if (isArchived(p)) continue;
       const stats = getProjectStealthStats(stealthOverview, p.path);
       if (stats.liveCount > 0) live += 1;
       if (stats.visible.length > 0) inView += 1;
       if (stats.hidden.length > 0) hidden += 1;
     }
     return { live, inView, hidden };
-  }, [projects, stealthOverview, includeArchived]);
+  }, [projects, stealthOverview]);
 
   const summaryStats = useMemo(() => {
     const visibleMain = projects.filter(
@@ -996,7 +978,7 @@ const OverviewContent = memo(function OverviewContent({
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of projects) {
-      if (isArchived(p) !== includeArchived) continue;
+      if (isArchived(p)) continue;
       for (const raw of p.tags) {
         const t = raw.trim();
         if (!t) continue;
@@ -1008,7 +990,7 @@ const OverviewContent = memo(function OverviewContent({
       .sort(
         (a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-CN")
       );
-  }, [projects, includeArchived]);
+  }, [projects]);
 
   const builtinViewCounts = useMemo(() => {
     const main = projects.filter(
@@ -1035,7 +1017,6 @@ const OverviewContent = memo(function OverviewContent({
       includeArchived: showArchivedInMain,
       healthFilter,
       attentionOnly,
-      dormantOnly,
       temperatureFilter,
       agentFilter,
       tagFilter,
@@ -1049,7 +1030,6 @@ const OverviewContent = memo(function OverviewContent({
       showArchivedInMain,
       healthFilter,
       attentionOnly,
-      dormantOnly,
       temperatureFilter,
       agentFilter,
       tagFilter,
@@ -1065,7 +1045,6 @@ const OverviewContent = memo(function OverviewContent({
     setShowArchivedInMain(Boolean(v.includeArchived));
     setHealthFilter(v.healthFilter ?? null);
     setAttentionOnly(Boolean(v.attentionOnly));
-    setDormantOnly(Boolean(v.dormantOnly));
     setTemperatureFilter(v.temperatureFilter ?? null);
     setAgentFilter(v.agentFilter ?? null);
     setTagFilter(v.tagFilter ?? null);
@@ -1087,7 +1066,6 @@ const OverviewContent = memo(function OverviewContent({
       includeArchived: showArchivedInMain,
       healthFilter,
       attentionOnly,
-      dormantOnly,
       temperatureFilter,
       agentFilter,
       tagFilter,
@@ -1133,17 +1111,11 @@ const OverviewContent = memo(function OverviewContent({
       if (attentionOnly && !hasAnyHealthAttention(p)) {
         return false;
       }
-      if (dormantOnly && !isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)) {
-        return false;
-      }
       if (
         temperatureFilter &&
         describeProjectTemperature(p, stealthOverview, nowSec, t3ActivityMap)
           .tier !== temperatureFilter
       ) {
-        return false;
-      }
-      if (activeAiOnly && !matchProjectAlertStatus(p.path, crossEngineAlerts)) {
         return false;
       }
       if (tagFilter && !p.tags.includes(tagFilter)) {
@@ -1189,10 +1161,7 @@ const OverviewContent = memo(function OverviewContent({
     showArchivedInMain,
     healthFilter,
     attentionOnly,
-    dormantOnly,
     temperatureFilter,
-    activeAiOnly,
-    crossEngineAlerts,
     agentFilter,
     tagFilter,
     stealthOverview,
@@ -2166,7 +2135,7 @@ const OverviewContent = memo(function OverviewContent({
                             const count = projects.filter(
                               (p) =>
                                 !p.isMissing &&
-                                isArchived(p) === includeArchived &&
+                                !isArchived(p) &&
                                 describeProjectTemperature(
                                   p,
                                   stealthOverview,
@@ -2180,7 +2149,6 @@ const OverviewContent = memo(function OverviewContent({
                                 type="button"
                                 data-testid={`filter-temp-${tf.tier}`}
                                 onClick={() => {
-                                  setDormantOnly(false);
                                   setTemperatureFilter(active ? null : tf.tier);
                                 }}
                                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
@@ -2255,7 +2223,7 @@ const OverviewContent = memo(function OverviewContent({
                               const active = healthFilter === item.id;
                               const count = projects.filter(
                                 (p) =>
-                                  isArchived(p) === includeArchived &&
+                                  !isArchived(p) &&
                                   matchesHealthFilter(p, item.id)
                               ).length;
                               return (
@@ -2283,7 +2251,7 @@ const OverviewContent = memo(function OverviewContent({
                         </div>
                       ))}
 
-                      {(filterCount > 0 || attentionOnly || dormantOnly) && (
+                      {(filterCount > 0 || attentionOnly) && (
                         <div className="border-t border-[var(--border-hairline)] pt-2">
                           <button
                             type="button"
@@ -2291,7 +2259,6 @@ const OverviewContent = memo(function OverviewContent({
                               setStageFilter("all");
                               setHealthFilter(null);
                               setAttentionOnly(false);
-                              setDormantOnly(false);
                               setTemperatureFilter(null);
                               setAgentFilter(null);
                               setTagFilter(null);
@@ -2497,7 +2464,6 @@ const OverviewContent = memo(function OverviewContent({
         {(healthFilter ||
           tagFilter ||
           temperatureFilter ||
-          activeAiOnly ||
           (stageFilter !== "all" && stageFilter !== "active") ||
           (agentFilter && agentFilter !== "live")) && (
           <div
@@ -2505,16 +2471,6 @@ const OverviewContent = memo(function OverviewContent({
             className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/60 pt-2 text-[11px]"
           >
             <span className="text-[var(--text-muted)]">已筛选</span>
-            {activeAiOnly && (
-              <button
-                type="button"
-                onClick={() => setActiveAiOnly(false)}
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 hover:bg-emerald-500/18 dark:text-emerald-300"
-              >
-                <span>AI 告警/运行中</span>
-                <X className="h-2.5 w-2.5" />
-              </button>
-            )}
             {stageFilter !== "all" && stageFilter !== "active" && (
               <button
                 type="button"
@@ -2583,9 +2539,7 @@ const OverviewContent = memo(function OverviewContent({
                 setShowArchivedInMain(false);
                 setHealthFilter(null);
                 setAttentionOnly(false);
-                setDormantOnly(false);
                 setTemperatureFilter(null);
-                setActiveAiOnly(false);
                 setAgentFilter(null);
                 setTagFilter(null);
               }}
@@ -2617,38 +2571,6 @@ const OverviewContent = memo(function OverviewContent({
         onToast={onToast}
       />
 
-      {/* Active AI filter indicator (Live AI pulse is now unified in the top TitleBar; unmanaged T3 alerts live in the Notification Bell) */}
-      {activeAiOnly && (
-        <div
-          data-testid="overview-live-ai-strip"
-          className="mx-5 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-1.5 text-[11.5px]"
-        >
-          <span className="font-medium text-[var(--text-primary)]">
-            当前仅显示有活跃 AI 会话或告警的项目
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="overview-active-ai-toggle"
-              onClick={() => setActiveAiOnly(false)}
-              className="rounded-md border border-[var(--accent-border)] bg-[var(--surface-panel)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:brightness-95"
-            >
-              清除筛选 ×
-            </button>
-            {onOpenSessionsRadar && (
-              <button
-                type="button"
-                onClick={onOpenSessionsRadar}
-                className="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
-              >
-                脉冲雷达
-                <ArrowUpRight className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Main Content */}
       <div
         ref={viewMode === "table" && filtered.length > 0 ? undefined : scrollRef}
@@ -2671,7 +2593,6 @@ const OverviewContent = memo(function OverviewContent({
               </p>
               {(healthFilter ||
                 attentionOnly ||
-                dormantOnly ||
                 agentFilter ||
                 tagFilter ||
                 search ||
@@ -2682,7 +2603,6 @@ const OverviewContent = memo(function OverviewContent({
                     setStageFilter("all");
                     setHealthFilter(null);
                     setAttentionOnly(false);
-                    setDormantOnly(false);
                     setAgentFilter(null);
                     setTagFilter(null);
                   }}

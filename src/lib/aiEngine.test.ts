@@ -3,7 +3,6 @@ import {
   engineDisplayName,
   engineShortTag,
   getEnabledEngines,
-  isEngineEnabled,
   resolveEffectiveEngine,
 } from "./aiEngine";
 
@@ -22,15 +21,6 @@ describe("aiEngine active engine helpers", () => {
     expect(
       getEnabledEngines({ enabledAiEngines: ["t3", "agy", "t3", "codex"] })
     ).toEqual(["t3", "agy", "codex"]);
-    expect(
-      isEngineEnabled("claude", { enabledAiEngines: ["t3", "agy"] })
-    ).toBe(false);
-    expect(isEngineEnabled("t3", { enabledAiEngines: ["t3", "agy"] })).toBe(
-      true
-    );
-    expect(isEngineEnabled("codex", { enabledAiEngines: ["codex"] })).toBe(
-      true
-    );
   });
 
   it("falls back to enabled engines when preferred or default engine is disabled", () => {

@@ -9,21 +9,20 @@ use crate::claude_config;
 use crate::db::Database;
 use crate::git_ops;
 use crate::models::{
-    AgyCliStatus, AgySessionEntry, AgySyncReport, AgyTrustOverview, AgyUsageReport,
+    AgyCliStatus, AgySyncReport, AgyTrustOverview, AgyUsageReport,
     AiConfigPreset, AppSettings, ArchiveReleaseInput, BackupPayload, BatchActionReport,
     ChangeItem, ClaudeTrustFixReport, ClaudeTrustOverview, CreateChangeItemInput,
     CreateProjectScaffoldInput, ExternalLocalSkillItem, GitMergeResult, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, GlobalChangeItem, IgnoredDirectory, LifecycleStage,
     MarketplacePluginItem, OnlineSkillItem, PeriodReport, PluginInstallResult, PresetApplyPreview,
     Priority, ProgressEntry, ProjectAgyProfile, ProjectAiProfile, ProjectDetail,
-    ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, SaveAiPresetInput, ScanRoot, SessionSummaryExtract, SkillItemInfo,
-    SkillOverrideUpdate, T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
+    ProjectDocsAndMemory, ProjectMcpServerInput, ProjectView, SaveAiPresetInput, ScanRoot,
+    SessionSummaryExtract, SkillOverrideUpdate, T3CliStatus, T3ThreadItem, T3ThreadLaunchReport,
     UpdateBehaviorSettingsInput, UpdateChangeItemInput, UpdateProjectInput,
 };
 use crate::scanner;
 use crate::session_search::{SessionIndexStats, SessionSearchResponse};
 use crate::skill_security::SkillSecurityReport;
-use crate::t3_code;
 use crate::AppPaths;
 use std::fs;
 use std::path::Path;
@@ -289,22 +288,6 @@ pub async fn list_unmanaged_session_dirs(
 }
 
 #[tauri::command]
-pub async fn run_project_discovery(
-    app: AppHandle,
-    db: State<'_, Database>,
-    dry_run: Option<bool>,
-) -> Result<crate::models::ProjectDiscoveryReport, String> {
-    let db = db.inner().clone();
-    let dry = dry_run.unwrap_or(false);
-    let rep =
-        run_blocking(move || crate::discovery::discover_and_ingest_projects(&db, dry, None)).await?;
-    if !dry && !rep.ingested.is_empty() {
-        let _ = app.emit("projects-auto-discovered", &rep.ingested);
-    }
-    Ok(rep)
-}
-
-#[tauri::command]
 pub async fn get_global_digest(
     db: State<'_, Database>,
     refresh_updates: Option<bool>,
@@ -366,15 +349,6 @@ pub fn relocate_project(
 ) -> Result<ProjectView, String> {
     let rec = db.relocate_project(&project_id, &new_path)?;
     scanner::build_single_project_view(&db, &rec.id)
-}
-
-#[tauri::command]
-pub fn ignore_project(
-    db: State<'_, Database>,
-    project_id: String,
-    reason: Option<String>,
-) -> Result<(), String> {
-    db.ignore_project(&project_id, reason)
 }
 
 #[tauri::command]
@@ -713,25 +687,6 @@ pub fn create_git_tag(
 }
 
 #[tauri::command]
-pub fn sync_manifest_versions(
-    db: State<'_, Database>,
-    project_id: String,
-    version: String,
-) -> Result<(String, ProjectView), String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let files = actions::sync_manifest_versions(&proj.path, &version)?;
-    let view = scanner::build_single_project_view(&db, &project_id)?;
-    let msg = if files.is_empty() {
-        "未在项目中发现可更新的版本清单文件".to_string()
-    } else {
-        format!("已同步版本号到：{}", files.join(", "))
-    };
-    Ok((msg, view))
-}
-
-#[tauri::command]
 pub fn archive_release_artifact(
     db: State<'_, Database>,
     input: ArchiveReleaseInput,
@@ -972,16 +927,6 @@ pub async fn batch_update_group(
 }
 
 #[tauri::command]
-pub async fn batch_update_hidden(
-    db: State<'_, Database>,
-    project_ids: Vec<String>,
-    is_hidden: bool,
-) -> Result<u32, String> {
-    let db = db.inner().clone();
-    run_blocking(move || db.batch_update_project_hidden(&project_ids, is_hidden)).await
-}
-
-#[tauri::command]
 pub async fn rename_project_group(
     db: State<'_, Database>,
     old_name: String,
@@ -1062,37 +1007,6 @@ pub async fn get_project_ai_profile(
         ))
     })
     .await
-}
-
-#[tauri::command]
-pub fn list_global_skills() -> Result<Vec<SkillItemInfo>, String> {
-    claude_config::list_global_skills()
-}
-
-#[tauri::command]
-pub fn import_global_skill(
-    db: State<'_, Database>,
-    project_id: String,
-    skill_dir_name: String,
-) -> Result<String, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    claude_config::import_global_skill_to_project(&proj.path, &skill_dir_name)
-}
-
-#[tauri::command]
-pub fn remove_project_skill(
-    db: State<'_, Database>,
-    project_id: String,
-    skill_dir_name: String,
-) -> Result<String, String> {
-    let proj = db
-        .get_project(&project_id)?
-        .ok_or_else(|| "项目不存在".to_string())?;
-    let res = claude_config::remove_project_skill(&proj.path, &skill_dir_name)?;
-    ai_discovery::cleanup_removed_project_skill(db.inner(), &proj.path, &skill_dir_name);
-    Ok(res)
 }
 
 #[tauri::command]
@@ -1944,15 +1858,6 @@ pub async fn generate_period_report(
 }
 
 #[tauri::command]
-pub async fn get_token_usage_overview(
-    db: State<'_, Database>,
-    days: Option<u32>,
-) -> Result<crate::token_usage::TokenUsageOverview, String> {
-    let db = db.inner().clone();
-    run_blocking(move || crate::token_usage::get_token_usage_overview(&db, days.unwrap_or(84))).await
-}
-
-#[tauri::command]
 pub async fn get_token_usage_range(
     db: State<'_, Database>,
     start_date: String,
@@ -2195,34 +2100,6 @@ pub async fn restore_project_agent_sessions(
 }
 
 #[tauri::command]
-pub async fn batch_hide_project_agent_sessions(
-    app: AppHandle,
-    project_paths: Vec<String>,
-    force_working: bool,
-) -> Result<StealthActionReport, String> {
-    let rep = run_blocking(move || {
-        agent_stealth::batch_hide_project_agent_sessions(&project_paths, force_working)
-    })
-    .await?;
-    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
-    Ok(rep)
-}
-
-#[tauri::command]
-pub async fn batch_restore_project_agent_sessions(
-    app: AppHandle,
-    project_paths: Vec<String>,
-    pin_after: Option<bool>,
-) -> Result<StealthActionReport, String> {
-    let rep = run_blocking(move || {
-        agent_stealth::batch_restore_project_agent_sessions(&project_paths, pin_after)
-    })
-    .await?;
-    crate::refresh_tray_stealth_label(&app, rep.global_hidden_count);
-    Ok(rep)
-}
-
-#[tauri::command]
 pub async fn batch_add_protected_projects(
     app: AppHandle,
     project_paths: Vec<String>,
@@ -2417,13 +2294,10 @@ pub async fn search_claude_sessions(
     db: State<'_, Database>,
     query: String,
     limit: Option<usize>,
-    full_history: Option<bool>,
     engine_filter: Option<String>,
     search_scope: Option<String>,
     deep_body: Option<bool>,
 ) -> Result<SessionSearchResponse, String> {
-    // Kept for IPC compatibility. Only explicit rebuilds change index coverage.
-    let _ = full_history;
     let token = crate::search_control::SearchToken::start(search_scope.as_deref(), false);
     let db = db.inner().clone();
     run_blocking(move || {
@@ -2594,11 +2468,6 @@ pub fn spotlight_dispatch_main_action(app: AppHandle, payload: serde_json::Value
 }
 
 #[tauri::command]
-pub fn snap_and_save_floating_ball_pos(app: AppHandle) -> Result<String, String> {
-    crate::snap_and_save_floating_ball_position(&app)
-}
-
-#[tauri::command]
 pub fn begin_floating_ball_drag(app: AppHandle) -> Result<(), String> {
     crate::begin_floating_ball_drag_op(&app)
 }
@@ -2639,16 +2508,6 @@ pub fn get_floating_ball_edge(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn floating_ball_quick_capture(app: AppHandle) {
-    crate::trigger_floating_ball_quick_capture(&app);
-}
-
-#[tauri::command]
-pub fn floating_ball_toggle_stealth(app: AppHandle) {
-    crate::trigger_floating_ball_stealth(&app);
-}
-
-#[tauri::command]
 pub fn show_floating_ball_menu(app: AppHandle) -> Result<(), String> {
     crate::popup_floating_ball_menu(&app)
 }
@@ -2659,38 +2518,13 @@ pub fn get_floating_ball_display_mode(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn set_floating_ball_display_mode(app: AppHandle, mode: String) -> Result<String, String> {
-    crate::set_floating_ball_display_mode_persisted(&app, &mode)
-}
-
-#[tauri::command]
-pub fn get_floating_ball_theme(app: AppHandle) -> String {
-    crate::current_floating_ball_theme(&app)
-}
-
-#[tauri::command]
-pub fn set_floating_ball_theme(app: AppHandle, theme: String) -> Result<String, String> {
-    crate::set_floating_ball_theme_persisted(&app, &theme)
-}
-
-#[tauri::command]
 pub fn get_floating_ball_two_line(app: AppHandle) -> bool {
     crate::current_floating_ball_two_line(&app)
 }
 
 #[tauri::command]
-pub fn set_floating_ball_two_line(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    crate::set_floating_ball_two_line_persisted(&app, enabled)
-}
-
-#[tauri::command]
 pub fn get_floating_ball_max_items(app: AppHandle) -> u32 {
     crate::current_floating_ball_max_items(&app)
-}
-
-#[tauri::command]
-pub fn set_floating_ball_max_items(app: AppHandle, max_items: u32) -> Result<u32, String> {
-    crate::set_floating_ball_max_items_persisted(&app, max_items)
 }
 
 #[tauri::command]
@@ -2951,27 +2785,6 @@ pub async fn trust_all_managed_agy_directories(
 }
 
 #[tauri::command]
-pub async fn list_agy_sessions_cmd(
-    db: State<'_, Database>,
-) -> Result<Vec<AgySessionEntry>, String> {
-    let db = db.inner().clone();
-    run_blocking(move || {
-        let settings = db.get_settings().unwrap_or_default();
-        let meta = db.get_agy_session_meta_map().unwrap_or_default();
-        let mut sessions = antigravity::list_agy_sessions(settings.include_agy_desktop_sessions);
-        crate::archive::decorate_agy(&db, &mut sessions);
-        for s in &mut sessions {
-            if let Some((pinned, note)) = meta.get(&s.id) {
-                s.is_pinned = *pinned;
-                s.note = note.clone();
-            }
-        }
-        Ok(sessions)
-    })
-    .await
-}
-
-#[tauri::command]
 pub async fn set_agy_session_pin(
     app: AppHandle,
     db: State<'_, Database>,
@@ -3104,18 +2917,6 @@ pub fn toggle_agy_mcp_server(
 #[tauri::command]
 pub async fn sync_claude_skills_to_agy(project_path: String) -> Result<AgySyncReport, String> {
     run_blocking(move || antigravity::sync_claude_skills_to_agy(&project_path)).await
-}
-
-#[tauri::command]
-pub async fn sync_claude_mcps_to_agy(
-    project_path: String,
-    scope: String,
-) -> Result<AgySyncReport, String> {
-    run_blocking(move || {
-        let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-        antigravity::sync_claude_mcps_to_agy_at(&home, &project_path, &scope)
-    })
-    .await
 }
 
 #[tauri::command]
@@ -3343,30 +3144,40 @@ pub async fn get_agy_usage() -> Result<AgyUsageReport, String> {
 // --- T3 Code Third Execution Engine Commands ---
 
 #[tauri::command]
-pub async fn get_t3_cli_status() -> Result<T3CliStatus, String> {
-    run_blocking(|| Ok(t3_code::get_t3_cli_status())).await
+pub async fn get_t3_cli_status(db: State<'_, Database>) -> Result<T3CliStatus, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, None);
+        Ok(crate::t3code::get_t3_cli_status(eff.as_deref()))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn open_t3_project(
+    db: State<'_, Database>,
     project_path: String,
     title: Option<String>,
 ) -> Result<(), String> {
-    run_blocking(move || t3_code::open_t3_app_project(&project_path, title.as_deref())).await
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, None);
+        crate::t3code::open_t3_app_project(eff.as_deref(), &project_path, title.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn sync_t3_project_registration(
+pub async fn list_t3_project_threads(
+    db: State<'_, Database>,
     project_path: String,
-    title: Option<String>,
-) -> Result<String, String> {
-    run_blocking(move || t3_code::ensure_t3_project_registered(&project_path, title.as_deref()))
-        .await
-}
-
-#[tauri::command]
-pub async fn list_t3_project_threads(project_path: String) -> Result<Vec<T3ThreadItem>, String> {
-    run_blocking(move || t3_code::list_t3_project_threads(&project_path)).await
+) -> Result<Vec<T3ThreadItem>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let eff = resolve_effective_t3_home(&db, None);
+        crate::t3code::list_t3_project_threads(eff.as_deref(), &project_path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3380,7 +3191,9 @@ pub async fn start_t3_thread(
     let db = db.inner().clone();
     run_blocking(move || {
         let settings = db.get_settings()?;
-        t3_code::start_t3_thread(
+        let eff = resolve_effective_t3_home(&db, None);
+        crate::t3code::start_t3_thread(
+            eff.as_deref(),
             &project_path,
             &prompt,
             title.as_deref(),
@@ -3409,19 +3222,6 @@ fn resolve_effective_t3_home(db: &Database, home_override: Option<String>) -> Op
         }
     }
     None
-}
-
-#[tauri::command]
-pub async fn get_t3_environment_status(
-    db: State<'_, Database>,
-    home_override: Option<String>,
-) -> Result<crate::t3code::T3EnvironmentStatus, String> {
-    let db = db.inner().clone();
-    run_blocking(move || {
-        let eff = resolve_effective_t3_home(&db, home_override);
-        Ok(crate::t3code::get_t3_environment_status(eff.as_deref()))
-    })
-    .await
 }
 
 #[tauri::command]
@@ -3633,13 +3433,6 @@ pub async fn run_t3_native_project_import(
     .await
 }
 
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub enum T3SearchPayload {
-    Legacy(Vec<crate::t3code::T3MessageSearchHit>),
-    Scoped(crate::t3code::T3SearchResponse),
-}
-
 #[tauri::command]
 pub async fn search_t3_messages(
     db: State<'_, Database>,
@@ -3649,24 +3442,19 @@ pub async fn search_t3_messages(
     limit: Option<usize>,
     search_scope: Option<String>,
     deep_body: Option<bool>,
-) -> Result<T3SearchPayload, String> {
+) -> Result<crate::t3code::T3SearchResponse, String> {
     let token = crate::search_control::SearchToken::start(search_scope.as_deref(), true);
     let db = db.inner().clone();
     run_blocking(move || {
         let eff = resolve_effective_t3_home(&db, home_override);
-        let response = crate::t3code::search_t3_scoped(
+        crate::t3code::search_t3_scoped(
             eff.as_deref(),
             &query,
             project_id.as_deref(),
             limit.unwrap_or(30),
             deep_body.unwrap_or(false),
             token,
-        )?;
-        Ok(if search_scope.is_none() && deep_body.is_none() {
-            T3SearchPayload::Legacy(response.hits)
-        } else {
-            T3SearchPayload::Scoped(response)
-        })
+        )
     })
     .await
 }
@@ -3761,11 +3549,6 @@ pub fn floating_ball_open_session_progress(app: AppHandle, payload: serde_json::
 #[tauri::command]
 pub fn get_floating_ball_show_t3(app: AppHandle) -> bool {
     crate::current_floating_ball_show_t3(&app)
-}
-
-#[tauri::command]
-pub fn set_floating_ball_show_t3(app: AppHandle, enabled: bool) -> Result<bool, String> {
-    crate::set_floating_ball_show_t3_persisted(&app, enabled)
 }
 
 #[tauri::command]
@@ -4011,37 +3794,6 @@ pub async fn pull_t3_state_to_projects(
     .await?;
     if rep.ai_pm_updated > 0 {
         let _ = app.emit("db-external-changed", ());
-    }
-    Ok(rep)
-}
-
-#[tauri::command]
-pub async fn restore_project_sessions(
-    app: AppHandle,
-    db: State<'_, Database>,
-    project_id: String,
-    home_override: Option<String>,
-) -> Result<crate::models::SessionLinkageSyncReport, String> {
-    let db = db.inner().clone();
-    let app_clone = app.clone();
-    let rep = run_blocking(move || {
-        let eff = resolve_effective_t3_home(&db, home_override);
-        let projects = db.list_projects()?;
-        crate::t3code::restore_project_sessions(
-            &db,
-            Some(&app_clone),
-            &projects,
-            &project_id,
-            eff.as_deref(),
-        )
-    })
-    .await?;
-    if rep.ai_pm_updated > 0 || rep.claude_restored > 0 {
-        agent_stealth::invalidate_stealth_cache();
-        let _ = app.emit("agent-stealth-changed", ());
-    }
-    if rep.t3_unarchived > 0 || rep.t3_threads_unarchived > 0 {
-        let _ = app.emit("t3-state-changed", ());
     }
     Ok(rep)
 }
@@ -4352,26 +4104,6 @@ pub async fn sync_cli_skill_to_engines(
 ) -> Result<crate::models::SkillSyncReport, String> {
     run_blocking(move || crate::cli_toolbox::sync_cli_skill_to_engines(&skill_name, &target_engines))
         .await
-}
-
-#[tauri::command]
-pub async fn inspect_cli_commands(
-    command: String,
-) -> Result<crate::models::CliCommandTree, String> {
-    run_blocking(move || crate::cli_toolbox::inspect_cli_commands(&command)).await
-}
-
-#[tauri::command]
-pub async fn run_cli_command(
-    command: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    timeout_secs: Option<u64>,
-) -> Result<crate::models::CliRunResult, String> {
-    run_blocking(move || {
-        crate::cli_toolbox::run_cli_command(&command, &args, cwd.as_deref(), timeout_secs)
-    })
-    .await
 }
 
 #[tauri::command]
@@ -4724,20 +4456,4 @@ pub async fn retry_pending_archives(app:AppHandle, db: State<'_,Database>)->Resu
     }).await?;
     if changed {let _=app.emit("t3-state-changed", ());}
     Ok(changed)
-}
-
-#[tauri::command]
-pub async fn archive_agy_sessions(app:AppHandle,db: State<'_,Database>,ids:Vec<String>)->Result<crate::archive::ArchiveActionReport,String>{
-    let db=db.inner().clone();
-    let rep=run_blocking(move||crate::archive::archive_agy_sessions(&db,ids)).await?;
-    let _=app.emit("agent-stealth-changed", ());
-    Ok(rep)
-}
-
-#[tauri::command]
-pub async fn restore_agy_sessions(app:AppHandle,db: State<'_,Database>,ids:Vec<String>)->Result<crate::archive::ArchiveActionReport,String>{
-    let db=db.inner().clone();
-    let rep=run_blocking(move||crate::archive::restore_agy_sessions(&db,ids)).await?;
-    let _=app.emit("agent-stealth-changed", ());
-    Ok(rep)
 }

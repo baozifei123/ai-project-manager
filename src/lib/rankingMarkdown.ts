@@ -273,51 +273,8 @@ export function formatTokenDeltaBadge(
   };
 }
 
-export interface PortfolioQuadrantSummary {
-  stars: ProjectRankRecord[];
-  potentials: ProjectRankRecord[];
-  watch: ProjectRankRecord[];
-  archivedWins: ProjectRankRecord[];
-}
-
 export const RISK_ENTRY_THRESHOLD = 35;
 export const BLOAT_ENTRY_THRESHOLD = 35;
-export const STAR_VALUE_THRESHOLD = 75;
-
-export function buildPortfolioQuadrants(
-  projects: ProjectRankRecord[],
-  excludeSandbox = false
-): PortfolioQuadrantSummary {
-  const pool = projects.filter((p) => {
-    if (p.isHidden || p.isMissing) return false;
-    if (excludeSandbox && isSandboxOrExperimentalProject(p)) return false;
-    return true;
-  });
-  const stars = pool
-    .filter((p) => p.stage !== "archived" && p.value.score >= STAR_VALUE_THRESHOLD)
-    .sort((a, b) => b.value.score - a.value.score || b.roi.score - a.roi.score);
-  const potentials = pool
-    .filter((p) => p.potentialEligible)
-    .sort(
-      (a, b) =>
-        b.potential.score - a.potential.score ||
-        b.potentialSignals - a.potentialSignals
-    );
-  const watch = pool
-    .filter(
-      (p) =>
-        p.stage !== "archived" && p.risk.score >= RISK_ENTRY_THRESHOLD
-    )
-    .sort((a, b) => b.risk.score - a.risk.score || b.periodTokens - a.periodTokens);
-  const archivedWins = pool
-    .filter((p) => p.stage === "archived")
-    .sort(
-      (a, b) =>
-        b.archivedRetro.score - a.archivedRetro.score ||
-        b.lifetimeDoneChanges - a.lifetimeDoneChanges
-    );
-  return { stars, potentials, watch, archivedWins };
-}
 
 export function filterAndSortProjects(
   projects: ProjectRankRecord[],

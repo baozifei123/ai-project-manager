@@ -50,7 +50,7 @@ interface Results {
 const empty: Results = { sessionHits: [], t3Hits: [], truncated: false };
 
 export function useSessionSearch({
-  query, scope, deep, sessionLimit, t3Limit, project, home, engine, history,
+  query, scope, deep, sessionLimit, t3Limit, project, home, engine,
 }: {
   query: string;
   scope: SearchScope;
@@ -77,7 +77,7 @@ export function useSessionSearch({
       pending = true;
       const options = { searchScope: scope, deepBody: deep };
       const [local, t3] = await Promise.allSettled([
-        sessionLimit ? api.searchClaudeSessions(q, sessionLimit, history, engine, options) : undefined,
+        sessionLimit ? api.searchClaudeSessions(q, sessionLimit, engine, options) : undefined,
         t3Limit ? api.searchT3Messages(q, project, t3Limit, home, options) : undefined,
       ]);
       pending = false;
@@ -99,7 +99,7 @@ export function useSessionSearch({
       window.clearTimeout(timer);
       if (pending) void api.cancelSessionSearch(scope).catch(() => {});
     };
-  }, [q, scope, deep, sessionLimit, t3Limit, project, home, engine, history]);
+  }, [q, scope, deep, sessionLimit, t3Limit, project, home, engine]);
 
   return { ...result, searching };
 }

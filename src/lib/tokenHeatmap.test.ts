@@ -8,7 +8,7 @@ import {
   levelFor,
   presetRange,
   resolveCostUsd,
-} from "../lib/tokenHeatmap";
+} from "./tokenHeatmap";
 import type { TokenRangeRow } from "../types";
 
 function row(

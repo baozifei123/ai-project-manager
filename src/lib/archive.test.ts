@@ -5,7 +5,6 @@ import {
   filterSessions,
   groupSessions,
   isArchived,
-  matchesDesktop,
   mergeSessionHits,
   resumeSession,
   sessionKey,
@@ -41,15 +40,11 @@ const row = (
 describe("desktop and archive", () => {
   it("keeps standby projects on the desk, even without visible cards", () => {
     expect(isArchived(p)).toBe(false);
-    expect(matchesDesktop(p, false, " ")).toBe(true);
     for (const saved of [
       { ...p, isHidden: true },
       { ...p, stage: "archived" as const, isPinned: true },
     ]) {
       expect(isArchived(saved)).toBe(true);
-      expect(matchesDesktop(saved, false, "")).toBe(false);
-      expect(matchesDesktop(saved, true, "")).toBe(true);
-      expect(matchesDesktop(saved, false, " DEMO ")).toBe(true);
     }
   });
   it("filters by status and engine, recalls archived body hits and groups Windows descendants", () => {

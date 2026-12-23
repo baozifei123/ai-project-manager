@@ -1,7 +1,6 @@
 import type {
   TokenRangeRow,
   TokenSeriesAppFilter,
-  TokenSeriesPreset,
   TokenSeriesRow,
 } from "../types";
 
@@ -11,24 +10,6 @@ export type RangePresetKey = "30d" | "12w" | "6m" | "1y" | "month" | "custom";
 export const ALL_PROJECTS = "__all__";
 export const UNASSIGNED = "__unassigned__";
 
-export const SERIES_PRESET_ORDER: TokenSeriesPreset[] = [
-  "today",
-  "24h",
-  "14d",
-  "30d",
-  "all",
-  "custom",
-];
-
-export const SERIES_PRESET_LABELS: Record<TokenSeriesPreset, string> = {
-  today: "当天",
-  "24h": "近24小时",
-  "14d": "近14天",
-  "30d": "近30天",
-  all: "全部",
-  custom: "自定义",
-};
-
 export const APP_FILTER_LABELS: Record<TokenSeriesAppFilter, string> = {
   all: "全部工具",
   claude: "Claude",
@@ -37,24 +18,6 @@ export const APP_FILTER_LABELS: Record<TokenSeriesAppFilter, string> = {
   workbuddy: "WorkBuddy",
   other: "其他工具",
 };
-
-export const PRESET_LABELS: Record<RangePresetKey, string> = {
-  "30d": "近30天",
-  "12w": "近12周",
-  "6m": "近6个月",
-  "1y": "近1年",
-  month: "本月",
-  custom: "自定义",
-};
-
-export const PRESET_ORDER: RangePresetKey[] = [
-  "30d",
-  "12w",
-  "6m",
-  "1y",
-  "month",
-  "custom",
-];
 
 // Fixed daily thresholds: the same token value keeps the same color in every range.
 export const THRESHOLDS: Record<MetricMode, [number, number, number]> = {
@@ -75,12 +38,6 @@ export const LEVEL_CLASS = [
   "bg-[var(--heat-3)]",
   "bg-[var(--heat-4)]",
 ] as const;
-
-export interface RangeState {
-  preset: RangePresetKey;
-  start: string;
-  end: string;
-}
 
 export interface UsageTotals {
   totalTokens: number;

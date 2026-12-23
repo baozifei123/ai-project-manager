@@ -9,10 +9,8 @@ import {
   describeProjectTemperature,
   effectiveLastActiveTs,
   hasAnyHealthAttention,
-  isDeletedSessionsProject,
   isGovernanceColsActive,
   isProjectDormant,
-  isStealthHiddenProject,
   matchesSavedView,
   sortProjects,
   summarizeProjectHealthAlert,
@@ -368,7 +366,6 @@ describe("saved views, attention, dormancy & tags", () => {
           includeArchived: true,
           healthFilter: null,
           attentionOnly: false,
-          dormantOnly: false,
           agentFilter: null,
           tagFilter: null,
           groupBy: "none",
@@ -386,7 +383,6 @@ describe("saved views, attention, dormancy & tags", () => {
           includeArchived: false,
           healthFilter: null,
           attentionOnly: false,
-          dormantOnly: false,
           agentFilter: null,
           tagFilter: null,
           groupBy: "none",
@@ -398,112 +394,6 @@ describe("saved views, attention, dormancy & tags", () => {
     ).toBe(false);
     expect(tagChipClass("前端")).toBe(tagChipClass("前端"));
     expect(tagChipClass("前端")).toContain("border-");
-  });
-
-  it("detects stealth-only hidden projects accurately", () => {
-    const pHidden = makeProj("p-hid");
-    const pMixed = makeProj("p-mix");
-    const stealth = {
-      stealthActive: true,
-      pinOnRestore: false,
-      vaultDir: "",
-      manifestPath: "",
-      protectedSessionIds: [],
-      protectedProjectPaths: [],
-      liveCount: 0,
-      workingLiveCount: 0,
-      hiddenCount: 2,
-      visibleAgents: [
-        {
-          id: "v1",
-          sessionId: "v1",
-          name: "Visible",
-          cwd: pMixed.path,
-          state: "idle",
-          tempo: null,
-          detail: null,
-          updatedAt: "2026-11-29T00:00:00Z",
-          createdAt: "2026-11-29T00:00:00Z",
-          isLive: false,
-          livePids: [],
-          isPinned: false,
-          isProtectedSession: false,
-          isProtectedByProject: false,
-          isProtected: false,
-        },
-      ],
-      hiddenAgents: [
-        {
-          id: "h1",
-          sessionId: "h1",
-          name: "HiddenOnly",
-          cwd: pHidden.path,
-          detail: null,
-          originalState: "idle",
-          wasPinned: false,
-          wasLive: false,
-          hiddenAt: "2026-11-29T00:00:00Z",
-          hiddenByGlobalToggle: false,
-          isProtected: false,
-          vaultFolderExists: true,
-        },
-        {
-          id: "h2",
-          sessionId: "h2",
-          name: "HiddenMixed",
-          cwd: pMixed.path,
-          detail: null,
-          originalState: "idle",
-          wasPinned: false,
-          wasLive: false,
-          hiddenAt: "2026-11-29T00:00:00Z",
-          hiddenByGlobalToggle: false,
-          isProtected: false,
-          vaultFolderExists: true,
-        },
-      ],
-    };
-    expect(isStealthHiddenProject(pHidden, stealth)).toBe(true);
-    expect(isStealthHiddenProject(pMixed, stealth)).toBe(false);
-    expect(isStealthHiddenProject(pHidden, null)).toBe(false);
-
-    // Plan B: previously chatted project with 0 visible & 0 hidden cards -> deleted sessions project
-    const pDeletedAll = makeProj("deleted-all", {
-      path: "E:\\code\\7+win11",
-      claudeActivity: {
-        lastActiveTs: 1_700_000_000,
-        lastPromptPreview: "old chat",
-        sessionCount: 2,
-        memoryCount: 0,
-      },
-    });
-    const pDeletedPinned = makeProj("deleted-pinned", {
-      path: "E:\\code\\PinnedEmpty",
-      isPinned: true,
-      claudeActivity: {
-        lastActiveTs: 1_700_000_000,
-        lastPromptPreview: "pinned chat",
-        sessionCount: 3,
-        memoryCount: 0,
-      },
-    });
-    const pNeverChatted = makeProj("never-chatted", {
-      path: "E:\\code\\BrandNew",
-      claudeActivity: {
-        lastActiveTs: null,
-        lastPromptPreview: null,
-        sessionCount: 0,
-        memoryCount: 0,
-      },
-    });
-
-    expect(isDeletedSessionsProject(pDeletedAll, stealth)).toBe(true);
-    expect(isDeletedSessionsProject(pDeletedPinned, stealth)).toBe(false);
-    expect(isDeletedSessionsProject(pNeverChatted, stealth)).toBe(false);
-    expect(isDeletedSessionsProject(pHidden, stealth)).toBe(false);
-    expect(isDeletedSessionsProject(pMixed, stealth)).toBe(false);
-    expect(isDeletedSessionsProject(pDeletedAll, null)).toBe(false);
-
   });
 
   it("unifies 4 AI engines + git commit into effectiveLastActiveTs and describeProjectActivity", () => {

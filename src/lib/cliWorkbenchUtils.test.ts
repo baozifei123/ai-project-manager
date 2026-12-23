@@ -1,40 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  assessCliWriteRisk,
   buildArmoryCards,
   buildMultiCliTaskPrompt,
-  tokenizeCliArgs,
 } from "./cliWorkbenchUtils";
 import type { CliToolboxOverview } from "../types";
 
 describe("cliWorkbenchUtils", () => {
-  it("tokenizes CLI args preserving quoted paths and flags", () => {
-    expect(tokenizeCliArgs('project list --stage active --json')).toEqual([
-      "project",
-      "list",
-      "--stage",
-      "active",
-      "--json",
-    ]);
-    expect(
-      tokenizeCliArgs('import "E:\\code\\my folder\\a.pdf" --tag \'high priority\'')
-    ).toEqual(["import", "E:\\code\\my folder\\a.pdf", "--tag", "high priority"]);
-  });
-
-  it("classifies read-only vs mutating CLI invocations accurately", () => {
-    expect(assessCliWriteRisk(["project", "list", "--json"]).isMutating).toBe(false);
-    expect(assessCliWriteRisk(["delete", "--help"]).isMutating).toBe(false);
-
-    const risk = assessCliWriteRisk(["project", "remove", "foo"]);
-    expect(risk.isMutating).toBe(true);
-    expect(risk.hasDryRun).toBe(false);
-    expect(risk.matchedTokens).toContain("remove");
-
-    const dry = assessCliWriteRisk(["sync", "--dry-run"]);
-    expect(dry.isMutating).toBe(true);
-    expect(dry.hasDryRun).toBe(true);
-  });
-
   it("merges bound project CLIs, skill-backed local bins and available third-party CLIs without duplicates", () => {
     const overview: CliToolboxOverview = {
       localBinDir: "C:/Users/test/.local/bin",

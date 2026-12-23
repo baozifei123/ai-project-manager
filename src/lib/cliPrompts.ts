@@ -30,7 +30,7 @@ export function buildCreateCliSkillPrompt(
     `请为项目「${name}」（目录：\`${project.path}\`）的伴生命令行 \`${command}\` 编写/更新配套的 Agent Skill：`,
     "",
     `1. 先运行 \`${command} --help\` 及核心子命令帮助，并对照项目源码核实所有真实参数、\`--json\` / \`--dry-run\` 行为与安全边界；`,
-    `2. 在 \`C:\\Users\\baozi\\.cc-switch\\skills\\${skillDirName}\\SKILL.md\` 编写精炼实用的 Skill 文档（含准确的 frontmatter \`name\` / \`description\` 触发条件、分级安全护栏、高频命令速查）；`,
+    `2. 在 \`%USERPROFILE%\\.cc-switch\\skills\\${skillDirName}\\SKILL.md\` 编写精炼实用的 Skill 文档（含准确的 frontmatter \`name\` / \`description\` 触发条件、分级安全护栏、高频命令速查）；`,
     "3. 完成后汇报触发词与覆盖的子命令，不要虚构未实现的命令或参数。",
   ].join("\n");
 }

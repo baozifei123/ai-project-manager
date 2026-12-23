@@ -768,14 +768,6 @@ pub fn sync_session_search_index_with_codex(
     })
 }
 
-pub fn sync_session_search_index_at(
-    db: &Database,
-    projects_dir: &Path,
-    max_days: Option<u32>,
-) -> Result<SessionIndexStats, String> {
-    sync_session_search_index_with_codex(db, projects_dir, None, max_days)
-}
-
 fn build_snippet(content: &str, name: &str, terms: &[String]) -> String {
     let source = if content.is_empty() { name } else { content };
     let lower = source.to_lowercase();

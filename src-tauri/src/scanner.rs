@@ -1488,27 +1488,6 @@ pub fn partition_release_retention(
     (release_only, prunable, version_count)
 }
 
-pub fn probe_delivery_status(
-    project_dir: &Path,
-    git: &GitStatus,
-    proj: &ProjectRecord,
-    keep_versions: u32,
-) -> DeliveryStatus {
-    if proj.project_kind == Some(ProjectKind::General) {
-        return DeliveryStatus::default();
-    }
-    let bundle = if proj.is_missing || !git.initialized {
-        empty_git_bundle()
-    } else {
-        probe_git_bundle(
-            project_dir,
-            proj.last_reviewed_commit.as_deref(),
-            proj.last_init_checked_commit.as_deref(),
-        )
-    };
-    probe_delivery_status_with_bundle(project_dir, git, &bundle, proj, keep_versions)
-}
-
 fn probe_delivery_status_with_bundle(
     project_dir: &Path,
     git: &GitStatus,
@@ -1746,26 +1725,6 @@ fn probe_project_health_and_delivery(
         checked_at,
     };
     (health, delivery)
-}
-
-pub fn probe_project_health(project_dir: &Path, stale_threshold_minutes: i64) -> EngineeringHealth {
-    if !project_dir.is_dir() {
-        return empty_engineering_health();
-    }
-    let checked_at = Utc::now().to_rfc3339();
-
-    let git = probe_git(project_dir);
-    let ai_init = probe_ai_init(project_dir);
-    let codegraph = probe_codegraph(project_dir, git.last_commit_ts, stale_threshold_minutes);
-    let planning_artifacts = probe_planning_artifacts(project_dir);
-
-    EngineeringHealth {
-        git,
-        ai_init,
-        codegraph,
-        planning_artifacts,
-        checked_at,
-    }
 }
 
 pub fn read_planning_artifact_content(
@@ -2489,7 +2448,7 @@ mod tests {
 
         // 2. Benchmark T3 SQLite direct project thread list
         let t1 = Instant::now();
-        let threads = crate::t3_code::list_t3_project_threads(r"E:\code\AI项目管理器").unwrap_or_default();
+        let threads = crate::t3code::list_t3_project_threads(None, r"E:\code\AI项目管理器").unwrap_or_default();
         let t3_threads_ms = t1.elapsed().as_secs_f64() * 1000.0;
         eprintln!("[BENCH] list_t3_project_threads(sqlite): {:.2} ms ({} threads)", t3_threads_ms, threads.len());
 
