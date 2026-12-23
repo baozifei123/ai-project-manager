@@ -1,4 +1,4 @@
-import { Check, Plus, Star, Tag, Trash2, X } from "lucide-react";
+import { Check, Star, Tag, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
@@ -122,14 +122,14 @@ export function BookmarkEditorModal({
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="flex max-h-[85vh] w-full max-w-[460px] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl">
-        <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-3.5">
+      <div className="flex max-h-[85vh] w-full max-w-[380px] flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--surface-panel)] shadow-2xl">
+        <div className="flex items-start justify-between gap-2 border-b border-[var(--border-hairline)] px-4 py-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
               <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
-              <span>编辑收藏备注与标签</span>
+              <span>收藏备注与标签</span>
             </div>
-            <p className="mt-0.5 truncate text-[11.5px] text-[var(--text-muted)]">
+            <p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
               {bookmark.titleSnapshot}
             </p>
           </div>
@@ -140,32 +140,36 @@ export function BookmarkEditorModal({
             aria-label="关闭"
             className="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 text-xs">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3 text-xs">
           <div>
-            <label className="mb-1.5 block text-[11px] font-medium text-[var(--text-muted)]">
-              一句收藏理由 / 备忘（搜索框可检索）
-            </label>
             <textarea
-              rows={3}
+              rows={2}
+              autoFocus
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="例如：记录了 Windows explorer 路径斜杠踩坑方案，下次遇到可直接复用"
-              className="w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-border)]"
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSave();
+                }
+              }}
+              placeholder="一句备忘（Ctrl+Enter 立即保存，支持检索）"
+              className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-border)]"
             />
           </div>
 
           <div className="space-y-2">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+            <div className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
               <Tag className="h-3 w-3" />
-              自定义分类标签
-            </label>
+              标签
+            </div>
 
             {/* Preset Quick Chips */}
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1">
               {PRESET_BOOKMARK_TAGS.map((preset) => {
                 const active = tags.some(
                   (t) => t.toLowerCase() === preset.toLowerCase()
@@ -190,7 +194,7 @@ export function BookmarkEditorModal({
 
             {/* Selected Custom Tags */}
             {tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
+              <div className="flex flex-wrap gap-1">
                 {tags.map((t) => (
                   <span
                     key={t}
@@ -211,33 +215,24 @@ export function BookmarkEditorModal({
             )}
 
             {/* Add Custom Tag Input */}
-            <div className="flex gap-1.5 pt-0.5">
-              <input
-                type="text"
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addTag(tagInput);
-                  }
-                }}
-                placeholder="输入自定义标签后回车添加..."
-                className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-border)]"
-              />
-              <button
-                type="button"
-                onClick={() => addTag(tagInput)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3 w-3" />
-                添加
-              </button>
-            </div>
+            <input
+              type="text"
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (tagInput.trim()) addTag(tagInput);
+                  else void handleSave();
+                }
+              }}
+              placeholder="自定义标签，回车添加（空输入回车直接保存）"
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-border)]"
+            />
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)] px-5 py-3">
+        <div className="flex items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)] px-4 py-2.5">
           <button
             type="button"
             disabled={saving}

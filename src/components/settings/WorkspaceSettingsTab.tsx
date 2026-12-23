@@ -1,4 +1,4 @@
-import { FolderPlus, Package, RotateCcw, Save, Trash2 } from "lucide-react";
+import { FolderPlus, Package, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../../api";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "../../lib/pageCache";
 import type { AppSettings, IgnoredDirectory, ScanRoot } from "../../types";
@@ -9,6 +9,7 @@ export function WorkspaceSettingsTab({
   roots,
   ignored,
   draft,
+  settings,
   setDraft,
   handleAddRoot,
   handleSaveSettings,
@@ -20,6 +21,7 @@ export function WorkspaceSettingsTab({
   roots: ScanRoot[];
   ignored: IgnoredDirectory[];
   draft: AppSettings;
+  settings: AppSettings;
   setDraft: (next: AppSettings) => void;
   handleAddRoot: () => Promise<void>;
   handleSaveSettings: (next: AppSettings) => Promise<void>;
@@ -257,11 +259,11 @@ export function WorkspaceSettingsTab({
           </div>
         </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-            release/ 历史版本保留数（超出部分在详情页可一键移入回收站）
-          </label>
-          <div className="flex items-center gap-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              release/ 历史版本保留数（失焦自动保存）
+            </label>
             <input
               type="number"
               min={1}
@@ -276,18 +278,48 @@ export function WorkspaceSettingsTab({
                   ),
                 })
               }
-              className="w-24 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
-            />
-            <button
-              onClick={async () => {
-                await handleSaveSettings(draft);
-                onRescanRequired();
+              onBlur={async () => {
+                if (draft.releaseKeepVersions !== settings.releaseKeepVersions) {
+                  await handleSaveSettings(draft);
+                  onRescanRequired();
+                }
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700"
-            >
-              <Save className="h-3.5 w-3.5" />
-              保存保留策略
-            </button>
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+              }}
+              className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              CodeGraph 滞后判定阈值（分钟 · 失焦自动保存）
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={draft.staleThresholdMinutes}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  staleThresholdMinutes: Math.max(
+                    1,
+                    Number(e.target.value) || 10
+                  ),
+                })
+              }
+              onBlur={async () => {
+                if (draft.staleThresholdMinutes !== settings.staleThresholdMinutes) {
+                  await handleSaveSettings(draft);
+                  onRescanRequired();
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+              }}
+              className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
           </div>
         </div>
       </section>

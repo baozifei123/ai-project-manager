@@ -53,6 +53,8 @@ interface RetroModalProps {
   report: PeriodReport | null;
   rankings: RankingsSnapshot | null;
   showcase?: ShowcaseSnapshot | null;
+  excludeNonWork?: boolean;
+  onChangeExcludeNonWork?: (next: boolean) => void;
   retroArchives: RetroArchiveRecord[];
   initialFlags?: RetroFlagItem[];
   sharedRange: InsightsDateRange;
@@ -79,6 +81,8 @@ export function RetroModal({
   report,
   rankings,
   showcase = null,
+  excludeNonWork: controlledExcludeNonWork,
+  onChangeExcludeNonWork,
   retroArchives,
   initialFlags = EMPTY_RETRO_FLAGS,
   sharedRange,
@@ -95,14 +99,12 @@ export function RetroModal({
     } catch {}
     return "workload";
   });
-  const [excludeNonWork, setExcludeNonWork] = useState<boolean>(() => {
-    try {
-      const v = window.localStorage.getItem("ai-pm-retro-exclude-nonwork-v1");
-      if (v === "1") return true;
-      if (v === "0") return false;
-    } catch {}
-    return false;
-  });
+  const [localExcludeNonWork, setLocalExcludeNonWork] = useState<boolean>(false);
+  const excludeNonWork = controlledExcludeNonWork ?? localExcludeNonWork;
+  const setExcludeNonWork = (next: boolean) => {
+    if (onChangeExcludeNonWork) onChangeExcludeNonWork(next);
+    else setLocalExcludeNonWork(next);
+  };
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [draft, setDraft] = useState<string>("");
   const [isDirty, setIsDirty] = useState<boolean>(false);
@@ -124,12 +126,8 @@ export function RetroModal({
   useEffect(() => {
     try {
       window.localStorage.setItem("ai-pm-retro-mode-v1", retroMode);
-      window.localStorage.setItem(
-        "ai-pm-retro-exclude-nonwork-v1",
-        excludeNonWork ? "1" : "0"
-      );
     } catch {}
-  }, [retroMode, excludeNonWork]);
+  }, [retroMode]);
 
   // Regenerate draft whenever modal opens or inputs change
   useEffect(() => {
@@ -627,7 +625,7 @@ export function RetroModal({
                   onChange={(e) => setExcludeNonWork(e.target.checked)}
                   className="accent-[var(--accent)]"
                 />
-                过滤副业/沙盒
+                仅工作项目
               </label>
 
               <button

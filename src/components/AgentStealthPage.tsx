@@ -45,7 +45,6 @@ import {
   type Priority,
   type ProjectView,
 } from "../types";
-import { ClaudeTrustCard } from "./ClaudeTrustCard";
 import type { ConfirmState } from "./ConfirmModal";
 import { DeletedSessionsPane } from "./DeletedSessionsPane";
 import { HighlightSnippet } from "./HighlightSnippet";
@@ -284,7 +283,6 @@ export function AgentStealthPage({
     return "projects";
   });
   const [protectedListOpen, setProtectedListOpen] = useState(false);
-  const [trustDrawerOpen, setTrustDrawerOpen] = useState(false);
   const [trustOverview, setTrustOverview] = useState<ClaudeTrustOverview | null>(
     null
   );
@@ -1850,31 +1848,6 @@ export function AgentStealthPage({
                 </strong>{" "}
                 保护名单
               </button>
-              {trustOverview &&
-                (trustOverview.untrustedManagedCount > 0 ||
-                  trustOverview.untrustedExternalCount > 0) && (
-                  <>
-                    <span>·</span>
-                    <button
-                      type="button"
-                      data-testid="stealth-trust-drawer-toggle"
-                      onClick={() => setTrustDrawerOpen((v) => !v)}
-                      title="查看或一键修复 ~/.claude.json 中未信任目录与盘符大小写冲突"
-                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium transition ${
-                        trustDrawerOpen
-                          ? "bg-amber-500/20 text-amber-800 dark:text-amber-200"
-                          : "bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                      }`}
-                    >
-                      <AlertTriangle className="h-3 w-3" />
-                      <strong className="font-mono">
-                        {trustOverview.untrustedManagedCount +
-                          trustOverview.untrustedExternalCount}
-                      </strong>{" "}
-                      目录待信任
-                    </button>
-                  </>
-                )}
             </div>
           </div>
 
@@ -2242,15 +2215,6 @@ export function AgentStealthPage({
 
         {statusTab !== "deleted" && <SearchHint body={body} truncated={truncated} />}
 
-        {/* Inline Claude Trust Governance Drawer */}
-        {trustDrawerOpen && (
-          <ClaudeTrustCard
-            compact
-            onChanged={reloadTrustOverview}
-            onToast={onToast}
-          />
-        )}
-
         {/* Protected Rules Drawer (lightweight, replaces showing 0-session protected shells in main list) */}
         {protectedListOpen && (
           <div
@@ -2330,40 +2294,6 @@ export function AgentStealthPage({
               </span>
             </button>
 
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
-                autoHibernateEnabled
-                  ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
-              }`}
-              title="空闲自动冬眠：仅停止已完成/失败的挂机进程释放内存，保留历史，不受保护名单阻塞"
-            >
-              <Moon className="h-3 w-3" />
-              {autoHibernateEnabled
-                ? `自动冬眠: ${autoHibernateMinutes >= 60 ? `${autoHibernateMinutes / 60}小时` : `${autoHibernateMinutes}分钟`}`
-                : "自动冬眠: 关闭"}
-            </span>
-
-
-
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
-                autoHideProtectedStages.length > 0
-                  ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
-              }`}
-              title={
-                autoHideProtectedStages.length > 0
-                  ? `智能隐身阶段保护（${autoHideStagePolicy === "skip_all" ? "完全不隐身" : `保底留最近 ${Math.max(1, autoHideKeepPerProject)} 条`}）：${autoHideProtectedStages.map((s) => STAGE_META[s].label).join("、")}；其余阶段超时可清零`
-                  : "未启用按阶段区分"
-              }
-            >
-              <Shield className="h-3 w-3" />
-              {autoHideProtectedStages.length > 0
-                ? `阶段保底: ${autoHideProtectedStages.map((s) => STAGE_META[s].label).join("/")}${autoHideStagePolicy === "skip_all" ? " (全免)" : ""}`
-                : "阶段保底: 关闭"}
-            </span>
-
             {smartHideCandidateCount > 0 && (
               <button
                 data-testid="smart-hide-preview-toggle"
@@ -2387,6 +2317,7 @@ export function AgentStealthPage({
               type="button"
               data-testid="stealth-strategy-drawer-toggle"
               onClick={() => setStrategyOpen((v) => !v)}
+              title="配置智能隐身阈值、空闲自动冬眠与阶段保底策略"
               className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${
                 strategyOpen
                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
@@ -2395,6 +2326,9 @@ export function AgentStealthPage({
             >
               <Settings2 className="h-3 w-3" />
               <span>策略设置</span>
+              {(autoHibernateEnabled || autoHideProtectedStages.length > 0) && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-solid)]" />
+              )}
               {strategyOpen ? (
                 <ChevronDown className="h-3 w-3" />
               ) : (

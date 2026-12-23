@@ -50,6 +50,7 @@ interface ShowcaseViewProps {
   snapshot: ShowcaseSnapshot | null;
   loading: boolean;
   rangeLabel: string;
+  excludeNonWork?: boolean;
   onOpenProjectDetail?: (projectId: string) => void;
   onOpenProjectTab?: (projectId: string, tab: DetailTab) => void;
   onPatchSnapshot?: (patch: OptimisticShowcasePatch) => void;
@@ -69,6 +70,7 @@ export function ShowcaseView({
   snapshot,
   loading,
   rangeLabel,
+  excludeNonWork = false,
   onOpenProjectDetail,
   onOpenProjectTab,
   onPatchSnapshot,
@@ -82,7 +84,6 @@ export function ShowcaseView({
   const [category, setCategory] = useState<ShowcaseCategory | "all">("all");
   const [groupFilter, setGroupFilter] = useState<string>("all");
   const [periodOnly, setPeriodOnly] = useState<boolean>(false);
-  const [excludeNonWork, setExcludeNonWork] = useState<boolean>(false);
   const [search, setSearch] = useState<string>("");
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -764,16 +765,6 @@ export function ShowcaseView({
               <Calendar className="h-3.5 w-3.5" />
               仅看本周期产出
             </button>
-
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
-                checked={excludeNonWork}
-                onChange={(e) => setExcludeNonWork(e.target.checked)}
-                className="accent-[var(--accent)]"
-              />
-              仅职场向
-            </label>
 
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />

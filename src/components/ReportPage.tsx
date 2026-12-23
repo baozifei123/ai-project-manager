@@ -175,6 +175,21 @@ export function ReportPage({
   const [customEnd, setCustomEnd] = useState<string>(() => todayIso());
   const [customOpen, setCustomOpen] = useState<boolean>(false);
   const [pinnedDate, setPinnedDate] = useState<string | null>(null);
+  const [workOnly, setWorkOnly] = useState<boolean>(() => {
+    try {
+      const v =
+        window.localStorage.getItem("ai-pm-report-work-only-v1") ??
+        window.localStorage.getItem("ai-pm-retro-exclude-nonwork-v1");
+      return v === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ai-pm-report-work-only-v1", workOnly ? "1" : "0");
+    } catch {}
+  }, [workOnly]);
   const [retroModalOpen, setRetroModalOpen] = useState<boolean>(false);
   const [pendingRetroFlags, setPendingRetroFlags] = useState<RetroFlagItem[]>(
     []
@@ -947,6 +962,21 @@ export function ReportPage({
 
             <button
               type="button"
+              data-testid="report-work-only-toggle"
+              aria-pressed={workOnly}
+              onClick={() => setWorkOnly((v) => !v)}
+              title="统一过滤副业/个人沙盒项目（联动成果展示与复盘报告）"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                workOnly
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              仅工作项目
+            </button>
+
+            <button
+              type="button"
               data-testid="report-global-refresh"
               onClick={handleGlobalRefresh}
               disabled={loading}
@@ -1034,6 +1064,7 @@ export function ReportPage({
             snapshot={showcase}
             loading={showcaseLoading}
             rangeLabel={sharedRange.label}
+            excludeNonWork={workOnly}
             onOpenProjectDetail={inspectProject}
             onOpenProjectTab={onOpenProjectTab}
             onPatchSnapshot={handlePatchShowcase}
@@ -1163,6 +1194,8 @@ export function ReportPage({
         report={report}
         rankings={rankings}
         showcase={showcase}
+        excludeNonWork={workOnly}
+        onChangeExcludeNonWork={setWorkOnly}
         retroArchives={retroArchives}
         initialFlags={pendingRetroFlags}
         sharedRange={sharedRange}

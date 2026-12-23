@@ -889,54 +889,41 @@ export function AssetGovernancePanel({
         </div>
       </div>
 
-      {/* Category Pills Row */}
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <button
-          type="button"
-          onClick={() => setCategoryFilter("all")}
-          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-            categoryFilter === "all"
-              ? "pm-pill-active"
-              : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          全部分类 ({kind === "skill" ? skills.length : mcps.length})
-        </button>
-        {SKILL_CATEGORY_ORDER.map((cat) => {
-          const cnt = categoryCounts[cat] ?? 0;
-          if (cnt === 0) return null;
-          const meta = SKILL_CATEGORY_META[cat];
-          const active = categoryFilter === cat;
-          return (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategoryFilter(active ? "all" : cat)}
-              className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                active
-                  ? "pm-pill-active"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {meta.label} ({cnt})
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Status Filter + View Mode + Sort Bar */}
+      {/* Consolidated Filter + Category + View Mode + Sort Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label="按用途分类筛选"
+            value={categoryFilter}
+            onChange={(e) =>
+              setCategoryFilter(e.target.value as SkillAutoCategory | "all")
+            }
+            className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)]"
+          >
+            <option value="all">
+              全部分类 ({kind === "skill" ? skills.length : mcps.length})
+            </option>
+            {SKILL_CATEGORY_ORDER.map((cat) => {
+              const cnt = categoryCounts[cat] ?? 0;
+              if (cnt === 0) return null;
+              return (
+                <option key={cat} value={cat}>
+                  {SKILL_CATEGORY_META[cat].label} ({cnt})
+                </option>
+              );
+            })}
+          </select>
+
           {kind === "skill"
             ? (
                 [
-                  ["all", "全部状态"],
+                  ["all", "全部"],
                   ["active", "已启用"],
-                  ["all_disabled", "已全禁用"],
+                  ["all_disabled", "全禁用"],
                   ["zero_usage", "0 调用"],
                   ["agy_ghost", "AGY 幽灵"],
                   ["missing_dep", "缺依赖"],
-                  ["large_disk", ">5MB 大体积"],
+                  ["large_disk", ">5MB"],
                 ] as const
               ).map(([k, label]) => (
                 <button
@@ -954,9 +941,9 @@ export function AssetGovernancePanel({
               ))
             : (
                 [
-                  ["all", "全部状态"],
+                  ["all", "全部"],
                   ["active", "已启用"],
-                  ["all_disabled", "已全禁用/休眠"],
+                  ["all_disabled", "休眠"],
                   ["zero_usage", "0 调用"],
                   ["duplicate", "疑似重复"],
                   ["drift", "配置漂移"],
@@ -978,6 +965,9 @@ export function AssetGovernancePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+            {totalVisible} 项
+          </span>
           <button
             type="button"
             onClick={selectedIds.size === totalVisible && totalVisible > 0 ? clearSelection : selectAllFiltered}
@@ -985,7 +975,7 @@ export function AssetGovernancePanel({
           >
             {selectedIds.size === totalVisible && totalVisible > 0
               ? "取消全选"
-              : `全选当前 (${totalVisible})`}
+              : "全选"}
           </button>
 
           <select
@@ -1033,23 +1023,6 @@ export function AssetGovernancePanel({
             </button>
           </div>
         </div>
-      </div>
-
-      {/* Engine Legend Hint */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-        <span>
-          引擎开关：<strong className="font-mono">C</strong> Claude ·{" "}
-          <strong className="font-mono">X</strong> Codex ·{" "}
-          <strong className="font-mono">A</strong> Antigravity
-          {kind === "skill" && (
-            <>
-              {" "}
-              · <strong className="font-mono">G</strong> Gemini
-            </>
-          )}
-          （双向同步 CC-Switch 与各引擎真实配置，写前自动留 <code className="font-mono">.ai-pm.bak</code> 备份）
-        </span>
-        <span>匹配 {totalVisible} 项</span>
       </div>
 
       {/* Main List (Grouped or Flat) */}

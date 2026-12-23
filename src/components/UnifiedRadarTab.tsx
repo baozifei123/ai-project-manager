@@ -8,12 +8,14 @@ import {
   Copy,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   Flame,
   FolderKanban,
   GitBranch,
   Layers,
   Loader2,
+  Minimize2,
   MoreHorizontal,
   Pin,
   PinOff,
@@ -1106,6 +1108,41 @@ export function UnifiedRadarTab({
                   >
                     <Sparkles className="h-3 w-3" />
                     记进展
+                  </button>
+                )}
+                {s.engine === "codex" && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.closest("details")?.removeAttribute("open");
+                      void api
+                        .openCodexApp(s.projectPath ?? undefined)
+                        .then((msg) => onToast(msg, "success"))
+                        .catch((err) => onToast(String(err), "error"));
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-amber-700 transition hover:bg-amber-500/10 dark:text-amber-300"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    在 Codex App 打开
+                  </button>
+                )}
+                {s.engine === "agy" && !s.indexOnly && s.status !== "running" && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.closest("details")?.removeAttribute("open");
+                      void api
+                        .compactAgyConversation(s.rawId)
+                        .then((out) => {
+                          onToast(out || "已压缩 AGY 会话上下文", "success");
+                          void refreshAll(true);
+                        })
+                        .catch((err) => onToast(`压缩失败: ${String(err)}`, "error"));
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                  >
+                    <Minimize2 className="h-3 w-3" />
+                    压缩上下文
                   </button>
                 )}
                 {(s.engine === "t3" || s.engine === "agy") &&

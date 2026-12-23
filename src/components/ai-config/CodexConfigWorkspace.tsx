@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
-import { McpHealthPanel } from "./McpHealthPanel";
 import type {
   AgyMcpSyncSelection,
   ProjectCodexProfile,
@@ -318,81 +317,96 @@ export function CodexConfigWorkspace({
         </div>
       </section>
 
-      {/* Lossless config.toml Behavior Editor */}
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+      {/* Collapsible Global config.toml Behavior Editor (keeps focus on current project) */}
+      <details className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-xs [&::-webkit-details-marker]:hidden">
+          <div className="flex flex-wrap items-center gap-2">
+            <h4 className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
               <Sliders className="h-3.5 w-3.5 text-amber-500" />
               全局默认行为 (~/.codex/config.toml)
             </h4>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+              {[
+                modelDraft ? `model=${modelDraft}` : null,
+                sandboxDraft ? `sandbox=${sandboxDraft}` : null,
+                approvalDraft ? `approval=${approvalDraft}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "跟随 Codex 默认"}
+            </span>
+          </div>
+          <span className="text-[11px] text-[var(--text-muted)]">点击展开编辑</span>
+        </summary>
+
+        <div className="mt-3 space-y-3 border-t border-[var(--border-hairline)] pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[var(--text-muted)]">
               采用 toml_edit 无损编辑，完整保留注释与其它未知字段，每次写入前自动备份 .ai-pm.bak
             </p>
-          </div>
-          <button
-            type="button"
-            disabled={!behaviorDirty || busy === "behavior"}
-            onClick={() => void handleSaveBehavior()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-amber-700 disabled:opacity-40"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {busy === "behavior" ? "保存中..." : "无损保存到 config.toml"}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              默认模型 (model)
-            </label>
-            <input
-              type="text"
-              value={modelDraft}
-              onChange={(e) => setModelDraft(e.target.value)}
-              placeholder="如 gpt-5.4 / o3（留空即清除）"
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              沙箱模式 (sandbox_mode)
-            </label>
-            <select
-              value={sandboxDraft}
-              onChange={(e) => setSandboxDraft(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+            <button
+              type="button"
+              disabled={!behaviorDirty || busy === "behavior"}
+              onClick={() => void handleSaveBehavior()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-amber-700 disabled:opacity-40"
             >
-              <option value="">未显式设置（跟随 Codex 默认）</option>
-              <option value="read-only">read-only（只读）</option>
-              <option value="workspace-write">
-                workspace-write（工作区可写）
-              </option>
-              <option value="danger-full-access">
-                danger-full-access（完全访问）
-              </option>
-            </select>
+              <Save className="h-3.5 w-3.5" />
+              {busy === "behavior" ? "保存中..." : "无损保存到 config.toml"}
+            </button>
           </div>
 
-          <div>
-            <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-              审批策略 (approval_policy)
-            </label>
-            <select
-              value={approvalDraft}
-              onChange={(e) => setApprovalDraft(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
-            >
-              <option value="">未显式设置（跟随 Codex 默认）</option>
-              <option value="on-request">on-request（按需确认）</option>
-              <option value="untrusted">untrusted（仅信任命令免确认）</option>
-              <option value="on-failure">on-failure（失败时确认）</option>
-              <option value="never">never（全自动免确认）</option>
-            </select>
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                默认模型 (model)
+              </label>
+              <input
+                type="text"
+                value={modelDraft}
+                onChange={(e) => setModelDraft(e.target.value)}
+                placeholder="如 gpt-5.4 / o3（留空即清除）"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                沙箱模式 (sandbox_mode)
+              </label>
+              <select
+                value={sandboxDraft}
+                onChange={(e) => setSandboxDraft(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+              >
+                <option value="">未显式设置（跟随 Codex 默认）</option>
+                <option value="read-only">read-only（只读）</option>
+                <option value="workspace-write">
+                  workspace-write（工作区可写）
+                </option>
+                <option value="danger-full-access">
+                  danger-full-access（完全访问）
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                审批策略 (approval_policy)
+              </label>
+              <select
+                value={approvalDraft}
+                onChange={(e) => setApprovalDraft(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-amber-500"
+              >
+                <option value="">未显式设置（跟随 Codex 默认）</option>
+                <option value="on-request">on-request（按需确认）</option>
+                <option value="untrusted">untrusted（仅信任命令免确认）</option>
+                <option value="on-failure">on-failure（失败时确认）</option>
+                <option value="never">never（全自动免确认）</option>
+              </select>
+            </div>
           </div>
         </div>
-      </section>
+      </details>
 
       {/* MCP Servers Section */}
       <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
@@ -417,8 +431,6 @@ export function CodexConfigWorkspace({
             </button>
           )}
         </div>
-
-        <McpHealthPanel onRefresh={() => loadProfile(true)} />
 
         {syncOpen && (
           <div className="mb-3 space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-3 text-xs">

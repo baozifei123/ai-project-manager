@@ -1,19 +1,17 @@
 import {
   ArrowUpCircle,
-  Copy,
   Database,
   FolderOpen,
   Monitor,
   Moon,
   Pin,
   RefreshCw,
-  Save,
   Sparkles,
   Sun,
   Terminal,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, copyTextToClipboard } from "../api";
+import { api } from "../api";
 import { getEnabledEngines } from "../lib/aiEngine";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "../lib/pageCache";
 import { hasSessionSyncChanges, undoSessionLinkageSync } from "../lib/sessionLinkage";
@@ -198,6 +196,12 @@ export function SettingsPage({
     }
   };
 
+  const commitIfChanged = (field: keyof AppSettings, next: AppSettings = draft) => {
+    if ((next[field] ?? "") !== (settings[field] ?? "")) {
+      void handleSaveSettings(next);
+    }
+  };
+
   const handleRepairAutostart = async () => {
     try {
       const st = await api.repairAutostart(draft.silentLaunchAtLogin ?? true);
@@ -266,7 +270,7 @@ export function SettingsPage({
           >
             {(
               [
-                ["engines", "AI 引擎与 MCP", Sparkles],
+                ["engines", "AI 引擎", Sparkles],
                 ["workspace", "项目与扫描", FolderOpen],
                 ["desktop", "外观与桌面", Monitor],
                 ["data", "数据与维护", Database],
@@ -544,24 +548,19 @@ export function SettingsPage({
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                 Antigravity 默认模型 (--model，留空跟随 agy)
               </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={draft.agyDefaultModel ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, agyDefaultModel: e.target.value })
-                  }
-                  placeholder="留空即跟随 agy 默认模型"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSaveSettings(draft)}
-                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  保存
-                </button>
-              </div>
+              <input
+                type="text"
+                value={draft.agyDefaultModel ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, agyDefaultModel: e.target.value })
+                }
+                onBlur={() => commitIfChanged("agyDefaultModel")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                placeholder="留空即跟随 agy 默认模型（失焦自动保存）"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
             </div>
             </>
             )}
@@ -577,6 +576,10 @@ export function SettingsPage({
                 onChange={(e) =>
                   setDraft({ ...draft, t3DefaultProvider: e.target.value })
                 }
+                onBlur={() => commitIfChanged("t3DefaultProvider")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
                 placeholder="如 antigravity / claudeAgent / codex"
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
               />
@@ -586,24 +589,19 @@ export function SettingsPage({
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                 T3 Code 派发默认模型 (--model，留空跟随 T3 默认)
               </label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={draft.t3DefaultModel ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, t3DefaultModel: e.target.value })
-                  }
-                  placeholder="留空即继承 T3 项目或全局默认模型"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSaveSettings(draft)}
-                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  保存
-                </button>
-              </div>
+              <input
+                type="text"
+                value={draft.t3DefaultModel ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, t3DefaultModel: e.target.value })
+                }
+                onBlur={() => commitIfChanged("t3DefaultModel")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                placeholder="留空即继承 T3 项目或全局默认模型"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
             </div>
 
             <div className="sm:col-span-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 p-3">
@@ -613,7 +611,7 @@ export function SettingsPage({
                     T3 会话上下文水位预警与防膨胀提醒
                   </p>
                   <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                    零 Token 直读 T3 实时上下文大小，超预警线高亮、超红线单次桌面提醒，闲置超期归为僵尸膨胀建议零成本归档。
+                    零 Token 直读 T3 实时上下文大小，超红线单次桌面提醒，闲置超期归为僵尸膨胀。
                   </p>
                 </div>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -634,91 +632,102 @@ export function SettingsPage({
                 </label>
               </div>
 
-              <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <div>
-                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    AGY/Claude 橙线 (K)
-                  </label>
-                  <input
-                    type="number"
-                    min={30}
-                    max={990}
-                    step={10}
-                    value={Math.round((draft.t3ContextWarnTokens ?? 150000) / 1000)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        t3ContextWarnTokens: Math.max(30, Number(e.target.value) || 150) * 1000,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    AGY/Claude 红线 (K)
-                  </label>
-                  <input
-                    type="number"
-                    min={50}
-                    max={1000}
-                    step={10}
-                    value={Math.round((draft.t3ContextCriticalTokens ?? 250000) / 1000)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        t3ContextCriticalTokens:
-                          Math.max(50, Number(e.target.value) || 250) * 1000,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    Codex 橙线 (K)
-                  </label>
-                  <input
-                    type="number"
-                    min={30}
-                    max={490}
-                    step={10}
-                    value={Math.round((draft.t3CodexContextWarnTokens ?? 120000) / 1000)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        t3CodexContextWarnTokens:
-                          Math.max(30, Number(e.target.value) || 120) * 1000,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    Codex 红线 (K)
-                  </label>
-                  <input
-                    type="number"
-                    min={50}
-                    max={500}
-                    step={10}
-                    value={Math.round((draft.t3CodexContextCriticalTokens ?? 180000) / 1000)}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        t3CodexContextCriticalTokens:
-                          Math.max(50, Number(e.target.value) || 180) * 1000,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
-                    僵尸分界 (天)
-                  </label>
-                  <div className="flex items-center gap-1">
+              <details className="mt-2 border-t border-[var(--border-hairline)]/60 pt-2">
+                <summary className="cursor-pointer text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                  高级水位阈值（默认 {Math.round((draft.t3ContextWarnTokens ?? 150000) / 1000)}K/
+                  {Math.round((draft.t3ContextCriticalTokens ?? 250000) / 1000)}K · Codex{" "}
+                  {Math.round((draft.t3CodexContextWarnTokens ?? 120000) / 1000)}K/
+                  {Math.round((draft.t3CodexContextCriticalTokens ?? 180000) / 1000)}K · 僵尸{" "}
+                  {draft.t3ContextZombieIdleDays ?? 3} 天）
+                </summary>
+                <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  <div>
+                    <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                      AGY/Claude 橙线 (K)
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={990}
+                      step={10}
+                      value={Math.round((draft.t3ContextWarnTokens ?? 150000) / 1000)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          t3ContextWarnTokens: Math.max(30, Number(e.target.value) || 150) * 1000,
+                        })
+                      }
+                      onBlur={() => commitIfChanged("t3ContextWarnTokens")}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                      AGY/Claude 红线 (K)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      max={1000}
+                      step={10}
+                      value={Math.round((draft.t3ContextCriticalTokens ?? 250000) / 1000)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          t3ContextCriticalTokens:
+                            Math.max(50, Number(e.target.value) || 250) * 1000,
+                        })
+                      }
+                      onBlur={() => commitIfChanged("t3ContextCriticalTokens")}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                      Codex 橙线 (K)
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={490}
+                      step={10}
+                      value={Math.round((draft.t3CodexContextWarnTokens ?? 120000) / 1000)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          t3CodexContextWarnTokens:
+                            Math.max(30, Number(e.target.value) || 120) * 1000,
+                        })
+                      }
+                      onBlur={() => commitIfChanged("t3CodexContextWarnTokens")}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                      Codex 红线 (K)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      max={500}
+                      step={10}
+                      value={Math.round((draft.t3CodexContextCriticalTokens ?? 180000) / 1000)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          t3CodexContextCriticalTokens:
+                            Math.max(50, Number(e.target.value) || 180) * 1000,
+                        })
+                      }
+                      onBlur={() => commitIfChanged("t3CodexContextCriticalTokens")}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                      僵尸分界 (天)
+                    </label>
                     <input
                       type="number"
                       min={1}
@@ -730,18 +739,12 @@ export function SettingsPage({
                           t3ContextZombieIdleDays: Math.max(1, Number(e.target.value) || 3),
                         })
                       }
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
+                      onBlur={() => commitIfChanged("t3ContextZombieIdleDays")}
+                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 font-mono text-xs text-[var(--text-primary)]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => handleSaveSettings(draft)}
-                      className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                    >
-                      保存
-                    </button>
                   </div>
                 </div>
-              </div>
+              </details>
             </div>
             </>
             )}
@@ -799,24 +802,19 @@ export function SettingsPage({
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                 Codex 启动覆盖模型 (-m，留空跟随 ~/.codex/config.toml)
               </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={draft.codexDefaultModel ?? ""}
-                  onChange={(e) =>
-                    setDraft({ ...draft, codexDefaultModel: e.target.value })
-                  }
-                  placeholder="留空即跟随 config.toml 默认模型，如 gpt-5.4"
-                  className="flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSaveSettings(draft)}
-                  className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  保存
-                </button>
-              </div>
+              <input
+                type="text"
+                value={draft.codexDefaultModel ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, codexDefaultModel: e.target.value })
+                }
+                onBlur={() => commitIfChanged("codexDefaultModel")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                placeholder="留空即跟随 config.toml 默认模型，如 gpt-5.4"
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
             </div>
             </>
             )}
@@ -1074,45 +1072,13 @@ export function SettingsPage({
         </section>
         )}
 
-        {/* Headless CLI Control Plane (Tab 1: AI Engines) */}
-        {settingsTab === "engines" && (
-        <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                <Terminal className="h-4 w-4 text-[var(--accent)]" />
-                无头 CLI 控制面（<code className="font-mono">aipm</code>，已全面替代旧版 MCP）
-              </h2>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                AI Agent 与终端脚本可通过{" "}
-                <code className="font-mono">aipm</code>（安装于{" "}
-                <code className="font-mono">%USERPROFILE%\.local\bin\aipm.exe</code>
-                ）零常驻进程直连本机 SQLite，支持项目、待改、进展、四引擎全文检索、AI 画像、备份复盘与 T3/Claude 联动。如曾注册过旧版{" "}
-                <code className="font-mono">ai-project-manager</code> MCP，可执行{" "}
-                <code className="font-mono">aipm doctor --clean-legacy-mcp --dry-run</code>{" "}
-                安全预演并移除残留条目。
-              </p>
-            </div>
-            <button
-              onClick={async () => {
-                await copyTextToClipboard("aipm doctor --clean-legacy-mcp --dry-run");
-                onToast("已复制遗留 MCP 预演清理命令", "success");
-              }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              复制清理命令
-            </button>
-          </div>
-        </section>
-        )}
-
         {/* TAB 2: Workspace & Scan */}
         {settingsTab === "workspace" && (
           <WorkspaceSettingsTab
             roots={roots}
             ignored={ignored}
             draft={draft}
+            settings={settings}
             setDraft={setDraft}
             handleAddRoot={handleAddRoot}
             handleSaveSettings={handleSaveSettings}
@@ -1752,11 +1718,11 @@ export function SettingsPage({
             </div>
           </div>
 
-          {/* Commands */}
+          {/* Commands (auto-save on blur / Enter) */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                编辑器命令模板（使用 {"{path}"} 占位）
+                编辑器命令模板（使用 {"{path}"} 占位 · 失焦自动保存）
               </label>
               <input
                 type="text"
@@ -1764,13 +1730,17 @@ export function SettingsPage({
                 onChange={(e) =>
                   setDraft({ ...draft, editorCommand: e.target.value })
                 }
+                onBlur={() => commitIfChanged("editorCommand")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                终端命令模板（使用 {"{path}"} 占位）
+                终端命令模板（使用 {"{path}"} 占位 · 失焦自动保存）
               </label>
               <input
                 type="text"
@@ -1778,41 +1748,13 @@ export function SettingsPage({
                 onChange={(e) =>
                   setDraft({ ...draft, terminalCommand: e.target.value })
                 }
+                onBlur={() => commitIfChanged("terminalCommand")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                CodeGraph 滞后判定阈值（分钟）
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={1440}
-                value={draft.staleThresholdMinutes}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    staleThresholdMinutes: Math.max(
-                      1,
-                      Number(e.target.value) || 10
-                    ),
-                  })
-                }
-                className="w-28 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </div>
-
-            <button
-              onClick={() => handleSaveSettings(draft)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)]"
-            >
-              <Save className="h-3.5 w-3.5" />
-              保存命令与阈值
-            </button>
           </div>
         </section>
         )}

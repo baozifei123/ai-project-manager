@@ -600,26 +600,24 @@ export function AiAssetsPage({
           )}
 
           {tab === "cli" && settings && (
-            <div className="-mx-6 -mb-5 min-h-[540px] flex-1 overflow-hidden border-t border-[var(--border-hairline)]">
-              <Suspense
-                fallback={
-                  <div className="flex items-center justify-center py-16 text-xs text-[var(--text-muted)]">
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    正在加载 CLI 工具箱...
-                  </div>
-                }
-              >
-                <CliToolboxPane
-                  projects={projects}
-                  settings={settings}
-                  onOpenProject={(id) => onOpenProject?.(id)}
-                  onProjectUpdated={(id) => onProjectUpdated?.(id)}
-                  onSettingsSaved={(next) => onSettingsSaved?.(next)}
-                  onBadgeStatsChange={onCliBadgeStatsChange}
-                  onToast={onToast}
-                />
-              </Suspense>
-            </div>
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center py-16 text-xs text-[var(--text-muted)]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  正在加载 CLI 工具箱...
+                </div>
+              }
+            >
+              <CliToolboxPane
+                projects={projects}
+                settings={settings}
+                onOpenProject={(id) => onOpenProject?.(id)}
+                onProjectUpdated={(id) => onProjectUpdated?.(id)}
+                onSettingsSaved={(next) => onSettingsSaved?.(next)}
+                onBadgeStatsChange={onCliBadgeStatsChange}
+                onToast={onToast}
+              />
+            </Suspense>
           )}
 
           {/* Loading */}

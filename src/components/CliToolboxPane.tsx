@@ -609,124 +609,64 @@ export function CliToolboxPane({
   };
 
   return (
-    <div
-      data-testid="cli-toolbox-pane"
-      className="flex h-full flex-col overflow-hidden"
-    >
-      {/* Sticky Top Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-              <Terminal className="h-4 w-4 text-[var(--accent)]" />
-              CLI 工具箱
-            </h1>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              伴生 CLI 绑定台账 · 跨引擎 Skill 分发同步 · 过期/缺失体检
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="cli-open-maintenance-btn"
-              onClick={() => setMaintenanceOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              安装源与维护
-              {visibleUnboundBins.length > 0 && (
-                <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  {visibleUnboundBins.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadOverview(false)}
-              disabled={loading || probing}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-              刷新
-            </button>
-            <button
-              type="button"
-              data-testid="cli-toolbox-probe-btn"
-              onClick={() => void loadOverview(true)}
-              disabled={loading || probing}
-              className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-            >
-              {probing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5" />
-              )}
-              {probing ? "实测版本中…" : "实测版本"}
-            </button>
-          </div>
+    <div data-testid="cli-toolbox-pane" className="space-y-4">
+      {/* Compact Single-Row Toolbar (no nested header or inner scroll) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1 text-xs">
+          {(
+            [
+              {
+                id: "armory" as const,
+                label: "CLI 台账与 Skill 同步",
+                icon: Layers,
+                badge: armoryCards.length,
+                warn: unsyncedSkillCount > 0,
+              },
+              {
+                id: "maturity" as const,
+                label: "发现认领与过期体检",
+                icon: ShieldCheck,
+                badge:
+                  maturityAttentionCount > 0
+                    ? maturityAttentionCount
+                    : overview?.projectClis.length,
+                warn: maturityAttentionCount > 0,
+              },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`cli-tab-${t.id}`}
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+                  active
+                    ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{t.label}</span>
+                {t.badge !== undefined && (
+                  <span
+                    className={`rounded-full px-1.5 font-mono text-[10px] ${
+                      t.warn
+                        ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                        : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        {/* 3 Focused Tabs + Search */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-xs">
-            {(
-              [
-                {
-                  id: "armory" as const,
-                  label: "CLI 台账与 Skill 同步",
-                  icon: Layers,
-                  badge: armoryCards.length,
-                  warn: unsyncedSkillCount > 0,
-                },
-                {
-                  id: "maturity" as const,
-                  label: "发现认领与过期体检",
-                  icon: ShieldCheck,
-                  badge:
-                    maturityAttentionCount > 0
-                      ? maturityAttentionCount
-                      : overview?.projectClis.length,
-                  warn: maturityAttentionCount > 0,
-                },
-              ] as const
-            ).map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  data-testid={`cli-tab-${t.id}`}
-                  onClick={() => setActiveTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                    active
-                      ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-hairline)]"
-                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <Icon
-                    className={`h-3.5 w-3.5 ${
-                      active ? "text-[var(--accent)]" : "opacity-75"
-                    }`}
-                  />
-                  <span>{t.label}</span>
-                  {t.badge !== undefined && (
-                    <span
-                      className={`rounded-full px-1.5 font-mono text-[10px] ${
-                        t.warn
-                          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
-                          : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {t.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
@@ -735,7 +675,7 @@ export function CliToolboxPane({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索命令、能力、项目..."
-              className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              className="w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1.5 pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
             {search && (
               <button
@@ -747,11 +687,49 @@ export function CliToolboxPane({
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            data-testid="cli-open-maintenance-btn"
+            onClick={() => setMaintenanceOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            安装源与维护
+            {visibleUnboundBins.length > 0 && (
+              <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                {visibleUnboundBins.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadOverview(false)}
+            disabled={loading || probing}
+            title="刷新 CLI 台账"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+          <button
+            type="button"
+            data-testid="cli-toolbox-probe-btn"
+            onClick={() => void loadOverview(true)}
+            disabled={loading || probing}
+            className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+          >
+            {probing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            {probing ? "实测版本中…" : "实测版本"}
+          </button>
         </div>
       </div>
 
-      {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto p-6">
+      {/* Main Content */}
+      <div>
         {loading && !overview ? (
           <div className="flex items-center justify-center gap-2 py-16 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />

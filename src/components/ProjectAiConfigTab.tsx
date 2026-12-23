@@ -29,7 +29,7 @@ import {
   setCachedAgyProfile,
   setCachedClaudeProfile,
 } from "../lib/aiConfigCache";
-import { MCP_GROUP_LABELS, formatEstTokens } from "../lib/aiConfigUtils";
+import { formatEstTokens } from "../lib/aiConfigUtils";
 import type {
   AiEngine,
   BehaviorLayerSnapshot,
@@ -704,59 +704,22 @@ export function ProjectAiConfigTab({
       if (enable) curDisabled.delete(s.name);
       else curDisabled.add(s.name);
     }
-    const label = MCP_GROUP_LABELS[groupKey]?.label ?? groupKey;
-    onConfirm({
-      title: `${enable ? "整组启用" : "整组禁用"}「${label}」`,
-      description: `将修改 ~/.claude.json 中当前项目的 disabledMcpServers（写入前自动备份到 ~/.claude.json.ai-pm.bak），影响 ${groupServers.length} 个全局 MCP。\n\n仅对当前项目生效，不会影响其他项目或全局定义。`,
-      confirmLabel: enable ? "整组启用" : "整组禁用",
-      onConfirm: () => updateGlobalDisabled(Array.from(curDisabled)),
-    });
+    void updateGlobalDisabled(Array.from(curDisabled));
   };
 
-  const toggleProjectMcp = (server: McpServerView) => {
-    if (!server.enabled) {
-      api
-        .toggleProjectMcpjsonServer(projectId, server.name, true, "shared")
-        .then(async (msg) => {
-          await loadConfig(true);
-          onToast(msg, "success");
-        })
-        .catch((err) => onToast(`启用失败: ${String(err)}`, "error"));
-      return;
+  const toggleProjectMcp = async (server: McpServerView) => {
+    try {
+      const msg = await api.toggleProjectMcpjsonServer(
+        projectId,
+        server.name,
+        !server.enabled,
+        writeScope
+      );
+      await loadConfig(true);
+      onToast(msg, "success");
+    } catch (err) {
+      onToast(`${server.enabled ? "禁用" : "启用"}失败: ${String(err)}`, "error");
     }
-
-    onConfirm({
-      title: `禁用项目 MCP「${server.name}」`,
-      description: "选择将该项禁用记录写入哪个配置文件：",
-      confirmLabel: "禁用",
-      choices: [
-        {
-          value: "shared",
-          label: ".claude/settings.json（项目共享，默认）",
-          description: "团队成员共享该项目的 MCP 开关",
-        },
-        {
-          value: "local",
-          label: ".claude/settings.local.json（仅本机生效）",
-          description: "不污染仓库共享配置",
-        },
-      ],
-      defaultChoice: "shared",
-      onConfirm: async (picked) => {
-        try {
-          const msg = await api.toggleProjectMcpjsonServer(
-            projectId,
-            server.name,
-            false,
-            (picked as "shared" | "local") ?? "shared"
-          );
-          await loadConfig(true);
-          onToast(msg, "success");
-        } catch (err) {
-          onToast(`更新失败: ${String(err)}`, "error");
-        }
-      },
-    });
   };
 
   const togglePlugin = async (plugin: PluginItemView) => {
@@ -920,22 +883,14 @@ export function ProjectAiConfigTab({
     }
   };
 
-  const openLocalMdCreator = () => {
-    onConfirm({
-      title: "创建本机私有指令 CLAUDE.local.md",
-      description:
-        "将在项目根目录创建 CLAUDE.local.md（仅本机生效，建议加入 .gitignore）。\n\n若已存在会拒绝覆盖。",
-      confirmLabel: "创建",
-      onConfirm: async () => {
-        try {
-          const msg = await api.createProjectLocalMd(projectId);
-          await loadConfig(true);
-          onToast(msg, "success");
-        } catch (err) {
-          onToast(`创建失败: ${String(err)}`, "error");
-        }
-      },
-    });
+  const openLocalMdCreator = async () => {
+    try {
+      const msg = await api.createProjectLocalMd(projectId);
+      await loadConfig(true);
+      onToast(msg, "success");
+    } catch (err) {
+      onToast(`创建失败: ${String(err)}`, "error");
+    }
   };
 
   const commitBehavior = async (patch: {
