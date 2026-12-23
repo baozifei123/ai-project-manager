@@ -380,7 +380,7 @@ export function generateTokenDiagnostics(params: {
       severity: "medium",
       category: "session_bloat",
       title: `${t3Zombies.length} 条高水位 T3 僵尸线程可零成本清理`,
-      detail: `这些线程已闲置多日且上下文偏大，到「会话中心」筛选 T3，检查上下文后收纳空闲会话，可避免误续聊造成突发高消耗。`,
+      detail: `这些线程已闲置多日且上下文偏大，到「会话」页筛选 T3，检查上下文后归档空闲会话，可避免误续聊造成突发高消耗。`,
       metricBadge: `${t3Zombies.length} 条僵尸`,
       action: { label: "去一键清理", kind: "open_sessions_radar" },
     });
@@ -425,11 +425,11 @@ export function generateTokenDiagnostics(params: {
       title: `检测到超长高耗会话：「${top.title}」`,
       detail: `单会话累计 ${formatTokenCount(top.totalTokens)}（${
         top.messages
-      } 轮，所属 ${top.projectName}）。长对话后期每发一句都会把历史全量重算一遍，建议阶段性「沉淀进展」后另起干净会话。`,
+      } 轮，所属 ${top.projectName}）。长对话后期每发一句都会把历史全量重算一遍，建议阶段性「记进展」后另起干净会话。`,
       metricBadge: `${formatTokenCount(top.totalTokens)} · ${top.messages}轮`,
       action: top.projectId
         ? {
-            label: "打开项目作战舱",
+            label: "打开项目速览",
             kind: "inspect_project",
             projectId: top.projectId,
           }

@@ -14,12 +14,19 @@ import { api } from "../api";
 import {
   getCachedPeriodReport,
   getCachedRankingsSnapshot,
+  getCachedShowcaseSnapshot,
   invalidatePeriodReportCache,
   invalidateRankingsSnapshotCache,
+  invalidateShowcaseSnapshotCache,
   invalidateT3OverviewCache,
   setCachedPeriodReport,
   setCachedRankingsSnapshot,
+  setCachedShowcaseSnapshot,
 } from "../lib/pageCache";
+import {
+  applyOptimisticShowcasePatch,
+  type OptimisticShowcasePatch,
+} from "../lib/showcaseUtils";
 import {
   buildTriageQueue,
   getLastMonthRange,
@@ -51,6 +58,7 @@ import type {
   RankingsSnapshot,
   RetroArchiveRecord,
   RetroFlagItem,
+  ShowcaseSnapshot,
   TokenSeriesAppFilter,
   TokenSeriesPreset,
   TokenSeriesSource,
@@ -66,9 +74,10 @@ import { RankingsView, type RankingsDeepLink } from "./report/RankingsView";
 import { RemediationPromptModal } from "./report/RemediationPromptModal";
 import { RetroModal } from "./report/RetroModal";
 import { RetroTriageModal } from "./report/RetroTriageModal";
+import { ShowcaseView } from "./report/ShowcaseView";
 import { UsageBillingView } from "./report/UsageBillingView";
 
-type ReportTab = "overview" | "rankings" | "usage";
+type ReportTab = "overview" | "showcase" | "rankings" | "usage";
 type RangePreset =
   | "1d"
   | "this_week"
@@ -120,7 +129,14 @@ export function ReportPage({
   const [activeTab, setActiveTab] = useState<ReportTab>(() => {
     try {
       const v = window.localStorage.getItem("ai-pm-report-tab-v3");
-      if (v === "overview" || v === "rankings" || v === "usage") return v;
+      if (
+        v === "overview" ||
+        v === "showcase" ||
+        v === "rankings" ||
+        v === "usage"
+      ) {
+        return v;
+      }
     } catch {}
     return "overview";
   });
@@ -188,6 +204,8 @@ export function ReportPage({
   const [report, setReport] = useState<PeriodReport | null>(null);
   const [trendReport, setTrendReport] = useState<PeriodReport | null>(null);
   const [rankings, setRankings] = useState<RankingsSnapshot | null>(null);
+  const [showcase, setShowcase] = useState<ShowcaseSnapshot | null>(null);
+  const [showcaseLoading, setShowcaseLoading] = useState<boolean>(false);
   const [retroArchives, setRetroArchives] = useState<RetroArchiveRecord[]>([]);
   const [tokenSeries, setTokenSeries] =
     useState<TokenUsageSeriesOverview | null>(null);
@@ -223,6 +241,7 @@ export function ReportPage({
 
   const coreReqRef = useRef(0);
   const seriesReqRef = useRef(0);
+  const showcaseReqRef = useRef(0);
   const customPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -246,7 +265,7 @@ export function ReportPage({
     return () => window.removeEventListener("mousedown", onDown);
   }, [customOpen]);
 
-  // Silent Alt+1 / Alt+2 / Alt+3 switcher
+  // Silent Alt+1 / Alt+2 / Alt+3 / Alt+4 switcher
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -255,8 +274,11 @@ export function ReportPage({
         setActiveTab("overview");
       } else if (e.key === "2") {
         e.preventDefault();
-        setActiveTab("rankings");
+        setActiveTab("showcase");
       } else if (e.key === "3") {
+        e.preventDefault();
+        setActiveTab("rankings");
+      } else if (e.key === "4") {
         e.preventDefault();
         setActiveTab("usage");
       }
@@ -532,13 +554,74 @@ export function ReportPage({
     void loadTokenSeries();
   }, [loadTokenSeries, refreshNonce]);
 
+  const loadShowcase = useCallback(
+    async (opts?: { forceRefresh?: boolean; silent?: boolean }) => {
+      const forceRefresh = Boolean(opts?.forceRefresh);
+      const silent = Boolean(opts?.silent);
+      const reqId = showcaseReqRef.current + 1;
+      showcaseReqRef.current = reqId;
+      const key = `${sharedRange.startDate}|${sharedRange.endDate}`;
+      const cached = !forceRefresh && !silent ? getCachedShowcaseSnapshot(key) : null;
+      if (cached) {
+        setShowcase(cached);
+        setShowcaseLoading(false);
+        return;
+      }
+      if (!silent) setShowcaseLoading(true);
+      try {
+        const snap = await api.getShowcaseSnapshot({
+          days: spanDays,
+          startDate: sharedRange.startDate,
+          endDate: sharedRange.endDate,
+          includeCoverData: true,
+          forceRefresh,
+        });
+        if (showcaseReqRef.current !== reqId) return;
+        setCachedShowcaseSnapshot(key, snap);
+        setShowcase(snap);
+      } catch (err) {
+        if (showcaseReqRef.current === reqId && !silent) {
+          onToast(`加载成果榜失败: ${String(err)}`, "error");
+        }
+      } finally {
+        if (showcaseReqRef.current === reqId && !silent) {
+          setShowcaseLoading(false);
+        }
+      }
+    },
+    [sharedRange.startDate, sharedRange.endDate, spanDays, onToast]
+  );
+
+  const handlePatchShowcase = useCallback(
+    (patch: OptimisticShowcasePatch) => {
+      const key = `${sharedRange.startDate}|${sharedRange.endDate}`;
+      setShowcase((prev) => {
+        if (!prev) return prev;
+        const next = applyOptimisticShowcasePatch(prev, patch);
+        setCachedShowcaseSnapshot(key, next);
+        return next;
+      });
+    },
+    [sharedRange.startDate, sharedRange.endDate]
+  );
+
+  useEffect(() => {
+    if (activeTab === "showcase" || retroModalOpen) {
+      void loadShowcase({ forceRefresh: false });
+    }
+  }, [activeTab, retroModalOpen, loadShowcase]);
+
   const handleGlobalRefresh = () => {
     setHasPendingActivity(false);
     invalidatePeriodReportCache();
     invalidateRankingsSnapshotCache();
+    invalidateShowcaseSnapshotCache();
     invalidateT3OverviewCache();
     setRefreshNonce((n) => n + 1);
     void loadCoreData(true);
+    if (activeTab === "showcase" || retroModalOpen) {
+      void loadShowcase({ forceRefresh: true });
+    }
   };
 
   const handleSelectDate = (date: string) => {
@@ -628,13 +711,13 @@ export function ReportPage({
 
   return (
     <div
-      className="flex h-full flex-col overflow-hidden bg-[var(--surface-base)]"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-base)]"
       data-testid="report-page"
     >
       {/* Clean Single-Row Top Bar */}
       <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-3">
-          {/* Left: 3 Clearly Bounded Views */}
+          {/* Left: 4 Clearly Bounded Views */}
           <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
             <button
               type="button"
@@ -647,6 +730,18 @@ export function ReportPage({
               }`}
             >
               工作总览
+            </button>
+            <button
+              type="button"
+              data-testid="report-subtab-showcase"
+              onClick={() => setActiveTab("showcase")}
+              className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+                activeTab === "showcase"
+                  ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              成果榜
             </button>
             <button
               type="button"
@@ -670,7 +765,7 @@ export function ReportPage({
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
-              AI 用量与诊断
+              AI 用量
             </button>
           </div>
 
@@ -902,7 +997,7 @@ export function ReportPage({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-y-auto px-6 py-5">
+      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
         {activeTab === "overview" ? (
           <OverviewView
             projects={projects}
@@ -931,6 +1026,20 @@ export function ReportPage({
             onAdoptedDirectory={() => {
               onProjectUpdated?.();
               handleGlobalRefresh();
+            }}
+            onToast={onToast}
+          />
+        ) : activeTab === "showcase" ? (
+          <ShowcaseView
+            snapshot={showcase}
+            loading={showcaseLoading}
+            rangeLabel={sharedRange.label}
+            onOpenProjectDetail={inspectProject}
+            onOpenProjectTab={onOpenProjectTab}
+            onPatchSnapshot={handlePatchShowcase}
+            onMutated={() => {
+              // Fast silent reconciliation (~15ms via backend static probe cache)
+              void loadShowcase({ forceRefresh: false, silent: true });
             }}
             onToast={onToast}
           />
@@ -1053,6 +1162,7 @@ export function ReportPage({
         }}
         report={report}
         rankings={rankings}
+        showcase={showcase}
         retroArchives={retroArchives}
         initialFlags={pendingRetroFlags}
         sharedRange={sharedRange}

@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Clock,
   Copy,
   Edit3,
   Eye,
@@ -1028,7 +1027,6 @@ export function AgentStealthPage({
     });
   }, [overview, visibleFilter, ageFilter, deferredQuery, projectPriorityByCwd, ftsHitByKey]);
 
-  const autoHideEnabled = overview?.autoHideEnabled ?? false;
   const autoHideHours = overview?.autoHideHours ?? 72;
   const autoHideSkipPinned = overview?.autoHideSkipPinned ?? true;
   const autoHideSkipLive = overview?.autoHideSkipLive ?? true;
@@ -2378,18 +2376,7 @@ export function AgentStealthPage({
                 : "自动冬眠: 关闭"}
             </span>
 
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
-                autoHideEnabled
-                  ? "bg-emerald-500/12 font-medium text-emerald-700 dark:text-emerald-300"
-                  : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
-              }`}
-            >
-              <Clock className="h-3 w-3" />
-              {autoHideEnabled
-                ? `自动隐身: ${AUTO_HIDE_PRESETS.find((o) => o.hours === autoHideHours)?.label ?? `${autoHideHours}h`}`
-                : "自动隐身: 关闭"}
-            </span>
+
 
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
@@ -2551,20 +2538,7 @@ export function AgentStealthPage({
                 跳过在线进程
               </label>
 
-              <label className="inline-flex cursor-pointer items-center gap-1 text-[var(--text-secondary)]">
-                <input
-                  data-testid="auto-hide-toggle"
-                  type="checkbox"
-                  checked={autoHideEnabled}
-                  onChange={(e) =>
-                    handleUpdateAutoHideConfig({
-                      autoHideEnabled: e.target.checked,
-                    })
-                  }
-                  className="rounded accent-emerald-600"
-                />
-                后台自动隐身
-              </label>
+              <span className="text-[var(--text-muted)]">定时自动归档请在设置中开启</span>
 
               <span className="h-3.5 w-px bg-[var(--border-hairline)]" />
 
@@ -3300,7 +3274,7 @@ export function AgentStealthPage({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate font-medium text-[var(--text-primary)]">
-                          {isAgy ? `[反重力] ${h.name}` : h.name}
+                          {isAgy ? `[AGY] ${h.name}` : h.name}
                         </span>
                         <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                           {isAgy

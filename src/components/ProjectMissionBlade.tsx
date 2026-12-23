@@ -1,3 +1,5 @@
+import { PromptTemplatePicker } from "./PromptTemplatePicker";
+import { renderProjectPrompt } from "../lib/promptTemplates";
 import {
   AlertTriangle,
   Archive,
@@ -12,7 +14,6 @@ import {
   FolderOpen,
   GitBranch,
   History,
-  Layers,
   ListChecks,
   Pin,
   Play,
@@ -31,8 +32,9 @@ import {
   launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
+import { isArchived } from "../lib/archive";
 import { buildResumeContextSnapshot } from "../lib/contextRelay";
-import { buildEnrichedPromptBundle, formatRelativeTime } from "../lib/promptBundle";
+import { buildEnrichedPromptBundle } from "../lib/promptBundle";
 import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import {
@@ -49,6 +51,7 @@ import {
   type ProjectView,
   type T3ProjectActivitySummary,
 } from "../types";
+import { BladeSessionsSection } from "./BladeSessionsSection";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { DetailTab } from "./ProjectDetailPage";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
@@ -67,6 +70,7 @@ export interface ProjectMissionBladeProps {
   enabledAiEngines: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   t3ActivityMap: Record<string, T3ProjectActivitySummary>;
+  onStealthChanged?: () => void;
   onClose: () => void;
   onOpenFullDetail: (projectId: string, tab?: DetailTab) => void;
   onOpenInSessionsCenter: (project: ProjectView, engine?: AiEngine) => void;
@@ -101,6 +105,7 @@ export function ProjectMissionBlade({
   enabledAiEngines,
   stealthOverview,
   t3ActivityMap,
+  onStealthChanged,
   onClose,
   onOpenFullDetail,
   onOpenInSessionsCenter,
@@ -196,19 +201,6 @@ export function ProjectMissionBlade({
         return k === pKey || k.startsWith(prefix);
       })
       .slice(0, 3);
-  }, [stealthOverview, project.path]);
-
-  const linkedAgySessions = useMemo(() => {
-    if (!stealthOverview?.agySessions) return [];
-    const pKey = normalizeWinPathKey(project.path);
-    const prefix = pKey.endsWith("\\") ? pKey : `${pKey}\\`;
-    return stealthOverview.agySessions
-      .filter((a) => {
-        if (!a.cwd || a.isArchived) return false;
-        const k = normalizeWinPathKey(a.cwd);
-        return k === pKey || k.startsWith(prefix);
-      })
-      .slice(0, 2);
   }, [stealthOverview, project.path]);
 
   const t3Summary = useMemo(
@@ -455,14 +447,14 @@ export function ProjectMissionBlade({
               title="打开完整项目详情页"
               className="flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
-              <span>深潜</span>
+              <span>详情</span>
               <ExternalLink className="h-3 w-3" />
             </button>
             <button
               type="button"
               onClick={onClose}
-              title="收起作战舱 (Esc)"
-              aria-label="收起作战舱"
+              title="收起项目速览 (Esc)"
+              aria-label="收起项目速览"
               className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
@@ -809,6 +801,9 @@ export function ProjectMissionBlade({
           </button>
         </div>
 
+        <PromptTemplatePicker key={project.id} onApply={async (content) => {
+          setPromptDraft(await renderProjectPrompt(content, project, activeDetail ? openChanges.map((item) => item.title) : undefined));
+        }} />
         {/* Inline Direct Prompt Box */}
         <div className="mt-2 flex items-end gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 focus-within:border-[var(--accent)]">
           <textarea
@@ -841,7 +836,7 @@ export function ProjectMissionBlade({
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "git_workflow")}
-          title="点击直达深潜详情 · Git 工作流"
+          title="点击直达详情 · Git 与交付"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
@@ -867,7 +862,7 @@ export function ProjectMissionBlade({
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "overview")}
-          title="点击直达深潜详情 · 交付状态"
+          title="点击直达详情 · 交付状态"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
@@ -888,7 +883,7 @@ export function ProjectMissionBlade({
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "ai_profile")}
-          title="点击直达深潜详情 · AI 配置与技能"
+          title="点击直达详情 · AI 配置"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
@@ -921,7 +916,7 @@ export function ProjectMissionBlade({
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "docs_memory")}
-          title="点击直达深潜详情 · 文档与记忆"
+          title="点击直达详情 · 文档与记忆"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
@@ -948,121 +943,22 @@ export function ProjectMissionBlade({
         </button>
       </div>
 
-      {/* Linked Live Sessions Mini-Strip with 1-Click Session-to-Progress */}
-      {(linkedClaudeSessions.length > 0 ||
-        linkedAgySessions.length > 0 ||
-        (t3Summary && t3Summary.activeThreads > 0)) && (
-        <div className="shrink-0 border-b border-[var(--border-hairline)] px-4 py-2">
-          <div className="mb-1 flex items-center justify-between">
-            <span className="font-mono text-[10px] font-semibold text-[var(--text-muted)] uppercase">
-              关联活跃会话
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenInSessionsCenter(project)}
-              className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
-            >
-              <Layers className="h-3 w-3" />
-              会话中心
-            </button>
-          </div>
-          <div className="flex flex-col gap-1">
-            {t3Summary && t3Summary.activeThreads > 0 && (
-              <div className="flex items-center justify-between gap-2 rounded-md bg-[var(--surface-base)] px-2 py-1 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => onOpenInSessionsCenter(project, "t3")}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[var(--accent)]"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      t3Summary.runningThreads > 0
-                        ? "bg-emerald-500"
-                        : "bg-[var(--accent-solid)]"
-                    }`}
-                  />
-                  <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                    T3
-                  </span>
-                  <span className="truncate text-[var(--text-primary)]">
-                    {t3Summary.runningThreads > 0
-                      ? `${t3Summary.runningThreads} 运行中 · `
-                      : ""}
-                    {t3Summary.activeThreads} 个活跃线程
-                  </span>
-                </button>
-              </div>
-            )}
-            {linkedClaudeSessions.map((s) => (
-              <div
-                key={s.id}
-                className="flex items-center gap-1.5 rounded-md bg-[var(--surface-base)] px-2 py-1 text-[11px]"
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    s.state === "working"
-                      ? "bg-emerald-500"
-                      : s.state === "blocked"
-                      ? "bg-rose-500"
-                      : s.isLive
-                      ? "bg-[var(--accent-solid)]"
-                      : "bg-zinc-400"
-                  }`}
-                />
-                <span className="shrink-0 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                  CC
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                  {s.name?.trim() || s.note?.trim() || s.id.slice(0, 8)}
-                </span>
-                <button
-                  type="button"
-                  title="一键沉淀此会话为项目进展"
-                  onClick={() =>
-                    onRecordSessionProgress({
-                      sessionId: s.sessionId,
-                      jobId: s.id,
-                      sessionName: s.name || s.note || undefined,
-                      projectPath: project.path,
-                      projectId: project.id,
-                      engine: "claude",
-                      isRunning: s.state === "working" || s.state === "blocked",
-                    })
-                  }
-                  className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] transition hover:brightness-110"
-                >
-                  沉淀
-                </button>
-              </div>
-            ))}
-            {linkedAgySessions.map((a) => (
-              <div
-                key={a.id}
-                className="flex items-center gap-1.5 rounded-md bg-[var(--surface-base)] px-2 py-1 text-[11px]"
-              >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    a.state === "working"
-                      ? "bg-emerald-500"
-                      : a.isLive
-                      ? "bg-[var(--accent-solid)]"
-                      : "bg-zinc-400"
-                  }`}
-                />
-                <span className="shrink-0 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                  AGY
-                </span>
-                <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
-                  {a.name || a.shortId}
-                </span>
-                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
-                  {a.updatedTs ? formatRelativeTime(a.updatedTs) : ""}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* Collapsible 4-Engine Linked Sessions (Active + Archived with 1-Click Restore) */}
+      <BladeSessionsSection
+        projectId={project.id}
+        projectName={projectTitle(project)}
+        projectPath={project.path}
+        projectArchived={isArchived(project)}
+        enabledAiEngines={enabledAiEngines}
+        stealthOverview={stealthOverview}
+        t3Activity={t3Summary}
+        onStealthChanged={onStealthChanged}
+        onRecordSessionProgress={onRecordSessionProgress}
+        onOpenInSessionsCenter={(engine) =>
+          onOpenInSessionsCenter(project, engine)
+        }
+        onToast={onToast}
+      />
 
       {/* Dual-Feed Switcher */}
       <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2">
@@ -1256,7 +1152,7 @@ export function ProjectMissionBlade({
       {/* Footer Quick Deep-Dive Bar */}
       <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40 px-4 py-2 text-[11px] text-[var(--text-muted)]">
         <span className="truncate">
-          {project.currentFocus ? `焦点：${project.currentFocus}` : "点击顶部「深潜」进入完整管理"}
+          {project.currentFocus ? `焦点：${project.currentFocus}` : "点击顶部「详情」进入完整管理"}
         </span>
         <button
           type="button"

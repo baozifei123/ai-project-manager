@@ -185,7 +185,7 @@ export function AgySkillsPane({
         <span>
           <strong>Antigravity 作用域机制：</strong>全局 Skills 通过{" "}
           <code className="font-mono">~/.gemini/config/skills.json</code> 统一挂载与{" "}
-          <code className="font-mono">exclude</code> 屏蔽（对 agy CLI / 桌面端 / T3 内置反重力同步生效）；项目级{" "}
+          <code className="font-mono">exclude</code> 屏蔽（对 agy CLI / 桌面端 / T3 内置 Antigravity 同步生效）；项目级{" "}
           <code className="font-mono">.agents/skills/</code> 与{" "}
           <code className="font-mono">.agents/skills.json</code> 用于叠加或覆盖项目专属技能，
           <strong>不支持在单个项目内屏蔽全局技能</strong>。

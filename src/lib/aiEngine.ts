@@ -56,17 +56,17 @@ export function resolveEffectiveEngine(
 }
 
 export function engineDisplayName(engine: AiEngine): string {
-  if (engine === "agy") return "反重力 CLI";
+  if (engine === "agy") return "Antigravity";
   if (engine === "t3") return "T3 Code";
-  if (engine === "codex") return "Codex CLI";
+  if (engine === "codex") return "Codex";
   return "Claude Code";
 }
 
 export function engineShortTag(engine: AiEngine): string {
   if (engine === "agy") return "AGY";
   if (engine === "t3") return "T3";
-  if (engine === "codex") return "CDX";
-  return "CC";
+  if (engine === "codex") return "Codex";
+  return "Claude";
 }
 
 export async function launchEngineInit(

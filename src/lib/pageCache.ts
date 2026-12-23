@@ -4,6 +4,7 @@ import type {
   GlobalChangeItem,
   PeriodReport,
   RankingsSnapshot,
+  ShowcaseSnapshot,
   T3Overview,
 } from "../types";
 
@@ -17,6 +18,7 @@ let aiAssetsInventoryCache: GlobalAiAssetsInventory | null = null;
 let cliToolboxOverviewCache: CliToolboxOverview | null = null;
 const periodReportCache = new Map<string, PeriodReport>();
 const rankingsSnapshotCache = new Map<string, RankingsSnapshot>();
+const showcaseSnapshotCache = new Map<string, ShowcaseSnapshot>();
 
 function t3Key(homeOverride: string | null): string {
   return (homeOverride ?? "__default__").toLowerCase();
@@ -115,6 +117,27 @@ export function invalidateRankingsSnapshotCache(): void {
   rankingsSnapshotCache.clear();
 }
 
+export function getCachedShowcaseSnapshot(
+  rangeKey: string
+): ShowcaseSnapshot | null {
+  return showcaseSnapshotCache.get(rangeKey) ?? null;
+}
+
+export function setCachedShowcaseSnapshot(
+  rangeKey: string,
+  snap: ShowcaseSnapshot
+): void {
+  if (showcaseSnapshotCache.size > 16) {
+    const first = showcaseSnapshotCache.keys().next().value;
+    if (first) showcaseSnapshotCache.delete(first);
+  }
+  showcaseSnapshotCache.set(rangeKey, snap);
+}
+
+export function invalidateShowcaseSnapshotCache(): void {
+  showcaseSnapshotCache.clear();
+}
+
 export function clearAllPageCaches(): void {
   t3OverviewCache.clear();
   todayHighChangesCache = null;
@@ -123,4 +146,5 @@ export function clearAllPageCaches(): void {
   cliToolboxOverviewCache = null;
   periodReportCache.clear();
   rankingsSnapshotCache.clear();
+  showcaseSnapshotCache.clear();
 }

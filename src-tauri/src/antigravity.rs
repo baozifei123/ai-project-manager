@@ -1359,7 +1359,7 @@ fn ensure_project_mcp_plugin_manifest(project_path: &str) -> Result<(), String> 
 /// Lightweight pattern matcher for Antigravity `skills.json` `include_only` / `exclude` patterns.
 /// Supports exact names, anchored `^name$`, regex wildcards like `.*-workspace$` / `^exp-.*`,
 /// and simple `*` globs without pulling in a full regex engine.
-fn matches_agy_pattern(pattern: &str, text: &str) -> bool {
+pub(crate) fn matches_agy_pattern(pattern: &str, text: &str) -> bool {
     let raw = pattern.trim();
     if raw.is_empty() {
         return false;

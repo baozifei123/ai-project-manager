@@ -7,11 +7,14 @@ import {
   FolderKanban,
   Keyboard,
   Layers,
+  ListTodo,
   Pin,
   RefreshCw,
   Settings,
+  Star,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { engineShortTag } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
   matchProjectAlertStatus,
@@ -23,6 +26,7 @@ import {
   projectTitle,
   type AgentStealthOverview,
   type AiEngine,
+  type BookmarkRecord,
   type ProjectView,
   type T3ProjectActivitySummary,
 } from "../types";
@@ -36,6 +40,7 @@ export type NavTab =
   | "settings";
 
 const PINS_COLLAPSED_KEY = "ai-pm-sidebar-pins-collapsed-v1";
+const FAVS_COLLAPSED_KEY = "ai-pm-sidebar-favs-collapsed-v1";
 
 export function Sidebar({
   activeTab,
@@ -43,6 +48,9 @@ export function Sidebar({
   inspectedProjectId = null,
   onSelectTab,
   onOpenPinnedProject,
+  bookmarkedSessions = [],
+  onOpenBookmarkedSession,
+  onOpenFavorites,
   onOpenShortcuts,
   updateRadarOutdatedCount = 0,
   projects,
@@ -64,6 +72,9 @@ export function Sidebar({
   inspectedProjectId?: string | null;
   onSelectTab: (tab: NavTab) => void;
   onOpenPinnedProject?: (projectId: string) => void;
+  bookmarkedSessions?: BookmarkRecord[];
+  onOpenBookmarkedSession?: (bookmark: BookmarkRecord) => void;
+  onOpenFavorites?: () => void;
   onOpenShortcuts?: () => void;
   updateRadarOutdatedCount?: number;
   projects: ProjectView[];
@@ -87,6 +98,13 @@ export function Sidebar({
       return false;
     }
   });
+  const [favsCollapsed, setFavsCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(FAVS_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     try {
@@ -96,9 +114,24 @@ export function Sidebar({
     }
   }, [pinsCollapsed]);
 
-  const nonArchivedCount = projects.filter(
-    (p) => !isArchived(p)
-  ).length;
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FAVS_COLLAPSED_KEY, favsCollapsed ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }, [favsCollapsed]);
+
+  const nonArchivedProjects = projects.filter((p) => !isArchived(p));
+  const nonArchivedCount = nonArchivedProjects.length;
+  const pendingChangeCount = nonArchivedProjects.reduce(
+    (sum, p) => sum + p.openChangeCount + p.inProgressChangeCount,
+    0
+  );
+  const highPriorityChangeCount = nonArchivedProjects.reduce(
+    (sum, p) => sum + p.highPriorityCount,
+    0
+  );
   const claudeEnabled = enabledAiEngines.includes("claude");
   const sessionAlertCount = crossEngineAlerts
     ? crossEngineAlerts.blockedCount + crossEngineAlerts.redlineCount
@@ -123,8 +156,8 @@ export function Sidebar({
   }
   const sessionTooltip =
     sessionTooltipParts.length > 0
-      ? `会话中心 · ${sessionTooltipParts.join(" · ")}`
-      : "会话中心";
+      ? `会话 · ${sessionTooltipParts.join(" · ")}`
+      : "会话";
 
   type NavItemDef = {
     id: NavTab;
@@ -138,16 +171,34 @@ export function Sidebar({
   const coreNavItems: NavItemDef[] = [
     {
       id: "overview",
-      label: "工作台",
+      label: "项目",
       icon: FolderKanban,
       tooltip:
         nonArchivedCount > 0
-          ? `工作台 · 在桌上 ${nonArchivedCount} 个项目`
-          : "工作台",
+          ? `项目 · 活跃 ${nonArchivedCount} 个`
+          : "项目",
+    },
+    {
+      id: "pool",
+      label: "待办",
+      icon: ListTodo,
+      badge: pendingChangeCount > 0 ? pendingChangeCount : undefined,
+      badgeTone:
+        highPriorityChangeCount > 0
+          ? "bg-rose-500/18 text-rose-600 dark:text-rose-300 font-semibold"
+          : undefined,
+      tooltip:
+        pendingChangeCount > 0
+          ? `待办 · ${pendingChangeCount} 项未完成${
+              highPriorityChangeCount > 0
+                ? `（含 ${highPriorityChangeCount} 项高优）`
+                : ""
+            }`
+          : "待办（跨项目待改清单）",
     },
     {
       id: "sessions",
-      label: "会话中心",
+      label: "会话",
       icon: Layers,
       badge:
         sessionAlertCount > 0
@@ -180,12 +231,12 @@ export function Sidebar({
   const assetNavItems: NavItemDef[] = [
     {
       id: "report",
-      label: "复盘统计",
+      label: "复盘与统计",
       icon: FileBarChart2,
     },
     {
       id: "assets",
-      label: "AI 装备库",
+      label: "扩展与工具",
       icon: Blocks,
       badge:
         combinedAssetsAlertCount > 0 ? combinedAssetsAlertCount : undefined,
@@ -195,8 +246,8 @@ export function Sidebar({
           : undefined,
       tooltip:
         assetTooltipParts.length > 0
-          ? `AI 装备库 · ${assetTooltipParts.join(" · ")}`
-          : "AI 装备库（插件 / MCP / Skills / CLI 工具箱）",
+          ? `扩展与工具 · ${assetTooltipParts.join(" · ")}`
+          : "扩展与工具（插件 / MCP / Skills / CLI 工具箱）",
     },
   ];
 
@@ -324,7 +375,7 @@ export function Sidebar({
           <div data-testid="sidebar-group-core">
             {!collapsed && (
               <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
-                核心流
+                日常
               </div>
             )}
             <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
@@ -343,7 +394,7 @@ export function Sidebar({
           >
             {!collapsed && (
               <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
-                复盘与资产
+                统计与扩展
               </div>
             )}
             <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
@@ -436,6 +487,72 @@ export function Sidebar({
               )}
             </div>
           )}
+
+          {/* Group 4: Collapsible Bookmarked Sessions Quick-Jump */}
+          {!collapsed &&
+            bookmarkedSessions.length > 0 &&
+            onOpenBookmarkedSession && (
+              <div
+                data-testid="sidebar-favorites-section"
+                className="border-t border-[var(--border-hairline)]/60 pt-2.5"
+              >
+                <div className="mb-1 flex items-center justify-between px-2">
+                  <button
+                    type="button"
+                    data-testid="sidebar-favorites-toggle"
+                    onClick={() => setFavsCollapsed((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+                  >
+                    <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                    <span>收藏会话</span>
+                    <span className="font-mono text-[9.5px] opacity-75">
+                      {bookmarkedSessions.length}
+                    </span>
+                    {favsCollapsed ? (
+                      <ChevronRight className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
+                  {onOpenFavorites && (
+                    <button
+                      type="button"
+                      onClick={onOpenFavorites}
+                      className="text-[10px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      全部
+                    </button>
+                  )}
+                </div>
+
+                {!favsCollapsed && (
+                  <div className="space-y-0.5">
+                    {bookmarkedSessions.slice(0, 6).map((bm) => {
+                      const eng = (bm.engine || "claude") as AiEngine;
+                      return (
+                        <button
+                          key={bm.id}
+                          type="button"
+                          data-testid={`sidebar-favorite-${bm.entityKey}`}
+                          onClick={() => onOpenBookmarkedSession(bm)}
+                          title={`${bm.titleSnapshot}${
+                            bm.note ? `\n备注：${bm.note}` : ""
+                          }${bm.projectName ? `\n项目：${bm.projectName}` : ""}`}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+                        >
+                          <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0 font-mono text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                            {engineShortTag(eng)}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {bm.titleSnapshot}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
         </div>
 
         <div className="mt-2 border-t border-[var(--border-hairline)]/60 pt-1.5">

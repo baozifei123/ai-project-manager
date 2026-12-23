@@ -1,26 +1,35 @@
+import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
   ArchiveRestore,
   ArrowLeftRight,
   CheckSquare,
   Clock,
+  Copy,
+  Download,
+  Edit3,
   Eye,
   Flame,
   FolderKanban,
-  FolderOpen,
   GitBranch,
   Layers,
   Loader2,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Play,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
+  StickyNote,
+  Tag,
+  Trash2,
   X,
 } from "lucide-react";
 import {
-  isArchived,
+  countSessionViews,
   mergeSessionHits,
   filterSessions,
   groupSessions,
@@ -34,7 +43,15 @@ import {
 import { useDeepBody, useSessionSearch, SearchHint } from "./SessionSearch";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api";
+import { api, copyTextToClipboard } from "../api";
+import {
+  buildBookmarkIndex,
+  buildSessionBookmarkInput,
+  collectBookmarkTags,
+  filterSessionBookmarks,
+  findSessionBookmark,
+  sessionBookmarkKey,
+} from "../lib/bookmarks";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
 import { engineShortTag } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
@@ -53,6 +70,7 @@ import type {
   AgentStealthOverview,
   AiEngine,
   AppSettings,
+  BookmarkRecord,
   CodexSessionEntry,
   ProjectView,
   SessionSummaryExtract,
@@ -60,12 +78,14 @@ import type {
   T3ThreadBatchAction,
   T3ThreadEntry,
 } from "../types";
+import { BookmarkEditorModal } from "./BookmarkEditorModal";
+import type { ConfirmState } from "./ConfirmModal";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
 import { T3ThreadPreviewDrawer } from "./t3code/T3ThreadPreviewDrawer";
 
-const HEARTBEAT_MS = 12_000;
+const HEARTBEAT_MS = 60_000;
 
 const STATUS_BADGE: Record<RadarSessionStatus, { label: string; cls: string; pulse?: boolean }> = {
   blocked: {
@@ -108,9 +128,16 @@ export interface UnifiedRadarTabProps {
   onClearInitialProjectFilter?: () => void;
   initialFocusT3ThreadId?: string | null;
   onClearInitialFocusT3Thread?: () => void;
+  initialView?: SessionView | null;
+  onClearInitialView?: () => void;
+  initialSearchQuery?: string | null;
+  onClearInitialSearchQuery?: () => void;
+  bookmarks?: BookmarkRecord[];
+  onBookmarksChanged?: () => void;
   onInspectProject?: (projectId: string) => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onStartRelay?: (target: CrossEngineRelayTarget) => void;
+  onConfirm?: (cfg: ConfirmState) => void;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
@@ -130,9 +157,16 @@ export function UnifiedRadarTab({
   onClearInitialProjectFilter,
   initialFocusT3ThreadId,
   onClearInitialFocusT3Thread,
+  initialView,
+  onClearInitialView,
+  initialSearchQuery,
+  onClearInitialSearchQuery,
+  bookmarks: bookmarksProp,
+  onBookmarksChanged,
   onInspectProject,
   onRecordSessionProgress,
   onStartRelay,
+  onConfirm,
   onToast,
 }: UnifiedRadarTabProps) {
   const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
@@ -143,24 +177,66 @@ export function UnifiedRadarTab({
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
 
+  // Local session bookmarks (purely local SQLite, cross-archive & offline-safe)
+  const [localBookmarks, setLocalBookmarks] = useState<BookmarkRecord[]>(bookmarksProp ?? []);
+  const [favTagFilter, setFavTagFilter] = useState<string | null>(null);
+  const [editingBookmark, setEditingBookmark] = useState<BookmarkRecord | null>(null);
+
+  useEffect(() => {
+    if (bookmarksProp) setLocalBookmarks(bookmarksProp);
+  }, [bookmarksProp]);
+
+  const reloadBookmarks = useCallback(async () => {
+    try {
+      const list = await api.listBookmarks("session");
+      setLocalBookmarks(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!bookmarksProp) {
+      void reloadBookmarks();
+    }
+    const unlisten = listen("bookmarks-changed", () => {
+      void reloadBookmarks();
+      onBookmarksChanged?.();
+    }).catch(() => undefined);
+    return () => {
+      void unlisten.then((stop) => stop?.());
+    };
+  }, [bookmarksProp, reloadBookmarks, onBookmarksChanged]);
+
+  const bookmarkIndex = useMemo(() => buildBookmarkIndex(localBookmarks), [localBookmarks]);
+  const bookmarkTags = useMemo(() => collectBookmarkTags(localBookmarks), [localBookmarks]);
+
+  useEffect(() => {
+    if (favTagFilter && !bookmarkTags.some((t) => t.tag === favTagFilter)) {
+      setFavTagFilter(null);
+    }
+  }, [favTagFilter, bookmarkTags]);
+
   // In-place preview & quick-triage state
   const [previewT3Thread, setPreviewT3Thread] = useState<T3ThreadEntry | null>(null);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [inlineSummaries, setInlineSummaries] = useState<
     Record<string, { loading?: boolean; data?: SessionSummaryExtract; error?: string }>
   >({});
+  const lastRefresh = useRef(0);
   const refreshingRef = useRef(false);
   const t3HomeOverride = settings.t3codeHomePath?.trim() || null;
   const contextConfig = useMemo(() => resolveT3ContextThresholds(settings), [settings]);
 
   const refreshAll = useCallback(
-    async (silent = false) => {
+    async (silent = false, reloadStealth = true) => {
       if (refreshingRef.current) return;
       refreshingRef.current = true;
+      lastRefresh.current = Date.now();
       if (!silent) setLoading(true);
       try {
         await Promise.all([
-          enabledEngines.includes("claude") || enabledEngines.includes("agy")
+          reloadStealth && (enabledEngines.includes("claude") || enabledEngines.includes("agy"))
             ? onReloadStealth(true)
             : Promise.resolve(),
           enabledEngines.includes("t3") || initialFocusT3ThreadId
@@ -195,21 +271,35 @@ export function UnifiedRadarTab({
     void refreshAll(false);
   }, [refreshAll]);
 
-  // Foreground 12s silent heartbeat + focus/event-driven refresh
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshAll(true);
-      }
-    }, HEARTBEAT_MS);
-    const onFocus = () => void refreshAll(true);
-    const onCodexChanged = () => void refreshAll(true);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("codex-sessions-changed", onCodexChanged);
+    let disposed = false;
+    let debounce: number | undefined;
+    const schedule = () => {
+      if (disposed) return;
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => {
+        debounce = undefined;
+        if (refreshingRef.current) schedule();
+        else void refreshAll(true);
+      }, 600);
+    };
+    // App already refreshes Claude and Antigravity on window focus.
+    const refreshVisible = (event?: Event) => {
+      if (document.visibilityState === "visible" && debounce == null &&
+          Date.now() - lastRefresh.current >= 15_000) void refreshAll(true, !event);
+    };
+    const unlisteners = ["t3-state-changed", "archive-changed", "agent-stealth-changed"]
+      .map((event) => listen(event, schedule).catch(() => undefined));
+    const timer = window.setInterval(refreshVisible, HEARTBEAT_MS);
+    window.addEventListener("focus", refreshVisible);
+    window.addEventListener("codex-sessions-changed", schedule);
     return () => {
+      disposed = true;
+      window.clearTimeout(debounce);
       window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("codex-sessions-changed", onCodexChanged);
+      window.removeEventListener("focus", refreshVisible);
+      window.removeEventListener("codex-sessions-changed", schedule);
+      for (const listener of unlisteners) void listener.then((stop) => stop?.());
     };
   }, [refreshAll]);
 
@@ -277,11 +367,9 @@ export function UnifiedRadarTab({
     setProject(initialProjectFilter);
     setEngineFilter(initialProjectFilter.engine ?? "all");
     setQuery("");
-    const root = normalizeWinPathKey(initialProjectFilter.projectPath);
-    const owner = projects.find(p => normalizeWinPathKey(p.path) === root);
-    setView(owner && isArchived(owner) ? "archived" : "desktop");
+    setView("all");
     onClearInitialProjectFilter?.();
-  }, [initialProjectFilter, onClearInitialProjectFilter, projects]);
+  }, [initialProjectFilter, onClearInitialProjectFilter]);
   useEffect(() => {
     if (!initialFocusT3ThreadId) return;
     const thread = t3ThreadMap.get(initialFocusT3ThreadId);
@@ -291,16 +379,110 @@ export function UnifiedRadarTab({
     }
   }, [initialFocusT3ThreadId, t3ThreadMap, onClearInitialFocusT3Thread]);
   useEffect(() => {
+    if (!initialView) return;
+    setView(initialView);
+    onClearInitialView?.();
+  }, [initialView, onClearInitialView]);
+  useEffect(() => {
+    if (!initialSearchQuery) return;
+    setQuery(initialSearchQuery);
+    onClearInitialSearchQuery?.();
+  }, [initialSearchQuery, onClearInitialSearchQuery]);
+  useEffect(() => {
     setSelected(new Set());
     setLimit(80);
   }, [engineFilter, project, view, deferredQuery]);
-  const filtered = useMemo(() => {
-    const hits = new Set([
-      ...search.sessionHits.map((h) => (h.engine ?? "claude") + ":" + h.sessionId),
-      ...search.t3Hits.map((h) => "t3:" + h.threadId),
-    ]);
-    return filterSessions(sessions, view, engineFilter, deferredQuery, project?.projectPath, hits);
-  }, [sessions, view, engineFilter, deferredQuery, project, search.sessionHits, search.t3Hits]);
+  const searchHitSet = useMemo(
+    () =>
+      new Set([
+        ...search.sessionHits.map((h) => (h.engine ?? "claude") + ":" + h.sessionId),
+        ...search.t3Hits.map((h) => "t3:" + h.threadId),
+      ]),
+    [search.sessionHits, search.t3Hits],
+  );
+  const filteredBookmarks = useMemo(
+    () =>
+      filterSessionBookmarks(localBookmarks, {
+        engine: engineFilter,
+        projectPath: project?.projectPath,
+        tag: favTagFilter,
+        query: deferredQuery,
+      }),
+    [localBookmarks, engineFilter, project, favTagFilter, deferredQuery],
+  );
+  const favoritesCount = useMemo(
+    () =>
+      filterSessionBookmarks(localBookmarks, {
+        engine: engineFilter,
+        projectPath: project?.projectPath,
+      }).length,
+    [localBookmarks, engineFilter, project],
+  );
+  const sessionByBookmarkKey = useMemo(() => {
+    const map = new Map<string, (typeof enriched)[number]>();
+    for (const item of enriched) {
+      const s = item.session;
+      map.set(sessionBookmarkKey(s.engine, s.rawId), item);
+      if (s.jobId) {
+        map.set(sessionBookmarkKey(s.engine, s.jobId), item);
+      }
+    }
+    return map;
+  }, [enriched]);
+  const filtered = useMemo(
+    () =>
+      view === "favorites"
+        ? []
+        : filterSessions(
+            sessions,
+            view,
+            engineFilter,
+            deferredQuery,
+            project?.projectPath,
+            searchHitSet,
+          ),
+    [sessions, view, engineFilter, deferredQuery, project, searchHitSet],
+  );
+  const otherStatusMatches = useMemo(() => {
+    if (!deferredQuery.trim() || view === "all" || view === "favorites") return 0;
+    const allCount = filterSessions(
+      sessions,
+      "all",
+      engineFilter,
+      deferredQuery,
+      project?.projectPath,
+      searchHitSet,
+    ).length;
+    return Math.max(0, allCount - filtered.length);
+  }, [sessions, view, engineFilter, deferredQuery, project, searchHitSet, filtered.length]);
+  const projectFilterOptions = useMemo(() => {
+    const map = new Map<string, { key: string; projectPath: string; projectName: string; count: number }>();
+    for (const s of sessions) {
+      if (engineFilter !== "all" && s.engine !== engineFilter) continue;
+      if (!s.projectPath) continue;
+      const matched = s.projectId ? projects.find((p) => p.id === s.projectId) : null;
+      const rootPath = matched?.path || s.projectPath;
+      const k = normalizeWinPathKey(rootPath);
+      const label = s.projectName || rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath;
+      const cur = map.get(k);
+      if (cur) cur.count += 1;
+      else map.set(k, { key: k, projectPath: rootPath, projectName: label, count: 1 });
+    }
+    if (project) {
+      const k = normalizeWinPathKey(project.projectPath);
+      if (!map.has(k)) {
+        map.set(k, {
+          key: k,
+          projectPath: project.projectPath,
+          projectName: project.projectName,
+          count: 0,
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || a.projectName.localeCompare(b.projectName, "zh-CN"),
+    );
+  }, [sessions, engineFilter, projects, project]);
   const byId = useMemo(() => new Map(enriched.map((item) => [item.session.id, item])), [enriched]);
   const groups = useMemo(
     () => groupSessions(filtered.slice(0, limit), grouped),
@@ -309,6 +491,8 @@ export function UnifiedRadarTab({
   const chosen = filtered.filter((s) => selected.has(s.id));
   const [busy, setBusy] = useState(false);
   const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{ threadId: string; title: string } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const act = async (list: UnifiedRadarSession[], archive: boolean, days?: number) => {
     setBusy(true);
     await runArchive(
@@ -316,7 +500,8 @@ export function UnifiedRadarTab({
         archive,
         sessions: list.filter((s) => sessionArchived(s) !== archive).map(sessionKey),
         staleDays: days,
-        sessionsOnly: true,
+        sessionsOnly: archive,
+        exact: !archive ? true : undefined,
       },
       onToast,
       () => {
@@ -386,6 +571,138 @@ export function UnifiedRadarTab({
     }
   };
 
+  const handleToggleBookmark = async (s: UnifiedRadarSession) => {
+    const existing = findSessionBookmark(bookmarkIndex, s);
+    try {
+      if (existing) {
+        await api.removeBookmark(existing.entityKind, existing.entityKey);
+        setLocalBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+        onBookmarksChanged?.();
+        onToast("已取消收藏", "info");
+      } else {
+        const created = await api.upsertBookmark(buildSessionBookmarkInput(s));
+        setLocalBookmarks((prev) => [
+          created,
+          ...prev.filter((b) => b.entityKey !== created.entityKey),
+        ]);
+        onBookmarksChanged?.();
+        onToast("已加入本地收藏（跨归档常驻，受超期保护）", "success", {
+          label: "写备注/标签",
+          onClick: () => setEditingBookmark(created),
+        });
+      }
+    } catch (e) {
+      onToast(`收藏操作失败: ${String(e)}`, "error");
+    }
+  };
+
+  const handleTogglePin = async (s: UnifiedRadarSession) => {
+    try {
+      if (s.engine === "t3" && s.t3ThreadId) {
+        const rep = await api.runT3ThreadBatch({
+          homeOverride: t3HomeOverride,
+          threadIds: [s.t3ThreadId],
+          action: s.isPinned ? "unpin" : "pin",
+          skipRunning: false,
+          skipPinned: false,
+          dryRun: false,
+        });
+        onToast(rep.failed > 0 ? rep.summary : s.isPinned ? "已取消置顶" : "已置顶会话", rep.failed > 0 ? "error" : "success");
+      } else if (s.engine === "agy") {
+        await api.setAgySessionPin(s.rawId, !s.isPinned);
+        onToast(s.isPinned ? "已取消置顶" : "已置顶会话", "success");
+      } else if (s.engine === "claude" && (s.jobId || s.rawId)) {
+        await api.setAgentSessionPins([s.jobId || s.rawId], !s.isPinned);
+        onToast(s.isPinned ? "已取消置顶" : "已置顶会话", "success");
+      }
+      await refreshAll(true);
+    } catch (e) {
+      onToast(`置顶操作失败: ${String(e)}`, "error");
+    }
+  };
+
+  const handleExportT3Markdown = async (s: UnifiedRadarSession) => {
+    if (!s.t3ThreadId) return;
+    const safeTitle = (s.title || "t3-session").replace(/[<>:"/\\|?*]/g, "_").slice(0, 48);
+    const filePath = await api.pickSaveMarkdownFile(`${safeTitle}.md`);
+    if (!filePath) return;
+    try {
+      const rep = await api.exportT3ThreadsMarkdown({
+        homeOverride: t3HomeOverride,
+        threadIds: [s.t3ThreadId],
+        destinationPath: filePath,
+        mergeIntoSingleFile: true,
+      });
+      onToast(rep.summary, "success");
+    } catch (e) {
+      onToast(`导出失败: ${String(e)}`, "error");
+    }
+  };
+
+  const handleDeleteSession = (s: UnifiedRadarSession) => {
+    const runDelete = async () => {
+      try {
+        if (s.engine === "t3" && s.t3ThreadId) {
+          const rep = await api.runT3ThreadBatch({
+            homeOverride: t3HomeOverride,
+            threadIds: [s.t3ThreadId],
+            action: "delete",
+            skipRunning: true,
+            skipPinned: false,
+            dryRun: false,
+          });
+          onToast(rep.summary, rep.failed > 0 ? "error" : "success");
+        } else if (s.engine === "agy") {
+          const out = await api.cleanAgyConversations([s.rawId]);
+          onToast(out || "已清理该 AGY 会话", "success");
+        }
+        await refreshAll(true);
+      } catch (e) {
+        onToast(`删除失败: ${String(e)}`, "error");
+      }
+    };
+    if (onConfirm) {
+      onConfirm({
+        title: `删除会话「${s.title}」`,
+        description:
+          s.engine === "t3"
+            ? "将通过 T3 Code 官方 RPC 永久删除该线程，无法撤销。"
+            : "将执行 agy conversations clean 清理该历史会话。",
+        confirmLabel: "确认删除",
+        danger: true,
+        onConfirm: runDelete,
+      });
+    } else {
+      void runDelete();
+    }
+  };
+
+  const handleSubmitRename = async () => {
+    if (!renameTarget) return;
+    const next = renameDraft.trim();
+    if (!next || next === renameTarget.title) {
+      setRenameTarget(null);
+      return;
+    }
+    try {
+      const rep = await api.runT3ThreadBatch({
+        homeOverride: t3HomeOverride,
+        threadIds: [renameTarget.threadId],
+        action: "rename_replace",
+        textArg: renameTarget.title,
+        replaceWith: next,
+        skipRunning: false,
+        skipPinned: false,
+        dryRun: false,
+      });
+      onToast(rep.failed > 0 ? rep.summary : `已重命名为「${next}」`, rep.failed > 0 ? "error" : "success");
+      setRenameTarget(null);
+      await refreshAll(true);
+    } catch (e) {
+      onToast(`重命名失败: ${String(e)}`, "error");
+    }
+  };
+
   const handleDrawerT3Action = async (action: T3ThreadBatchAction, thread: T3ThreadEntry) => {
     try {
       if (action === "archive" || action === "unarchive") {
@@ -415,6 +732,7 @@ export function UnifiedRadarTab({
     const badge = STATUS_BADGE[s.status];
     const isExpanded = expandedSessionId === s.id;
     const summaryState = inlineSummaries[s.id];
+    const bookmark = findSessionBookmark(bookmarkIndex, s);
 
     const saved = sessionArchived(s);
     const enginePillCls =
@@ -474,6 +792,13 @@ export function UnifiedRadarTab({
                 {s.status === "blocked" && <Flame className="h-2.5 w-2.5" />}
                 {badge.label}
               </span>
+
+              {s.isPinned && (
+                <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  <Pin className="h-2.5 w-2.5" />
+                  置顶
+                </span>
+              )}
 
               {s.projectName && (
                 <button
@@ -558,9 +883,62 @@ export function UnifiedRadarTab({
               <Eye className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100" />
             </button>
             <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">{s.preview}</p>
+            {bookmark && (bookmark.note || bookmark.tags.length > 0) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {bookmark.tags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => {
+                      setView("favorites");
+                      setFavTagFilter(tag);
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.25 text-[10px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                  >
+                    #{tag}
+                  </button>
+                ))}
+                {bookmark.note && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingBookmark(bookmark)}
+                    title="点击编辑收藏备注与标签"
+                    className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
+                  >
+                    <StickyNote className="h-3 w-3 shrink-0 text-amber-500" />
+                    <span className="truncate">{bookmark.note}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid={`session-bookmark-${s.id}`}
+              onClick={() => void handleToggleBookmark(s)}
+              title={bookmark ? "取消收藏（已受超期归档保护）" : "收藏此会话（纯本地沉淀，跨归档保留）"}
+              aria-label={bookmark ? "取消收藏" : "收藏会话"}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                bookmark
+                  ? "border-amber-500/40 bg-amber-500/12 text-amber-500 hover:bg-amber-500/20"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-amber-500/40 hover:text-amber-500"
+              }`}
+            >
+              <Star className={`h-3.5 w-3.5 ${bookmark ? "fill-current" : ""}`} />
+            </button>
+            {bookmark && (
+              <button
+                type="button"
+                onClick={() => setEditingBookmark(bookmark)}
+                title="编辑收藏备注与标签"
+                aria-label="编辑收藏备注与标签"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+              >
+                <StickyNote className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleWakeSession(s)}
@@ -581,7 +959,7 @@ export function UnifiedRadarTab({
                 s.status === "running"
                   ? "运行中的会话不可归档"
                   : saved
-                  ? "恢复到活跃桌面"
+                  ? "取消归档（恢复到活跃列表）"
                   : "归档会话（不删对话记录）"
               }
               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition disabled:opacity-45 ${
@@ -597,16 +975,6 @@ export function UnifiedRadarTab({
               )}
               <span>{saved ? "恢复" : "归档"}</span>
             </button>
-            {s.projectId && onInspectProject && (
-              <button
-                type="button"
-                title="查看所属项目"
-                onClick={() => onInspectProject(s.projectId!)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-              </button>
-            )}
             <details className="relative">
               <summary
                 className="inline-flex h-7 w-7 cursor-pointer list-none items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
@@ -614,7 +982,7 @@ export function UnifiedRadarTab({
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </summary>
-              <div className="pm-popover absolute right-0 z-20 mt-1 grid w-32 gap-1 rounded-xl p-1.5 shadow-xl">
+              <div className="pm-popover absolute right-0 z-20 mt-1 grid w-36 gap-1 rounded-xl p-1.5 shadow-xl">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -626,6 +994,61 @@ export function UnifiedRadarTab({
                   <Eye className="h-3 w-3" />
                   对话预览
                 </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.closest("details")?.removeAttribute("open");
+                    if (bookmark) {
+                      setEditingBookmark(bookmark);
+                    } else {
+                      void handleToggleBookmark(s);
+                    }
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Star className={`h-3 w-3 ${bookmark ? "fill-amber-500 text-amber-500" : ""}`} />
+                  {bookmark ? "备注/标签..." : "收藏会话"}
+                </button>
+                {(s.engine === "t3" || s.engine === "agy" || s.engine === "claude") && !s.indexOnly && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.closest("details")?.removeAttribute("open");
+                      void handleTogglePin(s);
+                    }}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    {s.isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                    {s.isPinned ? "取消置顶" : "置顶会话"}
+                  </button>
+                )}
+                {s.engine === "t3" && s.t3ThreadId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.closest("details")?.removeAttribute("open");
+                        setRenameTarget({ threadId: s.t3ThreadId!, title: s.title });
+                        setRenameDraft(s.title);
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      重命名...
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.closest("details")?.removeAttribute("open");
+                        void handleExportT3Markdown(s);
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                    >
+                      <Download className="h-3 w-3" />
+                      导出 Markdown
+                    </button>
+                  </>
+                )}
                 {s.projectId &&
                   onStartRelay &&
                   (() => {
@@ -641,7 +1064,7 @@ export function UnifiedRadarTab({
                             project: targetProj,
                             sourceEngine: s.engine,
                             sourceSessionTitle: s.title,
-                            sourceSessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
+                            sourceSessionId: s.sessionId ?? (s.engine === "codex" || s.engine === "agy" ? s.rawId : undefined),
                             sourceJobId: s.jobId,
                             sourceT3ThreadId: s.t3ThreadId,
                             sourceCodexRolloutPath: s.codexRolloutPath,
@@ -678,9 +1101,24 @@ export function UnifiedRadarTab({
                     className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   >
                     <Sparkles className="h-3 w-3" />
-                    沉淀为进展
+                    记进展
                   </button>
                 )}
+                {(s.engine === "t3" || s.engine === "agy") &&
+                  !s.indexOnly &&
+                  s.status !== "running" && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.closest("details")?.removeAttribute("open");
+                        handleDeleteSession(s);
+                      }}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-left text-[11px] font-medium text-rose-600 transition hover:bg-rose-500/10 dark:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      删除会话...
+                    </button>
+                  )}
               </div>
             </details>
           </div>
@@ -725,20 +1163,14 @@ export function UnifiedRadarTab({
   };
 
   const days = staleDays(settings);
-  const attentionCount = useMemo(
-    () =>
-      sessions.filter((s) => s.status === "running" || s.status === "blocked")
-        .length,
-    [sessions]
+  const viewCounts = useMemo(
+    () => countSessionViews(sessions, engineFilter, project?.projectPath),
+    [sessions, engineFilter, project]
   );
-  const desktopCount = useMemo(
-    () => sessions.filter((s) => !sessionArchived(s)).length,
-    [sessions]
-  );
-  const archivedCount = useMemo(
-    () => sessions.filter((s) => sessionArchived(s)).length,
-    [sessions]
-  );
+  const allCount = viewCounts.all;
+  const attentionCount = viewCounts.attention;
+  const desktopCount = viewCounts.desktop;
+  const archivedCount = viewCounts.archived;
 
   return (
     <div className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
@@ -749,7 +1181,7 @@ export function UnifiedRadarTab({
           <div className="flex items-baseline gap-2.5">
             <h1 className="flex items-center gap-1.5 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
               <Layers className="h-4 w-4 text-[var(--accent)]" />
-              <span>会话中心</span>
+              <span>会话</span>
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-mono">
@@ -763,7 +1195,7 @@ export function UnifiedRadarTab({
                   <span className="opacity-45">·</span>
                   <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                    {attentionCount} 活跃
+                    {attentionCount} 进行中
                   </span>
                 </>
               )}
@@ -817,47 +1249,57 @@ export function UnifiedRadarTab({
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
             >
               <Archive className="h-3.5 w-3.5" />
-              <span>归档空闲 ({days}天)</span>
+              <span>归档超期 ({days}天)</span>
             </button>
 
             <button
               type="button"
               onClick={onMaintenance}
+              title="引擎工具：Worktree 清理、外部会话迁移、Claude 回收站与全文索引重建"
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>引擎维护</span>
+              <span>引擎工具</span>
             </button>
           </div>
         </div>
 
-        {/* Row 2: 3-State Tabs + Engine Chips + Project Filter + Grouping */}
+        {/* Row 2: 4-State Tabs + Engine Chips + Project Select + Grouping */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11.5px] font-medium">
               {(
                 [
-                  ["attention", "待处理/运行中", attentionCount],
-                  ["desktop", "活跃桌面", desktopCount],
+                  ["all", "全部", allCount],
+                  ["attention", "进行中", attentionCount],
+                  ["desktop", "活跃", desktopCount],
                   ["archived", "已归档", archivedCount],
+                  ["favorites", "已收藏", favoritesCount],
                 ] as const
               ).map(([v, label, cnt]) => {
-                const active = view === v && !query.trim();
+                const active = view === v;
                 return (
                   <button
                     key={v}
                     type="button"
+                    data-testid={`sessions-view-${v}`}
                     aria-pressed={active}
-                    onClick={() => {
-                      setView(v);
-                      setQuery("");
-                    }}
+                    onClick={() => setView(v)}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 transition ${
                       active
-                        ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                        ? v === "favorites"
+                          ? "bg-[var(--surface-panel)] text-amber-600 shadow-2xs dark:text-amber-300"
+                          : "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
+                    {v === "favorites" && (
+                      <Star
+                        className={`h-3 w-3 ${
+                          active || cnt > 0 ? "fill-amber-500 text-amber-500" : ""
+                        }`}
+                      />
+                    )}
                     <span>{label}</span>
                     <span className="font-mono text-[10px] opacity-65">
                       {cnt}
@@ -894,17 +1336,37 @@ export function UnifiedRadarTab({
               })}
             </div>
 
-            {project && (
-              <button
-                type="button"
-                onClick={() => setProject(null)}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
-              >
-                <FolderKanban className="h-3 w-3" />
-                <span>{project.projectName}</span>
-                <X className="h-3 w-3" />
-              </button>
-            )}
+            <select
+              aria-label="按项目筛选会话"
+              value={project ? normalizeWinPathKey(project.projectPath) : "all"}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === "all") {
+                  setProject(null);
+                  return;
+                }
+                const opt = projectFilterOptions.find((o) => o.key === val);
+                if (opt) {
+                  setProject({
+                    projectPath: opt.projectPath,
+                    projectName: opt.projectName,
+                    nonce: Date.now(),
+                  });
+                }
+              }}
+              className={`h-6 max-w-[170px] rounded-lg border px-2 text-[11px] font-medium transition focus:border-[var(--accent)] focus:outline-none ${
+                project
+                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)]"
+              }`}
+            >
+              <option value="all">全部项目 ({projectFilterOptions.length})</option>
+              {projectFilterOptions.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  {opt.projectName} ({opt.count})
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -965,12 +1427,209 @@ export function UnifiedRadarTab({
       )}
       <SearchHint body={body} truncated={search.truncated} />
 
-      <div className="min-h-0 flex-1 overflow-auto px-5 py-3 pb-24">
+      {otherStatusMatches > 0 && (
+        <div className="flex items-center justify-between border-b border-[var(--accent-border)] bg-[var(--accent-soft)]/55 px-5 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+          <span>
+            其他状态中另有 <strong className="font-mono text-[var(--accent)]">{otherStatusMatches}</strong> 条匹配结果
+          </span>
+          <button
+            type="button"
+            onClick={() => setView("all")}
+            className="font-medium text-[var(--accent)] hover:underline"
+          >
+            切到「全部」查看 →
+          </button>
+        </div>
+      )}
+
+      {view === "favorites" && bookmarkTags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 px-5 py-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+            <Tag className="h-3 w-3" />
+            标签筛选：
+          </span>
+          <button
+            type="button"
+            onClick={() => setFavTagFilter(null)}
+            className={`rounded-md border px-2 py-0.5 font-medium transition ${
+              favTagFilter === null
+                ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            全部 ({favoritesCount})
+          </button>
+          {bookmarkTags.map(({ tag, count }) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => setFavTagFilter((cur) => (cur === tag ? null : tag))}
+              className={`rounded-md border px-2 py-0.5 font-medium transition ${
+                favTagFilter === tag
+                  ? "border-amber-500/40 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              #{tag} ({count})
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-3 pb-24">
         {search.searching || loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>正在加载四引擎会话…</span>
           </div>
+        ) : view === "favorites" ? (
+          filteredBookmarks.length === 0 ? (
+            <div className="py-16 text-center text-[var(--text-muted)]">
+              <Star className="mx-auto mb-2.5 h-7 w-7 opacity-40" />
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                {query || favTagFilter
+                  ? "当前筛选条件下没有匹配的收藏会话"
+                  : "还没有收藏任何会话"}
+              </p>
+              <p className="mt-1 text-xs">
+                {query || favTagFilter
+                  ? "可清空关键词或标签筛选查看全部收藏"
+                  : "在任意会话右侧点 ★ 即可一键加入本地收藏，支持备注、标签、跨归档常驻与断链快照防丢失"}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredBookmarks.map((bm) => {
+                const liveItem =
+                  sessionByBookmarkKey.get(bm.entityKey) ??
+                  (bm.engine && bm.rawId
+                    ? sessionByBookmarkKey.get(sessionBookmarkKey(bm.engine, bm.rawId))
+                    : undefined);
+                if (liveItem) {
+                  return renderRow(liveItem);
+                }
+                const eng = (bm.engine || "claude") as AiEngine;
+                const enginePillCls =
+                  eng === "t3"
+                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : eng === "codex"
+                    ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : eng === "agy"
+                    ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300"
+                    : "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300";
+                return (
+                  <div
+                    key={bm.id}
+                    data-testid={`offline-bookmark-${bm.entityKey}`}
+                    className="pm-card rounded-xl border border-dashed border-[var(--border-strong)] px-3.5 py-2.5"
+                  >
+                    <div className="flex items-start gap-3 sm:items-center">
+                      <span
+                        className={`inline-flex w-11 shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${enginePillCls}`}
+                      >
+                        {engineShortTag(eng)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center rounded-md border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                            原会话已离线
+                          </span>
+                          {bm.projectName && (
+                            <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                              {bm.projectName}
+                            </span>
+                          )}
+                          <span className="ml-auto font-mono text-[10.5px] text-[var(--text-muted)]">
+                            收藏于 {bm.createdAt.slice(0, 10)}
+                          </span>
+                        </div>
+                        <div className="mt-1 truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                          {bm.titleSnapshot}
+                        </div>
+                        {bm.subtitleSnapshot && (
+                          <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                            {bm.subtitleSnapshot}
+                          </p>
+                        )}
+                        {(bm.note || bm.tags.length > 0) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {bm.tags.map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                onClick={() => setFavTagFilter(tag)}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.25 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+                            {bm.note && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingBookmark(bm)}
+                                className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                              >
+                                <StickyNote className="h-3 w-3 shrink-0 text-amber-500" />
+                                <span className="truncate">{bm.note}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const text = [
+                              bm.titleSnapshot,
+                              bm.note ? `备注: ${bm.note}` : "",
+                              bm.subtitleSnapshot ? `摘要: ${bm.subtitleSnapshot}` : "",
+                              bm.tags.length > 0 ? `标签: ${bm.tags.map((t) => `#${t}`).join(" ")}` : "",
+                            ]
+                              .filter(Boolean)
+                              .join("\n");
+                            void copyTextToClipboard(text).then(() =>
+                              onToast("已复制收藏快照摘要", "success")
+                            );
+                          }}
+                          title="复制标题、备注与摘要快照"
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          <Copy className="h-3 w-3" />
+                          复制快照
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingBookmark(bm)}
+                          title="编辑收藏备注与标签"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                        >
+                          <StickyNote className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.removeBookmark(bm.entityKind, bm.entityKey);
+                              setLocalBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                              onBookmarksChanged?.();
+                              onToast("已移除该离线收藏", "info");
+                            } catch (err) {
+                              onToast(`移除失败: ${String(err)}`, "error");
+                            }
+                          }}
+                          title="取消收藏"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-500 hover:bg-rose-500/12 hover:text-rose-500"
+                        >
+                          <Star className="h-3.5 w-3.5 fill-current" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
         ) : (
           <>
             {groups.map((g) => (
@@ -1001,12 +1660,14 @@ export function UnifiedRadarTab({
             {!filtered.length && (
               <div className="py-16 text-center text-[var(--text-muted)]">
                 {query
-                  ? "没有匹配的会话"
+                  ? "当前标签下没有匹配的会话"
+                  : view === "all"
+                  ? "暂无四引擎会话记录"
                   : view === "attention"
                   ? "当前没有待处理或运行中的会话"
                   : view === "archived"
                   ? "还没有已归档的会话"
-                  : "活跃桌面已清空，可通过搜索随时召回历史会话"}
+                  : "当前没有活跃会话，可切换到「全部」或「已归档」查看历史会话"}
               </div>
             )}
           </>
@@ -1116,6 +1777,64 @@ export function UnifiedRadarTab({
         }}
         onToast={onToast}
       />
+      <BookmarkEditorModal
+        bookmark={editingBookmark}
+        onClose={() => setEditingBookmark(null)}
+        onSaved={(updated) => {
+          setLocalBookmarks((prev) => [
+            updated,
+            ...prev.filter((b) => b.entityKey !== updated.entityKey),
+          ]);
+          onBookmarksChanged?.();
+        }}
+        onRemoved={(removed) => {
+          setLocalBookmarks((prev) => prev.filter((b) => b.id !== removed.id));
+          onBookmarksChanged?.();
+        }}
+        onToast={onToast}
+      />
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+          onClick={() => setRenameTarget(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSubmitRename();
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 shadow-2xl"
+          >
+            <div className="mb-2.5 text-sm font-semibold text-[var(--text-primary)]">
+              重命名 T3 会话
+            </div>
+            <input
+              type="text"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded-lg border border-[var(--border-hairline)] px-3 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={!renameDraft.trim()}
+                className="pm-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-45"
+              >
+                保存
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

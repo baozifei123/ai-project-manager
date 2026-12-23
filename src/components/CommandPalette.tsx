@@ -1,3 +1,5 @@
+import { PromptTemplatePicker } from "./PromptTemplatePicker";
+import { renderProjectPrompt } from "../lib/promptTemplates";
 import { isArchived, runArchive, resumeSession } from "../lib/archive";
 import { SearchHint, useDeepBody, useSessionSearch } from "./SessionSearch";
 import {
@@ -50,6 +52,7 @@ import {
   projectTitle,
   type AgentStealthOverview,
   type AiEngine,
+  type BookmarkRecord,
   type LifecycleStage,
   type Priority,
   type ProjectView,
@@ -96,7 +99,7 @@ function sessionStateMeta(
   }
   if (engine === "agy") {
     return {
-      label: state==="hidden" ? "AGY 已归档" : "反重力",
+      label: state==="hidden" ? "AGY 已归档" : "AGY",
       cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
     };
   }
@@ -114,7 +117,7 @@ function sessionStateMeta(
       };
     case "visible":
       return {
-        label: "在 Agent View",
+        label: "Claude 活跃",
         cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
       };
     case "hidden":
@@ -172,6 +175,9 @@ export interface CommandPaletteProps {
   onCheckAiUpdates?: () => void;
   onStealthChanged?: () => void;
   onOpenT3Thread?: (threadId: string) => void;
+  bookmarks?: BookmarkRecord[];
+  onOpenBookmarkedSession?: (bookmark: BookmarkRecord) => void;
+  onOpenFavorites?: () => void;
   t3HomeOverride?: string | null;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }
@@ -213,6 +219,9 @@ export function CommandPalette({
   onCheckAiUpdates,
   onStealthChanged,
   onOpenT3Thread,
+  bookmarks = [],
+  onOpenBookmarkedSession,
+  onOpenFavorites,
   t3HomeOverride,
   onToast,
 }: CommandPaletteProps) {
@@ -226,6 +235,7 @@ export function CommandPalette({
   const [promptEngineOverride, setPromptEngineOverride] = useState<AiEngine | null>(
     null
   );
+  const [templateDraft, setTemplateDraft] = useState<string | null>(null);
   const [promptSubmitting, setPromptSubmitting] = useState(false);
   const [progressUpdateFocus, setProgressUpdateFocus] = useState(false);
   const [progressSubmitting, setProgressSubmitting] = useState(false);
@@ -250,6 +260,7 @@ export function CommandPalette({
       setDrilledProject(null);
       setCaptureProjectOverrideId(null);
       setPromptEngineOverride(null);
+      setTemplateDraft(null);
       setProgressUpdateFocus(false);
       setActiveIdx(0);
       window.setTimeout(() => {
@@ -377,6 +388,7 @@ export function CommandPalette({
     promptEngineOverride,
   ]);
 
+  const directText = templateDraft?.trim() ?? parsedPrompt?.prompt ?? "";
   const parsedProgress = useMemo(() => {
     if (inputModeInfo.mode !== "progress") return null;
     return parseProgressLogInput(
@@ -457,7 +469,7 @@ export function CommandPalette({
       onToast?.("该项目目录已失效，无法启动会话", "error");
       return;
     }
-    if (!parsedPrompt.prompt) {
+    if (!directText) {
       onToast?.("请输入要发送给 AI 引擎的 Prompt 内容", "info");
       return;
     }
@@ -466,7 +478,7 @@ export function CommandPalette({
       await launchEngineWithPrompt(
         parsedPrompt.effectiveEngine,
         targetProject.path,
-        parsedPrompt.prompt,
+        templateDraft === null ? directText : await renderProjectPrompt(directText, targetProject),
         projectTitle(targetProject)
       );
       onToast?.(
@@ -479,7 +491,7 @@ export function CommandPalette({
     } finally {
       setPromptSubmitting(false);
     }
-  }, [parsedPrompt, promptSubmitting, onToast, onClose]);
+  }, [parsedPrompt, promptSubmitting, onToast, onClose, directText, templateDraft]);
 
   const submitInlineProgress = useCallback(async () => {
     if (!parsedProgress || progressSubmitting) return;
@@ -660,7 +672,7 @@ export function CommandPalette({
                     {
                       id: "drill:tab-git",
                       kind: "project_action" as const,
-                      title: "打开 Git 工作流",
+                      title: "打开 Git 与交付",
                       subtitle: "查看改动、提交、切换分支与推送",
                       onSelect: () => {
                         onClose();
@@ -847,8 +859,8 @@ export function CommandPalette({
             {
               id: "act:sync-sessions",
               kind: "action" as const,
-              title: "同步工作台与四引擎归档状态",
-              subtitle: "补齐工作台与 T3 / Claude 的置顶与归档/恢复状态，跳过运行中会话",
+              title: "同步项目与四引擎归档状态",
+              subtitle: "补齐项目与 T3 / Claude 的置顶与归档/恢复状态，跳过运行中会话",
               onSelect: () => {
                 onClose();
                 onSyncAllSessions();
@@ -958,7 +970,7 @@ export function CommandPalette({
       {
         id: "act:overview",
         kind: "action",
-        title: "前往工作台（项目总览 & 今日聚焦）",
+        title: "前往项目（项目列表 & 今日聚焦）",
         subtitle: "查看全部项目、今日聚焦条与一键启动",
         onSelect: () => {
           onClose();
@@ -968,8 +980,8 @@ export function CommandPalette({
       {
         id: "act:pool",
         kind: "action",
-        title: "前往全局待改池",
-        subtitle: "跨项目查看和派发待改需求",
+        title: "前往待办",
+        subtitle: "跨项目查看和派发待改项",
         onSelect: () => {
           onClose();
           onSelectTab("pool");
@@ -978,13 +990,27 @@ export function CommandPalette({
       {
         id: "act:sessions",
         kind: "action",
-        title: "前往会话中心（T3 / Claude / Codex / 反重力）",
-        subtitle: "统一管理四引擎活跃与已归档会话、搜索召回与引擎维护",
+        title: "前往会话（T3 / Claude / Codex / AGY）",
+        subtitle: "统一管理四引擎活跃与已归档会话、搜索召回与引擎工具",
         onSelect: () => {
           onClose();
           onSelectTab("sessions");
         },
       },
+      ...(onOpenFavorites
+        ? [
+            {
+              id: "act:favorites",
+              kind: "action" as const,
+              title: `前往收藏会话（★ 已收藏 ${bookmarks.length} 条）`,
+              subtitle: "查看你收藏的四引擎精选会话、备注与自定义标签",
+              onSelect: () => {
+                onClose();
+                onOpenFavorites();
+              },
+            },
+          ]
+        : []),
       {
         id: "act:report",
         kind: "action",
@@ -1048,7 +1074,7 @@ export function CommandPalette({
         id: `sess:${hit.engine ?? "claude"}:${hit.sessionId}`,
         kind: "session",
         title: isAgy
-          ? `[反重力] ${hit.name}`
+          ? `[AGY] ${hit.name}`
           : isCodex
           ? `[Codex] ${hit.name}`
           : hit.name,
@@ -1081,7 +1107,41 @@ export function CommandPalette({
       },
     }));
 
-    const combinedSessions = [...sessionItems, ...t3SessionItems];
+    const bookmarkItems: PaletteItem[] = onOpenBookmarkedSession
+      ? bookmarks
+          .filter((bm) => {
+            if (!q) return false;
+            return [
+              bm.titleSnapshot,
+              bm.subtitleSnapshot,
+              bm.note,
+              bm.projectName,
+              bm.engine,
+              bm.rawId,
+              ...bm.tags,
+            ].some((v) => v?.toLowerCase().includes(q));
+          })
+          .slice(0, 8)
+          .map((bm) => ({
+            id: `fav:${bm.entityKey}`,
+            kind: "session" as const,
+            title: `★ [${(bm.engine ?? "session").toUpperCase()}] ${bm.titleSnapshot}`,
+            subtitle: [
+              bm.projectName ? `[${bm.projectName}]` : "",
+              bm.note ?? bm.subtitleSnapshot ?? "",
+              bm.tags.length > 0 ? bm.tags.map((t) => `#${t}`).join(" ") : "",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            badge: "★ 已收藏",
+            onSelect: () => {
+              onClose();
+              onOpenBookmarkedSession(bm);
+            },
+          }))
+      : [];
+
+    const combinedSessions = [...bookmarkItems, ...sessionItems, ...t3SessionItems];
 
     if (mode === "sessions" || deferredMode.mode === "sessions") {
       return combinedSessions;
@@ -1093,6 +1153,9 @@ export function CommandPalette({
     projects,
     deferredQuery,
     mode,
+    bookmarks,
+    onOpenBookmarkedSession,
+    onOpenFavorites,
     sessionHits,
     t3Hits,
     defaultAiEngine,
@@ -1455,7 +1518,7 @@ export function CommandPalette({
           ref={inputRef}
           data-testid="command-palette-input"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => { setQuery(e.target.value); setTemplateDraft(null); }}
           placeholder={
             drilledProject
               ? `搜索「${projectTitle(drilledProject)}」的专属动作...`
@@ -1538,10 +1601,17 @@ export function CommandPalette({
           data-testid="palette-direct-prompt"
           className="flex-1 space-y-3 overflow-y-auto p-4"
         >
+          <PromptTemplatePicker onApply={setTemplateDraft} />
+          {templateDraft !== null && (
+            <textarea aria-label="派发模板（按目标项目填入变量）" value={templateDraft} rows={3}
+              onChange={(e) => setTemplateDraft(e.target.value)}
+              onKeyDown={(e) => { if (e.key !== "Enter" || e.shiftKey) e.stopPropagation(); }}
+              className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2 text-xs" />
+          )}
           <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/8 p-3.5">
             <div className="flex items-start justify-between gap-2 text-xs">
               <span className="font-semibold text-[var(--text-primary)]">
-                {parsedPrompt.prompt || "输入要发送给 AI 的指令，回车直接启动会话（免切主窗口）..."}
+                {templateDraft !== null ? "派发时自动填入目标项目的变量" : parsedPrompt.prompt || "输入要发送给 AI 的指令，回车直接启动会话（免切主窗口）..."}
               </span>
               <span className="shrink-0 rounded-md bg-cyan-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-cyan-700 dark:text-cyan-300">
                 {engineDisplayName(parsedPrompt.effectiveEngine)}
@@ -1560,7 +1630,7 @@ export function CommandPalette({
                 type="button"
                 disabled={
                   promptSubmitting ||
-                  !parsedPrompt.prompt ||
+                  !directText ||
                   !parsedPrompt.matchedProject ||
                   parsedPrompt.matchedProject.isMissing
                 }

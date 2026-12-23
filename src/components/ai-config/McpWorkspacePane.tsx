@@ -758,7 +758,7 @@ export function McpWorkspacePane({
           menuItems.push({
             type: "item",
             id: "mcp-sync-agy",
-            label: isSse ? "同步到反重力 AGY（不支持 SSE）" : "同步到反重力 AGY（项目插件）",
+            label: isSse ? "同步到 Antigravity（不支持 SSE）" : "同步到 Antigravity（项目插件）",
             icon: <Sparkles className="h-3.5 w-3.5" />,
             tone: "indigo",
             disabled: isSse,
@@ -771,7 +771,7 @@ export function McpWorkspacePane({
                 );
                 onToast(rep.message, rep.syncedCount > 0 ? "success" : "info");
               } catch (err) {
-                onToast(`同步到反重力失败: ${String(err)}`, "error");
+                onToast(`同步到 Antigravity 失败: ${String(err)}`, "error");
               }
             },
           });

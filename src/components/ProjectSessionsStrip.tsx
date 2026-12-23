@@ -8,94 +8,25 @@ import {
   MessageSquare,
   Play,
   RefreshCw,
+  RotateCcw,
+  Star,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../api";
-import { resumeSession, runArchive } from "../lib/archive";
+import { useEffect, useState } from "react";
+import type { ArchiveToast } from "../lib/archive";
 import { formatRelativeTime } from "../lib/promptBundle";
-import { cwdMatchesProject, getProjectStealthStats } from "../lib/stealthUtils";
 import type {
   AgentStealthOverview,
   AiEngine,
-  ArchiveSessionKey,
-  CodexSessionEntry,
   T3ProjectActivitySummary,
-  T3ThreadItem,
 } from "../types";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
-
-interface ActiveSessionRow {
-  key: string;
-  archiveKey: ArchiveSessionKey;
-  engine: AiEngine;
-  title: string;
-  isRunning: boolean;
-  isLive: boolean;
-  isPinned: boolean;
-  ts: number | null;
-  statusLabel: string;
-  onResume: () => void;
-  progressTarget: SessionProgressTarget;
-}
-
-function parseIsoEpochSecs(iso: string | null | undefined): number | null {
-  if (!iso) return null;
-  const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
-}
-
-const ENGINE_BADGE: Record<AiEngine, { label: string; cls: string }> = {
-  t3: {
-    label: "T3",
-    cls: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
-  },
-  claude: {
-    label: "CC",
-    cls: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  },
-  agy: {
-    label: "AGY",
-    cls: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
-  },
-  codex: {
-    label: "CDX",
-    cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  },
-};
-
-interface ArchivedSessionRow {
-  key: string;
-  archiveKey: ArchiveSessionKey;
-  engine: AiEngine;
-  title: string;
-  ts: number | null;
-  onResumeAndRestore: () => Promise<void>;
-  progressTarget?: SessionProgressTarget;
-}
-
-let codexSessionsCache: { ts: number; rows: CodexSessionEntry[] } | null = null;
-const CODEX_CACHE_TTL_MS = 10_000;
-
-async function fetchCodexSessionsCached(
-  force = false
-): Promise<CodexSessionEntry[]> {
-  const now = Date.now();
-  if (
-    !force &&
-    codexSessionsCache &&
-    now - codexSessionsCache.ts < CODEX_CACHE_TTL_MS
-  ) {
-    return codexSessionsCache.rows;
-  }
-  const rows = await api.listCodexSessions(true);
-  codexSessionsCache = { ts: Date.now(), rows };
-  return rows;
-}
+import { ENGINE_BADGE, useProjectSessions } from "./useProjectSessions";
 
 export function ProjectSessionsStrip({
   projectId,
   projectName,
   projectPath,
+  projectArchived = false,
   enabledAiEngines,
   stealthOverview,
   t3Activity,
@@ -107,471 +38,66 @@ export function ProjectSessionsStrip({
   projectId: string;
   projectName: string;
   projectPath: string;
+  projectArchived?: boolean;
   enabledAiEngines: AiEngine[];
   stealthOverview: AgentStealthOverview | null;
   t3Activity: T3ProjectActivitySummary | null;
   onStealthChanged: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
   onOpenInSessionsCenter?: (engine?: AiEngine) => void;
-  onToast: (msg: string, tone?: "info" | "success" | "error") => void;
+  onToast: ArchiveToast;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [showAllActive, setShowAllActive] = useState(false);
   const [showAllArchived, setShowAllArchived] = useState(false);
   const [inactiveOpen, setInactiveOpen] = useState(false);
-  const [t3Threads, setT3Threads] = useState<T3ThreadItem[]>([]);
-  const [t3Loading, setT3Loading] = useState(false);
-  const [codexSessions, setCodexSessions] = useState<CodexSessionEntry[]>([]);
-  const [codexLoading, setCodexLoading] = useState(false);
-  const [restoringId, setRestoringId] = useState<string | null>(null);
 
-  const t3Enabled = enabledAiEngines.includes("t3");
-  const claudeEnabled = enabledAiEngines.includes("claude");
-  const agyEnabled = enabledAiEngines.includes("agy");
-  const codexEnabled = enabledAiEngines.includes("codex");
-
-  const stealthStats = useMemo(
-    () => getProjectStealthStats(stealthOverview, projectPath),
-    [stealthOverview, projectPath]
-  );
-
-  const agyMatches = useMemo(() => {
-    if (!agyEnabled) return [];
-    return (stealthOverview?.agySessions ?? []).filter((s) =>
-      cwdMatchesProject(s.cwd, projectPath)
-    );
-  }, [agyEnabled, stealthOverview?.agySessions, projectPath]);
-
-  const agyActiveMatches = useMemo(
-    () => agyMatches.filter((s) => !s.isArchived),
-    [agyMatches]
-  );
-  const agyArchivedMatches = useMemo(
-    () => agyMatches.filter((s) => s.isArchived),
-    [agyMatches]
-  );
-
-  const loadT3Threads = useCallback(async () => {
-    if (!t3Enabled) {
-      setT3Threads([]);
-      return;
-    }
-    setT3Loading(true);
-    try {
-      const rows = await api.listT3ProjectThreads(projectPath);
-      setT3Threads(rows);
-    } catch {
-      setT3Threads([]);
-    } finally {
-      setT3Loading(false);
-    }
-  }, [t3Enabled, projectPath]);
-
-  const loadCodexSessions = useCallback(
-    async (force = false) => {
-      if (!codexEnabled) {
-        setCodexSessions([]);
-        return;
-      }
-      setCodexLoading(true);
-      try {
-        const rows = await fetchCodexSessionsCached(force);
-        setCodexSessions(
-          rows.filter((s) => cwdMatchesProject(s.cwd, projectPath))
-        );
-      } catch {
-        setCodexSessions([]);
-      } finally {
-        setCodexLoading(false);
-      }
-    },
-    [codexEnabled, projectPath]
-  );
-
-  // Reset collapse & lazy data when switching projects
+  // Reset collapse state when switching projects
   useEffect(() => {
     setExpanded(false);
     setShowAllActive(false);
     setShowAllArchived(false);
     setInactiveOpen(false);
-    setT3Threads([]);
-    setCodexSessions([]);
   }, [projectId]);
 
-  useEffect(() => {
-    if (expanded && t3Enabled) {
-      void loadT3Threads();
-    }
-  }, [
-    expanded,
-    t3Enabled,
-    loadT3Threads,
-    t3Activity?.activeThreads,
-    t3Activity?.lastActiveTs,
-  ]);
-
-  // Eagerly load Codex sessions (fast cached SQLite read) so collapsed strip header
-  // accurately shows the `CDX N` badge even before expansion.
-  useEffect(() => {
-    if (codexEnabled) {
-      void loadCodexSessions(false);
-    } else {
-      setCodexSessions([]);
-    }
-  }, [codexEnabled, loadCodexSessions]);
-
-  useEffect(() => {
-    const onChanged = () => {
-      codexSessionsCache = null;
-      if (codexEnabled) {
-        void loadCodexSessions(true);
-      }
-    };
-    window.addEventListener("codex-sessions-changed", onChanged);
-    return () => window.removeEventListener("codex-sessions-changed", onChanged);
-  }, [codexEnabled, loadCodexSessions]);
-
-  const activeT3Threads = useMemo(
-    () => t3Threads.filter((t) => !t.archived && !t.settled),
-    [t3Threads]
-  );
-  const archivedT3Threads = useMemo(
-    () => t3Threads.filter((t) => Boolean(t.archived || t.settled)),
-    [t3Threads]
-  );
-  const activeCodexSessions = useMemo(
-    () => codexSessions.filter((c) => !c.archived),
-    [codexSessions]
-  );
-  const archivedCodexSessions = useMemo(
-    () => codexSessions.filter((c) => Boolean(c.archived)),
-    [codexSessions]
-  );
-
-  const activeRows = useMemo<ActiveSessionRow[]>(() => {
-    const rows: ActiveSessionRow[] = [];
-
-    if (t3Enabled) {
-      for (const t of activeT3Threads) {
-        const isRunning = t.status === "running";
-        rows.push({
-          key: `t3:${t.threadId}`,
-          archiveKey: { engine: "t3", id: t.threadId },
-          engine: "t3",
-          title: t.title || t.threadId,
-          isRunning,
-          isLive: isRunning,
-          isPinned: t.pinned,
-          ts: parseIsoEpochSecs(t.updatedAt),
-          statusLabel: isRunning ? "运行中" : t.pinned ? "已置顶" : "活跃",
-          onResume: () => {
-            api
-              .focusT3AppWindow(null, projectPath, t.threadId)
-              .then(() =>
-                onToast(`已在 T3 Code 定位会话「${t.title || projectName}」`, "success")
-              )
-              .catch((e) => onToast(String(e), "error"));
-          },
-          progressTarget: {
-            t3ThreadId: t.threadId,
-            sessionName: t.title,
-            projectId,
-            projectPath,
-            engine: "t3",
-            isRunning,
-          },
-        });
-      }
-    }
-
-    if (claudeEnabled) {
-      for (const s of stealthStats.visible) {
-        const isRunning = s.isLive && s.state === "working";
-        const label = s.name?.trim() || s.note?.trim() || s.id;
-        rows.push({
-          key: `cc:${s.id}`,
-          archiveKey: { engine: "claude", id: s.id },
-          engine: "claude",
-          title: label,
-          isRunning,
-          isLive: s.isLive,
-          isPinned: s.isPinned,
-          ts: parseIsoEpochSecs(s.updatedAt ?? s.createdAt),
-          statusLabel: isRunning
-            ? "工作中"
-            : s.isLive
-            ? "在线"
-            : s.isPinned
-            ? "已置顶"
-            : s.state || "可见",
-          onResume: () => {
-            api
-              .openClaudeAttachTerminal(projectPath, s.id, s.sessionId)
-              .then(() => onToast(`已切回/接管会话「${label}」`, "success"))
-              .catch((e) => onToast(String(e), "error"));
-          },
-          progressTarget: {
-            sessionId: s.sessionId ?? null,
-            jobId: s.id,
-            sessionName: label,
-            projectId,
-            projectPath,
-            engine: "claude",
-            isRunning,
-          },
-        });
-      }
-    }
-
-    if (agyEnabled) {
-      for (const a of agyActiveMatches) {
-        const isRunning = a.isLive && a.state === "working";
-        const label = a.name?.trim() || a.note?.trim() || a.id;
-        rows.push({
-          key: `agy:${a.id}`,
-          archiveKey: { engine: "agy", id: a.id },
-          engine: "agy",
-          title: label,
-          isRunning,
-          isLive: a.isLive,
-          isPinned: Boolean(a.isPinned),
-          ts: a.updatedTs ?? null,
-          statusLabel: isRunning ? "工作中" : a.isLive ? "在线" : "历史",
-          onResume: () => {
-            api
-              .openAgyResumeTerminal(a.cwd || projectPath, a.id)
-              .then(() => onToast(`已通过 agy -r 续聊「${label}」`, "success"))
-              .catch((e) => onToast(String(e), "error"));
-          },
-          progressTarget: {
-            sessionId: a.id,
-            sessionName: label,
-            projectId,
-            projectPath,
-            engine: "agy",
-            isRunning,
-          },
-        });
-      }
-    }
-
-    if (codexEnabled) {
-      for (const c of activeCodexSessions) {
-        const label = c.name?.trim() || c.id;
-        rows.push({
-          key: `codex:${c.id}`,
-          archiveKey: { engine: "codex", id: c.id },
-          engine: "codex",
-          title: label,
-          isRunning: false,
-          isLive: false,
-          isPinned: Boolean(c.isPinned),
-          ts: c.updatedTs ?? null,
-          statusLabel: c.model ? `Codex · ${c.model}` : "Codex",
-          onResume: () => {
-            api
-              .openCodexResumeTerminal(c.cwd || projectPath, c.id)
-              .then(() =>
-                onToast(`已通过 codex resume 续聊「${label}」`, "success")
-              )
-              .catch((e) => onToast(String(e), "error"));
-          },
-          progressTarget: {
-            sessionId: c.id,
-            codexRolloutPath: c.rolloutPath ?? null,
-            sessionName: label,
-            projectId,
-            projectPath,
-            engine: "codex",
-            isRunning: false,
-          },
-        });
-      }
-    }
-
-    rows.sort((a, b) => {
-      if (a.isRunning !== b.isRunning) return a.isRunning ? -1 : 1;
-      if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
-      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-      return (b.ts ?? 0) - (a.ts ?? 0);
-    });
-    return rows;
-  }, [
+  const {
     t3Enabled,
     claudeEnabled,
     agyEnabled,
     codexEnabled,
-    activeT3Threads,
-    stealthStats.visible,
-    agyActiveMatches,
-    activeCodexSessions,
+    stealthStats,
+    t3Loading,
+    codexLoading,
+    activeRows,
+    archivedRows,
+    summary,
+    preferredJumpEngine,
+    busyKey,
+    refreshAll,
+    archiveOne,
+    restoreOne,
+    resumeAndRestoreOne,
+    restoreProjectSnapshot,
+    restoreAllArchived,
+    isRowBookmarked,
+    toggleBookmarkRow,
+  } = useProjectSessions({
     projectId,
     projectName,
     projectPath,
-    onToast,
-  ]);
-
-  const preferredJumpEngine = useMemo<AiEngine | undefined>(() => {
-    if (t3Enabled && (t3Activity?.activeThreads ?? 0) > 0) return "t3";
-    if (
-      claudeEnabled &&
-      (stealthStats.visible.length > 0 || stealthStats.hidden.length > 0)
-    ) {
-      return "claude";
-    }
-    if (agyEnabled && agyMatches.length > 0) return "agy";
-    if (codexEnabled && codexSessions.length > 0) return "codex";
-    if (t3Enabled && t3Activity?.isArchived) return "t3";
-    return undefined;
-  }, [
-    t3Enabled,
-    claudeEnabled,
-    agyEnabled,
-    codexEnabled,
+    enabledAiEngines,
+    stealthOverview,
     t3Activity,
-    stealthStats.visible.length,
-    stealthStats.hidden.length,
-    agyMatches.length,
-    codexSessions.length,
-  ]);
-
-  const hiddenClaude = claudeEnabled ? stealthStats.hidden : [];
-  const hasAnySummary =
-    (t3Enabled &&
-      Boolean(
-        (t3Activity && (t3Activity.activeThreads > 0 || t3Activity.isArchived)) ||
-          archivedT3Threads.length > 0
-      )) ||
-    (claudeEnabled &&
-      (stealthStats.visible.length > 0 || hiddenClaude.length > 0)) ||
-    agyMatches.length > 0 ||
-    codexSessions.length > 0;
-
-  const refreshAll = useCallback(() => {
-    onStealthChanged();
-    void loadT3Threads();
-    void loadCodexSessions(true);
-  }, [onStealthChanged, loadT3Threads, loadCodexSessions]);
-
-  const archivedRows = useMemo<ArchivedSessionRow[]>(() => {
-    const rows: ArchivedSessionRow[] = [];
-
-    if (t3Enabled) {
-      for (const t of archivedT3Threads) {
-        const label = t.title || t.threadId;
-        rows.push({
-          key: `t3-arch:${t.threadId}`,
-          archiveKey: { engine: "t3", id: t.threadId },
-          engine: "t3",
-          title: label,
-          ts: parseIsoEpochSecs(t.updatedAt),
-          onResumeAndRestore: async () => {
-            await resumeSession("t3", t.threadId, projectPath, true);
-            onToast(`已恢复并在 T3 Code 定位会话「${label}」`, "success");
-            refreshAll();
-          },
-          progressTarget: {
-            t3ThreadId: t.threadId,
-            sessionName: label,
-            projectId,
-            projectPath,
-            engine: "t3",
-          },
-        });
-      }
-    }
-
-    for (const h of hiddenClaude) {
-      const label = h.name?.trim() || h.note?.trim() || h.id;
-      rows.push({
-        key: `cc-arch:${h.id}`,
-        archiveKey: { engine: "claude", id: h.id },
-        engine: "claude",
-        title: label,
-        ts: parseIsoEpochSecs(h.hiddenAt),
-        onResumeAndRestore: async () => {
-          await resumeSession("claude", h.sessionId || h.id, h.cwd || projectPath, true, h.id);
-          onToast(`已恢复并续聊「${label}」`, "success");
-          refreshAll();
-        },
-        progressTarget: {
-          sessionId: h.sessionId ?? null,
-          jobId: h.id,
-          sessionName: label,
-          projectId,
-          projectPath,
-          engine: "claude",
-        },
-      });
-    }
-
-    if (codexEnabled) {
-      for (const c of archivedCodexSessions) {
-        const label = c.name?.trim() || c.id;
-        rows.push({
-          key: `cdx-arch:${c.id}`,
-          archiveKey: { engine: "codex", id: c.id },
-          engine: "codex",
-          title: label,
-          ts: c.updatedTs ?? null,
-          onResumeAndRestore: async () => {
-            await resumeSession("codex", c.id, c.cwd || projectPath, true);
-            onToast(`已恢复并续聊「${label}」`, "success");
-            refreshAll();
-          },
-          progressTarget: {
-            sessionId: c.id,
-            codexRolloutPath: c.rolloutPath ?? null,
-            sessionName: label,
-            projectId,
-            projectPath,
-            engine: "codex",
-          },
-        });
-      }
-    }
-
-    for (const a of agyArchivedMatches) {
-      const label = a.name?.trim() || a.note?.trim() || a.id;
-      rows.push({
-        key: `agy-arch:${a.id}`,
-        archiveKey: { engine: "agy", id: a.id },
-        engine: "agy",
-        title: label,
-        ts: a.updatedTs ?? null,
-        onResumeAndRestore: async () => {
-          await resumeSession("agy", a.id, a.cwd || projectPath, true);
-          onToast(`已恢复并续聊「${label}」`, "success");
-          refreshAll();
-        },
-        progressTarget: {
-          sessionId: a.id,
-          sessionName: label,
-          projectId,
-          projectPath,
-          engine: "agy",
-        },
-      });
-    }
-
-    rows.sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
-    return rows;
-  }, [
-    t3Enabled,
-    archivedT3Threads,
-    hiddenClaude,
-    codexEnabled,
-    archivedCodexSessions,
-    agyArchivedMatches,
-    projectId,
-    projectPath,
+    loadT3: expanded,
+    onStealthChanged,
     onToast,
-    refreshAll,
-  ]);
+  });
 
   const visibleSlice = showAllActive ? activeRows : activeRows.slice(0, 6);
-  const archivedSlice = showAllArchived ? archivedRows : archivedRows.slice(0, 12);
-  const archivedCount = archivedRows.length;
+  const archivedSlice = showAllArchived
+    ? archivedRows
+    : archivedRows.slice(0, 12);
+  const archivedCount = summary.totalArchived;
 
   return (
     <div
@@ -590,54 +116,49 @@ export function ProjectSessionsStrip({
             关联会话
           </span>
 
-          {!hasAnySummary ? (
+          {!summary.hasAny ? (
             <span className="text-[11px] text-[var(--text-muted)]">
               暂无关联会话
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              {t3Enabled && t3Activity && t3Activity.activeThreads > 0 && (
+              {t3Enabled && summary.t3Active > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-cyan-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-cyan-700 dark:text-cyan-300">
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      t3Activity.runningThreads > 0
-                        ? "bg-cyan-500"
-                        : "bg-cyan-500/60"
+                      summary.t3Running > 0 ? "bg-cyan-500" : "bg-cyan-500/60"
                     }`}
                   />
-                  T3 {t3Activity.activeThreads} 活跃
-                  {t3Activity.runningThreads > 0
-                    ? ` · ${t3Activity.runningThreads} 运行中`
-                    : ""}
+                  T3 {summary.t3Active} 活跃
+                  {summary.t3Running > 0 ? ` · ${summary.t3Running} 运行中` : ""}
                 </span>
               )}
               {t3Enabled &&
-                t3Activity &&
-                t3Activity.activeThreads === 0 &&
-                t3Activity.isArchived && (
+                summary.t3Active === 0 &&
+                t3Activity?.isArchived && (
                   <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 text-[10.5px] text-amber-700 dark:text-amber-300">
                     T3 已归档
                   </span>
                 )}
-              {claudeEnabled && stealthStats.visible.length > 0 && (
+              {claudeEnabled && summary.claudeActive > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
                   {stealthStats.liveCount > 0 && (
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                   )}
-                  CC {stealthStats.visible.length} 活跃
+                  CC {summary.claudeActive} 活跃
                   {stealthStats.liveCount > 0
                     ? ` · ${stealthStats.liveCount} 在线`
                     : ""}
                 </span>
               )}
-              {agyEnabled && agyActiveMatches.length > 0 && (
+              {agyEnabled && summary.agyActive > 0 && (
                 <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--accent)]">
-                  AGY {agyActiveMatches.length}
+                  AGY {summary.agyActive}
                 </span>
               )}
-              {codexEnabled && activeCodexSessions.length > 0 && (
+              {codexEnabled && summary.codexActive > 0 && (
                 <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 font-mono text-[10.5px] font-medium text-amber-700 dark:text-amber-300">
-                  CDX {activeCodexSessions.length}
+                  CDX {summary.codexActive}
                 </span>
               )}
               {archivedCount > 0 && (
@@ -650,6 +171,21 @@ export function ProjectSessionsStrip({
         </button>
 
         <div className="flex shrink-0 items-center gap-2">
+          {projectArchived && (
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={(e) => {
+                e.stopPropagation();
+                void restoreProjectSnapshot();
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-45 dark:text-emerald-300"
+              title="恢复该项目及归档时随项目带走的快照会话"
+            >
+              <RotateCcw className="h-3 w-3" />
+              恢复项目
+            </button>
+          )}
           {onOpenInSessionsCenter && (
             <button
               type="button"
@@ -659,9 +195,9 @@ export function ProjectSessionsStrip({
                 onOpenInSessionsCenter(preferredJumpEngine);
               }}
               className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-              title="前往会话中心并自动筛选当前项目"
+              title="前往会话并自动筛选当前项目"
             >
-              会话中心
+              会话
               <ExternalLink className="h-3 w-3" />
             </button>
           )}
@@ -731,6 +267,23 @@ export function ProjectSessionsStrip({
                     <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
+                        onClick={() => void toggleBookmarkRow(row)}
+                        title={isRowBookmarked(row) ? "取消收藏" : "收藏此会话"}
+                        aria-label={isRowBookmarked(row) ? "取消收藏" : "收藏此会话"}
+                        className={`inline-flex items-center justify-center rounded-md border p-1 transition ${
+                          isRowBookmarked(row)
+                            ? "border-amber-500/40 bg-amber-500/12 text-amber-500"
+                            : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-amber-500/40 hover:text-amber-500"
+                        }`}
+                      >
+                        <Star
+                          className={`h-3 w-3 ${
+                            isRowBookmarked(row) ? "fill-current" : ""
+                          }`}
+                        />
+                      </button>
+                      <button
+                        type="button"
                         onClick={row.onResume}
                         className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                         title="打开并续聊该会话"
@@ -740,20 +293,8 @@ export function ProjectSessionsStrip({
                       </button>
                       <button
                         type="button"
-                        disabled={row.isRunning || restoringId === row.key}
-                        onClick={async () => {
-                          setRestoringId(row.key);
-                          await runArchive(
-                            {
-                              archive: true,
-                              sessions: [row.archiveKey],
-                              sessionsOnly: true,
-                            },
-                            onToast,
-                            refreshAll
-                          );
-                          setRestoringId(null);
-                        }}
+                        disabled={row.isRunning || busyKey === row.key}
+                        onClick={() => void archiveOne(row)}
                         className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-amber-500/40 hover:text-amber-700 disabled:opacity-45 dark:hover:text-amber-300"
                         title={
                           row.isRunning
@@ -798,24 +339,42 @@ export function ProjectSessionsStrip({
 
           {archivedCount > 0 && (
             <div className="mt-2 border-t border-[var(--border-hairline)]/60 pt-2">
-              <button
-                type="button"
-                onClick={() => setInactiveOpen((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <ChevronRight
-                  className={`h-3 w-3 transition-transform ${
-                    inactiveOpen ? "rotate-90" : ""
-                  }`}
-                />
-                已归档会话 ({archivedCount})
-              </button>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInactiveOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <ChevronRight
+                    className={`h-3 w-3 transition-transform ${
+                      inactiveOpen ? "rotate-90" : ""
+                    }`}
+                  />
+                  已归档会话 ({archivedCount})
+                </button>
+                {inactiveOpen && archivedRows.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => void restoreAllArchived()}
+                    title={
+                      projectArchived
+                        ? `一键恢复全部 ${archivedRows.length} 条已归档会话（同时恢复该项目）`
+                        : `一键恢复全部 ${archivedRows.length} 条已归档会话`
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-emerald-500/40 hover:text-emerald-700 disabled:opacity-45 dark:hover:text-emerald-300"
+                  >
+                    <ArchiveRestore className="h-2.5 w-2.5" />
+                    全部恢复 ({archivedRows.length})
+                  </button>
+                )}
+              </div>
 
               {inactiveOpen && (
                 <div className="mt-1.5 space-y-1 pl-3">
                   {archivedSlice.map((row) => {
                     const badge = ENGINE_BADGE[row.engine];
-                    const rowBusy = restoringId === row.key;
+                    const rowBusy = busyKey !== null;
                     return (
                       <div
                         key={row.key}
@@ -842,18 +401,30 @@ export function ProjectSessionsStrip({
                         <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => void toggleBookmarkRow(row)}
+                            title={isRowBookmarked(row) ? "取消收藏" : "收藏此会话"}
+                            aria-label={isRowBookmarked(row) ? "取消收藏" : "收藏此会话"}
+                            className={`inline-flex items-center justify-center rounded border p-1 transition ${
+                              isRowBookmarked(row)
+                                ? "border-amber-500/40 bg-amber-500/12 text-amber-500"
+                                : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-amber-500/40 hover:text-amber-500"
+                            }`}
+                          >
+                            <Star
+                              className={`h-2.5 w-2.5 ${
+                                isRowBookmarked(row) ? "fill-current" : ""
+                              }`}
+                            />
+                          </button>
+                          <button
+                            type="button"
                             disabled={rowBusy}
-                            onClick={async () => {
-                              setRestoringId(row.key);
-                              try {
-                                await row.onResumeAndRestore();
-                              } catch (err) {
-                                onToast(String(err), "error");
-                              } finally {
-                                setRestoringId(null);
-                              }
-                            }}
-                            title="恢复该会话并直接打开续聊"
+                            onClick={() => void resumeAndRestoreOne(row)}
+                            title={
+                              projectArchived
+                                ? "恢复该会话并直接打开续聊（将同时恢复所属项目）"
+                                : "恢复该会话并直接打开续聊"
+                            }
                             className="inline-flex items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10.5px] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)] disabled:opacity-50"
                           >
                             <Play className="h-2.5 w-2.5" />
@@ -862,20 +433,12 @@ export function ProjectSessionsStrip({
                           <button
                             type="button"
                             disabled={rowBusy}
-                            onClick={async () => {
-                              setRestoringId(row.key);
-                              await runArchive(
-                                {
-                                  archive: false,
-                                  sessions: [row.archiveKey],
-                                  sessionsOnly: true,
-                                },
-                                onToast,
-                                refreshAll
-                              );
-                              setRestoringId(null);
-                            }}
-                            title="仅恢复到活跃列表（不立即打开终端/窗口）"
+                            onClick={() => void restoreOne(row)}
+                            title={
+                              projectArchived
+                                ? "仅恢复到活跃列表（不立即打开终端/窗口；将同时恢复所属项目）"
+                                : "仅恢复到活跃列表（不立即打开终端/窗口）"
+                            }
                             className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                           >
                             <ArchiveRestore className="h-2.5 w-2.5" />
@@ -916,15 +479,13 @@ export function ProjectSessionsStrip({
           <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-hairline)]/60 pt-2 text-[11px]">
             <button
               type="button"
-              onClick={() => {
-                onStealthChanged();
-                void loadT3Threads();
-                void loadCodexSessions(true);
-              }}
+              onClick={refreshAll}
               className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <RefreshCw
-                className={`h-3 w-3 ${t3Loading || codexLoading ? "animate-spin" : ""}`}
+                className={`h-3 w-3 ${
+                  t3Loading || codexLoading ? "animate-spin" : ""
+                }`}
               />
               刷新列表
             </button>
@@ -934,7 +495,7 @@ export function ProjectSessionsStrip({
                 onClick={() => onOpenInSessionsCenter(preferredJumpEngine)}
                 className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
               >
-                去会话中心管理该项目全部会话 →
+                去会话页管理该项目全部会话 →
               </button>
             )}
           </div>

@@ -1017,6 +1017,17 @@ export interface AutostartStatus {
   taskName: string;
 }
 
+export interface BackupSnapshot {
+  filename: string;
+  path: string;
+  kind: "manual" | "auto";
+  createdAt: string;
+  sizeBytes: number;
+  projectCount: number;
+  changeItemCount: number;
+  progressCount: number;
+}
+
 export interface AppSettings {
   editorCommand: string;
   terminalCommand: string;
@@ -1064,12 +1075,15 @@ export interface AppSettings {
   t3ContextZombieIdleDays?: number;
   t3ContextNotifyEnabled?: boolean;
   staleArchiveDays?: number;
+  autoArchiveIdleSessions?: boolean;
+  promptTemplates?: import("./lib/promptTemplates").PromptTemplate[] | null;
 }
 
 export interface T3ProjectActivitySummary {
   workspaceRoot: string;
   activeThreads: number;
   runningThreads: number;
+  archivedThreads?: number;
   lastActiveTs: number | null;
   isArchived?: boolean;
 }
@@ -1938,6 +1952,8 @@ export interface T3ThreadEntry {
   isRunning: boolean;
   activeSubagentCount?: number;
   activeSubagentTitle?: string | null;
+  waitingTaskCount?: number;
+  waitingTaskTitle?: string | null;
   isPinned: boolean;
   pinnedAt: string | null;
   isArchived: boolean;
@@ -2242,6 +2258,7 @@ export interface T3FloatingBallSession {
   state:
     | "blocked"
     | "working"
+    | "waiting"
     | "rate_limited"
     | "failed"
     | "interrupted"
@@ -2258,6 +2275,8 @@ export interface T3FloatingBallSession {
   activeSubagentCount?: number;
   activeSubagentTitle?: string | null;
   failedSubagentTitle?: string | null;
+  waitingTaskCount?: number;
+  waitingTaskTitle?: string | null;
   failureClass?: string | null;
   failureMessage?: string | null;
   resetAt?: string | null;
@@ -2271,6 +2290,7 @@ export interface T3FloatingBallSnapshot {
   serverOnline: boolean;
   liveCount: number;
   workingCount: number;
+  waitingCount?: number;
   blockedCount: number;
   unreadCount: number;
   sessions: T3FloatingBallSession[];
@@ -2793,4 +2813,344 @@ export interface ArchiveActionReport {
   skippedProtected: number;
   t3OfflinePending: boolean;
   errors: string[];
+}
+
+export type ShowcaseCategory =
+  | "desktop"
+  | "cli"
+  | "skill"
+  | "office"
+  | "web"
+  | "automation"
+  | "knowledge";
+
+export type ShowcaseInclusion = "auto" | "include" | "exclude";
+export type ShowcaseItemKind = "project" | "cli" | "skill";
+
+export interface ShowcaseRequest {
+  days?: number;
+  startDate?: string;
+  endDate?: string;
+  includeCoverData?: boolean;
+  forceRefresh?: boolean;
+}
+
+export interface ShowcaseOverrideRecord {
+  itemKey: string;
+  itemKind: ShowcaseItemKind;
+  inclusion: ShowcaseInclusion;
+  isFlagship: boolean;
+  category: ShowcaseCategory | null;
+  pitch: string | null;
+  highlights: string[];
+  coverImage: string | null;
+  displayNameOverride: string | null;
+  groupOverride: string | null;
+  updatedAt: string;
+}
+
+export interface UpsertShowcaseOverrideInput {
+  itemKey: string;
+  itemKind: ShowcaseItemKind;
+  inclusion?: ShowcaseInclusion;
+  isFlagship?: boolean;
+  category?: ShowcaseCategory | null;
+  pitch?: string | null;
+  highlights?: string[];
+  displayNameOverride?: string | null;
+  groupOverride?: string | null;
+}
+
+export interface ShowcaseMilestoneRecord {
+  id: string;
+  itemKey: string;
+  date: string;
+  version: string | null;
+  title: string;
+  detail: string | null;
+  createdAt: string;
+}
+
+export interface AddShowcaseMilestoneInput {
+  itemKey: string;
+  date: string;
+  version?: string | null;
+  title: string;
+  detail?: string | null;
+}
+
+export interface ShowcaseArtifactSummary {
+  name: string;
+  parsedVersion: string | null;
+  sizeBytes: number;
+  modifiedTs: number | null;
+  relativePath: string;
+  fullPath: string;
+}
+
+export interface ShowcaseItem {
+  itemKey: string;
+  itemKind: ShowcaseItemKind;
+  projectId: string | null;
+  cliCommand: string | null;
+  skillName: string | null;
+  title: string;
+  groupName: string | null;
+  stage: LifecycleStage | null;
+  valueTier: ProjectValueTier | null;
+  inclusion: ShowcaseInclusion;
+  autoQualified: boolean;
+  autoQualifyReasons: string[];
+  isIncluded: boolean;
+  isFlagship: boolean;
+  isNonWorkGroup: boolean;
+  category: ShowcaseCategory;
+  inferredCategory: ShowcaseCategory;
+  categoryOverridden: boolean;
+  pitch: string;
+  autoPitch: string | null;
+  pitchSource:
+    | "manual"
+    | "package_json"
+    | "cargo_toml"
+    | "pyproject"
+    | "readme"
+    | "skill_md"
+    | "focus"
+    | "none";
+  highlights: string[];
+  coverImage: string | null;
+  coverDataUrl: string | null;
+  latestVersion: string | null;
+  releaseArtifactCount: number;
+  artifacts: ShowcaseArtifactSummary[];
+  hasCompanionCli: boolean;
+  companionCliCommand: string | null;
+  companionCliMaturity: number | null;
+  pairedSkillName: string | null;
+  skillCount: number;
+  githubUrl: string | null;
+  deliveryDirPath: string | null;
+  projectPath: string | null;
+  installCommand: string | null;
+  runCommand: string | null;
+  maturityScore: number;
+  maturityGrade: string;
+  maturityFactors: ScoreFactor[];
+  totalCommits: number;
+  lifetimeDoneChanges: number;
+  lifetimeProgress: number;
+  periodCommits: number;
+  periodCompletedChanges: number;
+  periodProgress: number;
+  isNewInPeriod: boolean;
+  hasReleaseInPeriod: boolean;
+  hasIterationInPeriod: boolean;
+  lastShippedTs: number | null;
+  firstSeenTs: number | null;
+  tagCount: number;
+}
+
+export interface ShipLogEvent {
+  id: string;
+  itemKey: string;
+  itemTitle: string;
+  itemKind: ShowcaseItemKind;
+  category: ShowcaseCategory;
+  groupName: string | null;
+  date: string;
+  ts: number;
+  eventKind: "tag" | "artifact" | "launch" | "manual";
+  version: string | null;
+  title: string;
+  detail: string | null;
+  isInPeriod: boolean;
+  milestoneId: string | null;
+}
+
+export interface StandaloneSkillCandidate {
+  skillName: string;
+  skillPath: string;
+  summary: string | null;
+  customTags: string[];
+  isLocalOnly: boolean;
+  alreadyIncluded: boolean;
+  pairedWithProject: boolean;
+  engineCount: number;
+}
+
+export interface ShowcaseSummary {
+  totalIncluded: number;
+  flagshipCount: number;
+  newInPeriodCount: number;
+  upgradedInPeriodCount: number;
+  excludedCount: number;
+  candidateCount: number;
+  withArtifactCount: number;
+  withCliCount: number;
+  withSkillCount: number;
+  totalMilestones: number;
+  byCategory: Record<string, number>;
+  byKind: Record<string, number>;
+}
+
+export interface ShowcaseSnapshot {
+  startDate: string;
+  endDate: string;
+  isAllTime: boolean;
+  generatedAt: string;
+  elapsedMs: number;
+  summary: ShowcaseSummary;
+  items: ShowcaseItem[];
+  shipLog: ShipLogEvent[];
+  skillCandidates: StandaloneSkillCandidate[];
+}
+
+// --- Unified Global AI Asset Governance (Skills & MCP) ---
+
+export interface AssetEngineFlags {
+  claude: boolean;
+  codex: boolean;
+  agy: boolean;
+  gemini: boolean;
+}
+
+export interface AssetEnginePatch {
+  claude?: boolean | null;
+  codex?: boolean | null;
+  agy?: boolean | null;
+  gemini?: boolean | null;
+}
+
+export interface AssetUsageMetric {
+  invokeCount: number;
+  mentionCount: number;
+  sessionCount: number;
+  lastUsedAt: string | null;
+  scannedAt: string;
+}
+
+export interface GovernedSkillItem {
+  dirName: string;
+  name: string;
+  description: string;
+  repo: string | null;
+  branch: string | null;
+  autoCategory: SkillAutoCategory;
+  effectiveCategory: SkillAutoCategory;
+  categoryOverridden: boolean;
+  customTags: string[];
+  ccSwitchEnabled: AssetEngineFlags;
+  liveEnabled: AssetEngineFlags;
+  agyExcluded: boolean;
+  agyGhostLoaded: boolean;
+  inCcSwitchDb: boolean;
+  diskBytes: number;
+  fileCount: number;
+  estimatedTokens: number;
+  usage: AssetUsageMetric | null;
+  signals: string[];
+  missingDeps: string[];
+  localSyncedAt: string | null;
+  entryPath: string;
+}
+
+export interface GovernedMcpItem {
+  name: string;
+  description: string;
+  sourceKind: string;
+  transport: string;
+  targetSummary: string;
+  autoCategory: SkillAutoCategory;
+  effectiveCategory: SkillAutoCategory;
+  categoryOverridden: boolean;
+  customTags: string[];
+  ccSwitchEnabled: AssetEngineFlags;
+  liveEnabled: AssetEngineFlags;
+  inCcSwitchDb: boolean;
+  estimatedTokens: number;
+  usage: AssetUsageMetric | null;
+  signals: string[];
+  possibleDuplicateOf: string | null;
+}
+
+export interface AssetTrashItem {
+  id: string;
+  assetKind: "skill" | "mcp" | string;
+  assetId: string;
+  displayName: string;
+  category: string | null;
+  originalPath: string | null;
+  trashPath: string | null;
+  sizeBytes: number;
+  deletedAt: string;
+}
+
+export interface AssetGovernanceSummary {
+  skillsTotal: number;
+  skillsActive: number;
+  skillsAllDisabled: number;
+  skillsZeroUsage: number;
+  skillsAgyGhost: number;
+  skillsActiveTokens: number;
+  skillsTotalBytes: number;
+  mcpsTotal: number;
+  mcpsActive: number;
+  mcpsAllDisabled: number;
+  mcpsZeroUsage: number;
+  mcpsActiveTokens: number;
+  trashCount: number;
+}
+
+export interface AssetGovernanceSnapshot {
+  skills: GovernedSkillItem[];
+  mcps: GovernedMcpItem[];
+  trash: AssetTrashItem[];
+  lastUsageScanAt: string | null;
+  summary: AssetGovernanceSummary;
+}
+
+export interface AssetActionReport {
+  ok: boolean;
+  affectedCount: number;
+  skippedCount: number;
+  warnings: string[];
+  message: string;
+}
+
+// --- Extensible Local Bookmarks (Favorites) ---
+
+export type BookmarkEntityKind = "session" | "project" | "showcase" | "skill" | string;
+
+export interface BookmarkRecord {
+  id: string;
+  entityKind: BookmarkEntityKind;
+  entityKey: string;
+  engine: string | null;
+  rawId: string | null;
+  titleSnapshot: string;
+  subtitleSnapshot: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  projectPath: string | null;
+  sourceUpdatedAt: string | null;
+  note: string | null;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertBookmarkInput {
+  entityKind: BookmarkEntityKind;
+  entityKey: string;
+  engine?: string | null;
+  rawId?: string | null;
+  titleSnapshot?: string;
+  subtitleSnapshot?: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
+  projectPath?: string | null;
+  sourceUpdatedAt?: string | null;
+  note?: string | null;
+  tags?: string[];
 }

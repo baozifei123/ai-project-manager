@@ -185,6 +185,73 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
             print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
+        "assets-audit" | "audit" | "governance" => {
+            let refresh = args.has("refresh") || args.has("force");
+            let kind = args
+                .get("kind")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "all".to_string());
+            if !matches!(kind.as_str(), "all" | "skills" | "mcps") {
+                return Err(format!("无效 kind：{kind}（可选：all, skills, mcps）"));
+            }
+            let snap = if refresh {
+                ai_project_manager_lib::asset_governance::refresh_asset_usage_stats(db)?
+            } else {
+                ai_project_manager_lib::asset_governance::get_asset_governance_snapshot(db)?
+            };
+            let s = &snap.summary;
+            let mut lines = vec![format!(
+                "AI 资产治理体检（最近频次扫描：{} · 回收舱：{} 项）",
+                snap.last_usage_scan_at.as_deref().unwrap_or("尚未扫描，可加 --refresh"),
+                s.trash_count
+            )];
+            if kind == "all" || kind == "skills" {
+                lines.push(format!(
+                    "  Skills: 总计 {} · 活跃 {} · 全禁用 {} · 0调用 {} · AGY幽灵 {} · 常驻税 ~{} tok · 体积 {:.1} MB",
+                    s.skills_total,
+                    s.skills_active,
+                    s.skills_all_disabled,
+                    s.skills_zero_usage,
+                    s.skills_agy_ghost,
+                    s.skills_active_tokens,
+                    s.skills_total_bytes as f64 / 1024.0 / 1024.0
+                ));
+                let mut by_cat: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+                for sk in &snap.skills {
+                    *by_cat.entry(sk.effective_category.as_str()).or_insert(0) += 1;
+                }
+                let cat_str = by_cat
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(format!("    按用途分布: {cat_str}"));
+            }
+            if kind == "all" || kind == "mcps" {
+                lines.push(format!(
+                    "  MCP:    总计 {} · 活跃 {} · 全禁用 {} · 0调用 {} · 常驻税 ~{} tok",
+                    s.mcps_total,
+                    s.mcps_active,
+                    s.mcps_all_disabled,
+                    s.mcps_zero_usage,
+                    s.mcps_active_tokens
+                ));
+                let mut by_cat: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+                for m in &snap.mcps {
+                    *by_cat.entry(m.effective_category.as_str()).or_insert(0) += 1;
+                }
+                let cat_str = by_cat
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(format!("    按用途分布: {cat_str}"));
+            }
+            let val = json!({ "ok": true, "kind": kind, "snapshot": snap });
+            print_output(as_json, &val, &lines.join("\n"));
+            Ok(())
+        }
         _ => Err(format!("未知 ai 子命令：{sub}\n\n{}", module_help("ai"))),
     }
 }

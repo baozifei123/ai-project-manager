@@ -4,11 +4,13 @@ pub mod ai_discovery;
 pub mod ai_registry;
 pub mod ai_updates;
 pub mod antigravity;
+pub mod asset_governance;
 pub mod batch_ops;
 pub mod claude_config;
 pub mod cli_toolbox;
 pub mod codex;
 pub mod archive;
+pub mod backup_snapshots;
 mod commands;
 pub mod db;
 pub mod digest;
@@ -21,6 +23,7 @@ pub mod project_dirs;
 pub mod scanner;
 mod search_control;
 pub mod session_search;
+pub mod showcase;
 pub mod skill_security;
 pub mod t3_code;
 pub mod t3code;
@@ -1879,6 +1882,15 @@ pub fn run() {
             }
             emit_main_window_visibility(app.handle());
 
+            let snapshot_db = database.clone();
+            let snapshot_path = db_path.clone();
+            std::thread::spawn(move || {
+                if let Err(error) = backup_snapshots::ensure_daily_snapshot(
+                    &snapshot_db, &snapshot_path, backup_snapshots::DEFAULT_KEEP,
+                ) {
+                    eprintln!("每日快照创建失败：{error}");
+                }
+            });
             app.manage(AppPaths { db_path });
             app.manage(database);
 
@@ -2197,6 +2209,9 @@ pub fn run() {
             commands::save_settings,
             commands::get_autostart_status,
             commands::repair_autostart,
+            commands::list_backup_snapshots,
+            commands::create_backup_snapshot,
+            commands::restore_backup_snapshot,
             commands::export_backup_to_file,
             commands::import_backup_from_file,
             commands::get_git_workflow,
@@ -2406,6 +2421,15 @@ pub fn run() {
             commands::check_ai_asset_updates,
             commands::update_claude_plugin_marketplace,
             commands::update_claude_plugin,
+            commands::get_asset_governance_snapshot,
+            commands::refresh_asset_usage_stats,
+            commands::set_asset_governance_meta,
+            commands::set_global_skill_engines,
+            commands::set_global_mcp_engines,
+            commands::trash_global_skills,
+            commands::trash_global_mcps,
+            commands::restore_trashed_asset,
+            commands::purge_trashed_assets,
             commands::get_rankings_snapshot,
             commands::set_project_value_tier,
             commands::get_telemetry_status,
@@ -2415,6 +2439,14 @@ pub fn run() {
             commands::save_retro_archive,
             commands::toggle_retro_flag,
             commands::delete_retro_archive,
+            commands::get_showcase_snapshot,
+            commands::upsert_showcase_override,
+            commands::set_showcase_cover,
+            commands::add_showcase_milestone,
+            commands::delete_showcase_milestone,
+            commands::list_bookmarks,
+            commands::upsert_bookmark,
+            commands::remove_bookmark,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AI 项目管理器");

@@ -3,10 +3,30 @@ import {
   PRIORITY_META,
   projectTitle,
   type AiEngine,
+  type ArchiveSessionKey,
   type ChangeItem,
   type ProgressEntry,
   type ProjectView,
 } from "../types";
+
+export interface RelaySource {
+  sourceEngine?: AiEngine | null;
+  sourceSessionId?: string | null;
+  sourceJobId?: string | null;
+  sourceT3ThreadId?: string | null;
+  isSourceRunning?: boolean;
+}
+
+export function relayArchiveKey(source: RelaySource | null): ArchiveSessionKey | null {
+  if (!source?.sourceEngine || source.isSourceRunning) return null;
+  const engine = source.sourceEngine;
+  const id = engine === "t3"
+    ? source.sourceT3ThreadId?.trim()
+    : engine === "claude"
+      ? source.sourceJobId?.trim() || source.sourceSessionId?.trim()
+      : source.sourceSessionId?.trim();
+  return id ? { engine, id } : null;
+}
 
 export interface ResumeContextSnapshot {
   lastStopped: string;

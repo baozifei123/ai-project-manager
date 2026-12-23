@@ -219,6 +219,14 @@ export function SettingsPage({
     }
   };
 
+  const refreshRestoredData = async () => {
+    clearAllPageCaches();
+    const freshSettings = await api.getSettings();
+    onSettingsSaved(freshSettings);
+    await loadMeta();
+    onRescanRequired();
+  };
+
   const handleImportBackup = async () => {
     const file = await api.pickOpenBackupFile();
     if (!file) return;
@@ -230,11 +238,7 @@ export function SettingsPage({
       onConfirm: async () => {
         try {
           await api.importBackupFromFile(file);
-          clearAllPageCaches();
-          const freshSettings = await api.getSettings();
-          onSettingsSaved(freshSettings);
-          await loadMeta();
-          onRescanRequired();
+          await refreshRestoredData();
           onToast("备份导入成功，已刷新项目列表与复盘缓存", "success");
         } catch (err) {
           onToast(`导入失败: ${String(err)}`, "error");
@@ -342,7 +346,7 @@ export function SettingsPage({
                 },
                 {
                   id: "agy" as AiEngine,
-                  title: "反重力 CLI (agy)",
+                  title: "Antigravity (agy)",
                   desc: "终端 agy 启动、无头派发与 .agents/ 配置",
                   cliPill: agyCli
                     ? {
@@ -465,7 +469,7 @@ export function SettingsPage({
             <>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                反重力默认执行模式 (--mode)
+                Antigravity 默认执行模式 (--mode)
               </label>
               <select
                 value={draft.agyDefaultMode ?? ""}
@@ -488,7 +492,7 @@ export function SettingsPage({
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                反重力推理力度 (--effort)
+                Antigravity 推理力度 (--effort)
               </label>
               <select
                 value={draft.agyDefaultEffort ?? ""}
@@ -513,7 +517,7 @@ export function SettingsPage({
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                反重力后台无头派发权限策略 (agy -p)
+                Antigravity 后台无头派发权限策略 (agy -p)
               </label>
               <select
                 value={draft.agyBgPermissionMode ?? "auto"}
@@ -538,7 +542,7 @@ export function SettingsPage({
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                反重力默认模型 (--model，留空跟随 agy)
+                Antigravity 默认模型 (--model，留空跟随 agy)
               </label>
               <div className="flex items-center gap-1.5">
                 <input
@@ -909,7 +913,7 @@ export function SettingsPage({
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
                 <RefreshCw className="h-4 w-4 text-cyan-500" />
-                工作台 ↔ 会话中心联动
+                项目 ↔ 会话联动
               </h2>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
                 归档项目时，四引擎会话随项目一起归档，运行中会话会跳过。恢复时只还原随项目归档的会话。
@@ -970,7 +974,7 @@ export function SettingsPage({
                   自动同步 T3 项目状态与置顶
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  开启后，T3 项目的置顶和收纳变更会同步到工作台。「待命」项目保留独立的 T3 收纳状态并留在桌上；手动收纳/归档和恢复始终联动四引擎。
+                  开启后，T3 项目的置顶和归档变更会同步到项目列表。「待命」项目保留独立的 T3 归档状态并保持活跃；手动归档和恢复始终联动四引擎。
                 </div>
               </div>
             </label>
@@ -1029,7 +1033,7 @@ export function SettingsPage({
                   四引擎超期空闲归档阈值（天）
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  工作台「清理超期」、会话中心「归档空闲」及命令面板统一使用此阈值，执行前均先预览数量。
+                  项目列表与会话页的「归档超期」及命令面板统一使用此阈值，执行前均先预览数量。
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
@@ -1052,6 +1056,20 @@ export function SettingsPage({
                 <span className="text-xs text-[var(--text-muted)]">天</span>
               </div>
             </div>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-[var(--border-hairline)] px-3.5 py-2.5">
+              <span>
+                <span className="block font-medium">定时自动归档超期空闲会话</span>
+                <span className="mt-1 block text-[11px] text-[var(--text-muted)]">
+                  默认关闭。开启后每 10 分钟按上方天数检查四个引擎中已启用的会话，跳过运行中和置顶会话，绝不自动归档整个项目。
+                </span>
+              </span>
+              <input type="checkbox" checked={draft.autoArchiveIdleSessions ?? false}
+                onChange={(e) => {
+                  const next = { ...draft, autoArchiveIdleSessions: e.target.checked };
+                  setDraft(next);
+                  void handleSaveSettings(next);
+                }} />
+            </label>
           </div>
         </section>
         )}
@@ -1813,6 +1831,8 @@ export function SettingsPage({
             setRebuildingTelemetry={setRebuildingTelemetry}
             handleExportBackup={handleExportBackup}
             handleImportBackup={handleImportBackup}
+            onConfirm={onConfirm}
+            onRestored={refreshRestoredData}
             onToast={onToast}
           />
         )}

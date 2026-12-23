@@ -42,7 +42,7 @@ function engineBadgeStyle(engine: UnifiedHit["engine"]): {
       };
     case "codex":
       return {
-        label: "CDX",
+        label: "Codex",
         cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
       };
     case "agy":
@@ -52,7 +52,7 @@ function engineBadgeStyle(engine: UnifiedHit["engine"]): {
       };
     default:
       return {
-        label: "CC",
+        label: "Claude",
         cls: "bg-[var(--accent-soft)] text-[var(--accent)]",
       };
   }

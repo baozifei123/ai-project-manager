@@ -1,3 +1,5 @@
+import { useState, useEffect } from "react";
+import type { BackupSnapshot } from "../../types";
 import {
   Database,
   Download,
@@ -26,6 +28,8 @@ export function DataBackupTab({
   setRebuildingTelemetry,
   handleExportBackup,
   handleImportBackup,
+  onConfirm,
+  onRestored,
   onToast,
 }: {
   draft: AppSettings;
@@ -39,12 +43,43 @@ export function DataBackupTab({
   setRebuildingTelemetry: (v: boolean) => void;
   handleExportBackup: () => Promise<void>;
   handleImportBackup: () => Promise<void>;
+  onConfirm: Parameters<typeof import("../SettingsPage").SettingsPage>[0]["onConfirm"];
+  onRestored: () => Promise<void>;
   onToast: (
     msg: string,
     tone?: "info" | "success" | "error",
     action?: { label: string; onClick: () => void }
   ) => void;
 }) {
+  const [list, setList] = useState<BackupSnapshot[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [listError, setListError] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (!busy) void api.listBackupSnapshots().then((items) => {
+      if (active) { setList(items); setListError(""); }
+    }).catch((err) => { if (active) setListError(String(err)); });
+    return () => { active = false; };
+  }, [busy]);
+
+  const snapshot = async (filename?: string) => {
+    setBusy(true);
+    try {
+      if (filename) {
+        const safety = await api.restoreBackupSnapshot(filename);
+        await onRestored();
+        onToast("已还原，操作前的数据已保存为 " + safety.filename, "success");
+      } else {
+        const item = await api.createBackupSnapshot();
+        onToast("已创建快照 " + item.filename, "success");
+      }
+    } catch (err) {
+      onToast("快照操作失败：" + String(err), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="max-w-3xl rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5">
       <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
@@ -231,6 +266,29 @@ export function DataBackupTab({
           <Trash2 className="h-3.5 w-3.5" />
           {clearingCache ? "清空中..." : "清空遥测与缓存"}
         </button>
+      </div>
+      <div className="mt-5 border-t border-[var(--border-hairline)] pt-4 text-xs">
+        <div className="flex items-center justify-between">
+          <h3 className="font-semibold">本地自动快照（保留 14 天）</h3>
+          <button type="button" disabled={busy} onClick={() => void snapshot()}
+            className="rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-[var(--accent)] disabled:opacity-50">立即创建快照</button>
+        </div>
+        <p className="my-2 text-[var(--text-muted)]">每天首次启动时保存，保留最近 14 份自动快照。手动和还原前的快照会一直保留。</p>
+        <div className="max-h-64 overflow-y-auto">
+          {listError || (!list.length && "暂无快照")}
+          {list.map((item) => (
+            <div key={item.filename} title={item.path} className="flex items-center gap-3 border-b border-[var(--border-hairline)] py-2">
+              <span>{item.kind === "auto" ? "自动" : "手动"} · {new Date(item.createdAt).toLocaleString()}</span>
+              <span className="flex-1 text-[var(--text-muted)]">{item.projectCount} 项目 · {item.changeItemCount} 待办 · {item.progressCount} 进展 · {Math.ceil(item.sizeBytes / 1024)} KB</span>
+              <button type="button" disabled={busy} className="text-[var(--accent)] disabled:opacity-50"
+                onClick={() => onConfirm({
+                  title: "还原本地快照", danger: true, confirmLabel: "确认还原",
+                  description: "将用 " + item.filename + " 覆盖当前项目记录、待办、进展和设置。还原前会先创建安全快照，磁盘上的代码仓库不受影响。",
+                  onConfirm: () => snapshot(item.filename),
+                })}>还原</button>
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   );

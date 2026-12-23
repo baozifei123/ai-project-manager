@@ -13,7 +13,7 @@ import {
   engineShortTag,
   launchEngineWithPrompt,
 } from "../lib/aiEngine";
-import { buildCrossEngineRelayPrompt } from "../lib/contextRelay";
+import { buildCrossEngineRelayPrompt, relayArchiveKey, type RelaySource } from "../lib/contextRelay";
 import {
   projectTitle,
   type AiEngine,
@@ -22,16 +22,11 @@ import {
   type ProjectView,
 } from "../types";
 
-export interface CrossEngineRelayTarget {
+export interface CrossEngineRelayTarget extends RelaySource {
   project: ProjectView;
-  sourceEngine?: AiEngine | null;
   sourceSessionTitle?: string | null;
-  sourceSessionId?: string | null;
-  sourceJobId?: string | null;
-  sourceT3ThreadId?: string | null;
   sourceCodexRolloutPath?: string | null;
   sourcePreviewFallback?: string | null;
-  isSourceRunning?: boolean;
 }
 
 export function CrossEngineRelayModal({
@@ -63,12 +58,8 @@ export function CrossEngineRelayModal({
   const [openChanges, setOpenChanges] = useState<ChangeItem[]>([]);
   const [progressEntries, setProgressEntries] = useState<ProgressEntry[]>([]);
 
-  const canTidySource = Boolean(
-    target &&
-      !target.isSourceRunning &&
-      ((target.sourceEngine === "t3" && target.sourceT3ThreadId) ||
-        (target.sourceEngine === "claude" && target.sourceJobId))
-  );
+  const sourceKey = relayArchiveKey(target);
+  const canTidySource = Boolean(sourceKey);
 
   // Pick a smart default target engine (prefer a DIFFERENT enabled engine than source)
   useEffect(() => {
@@ -119,7 +110,7 @@ export function CrossEngineRelayModal({
       } catch {
         // Fallback to preview text gracefully
       }
-      return target.sourcePreviewFallback?.trim() || "";
+      return target.sourcePreviewFallback?.trim() || target.sourceSessionTitle?.trim() || "";
     };
 
     const fetchDirty = async () => {
@@ -230,34 +221,23 @@ export function CrossEngineRelayModal({
       }
 
       let closedSource = false;
-      if (tidySourceSession && canTidySource) {
-        if (target.sourceEngine === "t3" && target.sourceT3ThreadId) {
-          await api
-            .runT3ThreadBatch({
-              homeOverride: t3HomeOverride ?? null,
-              threadIds: [target.sourceT3ThreadId],
-              action: "archive",
-              skipRunning: true,
-            })
-            .then(() => {
-              closedSource = true;
-            })
-            .catch(() => {});
-        } else if (target.sourceEngine === "claude" && target.sourceJobId) {
-          await api
-            .hideAgentSessions([target.sourceJobId], false)
-            .then(() => {
-              closedSource = true;
-            })
-            .catch(() => {});
+      let warning = "";
+      if (tidySourceSession && sourceKey) {
+        try {
+          const report = await api.applyArchiveAction({
+            archive: true, sessions: [sourceKey],
+          });
+          closedSource = report.sessions.length > 0;
+          if (!closedSource) warning = report.errors[0] || (report.skippedRunning ? "会话运行中" : "会话已归档或受保护");
+        } catch (err) {
+          warning = String(err);
         }
       }
 
       onToast(
-        `已向 ${engineDisplayName(targetEngine)} 发射跨引擎接力${
-          closedSource ? "，并已安全归档原会话" : ""
-        }`,
-        "success"
+        "已向 " + engineDisplayName(targetEngine) + " 交接" +
+          (closedSource ? "，已归档原会话" : warning ? "，原会话未归档：" + warning : ""),
+        warning ? "info" : "success"
       );
       onRelayed?.(target.project.id, { closedSource });
       onClose();
@@ -421,9 +401,7 @@ export function CrossEngineRelayModal({
                   onChange={(e) => setTidySourceSession(e.target.checked)}
                   className="rounded"
                 />
-                {target.sourceEngine === "t3"
-                  ? "交接后归档原 T3 线程"
-                  : "交接后归档原 Claude 会话"}
+                交接后归档原会话
               </label>
             )}
           </div>

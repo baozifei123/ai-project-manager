@@ -29,12 +29,34 @@ export function matchesDesktop(p: ProjectView, archived: boolean, query: string)
   ].some((x) => x?.toLowerCase().includes(q));
 }
 
-export type SessionView = "attention" | "desktop" | "archived";
+export type SessionView = "all" | "attention" | "desktop" | "archived" | "favorites";
 export const sessionArchived = (s: Session) => s.status === "archived" || s.status === "hidden";
 export const sessionKey = (s: Session): ArchiveSessionKey => ({
   engine: s.engine,
   id: s.jobId || s.rawId,
 });
+
+export function countSessionViews(
+  rows: Session[],
+  engine: AiEngine | "all",
+  path?: string,
+) {
+  const root = path && normalizeWinPathKey(path);
+  let all = 0;
+  let attention = 0;
+  let desktop = 0;
+  let archived = 0;
+  for (const s of rows) {
+    if (engine !== "all" && s.engine !== engine) continue;
+    if (root && !cwdMatchesProject(s.projectPath, root)) continue;
+    all += 1;
+    if (s.status === "running" || s.status === "blocked") attention += 1;
+    if (sessionArchived(s)) archived += 1;
+    else desktop += 1;
+  }
+  return { all, attention, desktop, archived };
+}
+
 export function filterSessions(
   rows: Session[],
   view: SessionView,
@@ -49,15 +71,20 @@ export function filterSessions(
     .filter((s) => {
       if (engine !== "all" && s.engine !== engine) return false;
       if (root && !cwdMatchesProject(s.projectPath, root)) return false;
-      if (q)
+      if (view === "attention" && s.status !== "running" && s.status !== "blocked") {
+        return false;
+      }
+      if (view === "desktop" && sessionArchived(s)) return false;
+      if (view === "archived" && !sessionArchived(s)) return false;
+      if (q) {
         return (
           hits.has(s.engine + ":" + s.rawId) ||
           [s.title, s.preview, s.rawId, s.projectPath, s.projectName, s.jobId].some((x) =>
             x?.toLowerCase().includes(q),
           )
         );
-      if (view === "attention") return s.status === "running" || s.status === "blocked";
-      return sessionArchived(s) === (view === "archived");
+      }
+      return true;
     })
     .sort((a, b) => b.updatedTs - a.updatedTs);
 }
@@ -112,6 +139,17 @@ export type ArchiveToast = (
   action?: { label: string; onClick: () => void },
 ) => void;
 
+export const ARCHIVE_CHANGED_EVENT = "ai-pm-archive-changed";
+
+function notifyArchiveChanged(report: ArchiveActionReport) {
+  if (
+    typeof window !== "undefined" &&
+    (report.projectIds.length > 0 || report.sessions.length > 0)
+  ) {
+    window.dispatchEvent(new CustomEvent(ARCHIVE_CHANGED_EVENT, { detail: report }));
+  }
+}
+
 export async function runArchive(
   request: ArchiveRequest,
   toast: ArchiveToast,
@@ -121,6 +159,7 @@ export async function runArchive(
   try {
     const r = await api.applyArchiveAction(request);
     invalidateT3OverviewCache();
+    notifyArchiveChanged(r);
     refresh?.();
     const count = r.projectIds.length + r.sessions.length;
     const message = [
@@ -183,10 +222,15 @@ export async function resumeSession(
   home?: string | null,
 ) {
   if (archived) {
-    const r = await api.applyArchiveAction({ archive: false, sessions: [{ engine, id: jobId || id }] });
+    const r = await api.applyArchiveAction({
+      archive: false,
+      sessions: [{ engine, id: jobId || id }],
+      exact: true,
+    });
     if (r.errors.length || r.skippedRunning) throw new Error(r.errors[0] || "会话运行中，未恢复");
     if (!r.sessions.length && engine !== "claude") throw new Error("没有找到可恢复的会话，请刷新列表");
     invalidateT3OverviewCache();
+    notifyArchiveChanged(r);
   }
   if (engine === "t3") return api.focusT3AppWindow(home, cwd, id);
   if (engine === "agy") return api.openAgyResumeTerminal(cwd || "", id);

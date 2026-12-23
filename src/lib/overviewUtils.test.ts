@@ -356,26 +356,46 @@ describe("saved views, attention, dormancy & tags", () => {
   });
 
   it("matches built-in and custom saved views deterministically and gives stable tag colors", () => {
-    const dormantView = BUILTIN_OVERVIEW_VIEWS.find(
-      (v) => v.id === "builtin:dormant"
+    const everythingView = BUILTIN_OVERVIEW_VIEWS.find(
+      (v) => v.id === "builtin:everything"
     )!;
+    expect(everythingView.name).toBe("全部");
     expect(
       matchesSavedView(
         {
           search: "",
           stageFilter: "all",
+          includeArchived: true,
           healthFilter: null,
           attentionOnly: false,
-          dormantOnly: true,
+          dormantOnly: false,
           agentFilter: null,
           tagFilter: null,
           groupBy: "none",
           sortKey: "updated",
           viewMode: "table",
         },
-        dormantView
+        everythingView
       )
     ).toBe(true);
+    expect(
+      matchesSavedView(
+        {
+          search: "",
+          stageFilter: "all",
+          includeArchived: false,
+          healthFilter: null,
+          attentionOnly: false,
+          dormantOnly: false,
+          agentFilter: null,
+          tagFilter: null,
+          groupBy: "none",
+          sortKey: "updated",
+          viewMode: "table",
+        },
+        everythingView
+      )
+    ).toBe(false);
     expect(tagChipClass("前端")).toBe(tagChipClass("前端"));
     expect(tagChipClass("前端")).toContain("border-");
   });

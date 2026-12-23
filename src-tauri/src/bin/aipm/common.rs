@@ -85,6 +85,8 @@ fn is_known_bool_flag(name: &str) -> bool {
             | "help"
             | "version"
             | "dry-run"
+            | "sessions-only"
+            | "restore"
             | "all"
             | "hidden"
             | "pin"

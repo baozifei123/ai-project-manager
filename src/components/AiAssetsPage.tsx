@@ -1,9 +1,7 @@
 import {
   AlertTriangle,
   ArrowUpCircle,
-  Check,
   CheckCircle2,
-  Cloud,
   Copy,
   ExternalLink,
   GitBranch,
@@ -14,12 +12,12 @@ import {
   Search,
   Sparkles,
   Terminal,
-  Wrench,
   X,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { api, copyTextToClipboard } from "../api";
 import { McpHealthPanel } from "./ai-config/McpHealthPanel";
+import { AssetGovernancePanel } from "./ai-config/AssetGovernancePanel";
 import { clearAllAiConfigCaches } from "../lib/aiConfigCache";
 import {
   getCachedAiAssetsInventory,
@@ -28,6 +26,7 @@ import {
 import type {
   AiUpdateRadarReport,
   AppSettings,
+  AssetGovernanceSnapshot,
   GlobalAiAssetsInventory,
   McpUpdateItem,
   PluginUpdateItem,
@@ -42,8 +41,6 @@ const CliToolboxPane = lazy(() =>
 );
 
 type AssetsTab = "updates" | "plugins" | "mcps" | "skills" | "cli";
-type McpFilter = "all" | "outdated" | "local_pinned" | "remote_dynamic";
-type SkillFilter = "all" | "upstream" | "local" | "outdated";
 
 const ASSETS_TAB_KEY = "ai-pm-assets-tab-v1";
 
@@ -136,14 +133,17 @@ export function AiAssetsPage({
   const [inventory, setInventory] = useState<GlobalAiAssetsInventory | null>(
     initialCached
   );
+  const [governance, setGovernance] = useState<AssetGovernanceSnapshot | null>(
+    null
+  );
+  const [govLoading, setGovLoading] = useState(true);
+  const [refreshingUsage, setRefreshingUsage] = useState(false);
   const [loading, setLoading] = useState(!initialCached);
   const [checking, setChecking] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [tab, setTab] = useState<AssetsTab>(loadSavedAssetsTab);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [mcpFilter, setMcpFilter] = useState<McpFilter>("all");
-  const [skillFilter, setSkillFilter] = useState<SkillFilter>("all");
   const handledAutoCheckRef = useRef(0);
   const [mcpScan, setMcpScan] = useState(0);
   useEffect(() => {
@@ -181,9 +181,42 @@ export function AiAssetsPage({
     }
   }, [onRadarUpdated, onToast]);
 
+  const loadGovernance = useCallback(async () => {
+    try {
+      const snap = await api.getAssetGovernanceSnapshot();
+      setGovernance(snap);
+    } catch (e) {
+      onToast(`加载资产治理数据失败：${String(e)}`, "error");
+    } finally {
+      setGovLoading(false);
+    }
+  }, [onToast]);
+
+  const reloadAll = useCallback(async () => {
+    clearAllAiConfigCaches();
+    await Promise.all([loadInventory(), loadGovernance()]);
+  }, [loadInventory, loadGovernance]);
+
+  const handleRefreshUsage = useCallback(async () => {
+    setRefreshingUsage(true);
+    try {
+      const snap = await api.refreshAssetUsageStats();
+      setGovernance(snap);
+      onToast(
+        `会话频次扫描完成：Skills 0 调用 ${snap.summary.skillsZeroUsage} 项 · MCP 0 调用 ${snap.summary.mcpsZeroUsage} 项`,
+        "success"
+      );
+    } catch (e) {
+      onToast(`扫描历史会话频次失败：${String(e)}`, "error");
+    } finally {
+      setRefreshingUsage(false);
+    }
+  }, [onToast]);
+
   useEffect(() => {
     void loadInventory();
-  }, [loadInventory]);
+    void loadGovernance();
+  }, [loadInventory, loadGovernance]);
 
   const radar = inventory?.cachedRadar ?? null;
 
@@ -316,43 +349,13 @@ export function AiAssetsPage({
     );
   }, [inventory, q]);
 
-  const filteredMcps = useMemo(() => {
-    let list = inventory?.mcps ?? [];
-    if (mcpFilter === "outdated") {
-      list = list.filter((m) => m.status === "outdated");
-    } else if (mcpFilter === "local_pinned") {
-      list = list.filter((m) =>
-        ["npm", "pypi", "git", "github_release", "manual"].includes(m.sourceKind)
-      );
-    } else if (mcpFilter === "remote_dynamic") {
-      list = list.filter((m) => ["remote", "dynamic"].includes(m.sourceKind));
+  const mcpUpdateByName = useMemo(() => {
+    const map = new Map<string, McpUpdateItem>();
+    for (const m of inventory?.mcps ?? []) {
+      map.set(m.name, m);
     }
-    if (!q) return list;
-    return list.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        (m.packageName ?? "").toLowerCase().includes(q) ||
-        m.engines.some((e) => e.toLowerCase().includes(q))
-    );
-  }, [inventory, mcpFilter, q]);
-
-  const filteredSkills = useMemo(() => {
-    let list = inventory?.skills ?? [];
-    if (skillFilter === "upstream") {
-      list = list.filter((s) => Boolean(s.repo));
-    } else if (skillFilter === "local") {
-      list = list.filter((s) => !s.repo);
-    } else if (skillFilter === "outdated") {
-      list = list.filter((s) => s.repo && outdatedRepoSet.has(s.repo.toLowerCase()));
-    }
-    if (!q) return list;
-    return list.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.description ?? "").toLowerCase().includes(q) ||
-        (s.repo ?? "").toLowerCase().includes(q)
-    );
-  }, [inventory, skillFilter, outdatedRepoSet, q]);
+    return map;
+  }, [inventory]);
 
   const filteredSkillRepos = useMemo(() => {
     const list = radar?.skills ?? [];
@@ -378,7 +381,7 @@ export function AiAssetsPage({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-              AI 装备库
+              扩展与工具
             </h1>
             {radar && (
               <span
@@ -467,17 +470,25 @@ export function AiAssetsPage({
                 },
                 {
                   key: "mcps" as const,
-                  title: "全局 MCP 矩阵",
+                  title: "全局 MCP 治理",
                   icon: <Plug className="h-4 w-4 text-[var(--accent)]" />,
-                  value: String(inventory?.mcps.length ?? 0),
-                  sub: "跨 Claude / AGY / Codex 去重",
+                  value: String(
+                    governance?.summary.mcpsTotal ?? inventory?.mcps.length ?? 0
+                  ),
+                  sub: governance
+                    ? `活跃 ${governance.summary.mcpsActive} · 休眠 ${governance.summary.mcpsAllDisabled}`
+                    : "跨 Claude / AGY / Codex",
                 },
                 {
                   key: "skills" as const,
-                  title: "全局 Skills 总览",
+                  title: "全局 Skills 治理",
                   icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
-                  value: String(inventory?.totalSkills ?? 0),
-                  sub: `上游 ${inventory?.repoBackedSkillsCount ?? 0} · 自研 ${inventory?.localOnlySkillsCount ?? 0}`,
+                  value: String(
+                    governance?.summary.skillsTotal ?? inventory?.totalSkills ?? 0
+                  ),
+                  sub: governance
+                    ? `活跃 ${governance.summary.skillsActive} · 禁用 ${governance.summary.skillsAllDisabled}`
+                    : `上游 ${inventory?.repoBackedSkillsCount ?? 0} · 自研 ${inventory?.localOnlySkillsCount ?? 0}`,
                 },
                 {
                   key: "cli" as const,
@@ -540,61 +551,16 @@ export function AiAssetsPage({
           {tab !== "cli" && (
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {tab === "mcps" &&
-                (
-                  [
-                    { key: "all" as const, label: "全部" },
-                    { key: "outdated" as const, label: `有新版 (${allOutdatedMcps.length})` },
-                    { key: "local_pinned" as const, label: "本地固定版" },
-                    { key: "remote_dynamic" as const, label: "远程与动态" },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.key}
-                    type="button"
-                    onClick={() => setMcpFilter(f.key)}
-                    className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                      mcpFilter === f.key
-                        ? "pm-pill-active"
-                        : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                ))}
+              {tab === "mcps" && (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  按用途归类、统计真实 tool_use 调用频次与上下文税，支持多引擎启停与可恢复回收舱
+                </span>
+              )}
 
-              {tab === "skills" && inventory && (
-                <>
-                  {(
-                    [
-                      { key: "all" as const, label: `全部 (${inventory.totalSkills})` },
-                      {
-                        key: "upstream" as const,
-                        label: `GitHub 上游 (${inventory.repoBackedSkillsCount})`,
-                      },
-                      {
-                        key: "local" as const,
-                        label: `本地/自研 (${inventory.localOnlySkillsCount})`,
-                      },
-                      ...(allOutdatedSkillRepos.length > 0
-                        ? [{ key: "outdated" as const, label: "上游有更新" }]
-                        : []),
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.key}
-                      type="button"
-                      onClick={() => setSkillFilter(f.key)}
-                      className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                        skillFilter === f.key
-                          ? "pm-pill-active"
-                          : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </>
+              {tab === "skills" && (
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  按用途归类、统计历史调用频次与磁盘体积，支持同步 CC-Switch + AGY exclude 禁用与回收舱删除
+                </span>
               )}
 
               {tab === "updates" && radar && (
@@ -1083,155 +1049,28 @@ export function AiAssetsPage({
             </div>
           )}
 
-          {/* VIEW 3: Global MCP Matrix */}
-          {tab === "mcps" && <McpHealthPanel scanRequest={mcpScan} onRefresh={loadInventory} />}
-          {inventory && tab === "mcps" && (
-            <div className="pm-card overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
-              <table className="w-full min-w-[680px] text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-base)] text-[11px] text-[var(--text-muted)]">
-                    <th className="px-4 py-2.5 font-medium">MCP 名称与来源</th>
-                    <th className="px-3 py-2.5 text-center font-medium">Claude</th>
-                    <th className="px-3 py-2.5 text-center font-medium">AGY</th>
-                    <th className="px-3 py-2.5 text-center font-medium">Codex</th>
-                    <th className="px-3 py-2.5 font-medium">版本状态</th>
-                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-hairline)]">
-                  {filteredMcps.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-10 text-center text-[var(--text-muted)]">
-                        没有匹配的 MCP 服务
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredMcps.map((m) => {
-                      const hasEngine = (eng: string) => m.engines.includes(eng);
-                      return (
-                        <tr key={m.name} className="hover:bg-[var(--surface-subtle)]/40">
-                          <td className="px-4 py-2.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono font-semibold text-[var(--text-primary)]">
-                                {m.name}
-                              </span>
-                              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                                {mcpSourceLabel(m.sourceKind)}
-                              </span>
-                            </div>
-                            {m.packageName && (
-                              <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-                                {m.packageName}
-                              </div>
-                            )}
-                          </td>
-                          {["Claude", "AGY", "Codex"].map((eng) => (
-                            <td key={eng} className="px-3 py-2.5 text-center">
-                              {hasEngine(eng) ? (
-                                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                                  <Check className="h-3 w-3" />
-                                </span>
-                              ) : (
-                                <span className="text-[var(--text-muted)]/40">—</span>
-                              )}
-                            </td>
-                          ))}
-                          <td className="px-3 py-2.5">
-                            {m.status === "outdated" ? (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-amber-700 dark:text-amber-300">
-                                {m.currentVersion ?? "-"} → {m.latestVersion ?? "-"}
-                              </span>
-                            ) : m.status === "remote_managed" ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)]">
-                                <Cloud className="h-3 w-3" />
-                                远程托管
-                              </span>
-                            ) : m.status === "dynamic" ? (
-                              <span className="text-[11px] text-violet-600 dark:text-violet-400">
-                                按需动态拉取
-                              </span>
-                            ) : m.status === "manual" ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                                <Wrench className="h-3 w-3" />
-                                手工维护
-                              </span>
-                            ) : m.status === "error" ? (
-                              <span className="text-[11px] text-rose-600 dark:text-rose-400">
-                                {m.detail ?? "查询失败"}
-                              </span>
-                            ) : (
-                              <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
-                                {m.currentVersion ? `${m.currentVersion}（最新）` : "已就绪"}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {m.upgradeCommand && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    copyTextToClipboard(m.upgradeCommand!)
-                                      .then(() =>
-                                        onToast(`已复制升级命令：${m.upgradeCommand}`, "success")
-                                      )
-                                      .catch((e) => onToast(String(e), "error"))
-                                  }
-                                  title={m.upgradeCommand}
-                                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                                    m.status === "outdated"
-                                      ? "bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
-                                      : "border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                  }`}
-                                >
-                                  <Copy className="h-3 w-3" />
-                                  复制命令
-                                </button>
-                              )}
-                              {m.releaseUrl && m.sourceKind !== "remote" && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    api
-                                      .openUrlInBrowser(m.releaseUrl!)
-                                      .catch((e) => onToast(String(e), "error"))
-                                  }
-                                  title="打开上游页面"
-                                  className="rounded-lg border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                >
-                                  <ExternalLink className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+          {/* VIEW 3: Global MCP Governance */}
+          {tab === "mcps" && (
+            <div className="space-y-4">
+              <McpHealthPanel scanRequest={mcpScan} onRefresh={reloadAll} />
+              <AssetGovernancePanel
+                kind="mcp"
+                snapshot={governance}
+                loading={govLoading}
+                refreshingUsage={refreshingUsage}
+                searchQuery={deferredSearch}
+                mcpUpdateByName={mcpUpdateByName}
+                onReload={reloadAll}
+                onRefreshUsage={handleRefreshUsage}
+                onToast={onToast}
+              />
             </div>
           )}
 
-          {/* VIEW 4: Global Skills Inventory & Upstream Repos */}
-          {inventory && tab === "skills" && (
+          {/* VIEW 4: Global Skills Governance & Upstream Repos */}
+          {tab === "skills" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2 text-xs">
-                <span className="font-medium text-[var(--text-primary)]">CC-Switch 托管分布：</span>
-                {Object.entries(inventory.engineSkillCounts).map(([eng, cnt]) => (
-                  <span
-                    key={eng}
-                    className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
-                  >
-                    {eng} {cnt}
-                  </span>
-                ))}
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  （只读展示，同步请前往 CC-Switch）
-                </span>
-              </div>
-
-              {filteredSkillRepos.length > 0 && skillFilter !== "local" && (
+              {filteredSkillRepos.length > 0 && (
                 <section className="pm-card overflow-hidden rounded-xl border border-[var(--border-hairline)]">
                   <div className="border-b border-[var(--border-hairline)] bg-[var(--surface-base)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)]">
                     GitHub 上游 Skill 仓库状态（{filteredSkillRepos.length}）
@@ -1294,63 +1133,17 @@ export function AiAssetsPage({
                 </section>
               )}
 
-              <section className="pm-card overflow-hidden rounded-xl border border-[var(--border-hairline)]">
-                <div className="border-b border-[var(--border-hairline)] bg-[var(--surface-base)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)]">
-                  本机全部全局 Skills 清单（{filteredSkills.length}）
-                </div>
-                <div className="grid grid-cols-1 divide-y divide-[var(--border-hairline)] md:grid-cols-2 md:divide-y-0">
-                  {filteredSkills.length === 0 ? (
-                    <div className="col-span-2 py-10 text-center text-xs text-[var(--text-muted)]">
-                      没有匹配的全局 Skills
-                    </div>
-                  ) : (
-                    filteredSkills.map((s) => {
-                      const isOutdated = Boolean(
-                        s.repo && outdatedRepoSet.has(s.repo.toLowerCase())
-                      );
-                      return (
-                        <div
-                          key={`${s.directory}:${s.name}`}
-                          className="flex flex-col justify-between gap-1.5 border-b border-[var(--border-hairline)] px-4 py-2.5 text-xs md:odd:border-r"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono font-medium text-[var(--text-primary)]">
-                                  {s.name}
-                                </span>
-                                {isOutdated && (
-                                  <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                                    上游有更新
-                                  </span>
-                                )}
-                              </div>
-                              {s.description && (
-                                <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
-                                  {s.description}
-                                </p>
-                              )}
-                            </div>
-                            <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                              {s.repo ?? "本地/自研"}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1">
-                            {s.enabledEngines.map((eng) => (
-                              <span
-                                key={eng}
-                                className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]"
-                              >
-                                {eng}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
+              <AssetGovernancePanel
+                kind="skill"
+                snapshot={governance}
+                loading={govLoading}
+                refreshingUsage={refreshingUsage}
+                searchQuery={deferredSearch}
+                outdatedSkillRepoSet={outdatedRepoSet}
+                onReload={reloadAll}
+                onRefreshUsage={handleRefreshUsage}
+                onToast={onToast}
+              />
             </div>
           )}
         </div>

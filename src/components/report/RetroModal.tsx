@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Trophy,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -25,6 +26,7 @@ import {
   RETRO_MODES,
   type RetroMode,
 } from "../../lib/retroMarkdown";
+import { formatShowcaseBriefingSection } from "../../lib/showcaseUtils";
 import {
   buildCrossEngineTopSessions,
   buildProjectRoiRows,
@@ -41,6 +43,7 @@ import type {
   RankingsSnapshot,
   RetroArchiveRecord,
   RetroFlagItem,
+  ShowcaseSnapshot,
 } from "../../types";
 import { MarkdownPreview } from "../MarkdownPreview";
 
@@ -49,6 +52,7 @@ interface RetroModalProps {
   onClose: () => void;
   report: PeriodReport | null;
   rankings: RankingsSnapshot | null;
+  showcase?: ShowcaseSnapshot | null;
   retroArchives: RetroArchiveRecord[];
   initialFlags?: RetroFlagItem[];
   sharedRange: InsightsDateRange;
@@ -74,6 +78,7 @@ export function RetroModal({
   onClose,
   report,
   rankings,
+  showcase = null,
   retroArchives,
   initialFlags = EMPTY_RETRO_FLAGS,
   sharedRange,
@@ -104,6 +109,7 @@ export function RetroModal({
   const [appendingDiag, setAppendingDiag] = useState<boolean>(false);
   const [diagIncluded, setDiagIncluded] = useState<boolean>(false);
   const [antiAmnesiaIncluded, setAntiAmnesiaIncluded] = useState<boolean>(false);
+  const [showcaseIncluded, setShowcaseIncluded] = useState<boolean>(false);
 
   // Archive & Next-period Flags state
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
@@ -132,6 +138,7 @@ export function RetroModal({
     setIsDirty(false);
     setDiagIncluded(false);
     setAntiAmnesiaIncluded(false);
+    setShowcaseIncluded(false);
     setSelectedArchiveId(null);
     setSelectedFlags(initialFlags);
     setCustomFlagText("");
@@ -326,6 +333,32 @@ export function RetroModal({
     onToast("已附入待接续与防遗忘清单", "success");
   };
 
+  const handleToggleShowcase = () => {
+    if (!report || !showcase || selectedArchive) return;
+    const markers = ["## 本期交付成果清单", "## 核心交付成果概览"];
+    if (showcaseIncluded) {
+      setDraft((prev) => {
+        for (const marker of markers) {
+          const idx = prev.indexOf(marker);
+          if (idx >= 0) {
+            const after = prev.slice(idx + marker.length);
+            const nextHeading = after.search(/\n## /);
+            const head = prev.slice(0, idx).trimEnd();
+            const tail = nextHeading >= 0 ? after.slice(nextHeading) : "";
+            return `${head}${tail}`.trimEnd();
+          }
+        }
+        return prev;
+      });
+      setShowcaseIncluded(false);
+      return;
+    }
+    const section = formatShowcaseBriefingSection(showcase, excludeNonWork);
+    setDraft((prev) => `${prev.trimEnd()}\n\n${section}`);
+    setShowcaseIncluded(true);
+    onToast("已附入交付成果清单", "success");
+  };
+
   const handleToggleSuggestedFlag = (sug: SuggestedFlag) => {
     setSelectedFlags((prev) => {
       const exists = prev.some((f) => f.id === sug.key);
@@ -456,6 +489,7 @@ export function RetroModal({
     setIsDirty(false);
     setDiagIncluded(false);
     setAntiAmnesiaIncluded(false);
+    setShowcaseIncluded(false);
   };
 
   return (
@@ -626,6 +660,20 @@ export function RetroModal({
               >
                 <ListChecks className="h-3 w-3" />
                 {antiAmnesiaIncluded ? "已附入防遗忘清单" : "附入防遗忘清单"}
+              </button>
+
+              <button
+                type="button"
+                disabled={!report || !showcase}
+                onClick={handleToggleShowcase}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-medium transition disabled:opacity-50 ${
+                  showcaseIncluded
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Trophy className="h-3 w-3" />
+                {showcaseIncluded ? "已附入交付成果" : "附入交付成果"}
               </button>
 
               {isDirty && (

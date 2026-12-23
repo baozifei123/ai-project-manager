@@ -33,7 +33,7 @@ interface RemediationPromptModalProps {
   mode: "single" | "batch";
   plans: ProjectRemediationPlan[];
   projects: ProjectView[];
-  settings: AppSettings | null;
+  settings: Pick<AppSettings, "defaultAiEngine" | "enabledAiEngines"> | null;
   enabledAiEngines: AiEngine[];
   onClose: () => void;
   onOpenT3Thread?: (threadId: string) => void;

@@ -101,7 +101,7 @@ export function AgyConfigWorkspace({
         onProfileLoaded?.(p);
       } catch (err) {
         if (!silent) {
-          onToast(`加载反重力配置失败: ${String(err)}`, "error");
+          onToast(`加载 Antigravity 配置失败: ${String(err)}`, "error");
         }
       } finally {
         if (mountedPathRef.current === targetPath) {
@@ -190,7 +190,7 @@ export function AgyConfigWorkspace({
   if (loading && !profile) {
     return (
       <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
-        正在扫描反重力完整配置（MCP / skills.json / 插件 / Hooks / 规则与信任）...
+        正在扫描 Antigravity 完整配置（MCP / skills.json / 插件 / Hooks / 规则与信任）...
       </div>
     );
   }
@@ -215,7 +215,7 @@ export function AgyConfigWorkspace({
           <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="h-4 w-4 text-[var(--accent)]" />
             <span className="text-sm font-semibold text-[var(--text-primary)]">
-              反重力 Antigravity (agy) 配置工作台
+              Antigravity (agy) 配置
             </span>
             <span
               className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium ${
@@ -317,7 +317,7 @@ export function AgyConfigWorkspace({
               disabled={loading}
               onClick={() => void loadProfile(false)}
               className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-              title="刷新反重力配置"
+              title="刷新 Antigravity 配置"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
@@ -365,7 +365,7 @@ export function AgyConfigWorkspace({
             启用 · ~{formatEstTokens(budget.mcpTokens)}
           </span>
           <span className="ml-auto text-[10.5px] text-[var(--text-muted)]">
-            全局改动同步作用于 agy CLI / 桌面端 / T3 内置反重力
+            全局改动同步作用于 agy CLI / 桌面端 / T3 内置 Antigravity
           </span>
         </div>
       </div>

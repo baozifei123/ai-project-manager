@@ -1678,6 +1678,32 @@ pub fn save_settings(
 }
 
 #[tauri::command]
+pub async fn list_backup_snapshots(paths: State<'_, AppPaths>) -> Result<Vec<crate::backup_snapshots::BackupSnapshot>, String> {
+    let path = paths.db_path.clone();
+    run_blocking(move || crate::backup_snapshots::list_backup_snapshots(&path)).await
+}
+
+#[tauri::command]
+pub async fn create_backup_snapshot(db: State<'_, Database>, paths: State<'_, AppPaths>) -> Result<crate::backup_snapshots::BackupSnapshot, String> {
+    let db = db.inner().clone();
+    let path = paths.db_path.clone();
+    run_blocking(move || crate::backup_snapshots::create_manual_snapshot(&db, &path)).await
+}
+
+#[tauri::command]
+pub async fn restore_backup_snapshot(app: AppHandle, db: State<'_, Database>, paths: State<'_, AppPaths>, filename: String) -> Result<crate::backup_snapshots::BackupSnapshot, String> {
+    let db = db.inner().clone();
+    let path = paths.db_path.clone();
+    let safety = run_blocking(move || {
+        crate::backup_snapshots::restore_backup_snapshot(&db, &path, &filename)
+    }).await?;
+    let _ = app.emit("settings-changed", ());
+    let _ = app.emit("archive-changed", ());
+    let _ = app.emit("agent-stealth-changed", ());
+    Ok(safety)
+}
+
+#[tauri::command]
 pub fn export_backup_to_file(db: State<'_, Database>, file_path: String) -> Result<String, String> {
     let payload = db.export_backup()?;
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
@@ -4395,6 +4421,96 @@ pub async fn update_claude_plugin(
 }
 
 #[tauri::command]
+pub async fn get_asset_governance_snapshot(
+    db: State<'_, Database>,
+) -> Result<crate::asset_governance::AssetGovernanceSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::get_asset_governance_snapshot(&db)).await
+}
+
+#[tauri::command]
+pub async fn refresh_asset_usage_stats(
+    db: State<'_, Database>,
+) -> Result<crate::asset_governance::AssetGovernanceSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::refresh_asset_usage_stats(&db)).await
+}
+
+#[tauri::command]
+pub async fn set_asset_governance_meta(
+    db: State<'_, Database>,
+    asset_kind: String,
+    asset_id: String,
+    category: Option<String>,
+    custom_tags: Option<Vec<String>>,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        crate::asset_governance::set_asset_governance_meta(
+            &db,
+            &asset_kind,
+            &asset_id,
+            category,
+            custom_tags,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_global_skill_engines(
+    skill_dirs: Vec<String>,
+    patch: crate::asset_governance::AssetEnginePatch,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    run_blocking(move || crate::asset_governance::set_global_skill_engines(&skill_dirs, &patch))
+        .await
+}
+
+#[tauri::command]
+pub async fn set_global_mcp_engines(
+    mcp_names: Vec<String>,
+    patch: crate::asset_governance::AssetEnginePatch,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    run_blocking(move || crate::asset_governance::set_global_mcp_engines(&mcp_names, &patch)).await
+}
+
+#[tauri::command]
+pub async fn trash_global_skills(
+    db: State<'_, Database>,
+    skill_dirs: Vec<String>,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::trash_global_skills(&db, &skill_dirs)).await
+}
+
+#[tauri::command]
+pub async fn trash_global_mcps(
+    db: State<'_, Database>,
+    mcp_names: Vec<String>,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::trash_global_mcps(&db, &mcp_names)).await
+}
+
+#[tauri::command]
+pub async fn restore_trashed_asset(
+    db: State<'_, Database>,
+    trash_id: String,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::restore_trashed_asset(&db, &trash_id)).await
+}
+
+#[tauri::command]
+pub async fn purge_trashed_assets(
+    db: State<'_, Database>,
+    trash_ids: Vec<String>,
+) -> Result<crate::asset_governance::AssetActionReport, String> {
+    let db = db.inner().clone();
+    run_blocking(move || crate::asset_governance::purge_trashed_assets(&db, &trash_ids)).await
+}
+
+#[tauri::command]
 pub async fn get_rankings_snapshot(
     db: State<'_, Database>,
     request: Option<crate::rankings::RankingsRequest>,
@@ -4495,6 +4611,93 @@ pub async fn delete_retro_archive(
 }
 
 #[tauri::command]
+pub async fn get_showcase_snapshot(
+    db: State<'_, Database>,
+    request: Option<crate::showcase::ShowcaseRequest>,
+) -> Result<crate::showcase::ShowcaseSnapshot, String> {
+    let db = db.inner().clone();
+    let req = request.unwrap_or_default();
+    run_blocking(move || crate::showcase::compute_showcase_snapshot(&db, &req)).await
+}
+
+#[tauri::command]
+pub async fn upsert_showcase_override(
+    db: State<'_, Database>,
+    input: crate::models::UpsertShowcaseOverrideInput,
+) -> Result<crate::models::ShowcaseOverrideRecord, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.upsert_showcase_override(input)).await
+}
+
+#[tauri::command]
+pub async fn set_showcase_cover(
+    db: State<'_, Database>,
+    item_key: String,
+    item_kind: String,
+    data_url: Option<String>,
+) -> Result<crate::models::ShowcaseOverrideRecord, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        crate::showcase::save_showcase_cover(&db, &item_key, &item_kind, data_url.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn add_showcase_milestone(
+    db: State<'_, Database>,
+    input: crate::models::AddShowcaseMilestoneInput,
+) -> Result<crate::models::ShowcaseMilestoneRecord, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.add_showcase_milestone(input)).await
+}
+
+#[tauri::command]
+pub async fn delete_showcase_milestone(
+    db: State<'_, Database>,
+    id: String,
+) -> Result<(), String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.delete_showcase_milestone(&id)).await
+}
+
+#[tauri::command]
+pub async fn list_bookmarks(
+    db: State<'_, Database>,
+    entity_kind: Option<String>,
+) -> Result<Vec<crate::models::BookmarkRecord>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || db.list_bookmarks(entity_kind.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn upsert_bookmark(
+    app: AppHandle,
+    db: State<'_, Database>,
+    input: crate::models::UpsertBookmarkInput,
+) -> Result<crate::models::BookmarkRecord, String> {
+    let db = db.inner().clone();
+    let rec = run_blocking(move || db.upsert_bookmark(input)).await?;
+    let _ = app.emit("bookmarks-changed", ());
+    Ok(rec)
+}
+
+#[tauri::command]
+pub async fn remove_bookmark(
+    app: AppHandle,
+    db: State<'_, Database>,
+    entity_kind: String,
+    entity_key: String,
+) -> Result<bool, String> {
+    let db = db.inner().clone();
+    let removed = run_blocking(move || db.remove_bookmark(&entity_kind, &entity_key)).await?;
+    if removed {
+        let _ = app.emit("bookmarks-changed", ());
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
 pub async fn apply_archive_action(app: AppHandle, db: State<'_, Database>, request: crate::archive::ArchiveRequest) -> Result<crate::archive::ArchiveActionReport,String> {
     let db=db.inner().clone();
     let is_dry_run = request.dry_run;
@@ -4502,7 +4705,7 @@ pub async fn apply_archive_action(app: AppHandle, db: State<'_, Database>, reque
         let home=resolve_effective_t3_home(&db,None);
         crate::archive::apply(&db,home.as_deref(),request)
     }).await?;
-    if !is_dry_run {
+    if !is_dry_run && (!report.project_ids.is_empty() || !report.sessions.is_empty()) {
         let _=app.emit("agent-stealth-changed", ());
         if !report.t3_offline_pending && (!report.project_ids.is_empty() || report.sessions.iter().any(|s|s.engine=="t3")) {
             let _=app.emit("t3-state-changed", ());

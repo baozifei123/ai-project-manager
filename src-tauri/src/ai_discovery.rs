@@ -213,6 +213,9 @@ pub fn enrich_project_ai_profile_with_db(
     mut profile: ProjectAiProfile,
 ) -> ProjectAiProfile {
     let custom_tags = db.list_skill_custom_tags().unwrap_or_default();
+    let category_overrides = db
+        .list_asset_category_overrides("skill")
+        .unwrap_or_default();
     let prov_map = db
         .list_project_skill_provenance(project_path)
         .unwrap_or_default();
@@ -222,10 +225,22 @@ pub fn enrich_project_ai_profile_with_db(
         if let Some(tags) = custom_tags.get(&s.name).or_else(|| custom_tags.get(&s.dir_name)) {
             s.custom_tags = tags.clone();
         }
+        if let Some(cat) = category_overrides
+            .get(&s.dir_name)
+            .or_else(|| category_overrides.get(&s.name))
+        {
+            s.auto_category = cat.clone();
+        }
     }
     for s in &mut profile.project_skills {
         if let Some(tags) = custom_tags.get(&s.name).or_else(|| custom_tags.get(&s.dir_name)) {
             s.custom_tags = tags.clone();
+        }
+        if let Some(cat) = category_overrides
+            .get(&s.dir_name)
+            .or_else(|| category_overrides.get(&s.name))
+        {
+            s.auto_category = cat.clone();
         }
         s.local_git_excluded = excluded_set.contains(&s.dir_name);
         if let Some(mut prov) = prov_map.get(&s.dir_name).cloned() {

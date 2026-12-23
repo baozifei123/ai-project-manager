@@ -67,40 +67,76 @@ pub(crate) fn classify_skill_category(name: &str, dir_name: &str, description: &
 
     if has_any(&[
         "audit", "ipo", "审计", "准则", "证监会", "问询", "底稿", "现金流", "会计", "监管处罚",
-        "财报", "财务", "tax", "陈奕蔚",
+        "财报", "财务", "tax", "陈奕蔚", "田川", "tianchuan", "workpaper", "tb-cli", "zhtb",
+        "cfa-workpaper", "invoice", "发票", "报销",
     ]) {
         "audit"
     } else if has_any(&[
         "valuation", "估值", "股票", "a股", "基金", "期货", "行业深度", "企查查", "见微", "公告",
-        "finance", "dcf",
+        "finance", "dcf", "ifind", "hithink", "qcc-", "jianwei", "company-industry",
     ]) {
         "finance"
     } else if has_any(&[
         "ppt", "pptx", "xlsx", "docx", "pdf", "officecli", "中汇", "spreadsheet", "excel",
-        "word", "表格",
+        "word", "表格", "kdocs", "金山文档", "wps", "markitdown", "data-analyst",
     ]) {
         "office"
     } else if has_any(&[
         "video", "image", "canvas", "libtv", "dreamina", "即梦", "blender", "music", "gflow",
         "comfy", "海报", "视觉", "短剧", "分镜", "design", "dataviz", "archify", "game-tuning",
-        "novel", "小说",
+        "novel", "小说", "hyperframes", "media-use", "style-sampling", "reverse-any-video",
+        "gpt-image", "moss-image", "guizang-ppt",
     ]) {
         "media"
     } else if has_any(&[
         "perspective", "思维", "女娲", "nuwa", "book2skill", "拆书", "humanizer", "记忆",
-        "course-generator", "课程", "马斯克", "naval", "logic-equation",
+        "course-generator", "课程", "马斯克", "naval", "logic-equation", "wait-what", "teach",
     ]) {
         "thinking"
     } else if has_any(&[
         "obsidian", "ima-skill", "知识库", "笔记", "summarize", "defuddle", "agent-reach",
-        "search-engine", "research", "handoff",
+        "search-engine", "research", "handoff", "ink-note", "tavily", "dida365", "rebon",
+        "json-canvas",
     ]) {
         "notes"
     } else if has_any(&[
         "code", "tdd", "bug", "debug", "git", "merge", "pr", "spec", "openspec", "workflow",
         "skill", "plugin", "claude", "api", "reverse-engineer", "planning", "prototype",
         "grilling", "grill", "cli", "browser", "frontend", "simplify", "permission", "hook",
-        "keybinding", "cache-hit",
+        "keybinding", "cache-hit", "aipm", "orca", "colab-gpu", "neat-freak", "karpathy",
+        "domain-modeling", "wizard", "triage", "implement", "to-spec", "to-tickets",
+        "to-questionnaire", "wayfinder", "ask-matt", "setup-matt", "writing-for-agents",
+        "self-improving", "family", "github", "context7", "codegraph",
+    ]) {
+        "dev"
+    } else {
+        "other"
+    }
+}
+
+pub(crate) fn classify_mcp_category(name: &str, description: &str) -> &'static str {
+    let text = format!("{} {}", name.to_lowercase(), description.to_lowercase());
+    let has_any = |keys: &[&str]| keys.iter().any(|k| text.contains(k));
+
+    if has_any(&[
+        "qcc-", "企查查", "hithink", "ifind", "同花顺", "jianwei", "见微", "finance", "stock",
+        "fund", "futures", "options",
+    ]) {
+        "finance"
+    } else if has_any(&["audit", "审计", "workpaper", "invoice", "发票", "tax"]) {
+        "audit"
+    } else if has_any(&["markitdown", "office", "excel", "word", "pdf", "kdocs", "wps"]) {
+        "office"
+    } else if has_any(&["blender", "comfy", "libtv", "dreamina", "image", "video", "media"]) {
+        "media"
+    } else if has_any(&[
+        "tavily", "dida", "rebon", "obsidian", "notion", "search", "brave", "fetch", "memory",
+        "knowledge", "ima",
+    ]) {
+        "notes"
+    } else if has_any(&[
+        "codegraph", "context7", "github", "rea", "t3-code", "node_repl", "gemini-bridge",
+        "playwright", "puppeteer", "docker", "postgres", "sqlite", "git", "sentry", "linear",
     ]) {
         "dev"
     } else {

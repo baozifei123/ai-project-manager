@@ -213,7 +213,7 @@ export function AgyMcpPane({
     try {
       await api.upsertAgyMcpServer(projectPath, mcpScope, cleanName, configJson);
       onToast(
-        `${editingOriginalName ? "已更新" : "已新增"}反重力${mcpScope === "project" ? "项目" : "全局"} MCP：${cleanName}`,
+        `${editingOriginalName ? "已更新" : "已新增"} Antigravity ${mcpScope === "project" ? "项目" : "全局"} MCP：${cleanName}`,
         "success"
       );
       resetForm();
@@ -381,7 +381,7 @@ export function AgyMcpPane({
             disabled={busy}
             onClick={() =>
               onConfirm({
-                title: `移除反重力 MCP「${m.name}」`,
+                title: `移除 Antigravity MCP「${m.name}」`,
                 description: `将从 ${
                   scope === "project"
                     ? ".agents/plugins/project-mcps/mcp_config.json"
@@ -549,7 +549,7 @@ export function AgyMcpPane({
 
           {dormantList.length === 0 ? (
             <p className="py-8 text-center text-xs text-[var(--text-muted)]">
-              cc-switch.db 中的全部 MCP 都已配置到反重力，或本机未检测到 ~/.cc-switch/cc-switch.db。
+              cc-switch.db 中的全部 MCP 都已配置到 Antigravity，或本机未检测到 ~/.cc-switch/cc-switch.db。
             </p>
           ) : (
             <div className="space-y-4">
@@ -638,7 +638,7 @@ export function AgyMcpPane({
             <div className="space-y-3 rounded-xl border border-[var(--accent-border)] bg-[var(--surface-panel)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                  {editingOriginalName ? `编辑 MCP「${editingOriginalName}」` : "新增反重力 MCP 服务"}
+                  {editingOriginalName ? `编辑 MCP「${editingOriginalName}」` : "新增 Antigravity MCP 服务"}
                 </h3>
                 <div className="flex items-center gap-2">
                   <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
@@ -739,7 +739,7 @@ export function AgyMcpPane({
                 <span className="text-[11px] text-[var(--text-muted)]">
                   {mcpScope === "project"
                     ? "写入 .agents/plugins/project-mcps/mcp_config.json（自动维护 plugin.json）"
-                    : "写入 ~/.gemini/config/mcp_config.json（同时作用于 agy CLI / 桌面端 / T3 内置反重力）"}
+                    : "写入 ~/.gemini/config/mcp_config.json（同时作用于 agy CLI / 桌面端 / T3 内置 Antigravity）"}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -844,7 +844,7 @@ export function AgyMcpPane({
               </div>
               <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                 <Info className="h-3 w-3" />
-                全局改动同步作用于 agy CLI、桌面端与 T3 Code 内置反重力
+                全局改动同步作用于 agy CLI、桌面端与 T3 Code 内置 Antigravity
               </span>
             </div>
 
@@ -966,11 +966,11 @@ export function AgyMcpPane({
               tone: "danger",
               onSelect: () =>
                 onConfirm({
-                  title: `删除反重力${scope === "project" ? "项目" : "全局"} MCP「${m.name}」`,
+                  title: `删除 Antigravity ${scope === "project" ? "项目" : "全局"} MCP「${m.name}」`,
                   description:
                     scope === "project"
                       ? `将从 .agents/plugins/project-mcps/.mcp.json 移除「${m.name}」。`
-                      : `将从 ~/.gemini/config/mcp_config.json 移除「${m.name}」（影响所有反重力工作区）。`,
+                      : `将从 ~/.gemini/config/mcp_config.json 移除「${m.name}」（影响所有 Antigravity 工作区）。`,
                   confirmLabel: "删除",
                   danger: true,
                   onConfirm: async () => {

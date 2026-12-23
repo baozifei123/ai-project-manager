@@ -210,7 +210,8 @@ fn try_list_t3_project_threads_from_sqlite(project_path: &str) -> Option<Vec<T3T
 }
 
 pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Option<Vec<T3ThreadItem>> {
-    let (running, children) = crate::t3code::t3_project_thread_activity(conn);
+    let (running, waiting, children) = crate::t3code::t3_project_thread_activity(conn);
+    let active: Vec<&String> = running.iter().chain(waiting.iter()).collect();
     let mut stmt = conn
         .prepare(
             "SELECT t.thread_id, t.title, t.default_provider, t.provider_instance_id,
@@ -231,7 +232,7 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
             rusqlite::params![
                 project_id,
                 serde_json::json!(children).to_string(),
-                serde_json::json!(running).to_string()
+                serde_json::json!(active).to_string()
             ],
             |r| {
                 Ok((
@@ -263,6 +264,8 @@ pub(crate) fn query_project_threads(conn: &Connection, project_id: &str) -> Opti
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
         let status = if running.contains(&thread_id) {
             "running".to_owned()
+        } else if waiting.contains(&thread_id) {
+            "waiting".to_owned()
         } else {
             payload
                 .get("status")

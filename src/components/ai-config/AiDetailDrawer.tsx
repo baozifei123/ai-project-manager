@@ -467,7 +467,7 @@ export function AiDetailDrawer({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-base)] px-3.5 py-2.5 text-xs">
               <div className="space-y-0.5">
                 <div className="font-medium text-[var(--text-primary)]">
-                  {target.isProject ? "项目级反重力 Skill" : "全局反重力 Skill"} ·{" "}
+                  {target.isProject ? "项目级 Antigravity Skill" : "全局 Antigravity Skill"} ·{" "}
                   <span
                     className={
                       target.skill.effectiveMode === "off"

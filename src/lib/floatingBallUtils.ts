@@ -14,6 +14,8 @@ export interface FloatingBallSessionLike {
   activeSubagentCount?: number;
   activeSubagentTitle?: string | null;
   failedSubagentTitle?: string | null;
+  waitingTaskCount?: number;
+  waitingTaskTitle?: string | null;
   engine: "claude" | "agy" | "t3";
 }
 
@@ -26,6 +28,7 @@ export type FloatingBallSessionKind =
   | "needs_reply"
   | "unread"
   | "working"
+  | "waiting"
   | "pending_decision";
 
 export function formatResetClock(
@@ -66,6 +69,7 @@ export function classifyFloatingBallSession(
   nowMs: number = Date.now()
 ): FloatingBallSessionKind {
   if (s.isLive && s.state === "blocked") return "blocked";
+  if (s.isLive && s.state === "waiting") return "waiting";
   if (s.state === "rate_limited") {
     const resetInfo = formatResetClock(s.resetAt, nowMs);
     if (resetInfo?.ready) return "rate_limit_ready";
@@ -105,8 +109,10 @@ export function floatingBallSessionRank(
       return 5;
     case "working":
       return 6;
-    case "pending_decision":
+    case "waiting":
       return 7;
+    case "pending_decision":
+      return 8;
   }
 }
 
@@ -195,6 +201,13 @@ export function floatingBallRowPresentation(
         dotClass: "bg-amber-400/70",
         actionClass: "text-amber-700/80 dark:text-amber-200/75",
         actionLabel: "待拍板",
+      };
+    case "waiting":
+      return {
+        kind,
+        dotClass: "bg-cyan-400",
+        actionClass: "text-cyan-600 dark:text-cyan-300",
+        actionLabel: "等待中",
       };
     case "working":
       return {
@@ -321,6 +334,15 @@ export function floatingBallStatusSublabel(
       };
     case "pending_decision":
       return { label: "待拍板", toneClass: row.actionClass };
+    case "waiting": {
+      const elapsed = formatElapsedCompact(s.startedAt, nowMs);
+      const count = s.waitingTaskCount ?? 0;
+      const prefix = count > 1 ? `等待中×${count}` : "等待中";
+      return {
+        label: elapsed ? `${prefix} · ${elapsed}` : `${prefix} · 后台任务`,
+        toneClass: row.actionClass,
+      };
+    }
     case "working": {
       const elapsed = formatElapsedCompact(s.startedAt, nowMs);
       const count = s.activeSubagentCount ?? 0;

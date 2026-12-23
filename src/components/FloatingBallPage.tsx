@@ -67,6 +67,8 @@ interface NotableBallSession {
   activeSubagentCount?: number;
   activeSubagentTitle?: string | null;
   failedSubagentTitle?: string | null;
+  waitingTaskCount?: number;
+  waitingTaskTitle?: string | null;
   resetAt?: string | null;
   engine: "claude" | "agy" | "t3";
   t3Provider?: string;
@@ -81,9 +83,9 @@ function t3ShortBadge(provider?: string): string {
       return "T3·AGY";
     case "claudeAgent":
     case "claude":
-      return "T3·CC";
+      return "T3·Claude";
     case "codex":
-      return "T3·CDX";
+      return "T3·Codex";
     default:
       return "T3";
   }
@@ -130,6 +132,22 @@ export function FloatingBallPage() {
   const [twoLineMode, setTwoLineMode] = useState<boolean>(false);
   const [snoozedCollapsed, setSnoozedCollapsed] = useState<boolean>(false);
   const [attentionFilterOnly, setAttentionFilterOnly] = useState<boolean>(false);
+  const refreshBall = useRef<(() => void) | null>(null);
+  const [archiving, setArchiving] = useState(false);
+  const archiveSession = async (s: NotableBallSession) => {
+    setArchiving(true);
+    try {
+      const report = await api.applyArchiveAction({ archive: true, sessions: [{ engine: s.engine, id: s.id }] });
+      if (!report.sessions.length) throw new Error(report.errors[0] || (report.skippedRunning ? "会话运行中" : "会话已归档或受保护"));
+      setInlinePreviewKey(null);
+      refreshBall.current?.();
+    } catch (err) {
+      setInlinePreviewKey(s.engine + ":" + s.id);
+      setInlinePreviewData({ loading: false, text: "", error: "归档失败：" + String(err) });
+    } finally {
+      setArchiving(false);
+    }
+  };
   const [inlinePreviewKey, setInlinePreviewKey] = useState<string | null>(null);
   const [inlinePreviewData, setInlinePreviewData] = useState<{
     loading: boolean;
@@ -440,7 +458,7 @@ export function FloatingBallPage() {
           const agyList =
             agyEnabled && ov
               ? (ov.agySessions ?? []).filter(
-                  (s) => !hostedSet.has(s.id.toLowerCase())
+                  (s) => !s.isArchived && !hostedSet.has(s.id.toLowerCase())
                 )
               : [];
           const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
@@ -523,6 +541,8 @@ export function FloatingBallPage() {
               activeSubagentCount: t.activeSubagentCount,
               activeSubagentTitle: t.activeSubagentTitle,
               failedSubagentTitle: t.failedSubagentTitle,
+              waitingTaskCount: t.waitingTaskCount,
+              waitingTaskTitle: t.waitingTaskTitle,
               resetAt: t.resetAt ?? null,
               engine: "t3" as const,
               t3Provider: t.provider,
@@ -578,7 +598,7 @@ export function FloatingBallPage() {
               if (notifyOn) {
                 api
                   .sendDesktopNotification(
-                    "反重力等待你的确认",
+                    "Antigravity 等待你的确认",
                     `会话「${title}」已暂停等待输入或审批，点击悬浮球可一键 agy -r 接管`
                   )
                   .catch(() => {});
@@ -588,7 +608,7 @@ export function FloatingBallPage() {
               if (notifyOn) {
                 api
                   .sendDesktopNotification(
-                    "反重力任务已完成",
+                    "Antigravity 任务已完成",
                     `会话「${title}」已完成本轮执行`
                   )
                   .catch(() => {});
@@ -606,7 +626,8 @@ export function FloatingBallPage() {
             const subject = t.failedSubagentTitle
               ? `会话「${title}」的子代理「${t.failedSubagentTitle}」`
               : `会话「${title}」`;
-            const wasActive = prev === "working" || prev === "live_blocked";
+            const wasActive =
+              prev === "working" || prev === "waiting" || prev === "live_blocked";
             const updatedMs = t.updatedAt ? Date.parse(t.updatedAt) : NaN;
             // Short-run / instant-failure fallback: if a fresh terminal unread event arrived
             // after this floating ball mounted, notify even if we never caught its `working` poll.
@@ -734,7 +755,11 @@ export function FloatingBallPage() {
               (s) => s.isLive && (s.state === "working" || s.state === "blocked")
             ) ||
             t3Sessions.some(
-              (t) => t.isLive && (t.state === "working" || t.state === "blocked")
+              (t) =>
+                t.isLive &&
+                (t.state === "working" ||
+                  t.state === "waiting" ||
+                  t.state === "blocked")
             );
           scheduleNextPoll(hasLiveActive);
         })
@@ -750,6 +775,7 @@ export function FloatingBallPage() {
         if (active) refreshStatus();
       }, 60);
     };
+    refreshBall.current = triggerCoalescedRefresh;
     refreshStatus();
     let unStealth: (() => void) | null = null;
     let unT3: (() => void) | null = null;
@@ -771,6 +797,7 @@ export function FloatingBallPage() {
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (eventCoalesceTimer !== null) window.clearTimeout(eventCoalesceTimer);
+      refreshBall.current = null;
       if (unStealth) unStealth();
       if (unT3) unT3();
     };
@@ -826,7 +853,10 @@ export function FloatingBallPage() {
           (s) =>
             Boolean(s.isUnread) ||
             Boolean(s.isStickyIssue) ||
-            (s.isLive && (s.state === "working" || s.state === "blocked"))
+            (s.isLive &&
+              (s.state === "working" ||
+                s.state === "waiting" ||
+                s.state === "blocked"))
         )
     );
     api.markAgentSessionsRead(ids).catch(() => {});
@@ -840,7 +870,10 @@ export function FloatingBallPage() {
         .filter(
           (s) =>
             Boolean(s.isStickyIssue) ||
-            (s.isLive && (s.state === "working" || s.state === "blocked"))
+            (s.isLive &&
+              (s.state === "working" ||
+                s.state === "waiting" ||
+                s.state === "blocked"))
         )
     );
     api.markAllAgentSessionsRead().catch(() => {});
@@ -876,10 +909,14 @@ export function FloatingBallPage() {
   const pendingDecisionCount = sortedNotable.filter(
     (a) => classifyFloatingBallSession(a, clockNowMs) === "pending_decision"
   ).length;
+  const waitingCount = sortedNotable.filter(
+    (a) => classifyFloatingBallSession(a, clockNowMs) === "waiting"
+  ).length;
   const unreadDoneCount = sortedNotable.filter((a) => Boolean(a.isUnread)).length;
-  const actionableSessions = sortedNotable.filter(
-    (a) => classifyFloatingBallSession(a, clockNowMs) !== "working"
-  );
+  const actionableSessions = sortedNotable.filter((a) => {
+    const k = classifyFloatingBallSession(a, clockNowMs);
+    return k !== "working" && k !== "waiting";
+  });
   const effectiveFilterActive =
     attentionFilterOnly && actionableSessions.length > 0;
   const displayedPool = effectiveFilterActive
@@ -1056,7 +1093,7 @@ export function FloatingBallPage() {
       } else {
         setInlinePreviewData({
           loading: false,
-          text: s.failureMessage?.trim() || "点击下方按钮直达反重力终端查看详情",
+          text: s.failureMessage?.trim() || "点击下方按钮直达 Antigravity 终端查看详情",
           meta: extractSessionProjectLabel(s.cwd) ?? undefined,
         });
       }
@@ -1434,7 +1471,14 @@ export function FloatingBallPage() {
                       {unreadDoneCount} 刚完成
                     </span>
                   ) : workingCount > 0 ? (
-                    <span>{workingCount} 运行中</span>
+                    <span>
+                      {workingCount} 运行中
+                      {waitingCount > 0 ? ` · ${waitingCount} 等待` : ""}
+                    </span>
+                  ) : waitingCount > 0 ? (
+                    <span className="text-cyan-600 dark:text-cyan-300/90">
+                      {waitingCount} 等待中
+                    </span>
                   ) : pendingDecisionCount > 0 ? (
                     <span>{pendingDecisionCount} 待拍板</span>
                   ) : (
@@ -1518,7 +1562,7 @@ export function FloatingBallPage() {
                   const isSticky = Boolean(s.isStickyIssue);
                   const rowUi = floatingBallRowPresentation(s, clockNowMs);
                   const elapsed =
-                    s.isLive && s.state === "working"
+                    s.isLive && (s.state === "working" || s.state === "waiting")
                       ? formatElapsedCompact(s.startedAt, clockNowMs)
                       : null;
                   const resetInfo =
@@ -1539,11 +1583,15 @@ export function FloatingBallPage() {
                         ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
                         : rowUi.kind === "pending_decision"
                         ? "你已查看过此提问，暂未回复 · 发出新消息 / 归档或点右侧完成按钮即可清除"
+                        : rowUi.kind === "waiting"
+                        ? elapsed
+                          ? `等待后台任务完成（已等待 ${elapsed}）· 完成后自动唤醒，点击可切到 T3 Code`
+                          : "等待后台任务完成 · 完成后自动唤醒，点击可切到 T3 Code"
                         : elapsed
                         ? `运行中（已耗时 ${elapsed}）· 点击直达 T3 Code 该具体会话`
                         : "点击直达 T3 Code 该具体会话（自动消红点）"
                       : s.engine === "agy"
-                      ? `点击执行 agy -r ${s.id} 接管反重力会话`
+                      ? `点击执行 agy -r ${s.id} 接管 Antigravity 会话`
                       : isUnread
                       ? `点击切回原终端或接管刚完成的会话（自动消红点）`
                       : `点击优先切回原终端，无原窗口时执行 claude attach ${s.id}`;
@@ -1591,6 +1639,7 @@ export function FloatingBallPage() {
                       .filter(Boolean)
                       .join(" · "),
                     s.activeSubagentTitle ? `运行中的子代理 · ${s.activeSubagentTitle}` : null,
+                    s.waitingTaskTitle ? `等待后台任务 · ${s.waitingTaskTitle}` : null,
                     s.failedSubagentTitle ? `子代理 · ${s.failedSubagentTitle}` : null,
                     rowTooltip,
                   ].filter(Boolean).join("\n");
@@ -1707,6 +1756,13 @@ export function FloatingBallPage() {
 
                         {/* Hover-Only Action Overlay (blends seamlessly into smoked glass) */}
                         <div className="pointer-events-none absolute inset-y-0.5 right-0.5 flex items-center gap-0.5 rounded-md bg-[var(--fb-overlay-bg)] pr-0.5 pl-1.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                          {!["working", "waiting", "running", "in_progress"].includes(s.state) && !(s.isLive && s.state === "blocked") && (
+                            <button type="button" disabled={archiving}
+                              className="rounded px-1 text-[10px] text-[var(--fb-text-muted)] hover:text-[var(--accent)] disabled:opacity-50"
+                              onClick={(e) => { e.stopPropagation(); void archiveSession(s); }}>
+                              归档
+                            </button>
+                          )}
                           <button
                             type="button"
                             data-testid={`floating-ball-preview-${s.id}`}
@@ -1728,7 +1784,7 @@ export function FloatingBallPage() {
                           >
                             <Eye className="h-3 w-3" />
                           </button>
-                          {!(s.isLive && (s.state === "working" || s.state === "blocked")) && (
+                          {!(s.isLive && (s.state === "working" || s.state === "waiting" || s.state === "blocked")) && (
                             <button
                               type="button"
                               data-testid={`floating-ball-closeout-${s.id}`}

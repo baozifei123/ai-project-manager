@@ -20,6 +20,8 @@ pub fn root_help() -> &'static str {
   ai        项目 AI 配置画像只读诊断（Claude / Antigravity / Codex）
   doctor    全局环境体检（DB / 扫描根 / 四引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
   cli       本机项目伴生 CLI 台账巡检、绑定/解绑与 --help 探测
+  archive   四引擎项目与会话归档、取消归档、归档超期
+  fav       本地收藏夹查询/添加/移除（四引擎精选会话备注与标签沉淀）
   backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥）
   report    生成指定天数的阶段工作复盘报告（Markdown / 文本 / JSON）
   digest    四维只读全局每日巡检摘要（资产更新 / CLI / 交付提醒 / 空闲 Worktree）
@@ -76,6 +78,10 @@ pub fn module_help(module: &str) -> &'static str {
             [--include-archived | --only-archived] [--only-gems] [--engine all|claude|codex|t3|agy]
             [--limit 20] [--json]
   telemetry [--rebuild | --rebuild-telemetry] [--dry-run] [--json]
+  showcase  [--days 7 | --all | --from YYYY-MM-DD --to YYYY-MM-DD]
+            [--category desktop|cli|skill|office|web|automation|knowledge]
+            [--kind project|cli|skill] [--period-only] [--preset portfolio|work]
+            [--format text|markdown] [--include-github] [--limit 50] [--json]
 
 说明:
   - 项目榜支持 7 个口径：value(价值)、potential(潜力)、archived(归档复盘)、roi(投入产出)、
@@ -99,17 +105,20 @@ pub fn module_help(module: &str) -> &'static str {
   - --rebuild 仅重建/刷新本地 FTS5 会话检索索引（不返回命中列表）。"#
         }
         "ai" => {
-            r#"aipm ai - 项目 AI 配置画像与更新雷达
+            r#"aipm ai - 项目 AI 配置画像、更新雷达与资产治理体检
 
 子命令:
   profile       [<id|name|path>] [--engine all|claude|agy|codex]
   check-updates [--refresh]
+  assets-audit  [--kind all|skills|mcps] [--refresh] [--json]
 
 说明:
   - profile：只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、
     Agents / Rules / Workflows 与各引擎信任状态。
   - check-updates：按需检查 Claude 插件/市场、本地固定版本 MCP（npm/PyPI/Git/Release）与
-    CC-Switch GitHub 上游 Skills 是否有新版本（默认复用 24h 缓存，加 --refresh 强制实时检查）。"#
+    CC-Switch GitHub 上游 Skills 是否有新版本（默认复用 24h 缓存，加 --refresh 强制实时检查）。
+  - assets-audit：只读盘点全局 Skills 与 MCP 的用途归类、真实调用频次、上下文 Token 税、
+    AGY 幽灵加载与回收舱状态（加 --refresh 重新扫描跨引擎历史会话日志）。"#
         }
         "doctor" => {
             r#"aipm doctor - 全局环境与四引擎健康体检
@@ -144,10 +153,23 @@ pub fn module_help(module: &str) -> &'static str {
   unbind  [<id|name|path>]                       解除项目的伴生 CLI 绑定
   help    <command>                              探测指定命令的 --help 输出"#
         }
+        "archive" => {
+            r#"aipm archive [--project <ID|名称|路径>] [--session <引擎:ID>]
+             [--stale-days <1..3650>] [--sessions-only]
+             [--restore [--restore-stage inbox|active|standby]]
+             [--dry-run] [--json] [--t3-home <路径>]
+
+项目和会话可重复指定或用逗号分隔。引擎为 t3、claude、agy、codex。
+默认归档，--restore 取消归档。--stale-days 按天归档超期会话，可用 --project 限定范围。
+aipm archive --stale-days 30 --sessions-only --dry-run
+aipm archive --session t3:abc,codex:def --restore"#
+        }
         "backup" => {
             r#"aipm backup - 本地配置与项目数据 JSON 备份/还原
 
 子命令:
+  snapshots [--json] [--dry-run]                 列出本地快照
+  restore-snapshot <文件名> [--json] [--dry-run]   还原前自动创建安全快照，预览只校验
   export  <output.json>                          导出全量备份 JSON（自动排除飞书机器人密钥/Webhook）
   import  <input.json> [--dry-run]               从备份 JSON 还原（先 --dry-run 校验与预览条数）"#
         }
@@ -231,6 +253,17 @@ pub fn module_help(module: &str) -> &'static str {
 说明:
   - 默认作用于 active 阶段未隐藏项目，并发上限 1~4（默认 3），单项目超时自动中止。
   - 强烈建议先带 --dry-run 预演目标项目列表。"#
+        }
+        "fav" => {
+            r#"aipm fav - 本地收藏夹（精选会话与长期沉淀）
+
+子命令:
+  list    [--kind session|all] [--engine claude|codex|agy|t3] [--tag <标签>] [--query <关键词>] [--json]
+  add     <engine:id> [--kind session] [--title <标题>] [--note <备注>] [--tags t1,t2] [--project <项目名>]
+  remove  <engine:id> [--kind session]
+
+说明:
+  - 收藏纯本地存储在 SQLite 中，不污染外部引擎状态，跨归档常驻且默认受超期清理保护。"#
         }
         _ => root_help(),
     }

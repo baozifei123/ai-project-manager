@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import { getEnabledEngines } from "../lib/aiEngine";
+import type { SessionView } from "../lib/archive";
 import type {
   AgentStealthOverview,
   AiEngine,
   AppSettings,
   AutoHideRunInfo,
+  BookmarkRecord,
   ProjectView,
 } from "../types";
 import type { ConfirmState } from "./ConfirmModal";
@@ -30,6 +32,12 @@ export interface CenterProps {
   onClearInitialFocusT3Thread?: () => void;
   initialProjectFilter?: SessionsProjectFilter | null;
   onClearInitialProjectFilter?: () => void;
+  initialView?: SessionView | null;
+  onClearInitialView?: () => void;
+  initialSearchQuery?: string | null;
+  onClearInitialSearchQuery?: () => void;
+  bookmarks?: BookmarkRecord[];
+  onBookmarksChanged?: () => void;
   onSettingsSaved: (s: AppSettings) => void;
   onReloadStealth: (silent?: boolean) => Promise<void>;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;

@@ -1177,7 +1177,9 @@ pub fn probe_release_artifacts(project_dir: &Path) -> Vec<ReleaseArtifactInfo> {
         let dir = if rel_dir.is_empty() {
             project_dir.to_path_buf()
         } else {
-            project_dir.join(rel_dir)
+            rel_dir
+                .split('/')
+                .fold(project_dir.to_path_buf(), |acc, seg| acc.join(seg))
         };
         if !dir.is_dir() {
             continue;

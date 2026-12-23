@@ -40,7 +40,7 @@ export function TodayFocusStrip({
   onOpenChangePool: () => void;
   onOpenReport?: () => void;
   onQuickCaptureForProject?: (projectId: string) => void;
-  onContinueEngine: (path: string) => void;
+  onContinueEngine: (project: ProjectView) => void;
   onDataChanged: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
@@ -134,7 +134,7 @@ export function TodayFocusStrip({
   return (
     <div
       data-testid="today-focus-strip"
-      className="mx-6 mt-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 shadow-2xs"
+      className="mx-5 mt-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/90 shadow-2xs"
     >
       {/* Compact 1-line summary bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs">
@@ -194,7 +194,7 @@ export function TodayFocusStrip({
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <FileBarChart2 className="h-3 w-3 text-violet-500" />
-              复盘统计
+              复盘与统计
             </button>
           )}
           <button
@@ -225,7 +225,7 @@ export function TodayFocusStrip({
                 onClick={onOpenChangePool}
                 className="text-[11px] text-[var(--accent)] hover:underline"
               >
-                前往待改池 →
+                前往待办 →
               </button>
             </div>
             {loadingChanges ? (
@@ -327,7 +327,7 @@ export function TodayFocusStrip({
                         )}
                         <button
                           type="button"
-                          onClick={() => onContinueEngine(p.path)}
+                          onClick={() => onContinueEngine(p)}
                           className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
                         >
                           <Play className="h-3 w-3" />

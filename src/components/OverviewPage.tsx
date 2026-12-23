@@ -1,9 +1,11 @@
+import { OverviewProjectRow } from "./overview/OverviewProjectRow";
+import { OverviewProjectCard } from "./overview/OverviewProjectCard";
+import { useItemHandler } from "./overview/overviewProjectProps";
 import { isArchived, runArchive, staleDays } from "../lib/archive";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
 import { useDeepBody } from "./SessionSearch";
 import {
-  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -17,14 +19,11 @@ import {
   ChevronRight,
   Code2,
   Edit3,
-  EyeOff,
   Filter,
   FolderOpen,
   FolderPlus,
-  GripVertical,
   Layers,
   LayoutGrid,
-  MoreHorizontal,
   Network,
   Pin,
   Play,
@@ -57,7 +56,6 @@ import {
 } from "react";
 import { api } from "../api";
 import {
-  preventDoubleClickSelection,
   useClickVsDoubleClick,
 } from "../lib/clickVsDoubleClick";
 import {
@@ -77,10 +75,8 @@ const BatchMissionModal = lazy(() =>
 import {
   PRIORITY_META,
   PRIORITY_ORDER,
-  PROJECT_KIND_META,
   STAGE_META,
   STAGE_ORDER,
-  STATUS_META,
   projectTitle,
   type AgentStealthOverview,
   type AiEngine,
@@ -107,7 +103,6 @@ import {
   isProjectDormant,
   matchesSavedView,
   sortProjects,
-  summarizeProjectHealthAlert,
   tagChipClass,
   type ColKey,
   type GroupByMode,
@@ -115,7 +110,6 @@ import {
   type SortKey,
   type ToggleableColKey,
 } from "../lib/overviewUtils";
-import { NextChangeSwitcher } from "./NextChangePopover";
 import {
   matchesHealthFilter,
   type HealthFilter,
@@ -123,15 +117,11 @@ import {
 import { lookupT3ActivityForProject } from "../lib/sessionLinkage";
 import { getProjectStealthStats } from "../lib/stealthUtils";
 import type { ConfirmState } from "./ConfirmModal";
-import {
-  CompactHealthDot,
-  DeliveryCompactIndicator,
-  HealthIconStrip,
-  StageBadge,
-} from "./HealthBadges";
 import { TodayFocusStrip } from "./TodayFocusStrip";
 import { OverviewConversationHitsStrip } from "./OverviewConversationHitsStrip";
-import { engineShortTag, resolveEffectiveEngine } from "../lib/aiEngine";
+import { detectBatchRemediationPlans } from "../lib/remediationPrompt";
+import { RemediationPromptModal } from "./report/RemediationPromptModal";
+import { engineShortTag, resolveEffectiveEngine, launchEngineContinue } from "../lib/aiEngine";
 import type { ProjectTemperatureTier } from "../lib/reportInsights";
 
 const HEALTH_GROUPS: {
@@ -304,7 +294,7 @@ function loadSavedSort(): SortKey {
   return "active";
 }
 
-interface OverviewPageProps {
+export interface OverviewPageProps {
   projects: ProjectView[];
   defaultAiEngine?: AiEngine;
   enabledAiEngines?: AiEngine[];
@@ -495,8 +485,9 @@ const OverviewContent = memo(function OverviewContent({
   const scrollTopRef = useRef<number>(initialUi.scrollTop ?? 0);
   const scrollRestored = useRef(false);
   const [tableHeaderStuck, setTableHeaderStuck] = useState(
-    (initialUi.scrollTop ?? 0) >= 16
+    (initialUi.scrollTop ?? 0) > 2
   );
+  const [headerScrollbarPad, setHeaderScrollbarPad] = useState(0);
 
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLDivElement | null>(null);
@@ -628,6 +619,7 @@ const OverviewContent = memo(function OverviewContent({
   );
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
+  const [showArchivedInMain, setShowArchivedInMain] = useState(false);
   const effectiveStaleDays = staleArchiveDays ?? staleDays();
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
     initialUi.healthFilter ?? null
@@ -777,7 +769,7 @@ const OverviewContent = memo(function OverviewContent({
   const handleContentScroll = (e: React.UIEvent<HTMLDivElement>) => {
     if (e.currentTarget.clientHeight === 0) return;
     const nextTop = e.currentTarget.scrollTop;
-    const nextStuck = nextTop >= 16;
+    const nextStuck = nextTop > 2;
     setTableHeaderStuck((prev) => (prev === nextStuck ? prev : nextStuck));
     if (rowMenu && Math.abs(nextTop - scrollTopRef.current) > 4) {
       setRowMenu(null);
@@ -858,7 +850,7 @@ const OverviewContent = memo(function OverviewContent({
       (
         [
           ["project", "项目", "text-left"],
-          ["priority", "优", "text-center"],
+          ["priority", "优先级", "text-center"],
           ["stage", "阶段", "text-left"],
           ["health", compactHealthMode ? "状态" : "环境", "text-left"],
           ["delivery", "交付", "text-left"],
@@ -895,11 +887,24 @@ const OverviewContent = memo(function OverviewContent({
   }, [activeTableCols, colOverrides, batchMode]);
 
   useLayoutEffect(() => {
-    if (tableHeaderScrollRef.current && tableBodyScrollRef.current) {
-      tableHeaderScrollRef.current.scrollLeft =
-        tableBodyScrollRef.current.scrollLeft;
+    const bodyEl = tableBodyScrollRef.current;
+    if (tableHeaderScrollRef.current && bodyEl) {
+      tableHeaderScrollRef.current.scrollLeft = bodyEl.scrollLeft;
     }
-  }, [activeTableCols, colOverrides, batchMode, viewMode]);
+    if (!bodyEl || viewMode !== "table") {
+      setHeaderScrollbarPad(0);
+      return;
+    }
+    const syncPad = () => {
+      const sbw = Math.max(0, bodyEl.offsetWidth - bodyEl.clientWidth);
+      setHeaderScrollbarPad((prev) => (prev === sbw ? prev : sbw));
+    };
+    syncPad();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncPad);
+    ro.observe(bodyEl);
+    return () => ro.disconnect();
+  }, [activeTableCols, colOverrides, batchMode, viewMode, projects.length]);
 
   const colsCustomized = useMemo(
     () =>
@@ -1010,7 +1015,6 @@ const OverviewContent = memo(function OverviewContent({
       (p) =>
         !isArchived(p)
     );
-    const nowSec = Math.floor(Date.now() / 1000);
     return {
       "builtin:all": main.length,
       "builtin:active_core": main.filter((p) => p.stage === "active").length,
@@ -1020,9 +1024,7 @@ const OverviewContent = memo(function OverviewContent({
       "builtin:needs_attention": main.filter((p) =>
         hasAnyHealthAttention(p)
       ).length,
-      "builtin:dormant": main.filter((p) =>
-        isProjectDormant(p, stealthOverview, nowSec, 14, t3ActivityMap)
-      ).length,
+      "builtin:everything": projects.length,
     } as Record<string, number>;
   }, [projects, stealthOverview, t3ActivityMap]);
 
@@ -1030,6 +1032,7 @@ const OverviewContent = memo(function OverviewContent({
     () => ({
       search,
       stageFilter,
+      includeArchived: showArchivedInMain,
       healthFilter,
       attentionOnly,
       dormantOnly,
@@ -1043,6 +1046,7 @@ const OverviewContent = memo(function OverviewContent({
     [
       search,
       stageFilter,
+      showArchivedInMain,
       healthFilter,
       attentionOnly,
       dormantOnly,
@@ -1058,6 +1062,7 @@ const OverviewContent = memo(function OverviewContent({
   const applySavedView = (v: OverviewSavedView) => {
     setSearch(v.search ?? "");
     setStageFilter(v.stageFilter ?? "all");
+    setShowArchivedInMain(Boolean(v.includeArchived));
     setHealthFilter(v.healthFilter ?? null);
     setAttentionOnly(Boolean(v.attentionOnly));
     setDormantOnly(Boolean(v.dormantOnly));
@@ -1079,6 +1084,7 @@ const OverviewContent = memo(function OverviewContent({
       name: clean,
       search: search.trim(),
       stageFilter,
+      includeArchived: showArchivedInMain,
       healthFilter,
       attentionOnly,
       dormantOnly,
@@ -1119,7 +1125,7 @@ const OverviewContent = memo(function OverviewContent({
     const q = search.trim().toLowerCase();
     const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
-      if (isArchived(p)) return false;
+      if (!showArchivedInMain && isArchived(p)) return false;
       if (!q && stageFilter !== "all" && p.stage !== stageFilter) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
@@ -1180,6 +1186,7 @@ const OverviewContent = memo(function OverviewContent({
     projects,
     search,
     stageFilter,
+    showArchivedInMain,
     healthFilter,
     attentionOnly,
     dormantOnly,
@@ -1192,6 +1199,16 @@ const OverviewContent = memo(function OverviewContent({
     t3ActivityMap,
     sortKey,
   ]);
+
+  const continueProject = (p: ProjectView) => {
+    const eff = resolveEffectiveEngine(p, { defaultAiEngine, enabledAiEngines });
+    void launchEngineContinue(eff, p.path, projectTitle(p))
+      .catch((err) => onToast("启动失败：" + String(err), "error"));
+  };
+  const maintenancePlans = useMemo(() => attentionOnly
+    ? detectBatchRemediationPlans({ projects: filtered, rankings: null, report: null })
+    : [], [attentionOnly, filtered]);
+  const [batchPlans, setBatchPlans] = useState<typeof maintenancePlans>([]);
 
   const archivedProjects = useMemo(
     () =>
@@ -1687,15 +1704,30 @@ const OverviewContent = memo(function OverviewContent({
     });
   };
 
+  const itemProps = {
+    stealthOverview, crossEngineAlerts, t3ActivityMap, onOpenProject, onQuickChangePriority,
+    onCompleteNextChange, onBatchDone, onToast, onOpenEditor, onOpenTerminal, onRemoveProject,
+    canManualReorder, draggingProjectId, rowGesture, setDraggingProjectId, setDragOverProjectId,
+    setContextMenu, batchMode, sortKey, groupBy, tagFilter, setTagFilter, compactHealthMode,
+    claudeEnabled, t3Enabled, archiveBusy, handleArchiveAction,
+    handleProjectDrop: useItemHandler(handleProjectDrop),
+    toggleOne: useItemHandler(toggleOne),
+  };
+  const rowProps = {
+    onStealthChanged, onOpenProjectInSessions, onQuickChangeStage, onQuickAddChange,
+    onContinueClaude, visibleCols, setRowMenu, setClaudeMenu, setGroupPicker,
+    setQuickAddTitle, setQuickAddPriority, setQuickAddTarget,
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {/* Clean 2-Row Linear/Notion-Style Header */}
       <div className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-1.5">
         {/* Row 1: Title + Calm Counter on Left; Search + Import + New on Right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-              工作台
+              项目
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-mono">
@@ -1703,11 +1735,11 @@ const OverviewContent = memo(function OverviewContent({
                   {filtered.length}
                 </strong>
                 {filtered.length !==
-                  (includeArchived
-                    ? stageCounts.archived
+                  (showArchivedInMain
+                    ? projects.length
                     : summaryStats.total) && (
                   <span className="opacity-65">
-                    /{includeArchived ? stageCounts.archived : summaryStats.total}
+                    /{showArchivedInMain ? projects.length : summaryStats.total}
                   </span>
                 )}
               </span>
@@ -1736,6 +1768,13 @@ const OverviewContent = memo(function OverviewContent({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {maintenancePlans.length > 0 && (
+              <button type="button" data-testid="overview-batch-remediation"
+                className="h-7 rounded-lg bg-[var(--accent-soft)] px-2 text-[11.5px] font-medium text-[var(--accent)] hover:brightness-95"
+                onClick={() => setBatchPlans(maintenancePlans)}>
+                一键批量整改 ({maintenancePlans.length})
+              </button>
+            )}
             {/* Search */}
             <OverviewSearchInput />
 
@@ -1749,7 +1788,7 @@ const OverviewContent = memo(function OverviewContent({
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
             >
               <Archive className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">清理超期 ({effectiveStaleDays}天)</span>
+              <span className="hidden sm:inline">归档超期 ({effectiveStaleDays}天)</span>
             </button>
 
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
@@ -1793,8 +1832,10 @@ const OverviewContent = memo(function OverviewContent({
                   data-testid={`saved-view-${v.id}`}
                   onClick={() => applySavedView(v)}
                   title={
-                    v.id === "builtin:dormant"
-                      ? "进行中且超过 14 天无提交且无 AI 对话的项目"
+                    v.id === "builtin:everything"
+                      ? "展示全部项目（包含已归档项目）"
+                      : v.id === "builtin:all"
+                      ? "展示当前未归档的活跃项目"
                       : v.id === "builtin:needs_attention"
                       ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
                       : undefined
@@ -1926,14 +1967,14 @@ const OverviewContent = memo(function OverviewContent({
                     setVisibleCols({ ...FOCUS_VISIBLE_COLS });
                     setColOverrides({});
                   }}
-                  title="专注列表：5 列极简低噪视图（正常态零徽章，异常单点提醒）"
+                  title="精简列表：5 列低噪视图（正常态零徽章，异常单点提醒）"
                   className={`rounded-md px-2 py-0.5 transition ${
                     !governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  专注
+                  精简
                 </button>
                 <button
                   type="button"
@@ -1942,14 +1983,14 @@ const OverviewContent = memo(function OverviewContent({
                     setVisibleCols({ ...GOVERNANCE_VISIBLE_COLS });
                     setColOverrides({});
                   }}
-                  title="治理全览：展开优先级、阶段、环境健康与交付全列"
+                  title="完整列表：展开优先级、阶段、环境健康与交付全列"
                   className={`rounded-md px-2 py-0.5 transition ${
                     governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  治理
+                  完整
                 </button>
               </div>
             )}
@@ -2170,8 +2211,8 @@ const OverviewContent = memo(function OverviewContent({
                         <div className="flex flex-wrap gap-1">
                           {(
                             [
-                              ["live", "对话中", agentCounts.live],
-                              ["in_agent_view", "Agent View", agentCounts.inView],
+                              ["live", "运行中", agentCounts.live],
+                              ["in_agent_view", "Claude 活跃", agentCounts.inView],
                               ["hidden", "有已归档会话", agentCounts.hidden],
                             ] as const
                           ).map(([id, label, count]) => {
@@ -2384,7 +2425,7 @@ const OverviewContent = memo(function OverviewContent({
                                 }}
                                 className="text-[11px] text-[var(--accent)] hover:underline"
                               >
-                                专注 5 列
+                                精简 5 列
                               </button>
                               <span className="text-[var(--border-strong)]">
                                 ·
@@ -2397,7 +2438,7 @@ const OverviewContent = memo(function OverviewContent({
                                 }}
                                 className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                               >
-                                治理全列
+                                完整全列
                               </button>
                             </div>
                           </div>
@@ -2456,6 +2497,7 @@ const OverviewContent = memo(function OverviewContent({
         {(healthFilter ||
           tagFilter ||
           temperatureFilter ||
+          activeAiOnly ||
           (stageFilter !== "all" && stageFilter !== "active") ||
           (agentFilter && agentFilter !== "live")) && (
           <div
@@ -2463,6 +2505,16 @@ const OverviewContent = memo(function OverviewContent({
             className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/60 pt-2 text-[11px]"
           >
             <span className="text-[var(--text-muted)]">已筛选</span>
+            {activeAiOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveAiOnly(false)}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 hover:bg-emerald-500/18 dark:text-emerald-300"
+              >
+                <span>AI 告警/运行中</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
             {stageFilter !== "all" && stageFilter !== "active" && (
               <button
                 type="button"
@@ -2518,7 +2570,7 @@ const OverviewContent = memo(function OverviewContent({
               >
                 <span>
                   {agentFilter === "in_agent_view"
-                    ? "Agent View"
+                    ? "Claude 活跃"
                     : "有已归档会话"}
                 </span>
                 <X className="h-2.5 w-2.5" />
@@ -2528,10 +2580,12 @@ const OverviewContent = memo(function OverviewContent({
               type="button"
               onClick={() => {
                 setStageFilter("all");
+                setShowArchivedInMain(false);
                 setHealthFilter(null);
                 setAttentionOnly(false);
                 setDormantOnly(false);
                 setTemperatureFilter(null);
+                setActiveAiOnly(false);
                 setAgentFilter(null);
                 setTagFilter(null);
               }}
@@ -2543,6 +2597,12 @@ const OverviewContent = memo(function OverviewContent({
         )}
       </div>
 
+      {batchPlans.length > 0 && (
+        <RemediationPromptModal open mode="batch" plans={batchPlans} projects={projects}
+          settings={{ defaultAiEngine, enabledAiEngines }} enabledAiEngines={enabledAiEngines} onOpenT3Thread={onOpenT3Thread}
+          onClose={() => setBatchPlans([])} onToast={onToast} />
+      )}
+
       {/* Collapsible 1-line Today Focus Strip */}
       <TodayFocusStrip
         projects={projects}
@@ -2552,7 +2612,7 @@ const OverviewContent = memo(function OverviewContent({
         onOpenChangePool={onOpenChangePool}
         onOpenReport={onOpenReport}
         onQuickCaptureForProject={onQuickCaptureForProject}
-        onContinueEngine={(path) => onContinueClaude?.(path)}
+        onContinueEngine={continueProject}
         onDataChanged={() => onBatchDone(true)}
         onToast={onToast}
       />
@@ -2561,7 +2621,7 @@ const OverviewContent = memo(function OverviewContent({
       {activeAiOnly && (
         <div
           data-testid="overview-live-ai-strip"
-          className="mx-6 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-1.5 text-[11.5px]"
+          className="mx-5 mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 px-3 py-1.5 text-[11.5px]"
         >
           <span className="font-medium text-[var(--text-primary)]">
             当前仅显示有活跃 AI 会话或告警的项目
@@ -2591,14 +2651,18 @@ const OverviewContent = memo(function OverviewContent({
 
       {/* Main Content */}
       <div
-        ref={scrollRef}
-        onScroll={handleContentScroll}
-        className="flex-1 overflow-y-auto px-5 py-2.5"
+        ref={viewMode === "table" && filtered.length > 0 ? undefined : scrollRef}
+        onScroll={viewMode === "table" && filtered.length > 0 ? undefined : handleContentScroll}
+        className={
+          viewMode === "table" && filtered.length > 0
+            ? "flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-2.5"
+            : "min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-2.5"
+        }
       >
         {filtered.length === 0 ? (
           search.trim() && matchedArchivedProjects.length > 0 ? (
             <div className="mb-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/55 px-3.5 py-2 text-xs text-[var(--text-muted)]">
-              在桌上项目无匹配，已为你从收纳箱召回 {matchedArchivedProjects.length} 个项目：
+              活跃项目无匹配，已在已归档项目中找到 {matchedArchivedProjects.length} 个项目：
             </div>
           ) : (
             <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
@@ -2632,17 +2696,22 @@ const OverviewContent = memo(function OverviewContent({
         ) : viewMode === "table" ? (
           <div
             data-testid="overview-table-card"
-            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]"
           >
-            {/* Frozen Header Row: sticks cleanly against outer scrollRef and syncs horizontal scroll with body */}
+            {/* Truly Fixed Header Row: sits physically above the scrollable body so rows can never peek behind/above it */}
             <div
               ref={tableHeaderScrollRef}
               onWheel={handleTableHeaderWheel}
               data-testid="overview-table-sticky-header"
-              className={`sticky top-0 z-10 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] transition-shadow ${
+              style={
+                headerScrollbarPad > 0
+                  ? { paddingRight: `${headerScrollbarPad}px` }
+                  : undefined
+              }
+              className={`shrink-0 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)] transition-shadow ${
                 tableHeaderStuck
-                  ? "rounded-t-none shadow-[0_6px_16px_-10px_rgba(15,23,42,0.28)] dark:shadow-[0_6px_18px_-8px_rgba(0,0,0,0.65)]"
-                  : "rounded-t-xl"
+                  ? "shadow-[0_6px_14px_-10px_rgba(15,23,42,0.25)] dark:shadow-[0_6px_16px_-8px_rgba(0,0,0,0.65)]"
+                  : ""
               }`}
             >
               <table
@@ -2656,7 +2725,7 @@ const OverviewContent = memo(function OverviewContent({
                   ))}
                 </colgroup>
                 <thead>
-                  <tr className="bg-[var(--surface-subtle)]/45 text-[11px] font-medium text-[var(--text-muted)]">
+                  <tr className="bg-[var(--surface-subtle)] text-[11px] font-medium text-[var(--text-muted)]">
                     {batchMode && (
                       <th className="py-2 pr-1 pl-2.5 text-center">
                         <input
@@ -2675,7 +2744,7 @@ const OverviewContent = memo(function OverviewContent({
                           key === "project" ? "pr-2 pl-4" : "px-2"
                         } ${align} ${
                           key === "actions"
-                            ? "sticky right-0 z-10 bg-[var(--surface-panel)]"
+                            ? "sticky right-0 z-10 bg-[var(--surface-subtle)]"
                             : ""
                         }`}
                       >
@@ -2707,11 +2776,17 @@ const OverviewContent = memo(function OverviewContent({
               </table>
             </div>
 
-            {/* Horizontally Scrollable Table Body */}
+            {/* Unified Vertically + Horizontally Scrollable Table Body (eliminates nested scroll traps) */}
             <div
-              ref={tableBodyScrollRef}
-              onScroll={handleTableBodyScroll}
-              className="overflow-x-auto rounded-b-xl"
+              ref={(el) => {
+                tableBodyScrollRef.current = el;
+                scrollRef.current = el;
+              }}
+              onScroll={(e) => {
+                handleContentScroll(e);
+                handleTableBodyScroll(e);
+              }}
+              className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-b-xl"
             >
               <table
                 data-testid="overview-table"
@@ -2845,768 +2920,14 @@ const OverviewContent = memo(function OverviewContent({
                         </tr>
                       )}
                       {!collapsed &&
-                        bucket.items.map((p) => {
-                          const title = projectTitle(p);
-                          const pending =
-                            p.openChangeCount + p.inProgressChangeCount;
-                          const checked = selectedIds.has(p.id);
-                          const stealthStats = getProjectStealthStats(
-                            stealthOverview,
-                            p.path
-                          );
-                          const isStealthHiddenOnly =
-                            stealthStats.hidden.length > 0 &&
-                            stealthStats.visible.length === 0;
-                          const menuOpen = rowMenu?.projectId === p.id;
-                          const isDragging = draggingProjectId === p.id;
-                          const isDragOver =
-                            dragOverProjectId === p.id &&
-                            draggingProjectId !== p.id;
-                          const alertStatus = matchProjectAlertStatus(
-                            p.path,
-                            crossEngineAlerts
-                          );
-                          return (
-                            <tr
-                              key={p.id}
-                              data-testid={`overview-row-${p.id}`}
-                              draggable={canManualReorder}
-                              onDragStart={(e) => {
-                                rowGesture.cancel();
-                                if (!canManualReorder) return;
-                                setDraggingProjectId(p.id);
-                                e.dataTransfer.effectAllowed = "move";
-                                e.dataTransfer.setData("text/plain", p.id);
-                              }}
-                              onDragOver={(e) => {
-                                if (!canManualReorder || !draggingProjectId) return;
-                                e.preventDefault();
-                                e.dataTransfer.dropEffect = "move";
-                                if (dragOverProjectId !== p.id) {
-                                  setDragOverProjectId(p.id);
-                                }
-                              }}
-                              onDragLeave={() => {
-                                if (dragOverProjectId === p.id) {
-                                  setDragOverProjectId(null);
-                                }
-                              }}
-                              onDrop={(e) => {
-                                if (!canManualReorder) return;
-                                e.preventDefault();
-                                void handleProjectDrop(p);
-                              }}
-                              onDragEnd={() => {
-                                setDraggingProjectId(null);
-                                setDragOverProjectId(null);
-                              }}
-                              onMouseDown={preventDoubleClickSelection}
-                              onClick={(e) => rowGesture.handleClick(p.id, e)}
-                              onDoubleClick={(e) =>
-                                rowGesture.handleDoubleClick(p.id, e)
-                              }
-                              onContextMenu={(e) => {
-                                rowGesture.cancel();
-                                e.preventDefault();
-                                setRowMenu(null);
-                                setGroupPicker(null);
-                                const x = Math.min(
-                                  e.clientX,
-                                  window.innerWidth - 210
-                                );
-                                const y = Math.min(
-                                  e.clientY,
-                                  window.innerHeight - 400
-                                );
-                                setContextMenu({ project: p, x, y });
-                              }}
-                              className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
-                                alertStatus === "blocked"
-                                  ? "border-l-2 border-l-rose-500"
-                                  : alertStatus === "redline"
-                                  ? "border-l-2 border-l-amber-500"
-                                  : alertStatus === "running"
-                                  ? "border-l-2 border-l-emerald-500"
-                                  : ""
-                              } ${
-                                checked
-                                  ? "bg-[var(--accent-soft)]"
-                                  : inspectedProjectId === p.id
-                                  ? "bg-[var(--accent-soft)]/70 ring-1 ring-inset ring-[var(--accent-border)]"
-                                  : ""
-                              } ${isDragging ? "opacity-45" : ""} ${
-                                isDragOver
-                                  ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent-border)]"
-                                  : ""
-                              }`}
-                            >
-                              {batchMode && (
-                                <td
-                                  className="py-2.5 pr-1 pl-2.5 text-center"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    data-testid={`overview-batch-checkbox-${p.id}`}
-                                    checked={checked}
-                                    onChange={() => toggleOne(p.id)}
-                                    className="rounded border-[var(--border-hairline)] accent-[var(--accent-solid)]"
-                                  />
-                                </td>
-                              )}
-
-                              {/* Project cell */}
-                              <td className="relative overflow-hidden py-2 pr-2 pl-4">
-                                {canManualReorder && (
-                                  <span
-                                    data-testid={`overview-drag-${p.id}`}
-                                    onClick={(e) => e.stopPropagation()}
-                                    title={
-                                      sortKey === "manual"
-                                        ? "拖动调整项目顺序"
-                                        : "拖动调整项目顺序（自动切换为手动排序）"
-                                    }
-                                    className={`absolute top-1/2 left-0.5 -translate-y-1/2 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
-                                      sortKey === "manual"
-                                        ? "opacity-50 group-hover:opacity-100"
-                                        : "opacity-0 group-hover:opacity-55 hover:opacity-100"
-                                    }`}
-                                  >
-                                    <GripVertical className="h-3.5 w-3.5" />
-                                  </span>
-                                )}
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  {!visibleCols.stage && (
-                                    <span
-                                      title={`阶段：${STAGE_META[p.stage].label}`}
-                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
-                                    />
-                                  )}
-                                  {p.isPinned && (
-                                    <span
-                                      title="已置顶（右键可取消置顶）"
-                                      className="inline-flex shrink-0 text-amber-500"
-                                    >
-                                      <Pin className="h-3 w-3 fill-amber-500" />
-                                    </span>
-                                  )}
-                                  <span
-                                    className={`truncate text-[13px] font-medium group-hover:text-[var(--accent)] ${
-                                      isArchived(p)
-                                        ? "text-[var(--text-muted)]"
-                                        : "text-[var(--text-primary)]"
-                                    }`}
-                                    title={p.path}
-                                  >
-                                    {title}
-                                  </span>
-                                  {isArchived(p) && (
-                                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                                      已归档
-                                    </span>
-                                  )}
-                                  {p.isMissing && (
-                                    <span
-                                      title="目录不可访问，点击进入重定位"
-                                      className="shrink-0 text-rose-500"
-                                    >
-                                      <AlertTriangle className="h-3.5 w-3.5" />
-                                    </span>
-                                  )}
-                                  {!p.isMissing &&
-                                    !visibleCols.health &&
-                                    !visibleCols.delivery &&
-                                    (() => {
-                                      const focusAlert =
-                                        summarizeProjectHealthAlert(
-                                          p,
-                                          claudeEnabled
-                                        );
-                                      if (!focusAlert) return null;
-                                      return (
-                                        <span
-                                          data-testid={`project-focus-alert-dot-${p.id}`}
-                                          title={focusAlert.summary}
-                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                            focusAlert.severity === "error"
-                                              ? "bg-rose-500"
-                                              : "bg-amber-400/90"
-                                          }`}
-                                        />
-                                      );
-                                    })()}
-                                  {claudeEnabled && stealthStats.unreadCount > 0 && (
-                                    <button
-                                      type="button"
-                                      data-testid={`project-unread-dot-${p.id}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        const target = stealthStats.unreadSessions[0];
-                                        if (target) {
-                                          api
-                                            .openClaudeAttachTerminal(
-                                              target.cwd ?? p.path,
-                                              target.id,
-                                              target.sessionId
-                                            )
-                                            .then(() => {
-                                              onStealthChanged();
-                                              onToast(
-                                                `已打开刚完成的会话「${target.name || target.id}」`,
-                                                "success"
-                                              );
-                                            })
-                                            .catch((err) => onToast(String(err), "error"));
-                                        }
-                                      }}
-                                      title={`有 ${stealthStats.unreadCount} 条刚完成未查看：${stealthStats.unreadSessions
-                                        .map((s) => s.name || s.id)
-                                        .join("、")}（点击查看并消红点）`}
-                                      aria-label={`查看 ${stealthStats.unreadCount} 条刚完成的会话`}
-                                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-rose-500/15"
-                                    >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                                    </button>
-                                  )}
-                                  {claudeEnabled && stealthStats.liveCount > 0 && (
-                                    <button
-                                      type="button"
-                                      data-testid={`project-live-dot-${p.id}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenProjectInSessions?.(p, "claude");
-                                      }}
-                                      title={
-                                        stealthStats.workingLiveCount > 0
-                                          ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
-                                          : `Agent 对话中：${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
-                                      }
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-                                    >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                      {stealthStats.liveCount}
-                                    </button>
-                                  )}
-                                  {t3Enabled && (() => {
-                                    const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
-                                    if (!t3Act || t3Act.activeThreads === 0) return null;
-                                    return (
-                                      <button
-                                        type="button"
-                                        data-testid={`project-t3-dot-${p.id}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onOpenProjectInSessions?.(p, "t3");
-                                        }}
-                                        title={
-                                          t3Act.runningThreads > 0
-                                            ? `T3 Code：${t3Act.runningThreads} 条运行中 / 共 ${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
-                                            : `T3 Code：${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
-                                        }
-                                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
-                                      >
-                                        <span
-                                          className={`h-1.5 w-1.5 rounded-full ${
-                                            t3Act.runningThreads > 0
-                                              ? "bg-[var(--accent)]"
-                                              : "bg-[var(--accent)]/60"
-                                          }`}
-                                        />
-                                        T3·{t3Act.activeThreads}
-                                      </button>
-                                    );
-                                  })()}
-                                </div>
-                                {((groupBy !== "custom" && p.groupName) ||
-                                  p.tags.length > 0) && (
-                                  <div className="mt-0.5 flex flex-nowrap items-center gap-1 overflow-hidden">
-                                    {groupBy !== "custom" && p.groupName && (
-                                      <span
-                                        data-testid={`project-group-badge-${p.id}`}
-                                        title={`自定义分组：${p.groupName}（右键可调整分组）`}
-                                        className="max-w-[84px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-[15px] text-[var(--text-muted)]"
-                                      >
-                                        {p.groupName}
-                                      </span>
-                                    )}
-                                    {p.tags.slice(0, 2).map((t) => (
-                                      <button
-                                        key={t}
-                                        type="button"
-                                        data-testid={`project-tag-${p.id}-${t}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setTagFilter((cur) =>
-                                            cur === t ? null : t
-                                          );
-                                        }}
-                                        title={`点击按标签 #${t} 筛选`}
-                                        className={`max-w-[76px] shrink-0 truncate rounded-full border px-1.5 py-0 text-[9.5px] leading-[15px] font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
-                                          tagFilter === t
-                                            ? "ring-1 ring-[var(--accent)]"
-                                            : ""
-                                        }`}
-                                      >
-                                        #{t}
-                                      </button>
-                                    ))}
-                                    {p.tags.length > 2 && (
-                                      <span
-                                        title={p.tags
-                                          .slice(2)
-                                          .map((t) => `#${t}`)
-                                          .join(" ")}
-                                        className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]"
-                                      >
-                                        +{p.tags.length - 2}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </td>
-
-                              {/* Priority Dropdown */}
-                              {visibleCols.priority && (
-                                <td
-                                  className="px-1 py-2.5 text-center"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <select
-                                    data-testid={`priority-select-${p.id}`}
-                                    aria-label={`${title} 优先级`}
-                                    value={p.priority}
-                                    onChange={(e) =>
-                                      onQuickChangePriority(
-                                        p.id,
-                                        e.target.value as Priority
-                                      )
-                                    }
-                                    title="选择项目优先级（高 / 中 / 低）"
-                                    className={`cursor-pointer rounded-md border px-1 py-0.5 text-[10.5px] font-semibold transition focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
-                                  >
-                                    {PRIORITY_ORDER.map((pr) => (
-                                      <option
-                                        key={pr}
-                                        value={pr}
-                                        className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                                      >
-                                        {PRIORITY_META[pr].label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </td>
-                              )}
-
-                              {/* Stage */}
-                              {visibleCols.stage && (
-                                <td
-                                  className="overflow-hidden px-1.5 py-2.5"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <div className="inline-flex w-full items-center gap-1 rounded-md px-1 py-0.5 transition hover:bg-[var(--surface-subtle)]">
-                                    <span
-                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${STAGE_META[p.stage].dotClass}`}
-                                    />
-                                    <select
-                                      value={p.stage}
-                                      onChange={(e) =>
-                                        onQuickChangeStage(
-                                          p.id,
-                                          e.target.value as LifecycleStage
-                                        )
-                                      }
-                                      className="w-full cursor-pointer truncate bg-transparent text-xs text-[var(--text-secondary)] focus:outline-none"
-                                    >
-                                      {STAGE_ORDER.map((s) => (
-                                        <option
-                                          key={s}
-                                          value={s}
-                                          className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                                        >
-                                          {STAGE_META[s].label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                </td>
-                              )}
-
-                              {/* Health */}
-                              {visibleCols.health && (
-                                <td className="overflow-hidden px-1.5 py-2.5">
-                                  {compactHealthMode ? (
-                                    <CompactHealthDot
-                                      project={p}
-                                      sessionInfo={
-                                        claudeEnabled
-                                          ? {
-                                              liveCount: stealthStats.liveCount,
-                                              hiddenCount: stealthStats.hidden.length,
-                                              unreadCount: stealthStats.unreadCount,
-                                              isProtected: stealthStats.isProtected,
-                                            }
-                                          : null
-                                      }
-                                    />
-                                  ) : p.isMissing ? (
-                                    <span className="text-xs text-[var(--text-muted)]/50">
-                                      —
-                                    </span>
-                                  ) : p.projectKind === "general" ? (
-                                    <span
-                                      title="普通项目：不参与 Git / CodeGraph / 交付检查"
-                                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
-                                    >
-                                      {PROJECT_KIND_META.general.label}
-                                    </span>
-                                  ) : (
-                                    <HealthIconStrip
-                                      health={p.health}
-                                      showBgIsolation={claudeEnabled}
-                                    />
-                                  )}
-                                </td>
-                              )}
-
-                              {/* Delivery */}
-                              {!compactHealthMode && visibleCols.delivery && (
-                                <td className="overflow-hidden px-1.5 py-2.5">
-                                  {p.projectKind === "general" ? (
-                                    <span className="text-xs text-[var(--text-muted)]/50">
-                                      —
-                                    </span>
-                                  ) : (
-                                    <DeliveryCompactIndicator project={p} />
-                                  )}
-                                </td>
-                              )}
-
-                              {/* Next step */}
-                              {visibleCols.focus && (
-                                <td className="overflow-hidden px-2 py-2.5">
-                                  {p.nextChange ? (
-                                    <div
-                                      className="flex items-center gap-1.5"
-                                      title={[
-                                        `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
-                                        p.currentFocus
-                                          ? `项目目标：${p.currentFocus}`
-                                          : null,
-                                      ]
-                                        .filter(Boolean)
-                                        .join("\n")}
-                                    >
-                                      {onCompleteNextChange ? (
-                                        <button
-                                          type="button"
-                                          data-testid={`quick-complete-next-${p.id}`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onCompleteNextChange(p);
-                                          }}
-                                          title="勾选完成此下一步（5 秒内可撤销）"
-                                          className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
-                                        >
-                                          <Check className="h-2.5 w-2.5" />
-                                        </button>
-                                      ) : (
-                                        <span
-                                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                                        />
-                                      )}
-                                      <span className="block min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">
-                                        {p.nextChange.title}
-                                      </span>
-                                      <NextChangeSwitcher
-                                        project={p}
-                                        pendingCount={pending}
-                                        onOpenProject={onOpenProject}
-                                        onDataChanged={() => onBatchDone(true)}
-                                        onToast={onToast}
-                                      />
-                                      {onQuickAddChange && (
-                                        <button
-                                          type="button"
-                                          data-testid={`quick-add-change-trigger-${p.id}`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setQuickAddTarget(p);
-                                            setQuickAddTitle("");
-                                            setQuickAddPriority("medium");
-                                          }}
-                                          title="快速新增一条待改项"
-                                          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
-                                        >
-                                          <Plus className="h-3 w-3" />
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-xs text-[var(--text-muted)]/40">
-                                        —
-                                      </span>
-                                      {onQuickAddChange && (
-                                        <button
-                                          type="button"
-                                          data-testid={`quick-add-change-trigger-${p.id}`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setQuickAddTarget(p);
-                                            setQuickAddTitle("");
-                                            setQuickAddPriority("medium");
-                                          }}
-                                          title="快速记一条待改项"
-                                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
-                                        >
-                                          <Plus className="h-2.5 w-2.5" />
-                                          记待改
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </td>
-                              )}
-
-                              {/* Last Active + Unified Temperature Dot (Zero extra columns) */}
-                              {visibleCols.active && (() => {
-                                const activity = describeProjectActivity(
-                                  p,
-                                  stealthOverview,
-                                  t3ActivityMap
-                                );
-                                const temp = describeProjectTemperature(
-                                  p,
-                                  stealthOverview,
-                                  Math.floor(Date.now() / 1000),
-                                  t3ActivityMap
-                                );
-                                const hasActivity =
-                                  activity.liveState !== "idle" ||
-                                  activity.activeTs > 0;
-                                const tooltip = [
-                                  `温冷状态：${temp.label}（${temp.hint}）`,
-                                  ...activity.tooltipLines,
-                                ].join("\n");
-                                return (
-                                  <td className="overflow-hidden px-1.5 py-2.5">
-                                    <span
-                                      title={tooltip}
-                                      className={`inline-flex max-w-full items-center gap-1.5 font-mono text-[11px] ${
-                                        activity.liveState !== "idle"
-                                          ? "font-medium text-emerald-600 dark:text-emerald-400"
-                                          : "text-[var(--text-muted)]"
-                                      }`}
-                                    >
-                                      <span
-                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                          activity.liveState !== "idle"
-                                            ? "animate-pulse bg-emerald-500"
-                                            : ""
-                                        }`}
-                                        style={
-                                          activity.liveState === "idle"
-                                            ? { backgroundColor: temp.dotColor }
-                                            : undefined
-                                        }
-                                      />
-                                      <span className="truncate">
-                                        {hasActivity ? activity.label : "未动过"}
-                                      </span>
-                                    </span>
-                                  </td>
-                                );
-                              })()}
-
-                              {/* Pending Changes */}
-                              {visibleCols.changes && (
-                                <td className="px-1.5 py-2.5 text-center">
-                                  {pending > 0 ? (
-                                    <span
-                                      className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
-                                        p.highPriorityCount > 0
-                                          ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                                          : "bg-[var(--accent-soft)] text-[var(--accent)]"
-                                      }`}
-                                      title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
-                                    >
-                                      {pending}
-                                    </span>
-                                  ) : (
-                                    <span className="font-mono text-[11px] text-[var(--text-muted)]/35">
-                                      —
-                                    </span>
-                                  )}
-                                </td>
-                              )}
-
-                              {/* Sticky Compact Quick Actions + More Menu */}
-                              <td
-                                className="sticky right-0 whitespace-nowrap bg-[var(--surface-panel)] py-2.5 pr-2 pl-1 text-right group-hover:bg-[var(--surface-subtle)]"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <div
-                                  data-row-action-menu
-                                  className={`inline-flex items-center justify-end gap-0.5 transition-opacity duration-150 ${
-                                    inspectedProjectId === p.id ||
-                                    menuOpen ||
-                                    claudeMenu?.project.id === p.id
-                                      ? "opacity-100"
-                                      : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
-                                  }`}
-                                >
-                                  {!p.isMissing && (
-                                    <>
-                                      {onContinueClaude && (
-                                        <button
-                                          type="button"
-                                          data-testid={`quick-continue-claude-${p.id}`}
-                                          onClick={(e) => {
-                                            if (claudeMenu?.project.id === p.id) {
-                                              setClaudeMenu(null);
-                                              return;
-                                            }
-                                            setRowMenu(null);
-                                            const rect =
-                                              e.currentTarget.getBoundingClientRect();
-                                            const openUp =
-                                              window.innerHeight - rect.bottom < 250;
-                                            setClaudeMenu({
-                                              project: p,
-                                              top: openUp
-                                                ? rect.top - 4
-                                                : rect.bottom + 4,
-                                              left: Math.min(
-                                                window.innerWidth - 244,
-                                                Math.max(8, rect.right - 236)
-                                              ),
-                                              openUp,
-                                            });
-                                          }}
-                                          title="多引擎快捷续聊（默认引擎直达 / 活跃会话 / 切换引擎）"
-                                          className={`shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
-                                            menuOpen ||
-                                            claudeMenu?.project.id === p.id
-                                              ? "text-emerald-600 opacity-100"
-                                              : "text-[var(--text-muted)] opacity-55 group-hover:opacity-100"
-                                          }`}
-                                        >
-                                          <Play className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenEditor(p.path)}
-                                        title="打开编辑器"
-                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--accent)] ${
-                                          menuOpen
-                                            ? "opacity-100"
-                                            : "opacity-50 group-hover:opacity-100"
-                                        }`}
-                                      >
-                                        <Code2 className="h-3.5 w-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => onOpenTerminal(p.path)}
-                                        title="打开终端"
-                                        className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)] ${
-                                          menuOpen
-                                            ? "opacity-100"
-                                            : "opacity-50 group-hover:opacity-100"
-                                        }`}
-                                      >
-                                        <Terminal className="h-3.5 w-3.5" />
-                                      </button>
-                                    </>
-                                  )}
-                                  {isArchived(p) ? (
-                                    <button
-                                      type="button"
-                                      data-testid={`quick-restore-project-${p.id}`}
-                                      disabled={archiveBusy}
-                                      onClick={() =>
-                                        void handleArchiveAction([p], false)
-                                      }
-                                      title="恢复到桌面（还原上次收纳的会话快照）"
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                                    >
-                                      <ArchiveRestore className="h-3 w-3" />
-                                      恢复
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      data-testid={`quick-archive-project-${p.id}`}
-                                      disabled={archiveBusy || stealthStats.isProtected}
-                                      onClick={() =>
-                                        void handleArchiveAction([p], true)
-                                      }
-                                      title={
-                                        stealthStats.isProtected
-                                          ? "项目已受保护，请先取消保护后再归档"
-                                          : "一键归档项目并连带归档四引擎非运行中会话（可撤销）"
-                                      }
-                                      className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-amber-500/12 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300 ${
-                                        menuOpen
-                                          ? "opacity-100"
-                                          : "opacity-55 group-hover:opacity-100"
-                                      }`}
-                                    >
-                                      <Archive className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    data-testid={`row-more-btn-${p.id}`}
-                                    onClick={(e) => {
-                                      if (rowMenu?.projectId === p.id) {
-                                        setRowMenu(null);
-                                        return;
-                                      }
-                                      setContextMenu(null);
-                                      setGroupPicker(null);
-                                      const rect =
-                                        e.currentTarget.getBoundingClientRect();
-                                      const menuWidth = 188;
-                                      const estHeight = 320;
-                                      const openUp =
-                                        rect.bottom + estHeight >
-                                          window.innerHeight && rect.top > 200;
-                                      const left = Math.max(
-                                        8,
-                                        Math.min(
-                                          rect.right - menuWidth,
-                                          window.innerWidth - menuWidth - 8
-                                        )
-                                      );
-                                      const top = openUp
-                                        ? Math.max(8, rect.top - 6)
-                                        : Math.min(
-                                            rect.bottom + 6,
-                                            window.innerHeight - 24
-                                          );
-                                      setRowMenu({
-                                        projectId: p.id,
-                                        top,
-                                        left,
-                                        openUp,
-                                      });
-                                    }}
-                                    title="更多操作"
-                                    className={`shrink-0 rounded-md p-1 transition ${
-                                      menuOpen || isStealthHiddenOnly
-                                        ? "bg-[var(--surface-subtle)] text-[var(--text-primary)] opacity-100"
-                                        : "text-[var(--text-muted)] opacity-60 group-hover:opacity-100 hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
-                                    }`}
-                                  >
-                                    <MoreHorizontal className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
+                        bucket.items.map((p) => (
+                          <OverviewProjectRow key={p.id} p={p} {...itemProps}
+                            checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
+                            dragOver={dragOverProjectId === p.id}
+                            {...rowProps} menuOpen={rowMenu?.projectId === p.id}
+                            engineMenuOpen={claudeMenu?.project.id === p.id}
+                          />
+                        ))}
                     </Fragment>
                   );
                 })}
@@ -3659,448 +2980,12 @@ const OverviewContent = memo(function OverviewContent({
                   )}
                   {!collapsed && (
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                      {bucket.items.map((p) => {
-                        const title = projectTitle(p);
-                        const pending =
-                          p.openChangeCount + p.inProgressChangeCount;
-                        const checked = selectedIds.has(p.id);
-                        const stealthStats = getProjectStealthStats(
-                          stealthOverview,
-                          p.path
-                        );
-                        const isDragging = draggingProjectId === p.id;
-                        const isDragOver =
-                          dragOverProjectId === p.id &&
-                          draggingProjectId !== p.id;
-                        const alertStatus = matchProjectAlertStatus(
-                          p.path,
-                          crossEngineAlerts
-                        );
-                        return (
-                          <div
-                            key={p.id}
-                            data-testid={`overview-card-${p.id}`}
-                            draggable={canManualReorder}
-                            onDragStart={(e) => {
-                              rowGesture.cancel();
-                              if (!canManualReorder) return;
-                              setDraggingProjectId(p.id);
-                              e.dataTransfer.effectAllowed = "move";
-                              e.dataTransfer.setData("text/plain", p.id);
-                            }}
-                            onDragOver={(e) => {
-                              if (!canManualReorder || !draggingProjectId) return;
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = "move";
-                              if (dragOverProjectId !== p.id) {
-                                setDragOverProjectId(p.id);
-                              }
-                            }}
-                            onDragLeave={() => {
-                              if (dragOverProjectId === p.id) {
-                                setDragOverProjectId(null);
-                              }
-                            }}
-                            onDrop={(e) => {
-                              if (!canManualReorder) return;
-                              e.preventDefault();
-                              void handleProjectDrop(p);
-                            }}
-                            onDragEnd={() => {
-                              setDraggingProjectId(null);
-                              setDragOverProjectId(null);
-                            }}
-                            onMouseDown={preventDoubleClickSelection}
-                            onClick={(e) => rowGesture.handleClick(p.id, e)}
-                            onDoubleClick={(e) =>
-                              rowGesture.handleDoubleClick(p.id, e)
-                            }
-                            onContextMenu={(e) => {
-                              rowGesture.cancel();
-                              e.preventDefault();
-                              const x = Math.min(
-                                e.clientX,
-                                window.innerWidth - 210
-                              );
-                              const y = Math.min(
-                                e.clientY,
-                                window.innerHeight - 400
-                              );
-                              setContextMenu({ project: p, x, y });
-                            }}
-                            className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
-                              alertStatus === "blocked"
-                                ? "border-l-2 border-l-rose-500"
-                                : alertStatus === "redline"
-                                ? "border-l-2 border-l-amber-500"
-                                : alertStatus === "running"
-                                ? "border-l-2 border-l-emerald-500"
-                                : ""
-                            } ${
-                              checked
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                                : inspectedProjectId === p.id
-                                ? "border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]"
-                                : isDragOver
-                                ? "border-[var(--accent)] ring-1 ring-[var(--accent-border)]"
-                                : "border-[var(--border-hairline)]"
-                            } ${isDragging ? "opacity-45" : ""}`}
-                          >
-                            <div>
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-1.5">
-                                  {batchMode && (
-                                    <input
-                                      type="checkbox"
-                                      data-testid={`overview-batch-checkbox-${p.id}`}
-                                      checked={checked}
-                                      onClick={(e) => e.stopPropagation()}
-                                      onChange={() => toggleOne(p.id)}
-                                      className="rounded border-[var(--border-hairline)] accent-[var(--accent)]"
-                                    />
-                                  )}
-                                  {canManualReorder && (
-                                    <span
-                                      data-testid={`overview-drag-${p.id}`}
-                                      onClick={(e) => e.stopPropagation()}
-                                      title={
-                                        sortKey === "manual"
-                                          ? "拖动调整项目顺序"
-                                          : "拖动调整项目顺序（自动切换为手动排序）"
-                                      }
-                                      className={`shrink-0 cursor-grab text-[var(--text-muted)] transition active:cursor-grabbing ${
-                                        sortKey === "manual"
-                                          ? "opacity-55 group-hover:opacity-100"
-                                          : "opacity-0 group-hover:opacity-55 hover:opacity-100"
-                                      }`}
-                                    >
-                                      <GripVertical className="h-3.5 w-3.5" />
-                                    </span>
-                                  )}
-                                  <h3
-                                    className={`truncate text-sm font-semibold group-hover:text-[var(--accent)] ${
-                                      isArchived(p)
-                                        ? "text-[var(--text-muted)]"
-                                        : "text-[var(--text-primary)]"
-                                    }`}
-                                    title={p.path}
-                                  >
-                                    {title}
-                                  </h3>
-                                  {isArchived(p) && (
-                                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
-                                      已归档
-                                    </span>
-                                  )}
-                                </div>
-                                <StageBadge stage={p.stage} />
-                              </div>
-
-                              {/* Calm secondary metadata row */}
-                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                <select
-                                  value={p.priority}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => {
-                                    e.stopPropagation();
-                                    onQuickChangePriority(
-                                      p.id,
-                                      e.target.value as Priority
-                                    );
-                                  }}
-                                  title="选择项目优先级"
-                                  className={`shrink-0 cursor-pointer rounded-md border px-1 py-0 text-[10px] leading-4 font-semibold focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
-                                >
-                                  {PRIORITY_ORDER.map((pr) => (
-                                    <option
-                                      key={pr}
-                                      value={pr}
-                                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                                    >
-                                      {PRIORITY_META[pr].label}
-                                    </option>
-                                  ))}
-                                </select>
-                                {stealthStats.isProtected && (
-                                  <span
-                                    title="受保护项目（防自动清理与收纳）"
-                                    className="inline-flex shrink-0 text-violet-500"
-                                  >
-                                    <ShieldCheck className="h-3.5 w-3.5" />
-                                  </span>
-                                )}
-                                {p.groupName && groupBy !== "custom" && (
-                                  <span className="max-w-[120px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)]">
-                                    {p.groupName}
-                                  </span>
-                                )}
-                                {stealthStats.hidden.length > 0 ? (
-                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-violet-700 dark:text-violet-300">
-                                    <EyeOff className="h-2.5 w-2.5" />
-                                    {stealthStats.hidden.length}
-                                  </span>
-                                ) : stealthStats.liveCount > 0 ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-emerald-700 dark:text-emerald-300">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                                    {stealthStats.liveCount}
-                                  </span>
-                                ) : null}
-                                {t3Enabled && (() => {
-                                  const t3Act = lookupT3ActivityForProject(t3ActivityMap, p.path);
-                                  if (!t3Act || t3Act.activeThreads === 0) return null;
-                                  return (
-                                    <span
-                                      title={`T3 Code：${t3Act.activeThreads} 条活跃线程`}
-                                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-cyan-700 dark:text-cyan-300"
-                                    >
-                                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
-                                      T3·{t3Act.activeThreads}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-
-                              {p.tags.length > 0 && (
-                                <div className="mt-2 flex flex-wrap items-center gap-1">
-                                  {p.tags.slice(0, 4).map((t) => (
-                                    <button
-                                      key={t}
-                                      type="button"
-                                      data-testid={`card-project-tag-${p.id}-${t}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setTagFilter((cur) =>
-                                          cur === t ? null : t
-                                        );
-                                      }}
-                                      title={`点击按标签 #${t} 筛选`}
-                                      className={`rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
-                                        tagFilter === t
-                                          ? "ring-1 ring-[var(--accent)]"
-                                          : ""
-                                      }`}
-                                    >
-                                      #{t}
-                                    </button>
-                                  ))}
-                                  {p.tags.length > 4 && (
-                                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                                      +{p.tags.length - 4}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-
-                              {p.isMissing ? (
-                                <div className="mt-3 flex items-center gap-1.5 text-xs text-rose-500">
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                  路径不可访问
-                                </div>
-                              ) : compactHealthMode ? (
-                                <div className="mt-3 flex items-center justify-between gap-2">
-                                  <CompactHealthDot
-                                    project={p}
-                                    sessionInfo={
-                                      claudeEnabled
-                                        ? {
-                                            liveCount: stealthStats.liveCount,
-                                            hiddenCount: stealthStats.hidden.length,
-                                            unreadCount: stealthStats.unreadCount,
-                                            isProtected: stealthStats.isProtected,
-                                          }
-                                        : null
-                                    }
-                                  />
-                                </div>
-                              ) : (
-                                <div className="mt-3 flex items-center justify-between gap-2">
-                                  {p.projectKind === "general" ? (
-                                    <span
-                                      className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${PROJECT_KIND_META.general.badgeClass}`}
-                                    >
-                                      {PROJECT_KIND_META.general.label}
-                                    </span>
-                                  ) : (
-                                    <HealthIconStrip
-                                      health={p.health}
-                                      showBgIsolation={claudeEnabled}
-                                    />
-                                  )}
-                                  {p.projectKind !== "general" && (
-                                    <DeliveryCompactIndicator project={p} />
-                                  )}
-                                </div>
-                              )}
-
-                              <div className="mt-3 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--text-secondary)]">
-                                {p.nextChange ? (
-                                  <span
-                                    className="flex items-start gap-1.5"
-                                    title={[
-                                      `${PRIORITY_META[p.nextChange.priority].label}优先级 · ${STATUS_META[p.nextChange.status].label}`,
-                                      p.currentFocus
-                                        ? `项目目标：${p.currentFocus}`
-                                        : null,
-                                    ]
-                                      .filter(Boolean)
-                                      .join("\n")}
-                                  >
-                                    {onCompleteNextChange ? (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onCompleteNextChange(p);
-                                        }}
-                                        title="勾选完成此下一步（5 秒内可撤销）"
-                                        className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] text-transparent transition-colors hover:border-emerald-500 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400"
-                                      >
-                                        <Check className="h-2.5 w-2.5" />
-                                      </button>
-                                    ) : (
-                                      <span
-                                        className={`mt-1 h-1.5 w-1.5 shrink-0 rounded-full ${PRIORITY_META[p.nextChange.priority].dotClass}`}
-                                      />
-                                    )}
-                                    <span className="line-clamp-2 flex-1">
-                                      {p.nextChange.title}
-                                    </span>
-                                    <NextChangeSwitcher
-                                      project={p}
-                                      pendingCount={pending}
-                                      onOpenProject={onOpenProject}
-                                      onDataChanged={() => onBatchDone(true)}
-                                      onToast={onToast}
-                                    />
-                                  </span>
-                                ) : (
-                                  <span className="text-[var(--text-muted)]/60">
-                                    暂无待改项
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="mt-3 flex items-center justify-between border-t border-[var(--border-hairline)]/70 pt-2.5 text-xs">
-                              <div className="flex items-center gap-2 text-[var(--text-muted)]">
-                                {pending > 0 && (
-                                  <span>
-                                    待改{" "}
-                                    <strong
-                                      className={`font-mono ${
-                                        p.highPriorityCount > 0
-                                          ? "text-rose-500"
-                                          : "text-[var(--text-primary)]"
-                                      }`}
-                                    >
-                                      {pending}
-                                    </strong>
-                                  </span>
-                                )}
-                                {(() => {
-                                  const activity = describeProjectActivity(
-                                    p,
-                                    stealthOverview,
-                                    t3ActivityMap
-                                  );
-                                  const temp = describeProjectTemperature(
-                                    p,
-                                    stealthOverview,
-                                    Math.floor(Date.now() / 1000),
-                                    t3ActivityMap
-                                  );
-                                  const hasActivity =
-                                    activity.liveState !== "idle" ||
-                                    activity.activeTs > 0;
-                                  const tooltip = [
-                                    `温冷状态：${temp.label}（${temp.hint}）`,
-                                    ...activity.tooltipLines,
-                                  ].join("\n");
-                                  return (
-                                    <span
-                                      title={tooltip}
-                                      className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
-                                        activity.liveState !== "idle"
-                                          ? "font-medium text-emerald-600 dark:text-emerald-400"
-                                          : ""
-                                      }`}
-                                    >
-                                      <span
-                                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                          activity.liveState !== "idle"
-                                            ? "animate-pulse bg-emerald-500"
-                                            : ""
-                                        }`}
-                                        style={
-                                          activity.liveState === "idle"
-                                            ? { backgroundColor: temp.dotColor }
-                                            : undefined
-                                        }
-                                      />
-                                      {hasActivity ? activity.label : "未动过"}
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-                              <div
-                                className="flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {!p.isMissing && (
-                                  <>
-                                    <button
-                                      onClick={() => onOpenEditor(p.path)}
-                                      title="打开编辑器"
-                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
-                                    >
-                                      <Code2 className="h-3.5 w-3.5" />
-                                    </button>
-                                    <button
-                                      onClick={() => onOpenTerminal(p.path)}
-                                      title="打开终端"
-                                      className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                                    >
-                                      <Terminal className="h-3.5 w-3.5" />
-                                    </button>
-                                  </>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={archiveBusy || (!isArchived(p) && stealthStats.isProtected)}
-                                  onClick={() =>
-                                    void handleArchiveAction([p], !isArchived(p))
-                                  }
-                                  title={
-                                    isArchived(p)
-                                      ? "恢复到桌面（还原上次归档的会话快照）"
-                                      : stealthStats.isProtected
-                                      ? "项目已受保护，请先取消保护后再归档"
-                                      : "一键归档项目并连带归档四引擎非运行中会话"
-                                  }
-                                  className={`rounded p-1 transition disabled:opacity-50 ${
-                                    isArchived(p)
-                                      ? "text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                                      : "text-[var(--text-muted)] hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-300"
-                                  }`}
-                                >
-                                  {isArchived(p) ? (
-                                    <ArchiveRestore className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <Archive className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                                <button
-                                  onClick={() => onRemoveProject(p)}
-                                  title="从管理器移除（不删磁盘文件）"
-                                  className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {bucket.items.map((p) => (
+                        <OverviewProjectCard key={p.id} p={p} {...itemProps}
+                          checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
+                          dragOver={dragOverProjectId === p.id}
+                        />
+                      ))}
                     </div>
                   )}
                 </div>
@@ -4109,11 +2994,18 @@ const OverviewContent = memo(function OverviewContent({
           </div>
         )}
 
-        {/* Search-recalled Archived Projects (Tier 2: clearly separated from active desk) */}
-        {search.trim() && matchedArchivedProjects.length > 0 && (
+        {/* Secondary bottom strips: Search-recalled Archived Projects, Conversation Hits, and Collapsible Archived Drawer */}
+        <div
+          className={
+            viewMode === "table" && filtered.length > 0
+              ? "shrink-0 max-h-[38vh] space-y-2.5 overflow-y-auto overscroll-contain empty:hidden"
+              : "space-y-4 empty:hidden"
+          }
+        >
+        {search.trim() && !showArchivedInMain && matchedArchivedProjects.length > 0 && (
           <div
             data-testid="overview-archived-search-hits"
-            className="mt-4 overflow-hidden rounded-xl border border-amber-500/30 bg-[var(--surface-panel)]"
+            className="overflow-hidden rounded-xl border border-amber-500/30 bg-[var(--surface-panel)]"
           >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-amber-500/6 px-4 py-2 text-xs">
               <div className="flex items-center gap-2 font-medium text-amber-800 dark:text-amber-300">
@@ -4173,7 +3065,7 @@ const OverviewContent = memo(function OverviewContent({
                       className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                     >
                       <ArchiveRestore className="h-3.5 w-3.5" />
-                      恢复到桌面
+                      取消归档
                     </button>
                   </div>
                 );
@@ -4192,11 +3084,11 @@ const OverviewContent = memo(function OverviewContent({
           onToast={onToast}
         />
 
-        {/* Collapsible Archived Projects Drawer (collapsed by default) */}
-        {!search.trim() && archivedProjects.length > 0 && (
+        {/* Collapsible Archived Projects Drawer (collapsed by default; hidden when main view already includes archived) */}
+        {!search.trim() && !showArchivedInMain && archivedProjects.length > 0 && (
           <div
             data-testid="overview-archived-section"
-            className="mt-5 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/75"
+            className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/75"
           >
             <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
               <button
@@ -4312,7 +3204,7 @@ const OverviewContent = memo(function OverviewContent({
                         className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
                       >
                         <ArchiveRestore className="h-3.5 w-3.5" />
-                        恢复到桌面
+                        取消归档
                       </button>
                     </div>
                   );
@@ -4321,6 +3213,7 @@ const OverviewContent = memo(function OverviewContent({
             )}
           </div>
         )}
+        </div>
 
       </div>
 
@@ -4666,7 +3559,7 @@ const OverviewContent = memo(function OverviewContent({
                     type="button"
                     onClick={() => {
                       setClaudeMenu(null);
-                      onContinueClaude(p.path);
+                      continueProject(p);
                     }}
                     className="flex w-full items-center justify-between rounded-lg bg-[var(--accent-soft)] px-2 py-1.5 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
                   >
@@ -4733,7 +3626,7 @@ const OverviewContent = memo(function OverviewContent({
                           api
                             .openAgyInitTerminal(p.path)
                             .then(() =>
-                              onToast(`已打开「${projectTitle(p)}」反重力新对话 (agy)`, "success")
+                              onToast(`已打开「${projectTitle(p)}」Antigravity 新对话 (agy)`, "success")
                             )
                             .catch((err) => onToast(String(err), "error"));
                         }}
@@ -4741,7 +3634,7 @@ const OverviewContent = memo(function OverviewContent({
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <Sparkles className="h-3.5 w-3.5" />
-                          反重力新对话
+                          Antigravity 新对话
                         </span>
                         <span className="font-mono text-[10px] opacity-70">agy</span>
                       </button>
@@ -4752,7 +3645,7 @@ const OverviewContent = memo(function OverviewContent({
                           api
                             .openAgyContinueTerminal(p.path)
                             .then(() =>
-                              onToast(`已续聊「${projectTitle(p)}」反重力对话 (agy -c)`, "success")
+                              onToast(`已续聊「${projectTitle(p)}」Antigravity 对话 (agy -c)`, "success")
                             )
                             .catch((err) => onToast(String(err), "error"));
                         }}
@@ -4760,7 +3653,7 @@ const OverviewContent = memo(function OverviewContent({
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <Play className="h-3.5 w-3.5" />
-                          反重力续聊最新
+                          Antigravity 续聊最新
                         </span>
                         <span className="font-mono text-[10px] opacity-70">agy -c</span>
                       </button>
@@ -4977,7 +3870,7 @@ const OverviewContent = memo(function OverviewContent({
                   type="button"
                   onClick={() => {
                     setRowMenu(null);
-                    onContinueClaude(p.path);
+                    continueProject(p);
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
@@ -5100,7 +3993,7 @@ const OverviewContent = memo(function OverviewContent({
                     <Archive className="h-3.5 w-3.5 text-amber-500" />
                   )}
                   {isArchived(p)
-                    ? "恢复到桌面"
+                    ? "取消归档"
                     : stealthStats.isProtected
                     ? "已保护（不可归档）"
                     : "归档项目"}
@@ -5206,7 +4099,7 @@ const OverviewContent = memo(function OverviewContent({
                 onClick={() => {
                   const p = contextMenu.project;
                   setContextMenu(null);
-                  onContinueClaude(p.path);
+                  continueProject(p);
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
               >
@@ -5241,14 +4134,14 @@ const OverviewContent = memo(function OverviewContent({
                     api
                       .openAgyInitTerminal(p.path)
                       .then(() =>
-                        onToast(`已打开「${projectTitle(p)}」反重力 CLI (agy)`, "success")
+                        onToast(`已打开「${projectTitle(p)}」Antigravity (agy)`, "success")
                       )
                       .catch((err) => onToast(String(err), "error"));
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
-                  打开反重力 CLI (agy)
+                  打开 Antigravity (agy)
                 </button>
               )}
               {codexEnabled && (
@@ -5298,14 +4191,14 @@ const OverviewContent = memo(function OverviewContent({
                     api.trustCodexDirectories([p.path]).catch(() => null),
                   ])
                     .then(([rep]) =>
-                      onToast(`${rep.message}（已同步反重力与 Codex 信任）`, "success")
+                      onToast(`${rep.message}（已同步 Antigravity 与 Codex 信任）`, "success")
                     )
                     .catch((err) => onToast(String(err), "error"));
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                信任此目录 (Claude + 反重力 + Codex)
+                信任此目录 (Claude + AGY + Codex)
               </button>
             </>
           )}
@@ -5532,7 +4425,7 @@ const OverviewContent = memo(function OverviewContent({
                   <Archive className="h-3.5 w-3.5 text-amber-500" />
                 )}
                 {isArchived(contextMenu.project)
-                  ? "恢复到桌面"
+                  ? "取消归档"
                   : isProt
                   ? "已保护（不可归档）"
                   : "归档项目"}

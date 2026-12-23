@@ -138,7 +138,7 @@ export function AgyPluginsPane({
     setInstallingId(item.id);
     try {
       const out = await api.installAgyMarketplacePlugin(item.marketplace, item.name);
-      onToast(out || `已将插件 ${item.name} 安装到反重力`, "success");
+      onToast(out || `已将插件 ${item.name} 安装到 Antigravity`, "success");
       await Promise.all([onReload(true), loadCatalog(true)]);
     } catch (err) {
       onToast(`安装插件失败: ${String(err)}`, "error");
@@ -375,7 +375,7 @@ export function AgyPluginsPane({
 
           {profile.plugins.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--text-muted)]">
-              未检测到已安装的全局或项目级反重力插件。可切换到上方「插件市场浏览」直接安装，或点击「从 Claude 一键导入插件」。
+              未检测到已安装的全局或项目级 Antigravity 插件。可切换到上方「插件市场浏览」直接安装，或点击「从 Claude 一键导入插件」。
             </p>
           ) : (
             <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)]">
@@ -469,7 +469,7 @@ export function AgyPluginsPane({
                         disabled={busy}
                         onClick={() =>
                           onConfirm({
-                            title: `卸载反重力插件「${pl.name}」`,
+                            title: `卸载 Antigravity 插件「${pl.name}」`,
                             description: `将执行 agy plugin uninstall ${pl.name}。`,
                             confirmLabel: "卸载",
                             danger: true,
@@ -547,7 +547,7 @@ export function AgyPluginsPane({
                   tone: "danger" as const,
                   onSelect: () =>
                     onConfirm({
-                      title: `卸载反重力插件「${pl.name}」`,
+                      title: `卸载 Antigravity 插件「${pl.name}」`,
                       description: `将执行 agy plugin uninstall ${pl.name}。`,
                       confirmLabel: "卸载",
                       danger: true,
@@ -605,7 +605,7 @@ export function AgyBehaviorHooksPane({
     onBusyChange(true);
     try {
       const rep = await api.trustAgyDirectories([projectPath]);
-      onToast(`已将当前项目加入反重力信任列表（更新 ${rep.updatedPaths} 条）`, "success");
+      onToast(`已将当前项目加入 Antigravity 信任列表（更新 ${rep.updatedPaths} 条）`, "success");
       await onReload();
     } catch (err) {
       onToast(`添加信任失败: ${String(err)}`, "error");
@@ -651,7 +651,7 @@ export function AgyBehaviorHooksPane({
                 </h3>
                 <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                   {profile.behavior.isTrustedWorkspace
-                    ? "当前项目已被反重力 CLI 信任，可直接执行命令与工具。"
+                    ? "当前项目已被 Antigravity 信任，可直接执行命令与工具。"
                     : "当前项目尚未加入 ~/.gemini/antigravity-cli/settings.json 信任列表。"}
                 </p>
               </div>

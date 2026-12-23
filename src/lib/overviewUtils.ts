@@ -52,7 +52,7 @@ export const COL_LIMITS: Record<
   { defaultWidth: number; min: number; max: number; flex?: boolean }
 > = {
   project: { defaultWidth: 204, min: 100, max: 520, flex: true },
-  priority: { defaultWidth: 56, min: 52, max: 84 },
+  priority: { defaultWidth: 68, min: 60, max: 96 },
   stage: { defaultWidth: 88, min: 68, max: 140 },
   health: { defaultWidth: 92, min: 72, max: 200 },
   delivery: { defaultWidth: 88, min: 68, max: 220 },
@@ -583,6 +583,7 @@ export interface OverviewSavedView {
   builtin?: boolean;
   search?: string;
   stageFilter?: LifecycleStage | "all";
+  includeArchived?: boolean;
   healthFilter?: HealthFilter | null;
   attentionOnly?: boolean;
   dormantOnly?: boolean;
@@ -597,9 +598,10 @@ export interface OverviewSavedView {
 export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
   {
     id: "builtin:all",
-    name: "全部",
+    name: "活跃",
     builtin: true,
     stageFilter: "all",
+    includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
     dormantOnly: false,
@@ -611,6 +613,7 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     name: "进行中",
     builtin: true,
     stageFilter: "active",
+    includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
     dormantOnly: false,
@@ -619,9 +622,10 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
   },
   {
     id: "builtin:live_agents",
-    name: "对话中",
+    name: "运行中",
     builtin: true,
     stageFilter: "all",
+    includeArchived: false,
     healthFilter: null,
     attentionOnly: false,
     dormantOnly: false,
@@ -633,6 +637,7 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     name: "需维护",
     builtin: true,
     stageFilter: "all",
+    includeArchived: false,
     healthFilter: null,
     attentionOnly: true,
     dormantOnly: false,
@@ -640,13 +645,14 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     tagFilter: null,
   },
   {
-    id: "builtin:dormant",
-    name: "沉睡",
+    id: "builtin:everything",
+    name: "全部",
     builtin: true,
     stageFilter: "all",
+    includeArchived: true,
     healthFilter: null,
     attentionOnly: false,
-    dormantOnly: true,
+    dormantOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -655,6 +661,7 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
 export interface OverviewFilterSnapshot {
   search: string;
   stageFilter: LifecycleStage | "all";
+  includeArchived?: boolean;
   healthFilter: HealthFilter | null;
   attentionOnly: boolean;
   dormantOnly: boolean;
@@ -672,6 +679,9 @@ export function matchesSavedView(
 ): boolean {
   if ((view.search ?? "") !== cur.search.trim()) return false;
   if (view.stageFilter !== undefined && view.stageFilter !== cur.stageFilter) {
+    return false;
+  }
+  if (Boolean(view.includeArchived) !== Boolean(cur.includeArchived)) {
     return false;
   }
   if (

@@ -1,12 +1,12 @@
 {
   "name": "ai-project-manager",
   "private": true,
-  "version": "2.29.0",
+  "version": "2.30.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "build:installer": "node -e \"const cp=require('child_process'),fs=require('fs'),path=require('path'); cp.execSync('pnpm tauri build --no-bundle', {stdio:'inherit'}); cp.execSync('cargo build --release --manifest-path src-tauri/Cargo.toml --bin aipm', {stdio:'inherit', env:{...process.env, AI_PM_AS_INVOKER:'1'}}); const meta=JSON.parse(cp.execSync('cargo metadata --format-version 1 --no-deps --manifest-path src-tauri/Cargo.toml',{encoding:'utf8'})); const builtAipm=path.join(meta.target_directory,'release','aipm.exe'); const bundleAipm=path.resolve('src-tauri/target/release/aipm.exe'); if(path.resolve(builtAipm)!==path.resolve(bundleAipm)&&fs.existsSync(builtAipm)){fs.mkdirSync(path.dirname(bundleAipm),{recursive:true}); fs.copyFileSync(builtAipm,bundleAipm);} cp.execSync('pnpm tauri bundle --bundles nsis', {stdio:'inherit'});\"",
+    "build:installer": "node -e \"const cp=require('child_process'),fs=require('fs'),path=require('path'); cp.execSync('pnpm tauri build --no-bundle', {stdio:'inherit'}); const meta=JSON.parse(cp.execSync('cargo metadata --format-version 1 --no-deps --manifest-path src-tauri/Cargo.toml',{encoding:'utf8'})); const builtAipm=path.join(meta.target_directory,'release','aipm.exe'); const bundleAipm=path.resolve('src-tauri/target/release/aipm.exe'); if(path.resolve(builtAipm)!==path.resolve(bundleAipm)&&fs.existsSync(builtAipm)){fs.mkdirSync(path.dirname(bundleAipm),{recursive:true}); const same=fs.existsSync(bundleAipm)&&fs.readFileSync(builtAipm).equals(fs.readFileSync(bundleAipm)); if(!same){fs.copyFileSync(builtAipm,bundleAipm);}} cp.execSync('pnpm tauri bundle --bundles nsis', {stdio:'inherit'});\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri"

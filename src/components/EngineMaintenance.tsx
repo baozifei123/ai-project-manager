@@ -55,7 +55,7 @@ export function EngineMaintenance({
   return (
     <div
       role="dialog"
-      aria-label="引擎维护"
+      aria-label="引擎工具"
       aria-modal="true"
       className="absolute inset-0 z-40 flex flex-col bg-[var(--surface-base)]"
     >
@@ -63,15 +63,15 @@ export function EngineMaintenance({
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
             <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>引擎维护</span>
+            <span>引擎工具</span>
           </div>
           <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium">
             {(
               [
-                ["t3", "T3 专项维护"],
-                ["claude", "Claude 维护与回收站"],
-                ["agy", "AGY 维护"],
-                ["codex", "Codex 维护"],
+                ["t3", "T3 Code"],
+                ["claude", "Claude Code"],
+                ["agy", "Antigravity"],
+                ["codex", "Codex"],
               ] as const
             )
               .filter(([id]) => enabledEngines.includes(id))
@@ -136,7 +136,7 @@ export function EngineMaintenance({
             className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-2xs transition hover:bg-[var(--surface-subtle)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            返回会话中心
+            返回会话
           </button>
         </div>
       </div>
@@ -145,7 +145,7 @@ export function EngineMaintenance({
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
-              加载会话中心...
+              加载引擎工具...
             </div>
           }
         >
@@ -162,7 +162,7 @@ export function EngineMaintenance({
               <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
                 <h1 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                   <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                  反重力 CLI 会话
+                  Antigravity 会话
                 </h1>
                 <button
                   type="button"

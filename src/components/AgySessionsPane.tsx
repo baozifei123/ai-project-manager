@@ -140,7 +140,7 @@ export function AgySessionsPane({
             data-search-input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索反重力会话标题、目录、备注..."
+            placeholder="搜索 Antigravity 会话标题、目录、备注..."
             className="w-60 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1 pr-2.5 pl-8 text-xs text-[var(--text-primary)]"
           />
         </div>
@@ -148,7 +148,7 @@ export function AgySessionsPane({
 
       {filtered.length === 0 ? (
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-12 text-center text-xs text-[var(--text-muted)]">
-          暂无匹配的反重力会话记录（来自 ~/.gemini/antigravity-cli/conversation_summaries.db）。
+          暂无匹配的 Antigravity 会话记录（来自 ~/.gemini/antigravity-cli/conversation_summaries.db）。
         </div>
       ) : (
         <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
@@ -336,7 +336,8 @@ export function AgySessionsPane({
                           {
                             archive: !s.isArchived,
                             sessions: [{ engine: "agy", id: s.id }],
-                            sessionsOnly: true,
+                            sessionsOnly: !s.isArchived,
+                            exact: s.isArchived ? true : undefined,
                           },
                           onToast,
                           () => void onReload(true)
@@ -394,7 +395,7 @@ export function AgySessionsPane({
                         disabled={busyId === s.id || s.isLive}
                         onClick={() =>
                           onConfirm({
-                            title: `清理反重力会话「${s.name}」`,
+                            title: `清理 Antigravity 会话「${s.name}」`,
                             description: `将执行 agy conversations clean ${s.id} 清理该历史会话。`,
                             confirmLabel: "确认清理",
                             danger: true,

@@ -76,7 +76,11 @@ describe("aiEngine active engine helpers", () => {
         enabledAiEngines: ["unknown" as never, "codex", "bogus" as never],
       })
     ).toEqual(["codex"]);
-    expect(engineDisplayName("codex")).toBe("Codex CLI");
-    expect(engineShortTag("codex")).toBe("CDX");
+    expect(engineDisplayName("codex")).toBe("Codex");
+    expect(engineShortTag("codex")).toBe("Codex");
+    expect(engineDisplayName("agy")).toBe("Antigravity");
+    expect(engineShortTag("agy")).toBe("AGY");
+    expect(engineDisplayName("claude")).toBe("Claude Code");
+    expect(engineShortTag("claude")).toBe("Claude");
   });
 });

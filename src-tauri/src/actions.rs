@@ -272,16 +272,58 @@ pub fn repair_autostart_if_enabled(silent_launch: bool) {
     }
 }
 
+/// Normalize a filesystem path for Windows `explorer.exe`:
+/// - Converts forward slashes `/` to backslashes `\` (Explorer silently falls back to
+///   "Documents / Home" when given mixed slashes even though `Path::exists()` returns true).
+/// - Strips `\\?\` / `\\?\UNC\` extended verbatim prefixes produced by `fs::canonicalize`,
+///   which `explorer.exe` also rejects silently.
+pub fn normalize_windows_explorer_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let replaced = trimmed.replace('/', "\\");
+    let stripped = if let Some(unc) = replaced.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = replaced.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        replaced
+    };
+    // Preserve drive root like `C:\`, strip redundant trailing backslashes elsewhere
+    if stripped.len() > 3 && stripped.ends_with('\\') {
+        stripped.trim_end_matches('\\').to_string()
+    } else {
+        stripped
+    }
+}
+
 pub fn open_in_explorer(path: &str) -> Result<(), String> {
-    if !Path::new(path).exists() {
-        return Err("路径不存在".to_string());
+    let raw_trimmed = path.trim();
+    if raw_trimmed.is_empty() {
+        return Err("路径为空".to_string());
+    }
+    let p = Path::new(raw_trimmed);
+    if !p.exists() {
+        return Err(format!("路径不存在: {raw_trimmed}"));
     }
     #[cfg(windows)]
     {
-        Command::new("explorer.exe")
-            .arg(path)
-            .spawn()
-            .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+        let resolved = fs::canonicalize(p)
+            .map(|c| normalize_windows_explorer_path(&c.to_string_lossy()))
+            .unwrap_or_else(|_| normalize_windows_explorer_path(raw_trimmed));
+        if p.is_file() {
+            let safe = resolved.replace('"', "");
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{safe}\""))
+                .spawn()
+                .map_err(|e| format!("打开资源管理器定位文件失败: {e}"))?;
+        } else {
+            Command::new("explorer.exe")
+                .arg(&resolved)
+                .spawn()
+                .map_err(|e| format!("打开资源管理器失败: {e}"))?;
+        }
         Ok(())
     }
     #[cfg(not(windows))]
@@ -2694,5 +2736,24 @@ mod tests {
         .unwrap();
         assert!(parsed.get("worktree").is_none());
         assert_eq!(parsed["permissions"]["allow"][0], "Read");
+    }
+
+    #[test]
+    fn test_normalize_windows_explorer_path() {
+        assert_eq!(
+            normalize_windows_explorer_path(
+                r"E:\code\AI项目管理器\src-tauri/target/release/bundle/nsis\"
+            ),
+            r"E:\code\AI项目管理器\src-tauri\target\release\bundle\nsis"
+        );
+        assert_eq!(
+            normalize_windows_explorer_path(r"\\?\E:\code\demo/release\app.exe"),
+            r"E:\code\demo\release\app.exe"
+        );
+        assert_eq!(
+            normalize_windows_explorer_path(r"\\?\UNC\server\share\dir/"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(normalize_windows_explorer_path(r"C:\"), r"C:\");
     }
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import {
+  countSessionViews,
   filterSessions,
   groupSessions,
   isArchived,
@@ -64,10 +65,18 @@ describe("desktop and archive", () => {
       "d",
     ]);
     expect(filterSessions(rows, "archived", "all", "").map((s) => s.id)).toEqual(["b"]);
-    expect(filterSessions(rows, "attention", "all", "DEMO")).toHaveLength(4);
-    expect(filterSessions(rows, "desktop", "all", "正文", undefined, new Set(["codex:b"]))).toEqual([
+    expect(filterSessions(rows, "all", "all", "").map((s) => s.id)).toEqual(["b", "c", "a", "d"]);
+    expect(filterSessions(rows, "attention", "all", "DEMO")).toHaveLength(2);
+    expect(filterSessions(rows, "all", "all", "DEMO")).toHaveLength(4);
+    expect(filterSessions(rows, "all", "all", "正文", undefined, new Set(["codex:b"]))).toEqual([
       rows[1],
     ]);
+    expect(countSessionViews(rows, "codex", "e:\\DEMO")).toEqual({
+      all: 3,
+      attention: 1,
+      desktop: 2,
+      archived: 1,
+    });
     expect(groupSessions([...rows, { ...rows[0], projectId: "p2" }], true)).toHaveLength(2);
     expect(groupSessions(rows, false)).toHaveLength(1);
   });
@@ -129,6 +138,11 @@ describe("desktop and archive", () => {
     const launch = vi.spyOn(api, "openAgyResumeTerminal").mockResolvedValue(undefined);
     try {
       await resumeSession("agy", "s", p.path, true);
+      expect(restore).toHaveBeenCalledWith({
+        archive: false,
+        sessions: [{ engine: "agy", id: "s" }],
+        exact: true,
+      });
       expect(restore.mock.invocationCallOrder[0]).toBeLessThan(launch.mock.invocationCallOrder[0]);
       restore.mockResolvedValueOnce({ errors: ["offline"] } as ArchiveActionReport);
       await expect(resumeSession("agy", "s", p.path, true)).rejects.toThrow("offline");

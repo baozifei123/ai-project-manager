@@ -1,3 +1,5 @@
+import { PromptTemplatePicker } from "./PromptTemplatePicker";
+import { renderProjectPrompt } from "../lib/promptTemplates";
 import {
   CheckCircle2,
   Eye,
@@ -99,7 +101,8 @@ export function BatchMissionModal({
         continue;
       }
       try {
-        await launchEngineWithPrompt(promptEngine, p.path, trimmed, name);
+        const prompt = await renderProjectPrompt(trimmed, p);
+        await launchEngineWithPrompt(promptEngine, p.path, prompt, name);
         out.push({
           id: p.id,
           name,
@@ -315,6 +318,8 @@ export function BatchMissionModal({
                   </button>
                 ))}
               </div>
+              <PromptTemplatePicker onApply={setPromptText} />
+              <p className="text-[11px] text-[var(--text-muted)]">派发时会按每个项目分别填入模板变量。</p>
               <textarea
                 rows={4}
                 value={promptText}

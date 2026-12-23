@@ -1,4 +1,11 @@
-import { isArchived, runArchive, staleDays } from "./lib/archive";
+import {
+  ARCHIVE_CHANGED_EVENT,
+  isArchived,
+  runArchive,
+  staleDays,
+  undoRequest,
+  type SessionView,
+} from "./lib/archive";
 import { getProjectStealthStats } from "./lib/stealthUtils";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
@@ -113,7 +120,7 @@ import {
   type AiUpdateRadarReport,
   type AppSettings,
   type AutoDiscoveredProject,
-  type AutoHideRunInfo,
+  type BookmarkRecord,
   type ChangeKind,
   type GlobalDigestReport,
   type LifecycleStage,
@@ -175,6 +182,11 @@ export function App() {
   const [focusT3ThreadId, setFocusT3ThreadId] = useState<string | null>(null);
   const [sessionsProjectFilter, setSessionsProjectFilter] =
     useState<SessionsProjectFilter | null>(null);
+  const [sessionsInitialView, setSessionsInitialView] =
+    useState<SessionView | null>(null);
+  const [sessionsInitialSearch, setSessionsInitialSearch] =
+    useState<string | null>(null);
+  const [sessionBookmarks, setSessionBookmarks] = useState<BookmarkRecord[]>([]);
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
   const [assetsAutoCheckNonce, setAssetsAutoCheckNonce] = useState(0);
@@ -261,6 +273,46 @@ export function App() {
   });
   const [resizingBlade, setResizingBlade] = useState(false);
 
+  const refreshSessionBookmarks = useCallback(async () => {
+    try {
+      const list = await api.listBookmarks("session");
+      setSessionBookmarks(list);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSessionBookmarks();
+    const unlisten = listen("bookmarks-changed", () => {
+      void refreshSessionBookmarks();
+    }).catch(() => undefined);
+    return () => {
+      void unlisten.then((stop) => stop?.());
+    };
+  }, [refreshSessionBookmarks]);
+
+  const handleOpenFavoritesTab = useCallback(() => {
+    setSelectedProjectId(null);
+    setSessionsProjectFilter(null);
+    setSessionsInitialSearch(null);
+    setSessionsInitialView("favorites");
+    setActiveTab("sessions");
+  }, []);
+
+  const handleOpenBookmarkedSession = useCallback((bm: BookmarkRecord) => {
+    setSelectedProjectId(null);
+    setSessionsProjectFilter(null);
+    setSessionsInitialView("favorites");
+    if (bm.engine === "t3" && bm.rawId) {
+      setFocusT3ThreadId(bm.rawId);
+      setSessionsInitialSearch(null);
+    } else {
+      setSessionsInitialSearch(bm.rawId || bm.titleSnapshot);
+    }
+    setActiveTab("sessions");
+  }, []);
+
   const startBladeResize = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
@@ -327,21 +379,6 @@ export function App() {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const pullingT3StateRef = useRef(false);
-  const [lastAutoHideRun, setLastAutoHideRun] = useState<AutoHideRunInfo | null>(
-    () => {
-      try {
-        const raw = window.localStorage.getItem("ai-pm-last-auto-hide-v1");
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as Partial<AutoHideRunInfo>;
-        if (typeof parsed.at === "string" && typeof parsed.hiddenCount === "number") {
-          return { at: parsed.at, hiddenCount: parsed.hiddenCount };
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    }
-  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [staleArchiveModal, setStaleArchiveModal] = useState<{
     open: boolean;
@@ -604,6 +641,19 @@ export function App() {
     };
   }, [loadStealthOverview, scanAll, syncFastSnapshot]);
 
+  // Keep project list, stealth overview, and T3 activity synced whenever any
+  // view restores/archives a project or auto-promotes an archived project via session restore.
+  useEffect(() => {
+    const onArchiveChanged = () => {
+      void syncFastSnapshot();
+      void loadStealthOverview(true);
+      void refreshT3LinkageState();
+    };
+    window.addEventListener(ARCHIVE_CHANGED_EVENT, onArchiveChanged);
+    return () =>
+      window.removeEventListener(ARCHIVE_CHANGED_EVENT, onArchiveChanged);
+  }, [syncFastSnapshot, loadStealthOverview, refreshT3LinkageState]);
+
   // Low-frequency 45s safety fallback poll (real-time changes are pushed via OS notify watcher)
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -620,80 +670,41 @@ export function App() {
     [settings.theme, settings.visualPreset, settings.uiDensity]
   );
 
-  // Background auto-hide scheduler (initial check 5s after enabling/start, then every 10 minutes)
-  const autoHideEnabled = stealthOverview?.autoHideEnabled ?? false;
-  const autoHideHours = stealthOverview?.autoHideHours ?? 72;
-  const autoHideSkipPinned = stealthOverview?.autoHideSkipPinned ?? true;
-  const autoHideSkipLive = stealthOverview?.autoHideSkipLive ?? true;
-  const autoHideKeepPerProject = stealthOverview?.autoHideKeepPerProject ?? 1;
-
-  const recordAutoHideRun = useCallback((hiddenCount: number) => {
-    const info: AutoHideRunInfo = {
-      at: new Date().toISOString(),
-      hiddenCount,
-    };
-    setLastAutoHideRun(info);
-    try {
-      window.localStorage.setItem("ai-pm-last-auto-hide-v1", JSON.stringify(info));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
+  const archiveBusy = useRef(false);
+  const archiveDays = staleDays(settings);
   useEffect(() => {
-    if (!autoHideEnabled) return;
-    let cancelled = false;
-    const runAutoHide = async () => {
+    if (!settings.autoArchiveIdleSessions) return;
+    const run = async () => {
+      if (archiveBusy.current) return;
+      archiveBusy.current = true;
       try {
-        const rep = await api.smartHideStaleAgentSessions(
-          autoHideHours,
-          autoHideSkipPinned,
-          autoHideSkipLive,
-          autoHideKeepPerProject
-        );
-        if (cancelled) return;
-        recordAutoHideRun(rep.succeeded.length);
-        if (rep.succeeded.length > 0) {
-          await loadStealthOverview(true);
-          const hiddenIds = [...rep.succeeded];
-          pushToast(
-            `定时智能隐身：已自动收起 ${hiddenIds.length} 个超过 ${autoHideHours}h 的会话`,
-            "info",
-            {
+        const report = await api.applyArchiveAction({
+          archive: true, staleDays: archiveDays, sessionsOnly: true,
+        });
+        if (report.sessions.length) {
+          invalidateT3OverviewCache();
+          const warning = report.errors[0] ? " · " + report.errors[0] : "";
+          pushToast("已自动归档 " + report.sessions.length + " 条超期空闲会话" + warning,
+            warning ? "info" : "success", {
               label: "撤销",
-              onClick: async () => {
-                try {
-                  await api.restoreAgentSessions(hiddenIds, null);
-                  await loadStealthOverview(true);
-                  pushToast(`已撤销并恢复 ${hiddenIds.length} 个会话`, "success");
-                } catch (err) {
-                  pushToast(`撤销失败: ${String(err)}`, "error");
-                }
-              },
-            }
-          );
+              onClick: () => void runArchive(undoRequest(report), pushToast, undefined, true),
+            });
+        } else if (report.errors.length) {
+          pushToast("自动归档未完成：" + report.errors[0], "error");
         }
-      } catch {
-        // silent background check
+      } catch (err) {
+        pushToast("自动归档失败：" + String(err), "error");
+      } finally {
+        archiveBusy.current = false;
       }
     };
-    const initialTimer = window.setTimeout(runAutoHide, 5_000);
-    const timer = window.setInterval(runAutoHide, 10 * 60 * 1000);
+    const initial = window.setTimeout(run, 5_000);
+    const timer = window.setInterval(run, 10 * 60_000);
     return () => {
-      cancelled = true;
-      window.clearTimeout(initialTimer);
+      window.clearTimeout(initial);
       window.clearInterval(timer);
     };
-  }, [
-    autoHideEnabled,
-    autoHideHours,
-    autoHideSkipPinned,
-    autoHideSkipLive,
-    autoHideKeepPerProject,
-    loadStealthOverview,
-    pushToast,
-    recordAutoHideRun,
-  ]);
+  }, [settings.autoArchiveIdleSessions, archiveDays, pushToast]);
 
   const handleSelectTab = useCallback(
     (tab: NavTab) => {
@@ -768,6 +779,7 @@ export function App() {
   useEffect(() => {
     const NAV_ORDER: NavTab[] = [
       "overview",
+      "pool",
       "sessions",
       "report",
       "assets",
@@ -820,10 +832,13 @@ export function App() {
           return;
         }
       }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-7]$/.test(e.key)) {
+      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-6]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
-        e.preventDefault();
-        handleSelectTab(NAV_ORDER[idx]);
+        const targetTab = NAV_ORDER[idx];
+        if (targetTab) {
+          e.preventDefault();
+          handleSelectTab(targetTab);
+        }
         return;
       }
       if (e.key === "?" && !mod && !e.altKey) {
@@ -1688,8 +1703,8 @@ export function App() {
     if (engine === "agy") {
       api
         .openAgyContinueTerminal(path)
-        .then(() => pushToast("已启动反重力 CLI 续聊终端 (agy -c)", "success"))
-        .catch((e) => pushToast(`启动反重力续聊失败: ${String(e)}`, "error"));
+        .then(() => pushToast("已启动 Antigravity 续聊终端 (agy -c)", "success"))
+        .catch((e) => pushToast(`启动 Antigravity 续聊失败: ${String(e)}`, "error"));
       return;
     }
     if (engine === "codex") {
@@ -1953,6 +1968,9 @@ export function App() {
             setDetailInitialTab(null);
             setSelectedProjectId(id);
           }}
+          bookmarkedSessions={sessionBookmarks}
+          onOpenBookmarkedSession={handleOpenBookmarkedSession}
+          onOpenFavorites={handleOpenFavoritesTab}
           onOpenShortcuts={() => setShortcutHelpOpen(true)}
           updateRadarOutdatedCount={cachedUpdateRadar?.totalOutdated ?? 0}
           projects={projects}
@@ -1980,7 +1998,7 @@ export function App() {
           setOpenMcp(true);
           handleSelectTab("assets");
         }} />
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <PageErrorBoundary
           resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
           onGoOverview={() => {
@@ -2004,16 +2022,16 @@ export function App() {
                 initialTabNonce={detailInitialTabNonce}
                 backLabel={
                   activeTab === "pool"
-                    ? "返回待改池"
+                    ? "返回待办"
                     : activeTab === "sessions"
-                    ? "返回会话中心"
+                    ? "返回会话"
                     : activeTab === "report"
-                    ? "返回复盘统计"
+                    ? "返回复盘与统计"
                     : activeTab === "assets"
-                    ? "返回 AI 装备库"
+                    ? "返回扩展与工具"
                     : activeTab === "settings"
                     ? "返回设置"
-                    : "返回工作台"
+                    : "返回项目列表"
                 }
                 allGroupNames={allGroupNames}
                 defaultAiEngine={settings.defaultAiEngine ?? "claude"}
@@ -2055,8 +2073,8 @@ export function App() {
                 onToast={pushToast}
               />
             ) : activeTab === "overview" ? (
-              <div className="relative flex h-full w-full overflow-hidden">
-                <div className="min-w-0 flex-1 overflow-hidden">
+              <div className="relative flex h-full min-h-0 w-full flex-1 overflow-hidden">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                   <OverviewPage
                     projects={projects}
                     defaultAiEngine={settings.defaultAiEngine ?? "claude"}
@@ -2154,7 +2172,7 @@ export function App() {
                               window.localStorage.setItem("ai-pm-blade-width-v1", "410");
                             } catch {}
                           }}
-                          title="拖动调整作战舱宽度（双击恢复默认）"
+                          title="拖动调整项目速览宽度（双击恢复默认）"
                           className="group/blade hidden w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-transparent transition hover:bg-[var(--accent-soft)] lg:flex"
                         >
                           <div
@@ -2174,12 +2192,17 @@ export function App() {
                           }
                         >
                           <ProjectMissionBlade
+                          key={inspected.id}
                           project={inspected}
                           refreshNonce={refreshNonce}
                           defaultAiEngine={settings.defaultAiEngine ?? "claude"}
                           enabledAiEngines={getEnabledEngines(settings)}
                           stealthOverview={stealthOverview}
                           t3ActivityMap={t3ActivityMap}
+                          onStealthChanged={() => {
+                            void loadStealthOverview(true);
+                            void refreshT3LinkageState();
+                          }}
                           onClose={() => setInspectedProjectId(null)}
                           onOpenFullDetail={(id, tab) => {
                             setDetailInitialTab(tab ?? null);
@@ -2221,11 +2244,16 @@ export function App() {
                 settings={settings}
                 stealthOverview={stealthOverview}
                 stealthLoading={stealthLoading}
-                lastAutoHideRun={lastAutoHideRun}
                 initialFocusT3ThreadId={focusT3ThreadId}
                 onClearInitialFocusT3Thread={() => setFocusT3ThreadId(null)}
                 initialProjectFilter={sessionsProjectFilter}
                 onClearInitialProjectFilter={() => setSessionsProjectFilter(null)}
+                initialView={sessionsInitialView}
+                onClearInitialView={() => setSessionsInitialView(null)}
+                initialSearchQuery={sessionsInitialSearch}
+                onClearInitialSearchQuery={() => setSessionsInitialSearch(null)}
+                bookmarks={sessionBookmarks}
+                onBookmarksChanged={() => void refreshSessionBookmarks()}
                 onSettingsSaved={(s) => setSettings(s)}
                 onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
@@ -2474,6 +2502,9 @@ export function App() {
               setActiveTab("sessions");
               setSelectedProjectId(null);
             }}
+            bookmarks={sessionBookmarks}
+            onOpenBookmarkedSession={handleOpenBookmarkedSession}
+            onOpenFavorites={handleOpenFavoritesTab}
             t3HomeOverride={settings.t3codeHomePath?.trim() || null}
             onToast={pushToast}
           />

@@ -29,11 +29,11 @@ import { BrandLogo } from "./BrandLogo";
 import type { NavTab } from "./Sidebar";
 
 const TAB_LABELS: Record<NavTab, string> = {
-  overview: "工作台",
-  pool: "待改池",
-  sessions: "会话中心",
-  report: "复盘统计",
-  assets: "AI 装备库",
+  overview: "项目",
+  pool: "待办",
+  sessions: "会话",
+  report: "复盘与统计",
+  assets: "扩展与工具",
   settings: "设置",
 };
 
@@ -763,7 +763,7 @@ export function TitleBar({
                       <div className="flex items-center gap-2">
                         <Blocks className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                         <span className="text-[var(--text-primary)]">
-                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项 AI 装备库资产可更新
+                          有 <strong className="font-mono">{updateRadarOutdatedCount}</strong> 项扩展与工具可更新
                         </span>
                       </div>
                       <button

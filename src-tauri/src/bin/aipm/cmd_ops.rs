@@ -1,5 +1,6 @@
 use crate::common::{print_output, ParsedArgs};
 use crate::help::module_help;
+use ai_project_manager_lib::backup_snapshots;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::git_ops;
 use ai_project_manager_lib::models::BackupPayload;
@@ -9,11 +10,40 @@ use std::path::Path;
 
 pub fn handle_backup(
     db: &Database,
+    db_path: &Path,
     sub: &str,
     args: &ParsedArgs,
     as_json: bool,
 ) -> Result<(), String> {
     match sub {
+        "snapshots" => {
+            let list = backup_snapshots::list_backup_snapshots(db_path)?;
+            let human = list.iter().map(|m| format!("{}  项目 {} · 待办 {} · 进展 {}",
+                m.filename, m.project_count, m.change_item_count, m.progress_count))
+                .collect::<Vec<_>>().join("\n");
+            print_output(as_json, &json!(list), if list.is_empty() { "暂无本地快照" } else { &human });
+            Ok(())
+        }
+        "restore-snapshot" => {
+            if args.bools.iter().any(|k| !matches!(k.as_str(), "dry-run" | "json"))
+                || args.flags.keys().any(|k| !matches!(k.as_str(), "db" | "t3-home"))
+            {
+                return Err("还原快照参数无效，预览请使用 --dry-run".into());
+            }
+            let [name] = args.positionals.as_slice() else {
+                return Err("请提供一个快照文件名".into());
+            };
+            let meta = backup_snapshots::inspect_snapshot(db_path, name)?;
+            let dry = args.has("dry-run");
+            let safety = if dry { None } else {
+                Some(backup_snapshots::restore_backup_snapshot(db, db_path, name)?)
+            };
+            let human = format!("{} {} · 项目 {} · 待办 {} · 进展 {}",
+                if dry { "预览" } else { "已还原" }, name,
+                meta.project_count, meta.change_item_count, meta.progress_count);
+            print_output(as_json, &json!({"dryRun":dry,"snapshot":meta,"safetySnapshot":safety}), &human);
+            Ok(())
+        }
         "export" => {
             let out_path = args
                 .positionals
@@ -367,4 +397,22 @@ pub fn handle_batch(
     }
     print_output(as_json, &val, &lines.join("\n"));
     Ok(())
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn restore_preview_neither_imports_nor_creates_a_safety_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data.db");
+        let db = Database::open_in_memory().unwrap();
+        let snapshot = backup_snapshots::create_manual_snapshot(&db, &path).unwrap();
+        db.upsert_discovered_project("E:/new-project", true).unwrap();
+        let args = ParsedArgs::parse(&[snapshot.filename, "--dry-run".into(), "--json".into()]);
+        handle_backup(&db, &path, "restore-snapshot", &args, true).unwrap();
+        assert_eq!(db.list_projects().unwrap().len(), 1);
+        assert_eq!(backup_snapshots::list_backup_snapshots(&path).unwrap().len(), 1);
+    }
 }

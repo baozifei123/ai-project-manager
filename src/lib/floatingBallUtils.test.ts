@@ -282,4 +282,48 @@ describe("floatingBallUtils", () => {
     });
     expect(floatingBallStatusSublabel(manualUnread, now).label).toBe("标记未读");
   });
+
+  it("classifies, styles, sorts, and labels waiting background-task sessions without red dots", () => {
+    const now = Date.parse("2026-12-17T06:00:00Z");
+    const waiting = mk({
+      id: "wait1",
+      state: "waiting",
+      isLive: true,
+      isUnread: false,
+      waitingTaskCount: 1,
+      waitingTaskTitle: "pnpm build:installer",
+      startedAt: "2026-12-17T05:56:00Z",
+    });
+    const working = mk({ id: "work1", state: "working", isLive: true });
+    const pendingDecision = mk({
+      id: "dec1",
+      state: "completed",
+      isLive: false,
+      isUnread: false,
+      isStickyIssue: true,
+      needsReply: true,
+    });
+
+    expect(classifyFloatingBallSession(waiting, now)).toBe("waiting");
+    // Even if stale flags existed, live waiting never degrades into unread/needs_reply
+    expect(
+      classifyFloatingBallSession({ ...waiting, isUnread: true, needsReply: true }, now)
+    ).toBe("waiting");
+
+    const row = floatingBallRowPresentation(waiting, now);
+    expect(row.dotClass).toBe("bg-cyan-400");
+    expect(row.actionLabel).toBe("等待中");
+
+    expect(floatingBallStatusSublabel(waiting, now).label).toBe("等待中 · 4m");
+    expect(
+      floatingBallStatusSublabel({ ...waiting, waitingTaskCount: 2 }, now).label
+    ).toBe("等待中×2 · 4m");
+    expect(
+      floatingBallStatusSublabel({ ...waiting, startedAt: null }, now).label
+    ).toBe("等待中 · 后台任务");
+
+    expect(
+      sortFloatingBallSessions([pendingDecision, waiting, working], now).map((x) => x.id)
+    ).toEqual(["work1", "wait1", "dec1"]);
+  });
 });

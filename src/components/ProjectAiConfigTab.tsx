@@ -546,7 +546,7 @@ export function ProjectAiConfigTab({
                 engineView === "agy" ? "text-white" : "text-[var(--accent)]"
               }`}
             />
-            反重力 AGY (.agents / GEMINI.md)
+            Antigravity (.agents / GEMINI.md)
           </button>
         )}
         {codexEnabled && (
@@ -607,7 +607,7 @@ export function ProjectAiConfigTab({
         <Suspense
           fallback={
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-6 text-xs text-[var(--text-muted)]">
-              正在加载反重力 AGY 配置工作台...
+              正在加载 Antigravity 配置...
             </div>
           }
         >
@@ -863,12 +863,12 @@ export function ProjectAiConfigTab({
 
       onToast(
         summaryParts.length > 0
-          ? `已一键对齐到反重力 AGY：${summaryParts.join(" · ")}`
+          ? `已一键对齐到 Antigravity：${summaryParts.join(" · ")}`
           : "当前可自动同步的差异已全部对齐（SSE / 影子副本需手动处理）",
         summaryParts.length > 0 ? "success" : "info"
       );
     } catch (err) {
-      onToast(`一键同步到反重力失败: ${String(err)}`, "error");
+      onToast(`一键同步到 Antigravity 失败: ${String(err)}`, "error");
     } finally {
       setBusy(null);
     }
@@ -1289,7 +1289,7 @@ export function ProjectAiConfigTab({
                   data-testid="parity-sync-agy-btn"
                   disabled={busy === "parity-sync-agy"}
                   onClick={() => void handleSyncParityToAgy()}
-                  title="自动同步缺失的兼容 MCP（含密钥自动 .git/info/exclude）、项目 Skills 及 GEMINI.md 链接到反重力 AGY"
+                  title="自动同步缺失的兼容 MCP（含密钥自动 .git/info/exclude）、项目 Skills 及 GEMINI.md 链接到 Antigravity"
                   className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Sparkles className="h-2.5 w-2.5" />
@@ -1301,7 +1301,7 @@ export function ProjectAiConfigTab({
                 onClick={() => setEngineView("agy")}
                 className="inline-flex items-center gap-0.5 rounded-md bg-[var(--accent-solid)] px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[var(--accent-solid)]"
               >
-                去反重力处理
+                去 Antigravity 处理
                 <ArrowRight className="h-2.5 w-2.5" />
               </button>
             </div>

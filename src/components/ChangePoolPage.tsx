@@ -196,7 +196,7 @@ export function ChangePoolPage({
       setItems(data);
       setCachedChangePool(includeClosed, data);
     } catch (err) {
-      if (!silent) onToast(`加载全局待改池失败: ${String(err)}`, "error");
+      if (!silent) onToast(`加载待办列表失败: ${String(err)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -344,7 +344,7 @@ export function ChangePoolPage({
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
-              待改池
+              待办
             </h1>
             <span className="font-mono text-xs text-[var(--text-muted)]">
               {filtered.length}
@@ -741,7 +741,7 @@ export function ChangePoolPage({
 
         {loading && items.length === 0 ? (
           <div className="py-16 text-center text-xs text-[var(--text-muted)]">
-            正在加载待改池...
+            正在加载待办...
           </div>
         ) : filtered.length === 0 ? (
           <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
@@ -1358,7 +1358,7 @@ export function ChangePoolPage({
             dispatchEntries.push({
               type: "item",
               id: "dispatch-agy",
-              label: "派发给反重力 AGY",
+              label: "派发给 Antigravity (AGY)",
               icon: <Sparkles className="h-3.5 w-3.5" />,
               tone: "indigo",
               onSelect: () => void dispatchToEngine("agy", false),

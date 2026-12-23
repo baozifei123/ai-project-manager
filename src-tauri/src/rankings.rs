@@ -585,6 +585,8 @@ pub fn compute_rankings_snapshot(
                 is_running: t.is_running,
                 active_subagent_count: 0,
                 active_subagent_title: None,
+                waiting_task_count: 0,
+                waiting_task_title: None,
                 is_pinned: t.is_pinned,
                 pinned_at: None,
                 is_archived: t.is_archived,

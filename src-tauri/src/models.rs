@@ -1393,7 +1393,25 @@ pub struct ProjectDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PromptTemplate {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
+    pub auto_archive_idle_sessions: bool,
+    #[serde(default)]
+    pub prompt_templates: Option<Vec<PromptTemplate>>,
     pub editor_command: String,
     pub terminal_command: String,
     pub theme: String,
@@ -1637,6 +1655,8 @@ impl Default for AppSettings {
             t3_context_zombie_idle_days: default_t3_context_zombie_idle_days(),
             t3_context_notify_enabled: true,
             stale_archive_days: default_stale_archive_days(),
+            auto_archive_idle_sessions: false,
+            prompt_templates: None,
         }
     }
 }
@@ -1647,6 +1667,8 @@ pub struct T3ProjectActivitySummary {
     pub workspace_root: String,
     pub active_threads: usize,
     pub running_threads: usize,
+    #[serde(default)]
+    pub archived_threads: usize,
     pub last_active_ts: Option<i64>,
     #[serde(default)]
     pub is_archived: bool,
@@ -1889,6 +1911,134 @@ pub struct SaveRetroArchiveInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ShowcaseOverrideRecord {
+    pub item_key: String,
+    /// `"project"` | `"cli"` | `"skill"`
+    pub item_kind: String,
+    /// `"auto"` | `"include"` | `"exclude"`
+    pub inclusion: String,
+    pub is_flagship: bool,
+    /// `"desktop"` | `"cli"` | `"skill"` | `"office"` | `"web"` | `"automation"` | `"knowledge"`
+    pub category: Option<String>,
+    pub pitch: Option<String>,
+    #[serde(default)]
+    pub highlights: Vec<String>,
+    pub cover_image: Option<String>,
+    pub display_name_override: Option<String>,
+    pub group_override: Option<String>,
+    pub updated_at: String,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertShowcaseOverrideInput {
+    pub item_key: String,
+    pub item_kind: String,
+    pub inclusion: Option<String>,
+    pub is_flagship: Option<bool>,
+    /// Outer `Option`: `None` = absent/unchanged; `Some(None)` = explicit `null` (clear to auto); `Some(Some(v))` = set.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub category: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub pitch: Option<Option<String>>,
+    pub highlights: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub display_name_override: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub group_override: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShowcaseMilestoneRecord {
+    pub id: String,
+    pub item_key: String,
+    /// Local date `"YYYY-MM-DD"`
+    pub date: String,
+    pub version: Option<String>,
+    pub title: String,
+    pub detail: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddShowcaseMilestoneInput {
+    pub item_key: String,
+    pub date: String,
+    pub version: Option<String>,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+/// Extensible local bookmark record (`entity_kind` = `"session"` | `"project"` | `"showcase"` | ...).
+/// Purely local to AI Project Manager SQLite; decoupled from engine pin/archive state and
+/// stores a lightweight metadata snapshot so bookmarks survive source deletion/cleanup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkRecord {
+    pub id: String,
+    pub entity_kind: String,
+    pub entity_key: String,
+    #[serde(default)]
+    pub engine: Option<String>,
+    #[serde(default)]
+    pub raw_id: Option<String>,
+    #[serde(default)]
+    pub title_snapshot: String,
+    #[serde(default)]
+    pub subtitle_snapshot: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub project_path: Option<String>,
+    #[serde(default)]
+    pub source_updated_at: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertBookmarkInput {
+    pub entity_kind: String,
+    pub entity_key: String,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub engine: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub raw_id: Option<Option<String>>,
+    pub title_snapshot: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub subtitle_snapshot: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub project_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub project_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub project_path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub source_updated_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub note: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupPayload {
     #[serde(default)]
     pub agy_archived_sessions: Vec<crate::archive::AgyArchive>,
@@ -1910,6 +2060,12 @@ pub struct BackupPayload {
     pub project_skill_provenance: Vec<ProjectSkillProvenance>,
     #[serde(default)]
     pub retro_archives: Vec<RetroArchiveRecord>,
+    #[serde(default)]
+    pub showcase_overrides: Vec<ShowcaseOverrideRecord>,
+    #[serde(default)]
+    pub showcase_milestones: Vec<ShowcaseMilestoneRecord>,
+    #[serde(default)]
+    pub bookmarks: Vec<BookmarkRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

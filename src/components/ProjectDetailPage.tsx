@@ -13,8 +13,6 @@ import {
   Code2,
   Copy,
   Edit3,
-  Eye,
-  EyeOff,
   Flag,
   FolderOpen,
   FolderSync,
@@ -54,7 +52,6 @@ import {
   buildChangeDraftFromT3Thread,
   lookupT3ActivityForProject,
 } from "../lib/sessionLinkage";
-import { getProjectStealthStats } from "../lib/stealthUtils";
 import { ProjectSessionsStrip } from "./ProjectSessionsStrip";
 import { ProjectTokenStrip } from "./ProjectTokenStrip";
 import {
@@ -142,7 +139,7 @@ export function ProjectDetailPage({
   refreshNonce,
   initialTab,
   initialTabNonce,
-  backLabel = "返回工作台",
+  backLabel = "返回项目列表",
   allGroupNames = [],
   defaultAiEngine = "claude",
   enabledAiEngines = ["claude", "agy", "t3"],
@@ -196,7 +193,6 @@ export function ProjectDetailPage({
   );
   const changeCtxMenu = useContextMenu<ChangeItem>();
   const tabOwnerRef = useRef<string | null>(null);
-  const [stealthBusy, setStealthBusy] = useState(false);
   const [healthExpanded, setHealthExpanded] = useState<boolean>(() => {
     try {
       const saved = window.localStorage.getItem("ai-pm-detail-env-expanded-v1");
@@ -1214,60 +1210,6 @@ export function ProjectDetailPage({
     }
   };
 
-  const stealthStats = getProjectStealthStats(stealthOverview, view.path);
-
-  const runHideProjectAgents = async (forceWorking: boolean) => {
-    setStealthBusy(true);
-    try {
-      const rep = await api.hideProjectAgentSessions(view.path, forceWorking);
-      if (rep.failed.length > 0) {
-        onToast(rep.failed.join("；"), "error");
-      } else {
-        onToast(`【${title}】${rep.message}`, "success");
-      }
-      onStealthChanged();
-    } catch (err) {
-      onToast(`隐身失败: ${String(err)}`, "error");
-    } finally {
-      setStealthBusy(false);
-    }
-  };
-
-  const handleProjectStealthHide = () => {
-    const nonWorkingCount =
-      stealthStats.visible.length - stealthStats.workingLiveCount;
-    if (stealthStats.workingLiveCount > 0 && nonWorkingCount === 0) {
-      onConfirm({
-        title: `强制中止并隐身「${title}」的 Agent 会话`,
-        description: `该项目在 Agent View 中仅有 ${stealthStats.workingLiveCount} 条正在运行中（working）的会话。\n\n确认强制中止后台进程并隐身吗？（~/.claude/projects/ 对话记录完好保留）`,
-        confirmLabel: "确认强停并隐身",
-        danger: true,
-        onConfirm: async () => {
-          await runHideProjectAgents(true);
-        },
-      });
-      return;
-    }
-    runHideProjectAgents(false);
-  };
-
-  const handleProjectStealthRestore = async () => {
-    setStealthBusy(true);
-    try {
-      const rep = await api.restoreProjectAgentSessions(view.path, null);
-      if (rep.failed.length > 0) {
-        onToast(rep.failed.join("；"), "error");
-      } else {
-        onToast(`【${title}】${rep.message}`, "success");
-      }
-      onStealthChanged();
-    } catch (err) {
-      onToast(`恢复失败: ${String(err)}`, "error");
-    } finally {
-      setStealthBusy(false);
-    }
-  };
-
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Compact Single-Row Header */}
@@ -1384,7 +1326,7 @@ export function ProjectDetailPage({
                 ) : (
                   <Archive className="h-3.5 w-3.5" />
                 )}
-                <span>{isArchived(view) ? "恢复到桌面" : "归档项目"}</span>
+                <span>{isArchived(view) ? "取消归档" : "归档项目"}</span>
               </button>
               {/* Compact Properties Popover */}
               <div ref={metaMenuRef} className="relative">
@@ -1637,7 +1579,7 @@ export function ProjectDetailPage({
                                 enabledAiEngines,
                               });
                               if (def === "t3") return "T3 Code";
-                              if (def === "agy") return "反重力";
+                              if (def === "agy") return "AGY";
                               if (def === "codex") return "Codex";
                               return "Claude";
                             })()}
@@ -1647,7 +1589,7 @@ export function ProjectDetailPage({
                             <option value="claude">Claude Code</option>
                           )}
                           {enabledAiEngines.includes("agy") && (
-                            <option value="agy">反重力 CLI (agy)</option>
+                            <option value="agy">Antigravity (agy)</option>
                           )}
                           {enabledAiEngines.includes("t3") && (
                             <option value="t3">T3 Code</option>
@@ -1690,28 +1632,6 @@ export function ProjectDetailPage({
 
           {/* Right Quick Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {stealthStats.hidden.length > 0 && (
-              <button
-                onClick={handleProjectStealthRestore}
-                disabled={stealthBusy}
-                title="恢复该项目在 Claude Agent View 中被隐身的会话"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <Eye className="h-3.5 w-3.5" />
-                恢复 ({stealthStats.hidden.length})
-              </button>
-            )}
-            {stealthStats.visible.length > 0 && (
-              <button
-                onClick={handleProjectStealthHide}
-                disabled={stealthBusy}
-                title="将该项目在 Claude Agent View 中的会话全部隐身（运行中任务自动保护）"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/35 bg-violet-500/10 px-2.5 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 disabled:opacity-60 dark:text-violet-300"
-              >
-                <EyeOff className="h-3.5 w-3.5" />
-                隐身
-              </button>
-            )}
             {!view.isMissing && (
               <>
                 <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
@@ -1786,7 +1706,7 @@ export function ProjectDetailPage({
                             isT3
                               ? "在 T3 Code 桌面端打开并聚焦该项目（t3 app）"
                               : isAgy
-                              ? "打开终端续聊反重力最新对话（agy --continue）"
+                              ? "打开终端续聊 Antigravity 最新对话（agy --continue）"
                               : isCodex
                               ? "打开终端续聊 Codex 最新对话（codex resume --last）"
                               : "打开终端续聊 Claude 最新对话（claude --continue）"
@@ -1811,7 +1731,7 @@ export function ProjectDetailPage({
                           {isT3
                             ? "T3 打开"
                             : isAgy
-                            ? "反重力续聊"
+                            ? "AGY 续聊"
                             : isCodex
                             ? "Codex 续聊"
                             : "续聊"}
@@ -1938,7 +1858,7 @@ export function ProjectDetailPage({
                       {enabledAiEngines.includes("agy") && (
                       <div className="border-b border-[var(--border-hairline)] p-1.5">
                         <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)]">
-                          反重力 CLI (agy)
+                          Antigravity (agy)
                         </div>
                         <button
                           type="button"
@@ -1947,13 +1867,13 @@ export function ProjectDetailPage({
                             api
                               .openAgyInitTerminal(view.path)
                               .then(() =>
-                                onToast("已在终端打开新反重力对话 (agy)", "success")
+                                onToast("已在终端打开新 Antigravity 对话 (agy)", "success")
                               )
                               .catch((e) => onToast(String(e), "error"));
                           }}
                           className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                         >
-                          <span>打开新对话 (反重力)</span>
+                          <span>打开新对话 (Antigravity)</span>
                           <span className="font-mono text-[10px] opacity-75">agy</span>
                         </button>
                         <button
@@ -1969,7 +1889,7 @@ export function ProjectDetailPage({
                           }}
                           className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
                         >
-                          <span>续聊最新反重力对话</span>
+                          <span>续聊最新 Antigravity 对话</span>
                           <span className="font-mono text-[10px] text-[var(--text-muted)]">
                             agy -c
                           </span>
@@ -2188,14 +2108,14 @@ export function ProjectDetailPage({
         <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-[var(--border-hairline)] pt-2.5">
           {(
             [
-              ["overview", "工作台", LayoutDashboard, null],
+              ["overview", "概览", LayoutDashboard, null],
               [
                 "git_workflow",
-                "Git 工作流",
+                "Git 与交付",
                 GitBranch,
                 view.health.git.dirtyCount > 0 ? view.health.git.dirtyCount : null,
               ],
-              ["ai_profile", "AI 配置 & 工具", Plug, null],
+              ["ai_profile", "AI 配置", Plug, null],
               [
                 "docs_memory",
                 "文档与记忆",
@@ -2298,7 +2218,7 @@ export function ProjectDetailPage({
           <Suspense
             fallback={
               <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-                加载 Git 工作流...
+                加载 Git 与交付...
               </div>
             }
           >
@@ -2365,6 +2285,7 @@ export function ProjectDetailPage({
             projectId={view.id}
             projectName={projectTitle(view)}
             projectPath={view.path}
+            projectArchived={isArchived(view)}
             enabledAiEngines={enabledAiEngines}
             stealthOverview={stealthOverview}
             t3Activity={lookupT3ActivityForProject(t3ActivityMap, view.path)}
@@ -3952,7 +3873,7 @@ export function ProjectDetailPage({
             dispatchEntries.push({
               type: "item",
               id: "detail-dispatch-agy",
-              label: "派发给反重力 AGY",
+              label: "派发给 Antigravity (AGY)",
               icon: <Sparkles className="h-3.5 w-3.5" />,
               tone: "indigo",
               onSelect: () => void dispatchToEngine("agy", false),

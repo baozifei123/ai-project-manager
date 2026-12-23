@@ -14,9 +14,11 @@ import type {
   AiEngine,
   AiPresetPayload,
   AppSettings,
+  BackupSnapshot,
   AutostartStatus,
   BatchActionReport,
   BatchCommandReport,
+  BookmarkRecord,
   ChangeItem,
   ChangeKind,
   ChangeStatus,
@@ -115,6 +117,9 @@ import type {
   TokenRangeOverview,
   TokenSessionLeaderboard,
   AiUpdateRadarReport,
+  AssetActionReport,
+  AssetEnginePatch,
+  AssetGovernanceSnapshot,
   GlobalAiAssetsInventory,
   PluginUpdateExecResult,
   ProjectValueTier,
@@ -122,6 +127,13 @@ import type {
   RankingsSnapshot,
   RetroArchiveRecord,
   SaveRetroArchiveInput,
+  ShowcaseMilestoneRecord,
+  ShowcaseOverrideRecord,
+  ShowcaseRequest,
+  ShowcaseSnapshot,
+  AddShowcaseMilestoneInput,
+  UpsertBookmarkInput,
+  UpsertShowcaseOverrideInput,
   TelemetryStatus, ArchiveRequest, ArchiveActionReport,
 } from "./types";
 
@@ -661,6 +673,9 @@ export const api = {
   getAutostartStatus: () => invoke<AutostartStatus>("get_autostart_status"),
   repairAutostart: (silentLaunch: boolean) =>
     invoke<AutostartStatus>("repair_autostart", { silentLaunch }),
+  listBackupSnapshots: () => invoke<BackupSnapshot[]>("list_backup_snapshots"),
+  createBackupSnapshot: () => invoke<BackupSnapshot>("create_backup_snapshot"),
+  restoreBackupSnapshot: (filename: string) => invoke<BackupSnapshot>("restore_backup_snapshot", { filename }),
   exportBackupToFile: (filePath: string) =>
     invoke<string>("export_backup_to_file", { filePath }),
   importBackupFromFile: (filePath: string) =>
@@ -1464,6 +1479,14 @@ export const api = {
     });
     return selected ?? null;
   },
+  pickSaveHtmlFile: async (defaultName: string): Promise<string | null> => {
+    const selected = await save({
+      title: "导出单文件成果展板 (HTML)",
+      defaultPath: defaultName,
+      filters: [{ name: "HTML 网页", extensions: ["html"] }],
+    });
+    return selected ?? null;
+  },
 
   // Native dialogs
   pickDirectory: async (title: string): Promise<string | null> => {
@@ -1540,6 +1563,34 @@ export const api = {
     }),
   updateClaudePlugin: (pluginId: string) =>
     invoke<PluginUpdateExecResult>("update_claude_plugin", { pluginId }),
+  getAssetGovernanceSnapshot: () =>
+    invoke<AssetGovernanceSnapshot>("get_asset_governance_snapshot"),
+  refreshAssetUsageStats: () =>
+    invoke<AssetGovernanceSnapshot>("refresh_asset_usage_stats"),
+  setAssetGovernanceMeta: (
+    assetKind: "skill" | "mcp",
+    assetId: string,
+    category?: string | null,
+    customTags?: string[] | null
+  ) =>
+    invoke<void>("set_asset_governance_meta", {
+      assetKind,
+      assetId,
+      category: category ?? null,
+      customTags: customTags ?? null,
+    }),
+  setGlobalSkillEngines: (skillDirs: string[], patch: AssetEnginePatch) =>
+    invoke<AssetActionReport>("set_global_skill_engines", { skillDirs, patch }),
+  setGlobalMcpEngines: (mcpNames: string[], patch: AssetEnginePatch) =>
+    invoke<AssetActionReport>("set_global_mcp_engines", { mcpNames, patch }),
+  trashGlobalSkills: (skillDirs: string[]) =>
+    invoke<AssetActionReport>("trash_global_skills", { skillDirs }),
+  trashGlobalMcps: (mcpNames: string[]) =>
+    invoke<AssetActionReport>("trash_global_mcps", { mcpNames }),
+  restoreTrashedAsset: (trashId: string) =>
+    invoke<AssetActionReport>("restore_trashed_asset", { trashId }),
+  purgeTrashedAssets: (trashIds: string[]) =>
+    invoke<AssetActionReport>("purge_trashed_assets", { trashIds }),
   getRankingsSnapshot: (request?: RankingsRequest | null) =>
     invoke<RankingsSnapshot>("get_rankings_snapshot", {
       request: request ?? null,
@@ -1579,6 +1630,34 @@ export const api = {
     }),
   deleteRetroArchive: (id: string) =>
     invoke<void>("delete_retro_archive", { id }),
+  getShowcaseSnapshot: (request?: ShowcaseRequest | null) =>
+    invoke<ShowcaseSnapshot>("get_showcase_snapshot", {
+      request: request ?? null,
+    }),
+  upsertShowcaseOverride: (input: UpsertShowcaseOverrideInput) =>
+    invoke<ShowcaseOverrideRecord>("upsert_showcase_override", { input }),
+  setShowcaseCover: (
+    itemKey: string,
+    itemKind: string,
+    dataUrl: string | null
+  ) =>
+    invoke<ShowcaseOverrideRecord>("set_showcase_cover", {
+      itemKey,
+      itemKind,
+      dataUrl,
+    }),
+  addShowcaseMilestone: (input: AddShowcaseMilestoneInput) =>
+    invoke<ShowcaseMilestoneRecord>("add_showcase_milestone", { input }),
+  deleteShowcaseMilestone: (id: string) =>
+    invoke<void>("delete_showcase_milestone", { id }),
+  listBookmarks: (entityKind?: string | null) =>
+    invoke<BookmarkRecord[]>("list_bookmarks", {
+      entityKind: entityKind ?? null,
+    }),
+  upsertBookmark: (input: UpsertBookmarkInput) =>
+    invoke<BookmarkRecord>("upsert_bookmark", { input }),
+  removeBookmark: (entityKind: string, entityKey: string) =>
+    invoke<boolean>("remove_bookmark", { entityKind, entityKey }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

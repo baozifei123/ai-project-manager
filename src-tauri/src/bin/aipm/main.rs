@@ -1,6 +1,8 @@
 mod cmd_ai;
+mod cmd_archive;
 mod cmd_cli;
 mod cmd_doctor;
+mod cmd_fav;
 mod cmd_log_stats;
 mod cmd_ops;
 mod cmd_project;
@@ -51,13 +53,14 @@ fn run() -> Result<(), (String, bool)> {
         .map_err(|e| (format!("打开数据库失败 ({}): {e}", db_path.display()), as_json))?;
 
     let result = match module {
+        "archive" => cmd_archive::handle_archive(&db, &parsed_all, as_json),
         "sync" => cmd_sync_stealth::handle_sync(&db, &parsed_all, as_json),
         "restore" => cmd_sync_stealth::handle_restore(&db, &parsed_all, as_json),
         "search" => cmd_search::handle_search(&db, &parsed_all, as_json),
         "doctor" => cmd_doctor::handle_doctor(&db, &db_path, &parsed_all, as_json),
         "digest" => cmd_ops::handle_digest(&db, &parsed_all, as_json),
         "report" => cmd_ops::handle_report(&db, &parsed_all, as_json),
-        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" | "ai" | "backup" | "batch" => {
+        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" | "ai" | "backup" | "batch" | "fav" => {
             if rest.is_empty() {
                 println!("{}", module_help(module));
                 return Ok(());
@@ -77,8 +80,9 @@ fn run() -> Result<(), (String, bool)> {
                 "t3" => cmd_t3::handle_t3(&db, sub, &sub_args, as_json),
                 "cli" => cmd_cli::handle_cli(&db, sub, &sub_args, as_json),
                 "ai" => cmd_ai::handle_ai(&db, sub, &sub_args, as_json),
-                "backup" => cmd_ops::handle_backup(&db, sub, &sub_args, as_json),
+                "backup" => cmd_ops::handle_backup(&db, &db_path, sub, &sub_args, as_json),
                 "batch" => cmd_ops::handle_batch(&db, sub, &sub_args, as_json),
+                "fav" => cmd_fav::handle_fav(&db, sub, &sub_args, as_json),
                 _ => unreachable!(),
             }
         }

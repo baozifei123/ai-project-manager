@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
+  relayArchiveKey,
   buildCrossEngineRelayPrompt,
   buildResumeContextSnapshot,
 } from "./contextRelay";
 import type { ChangeItem, ProgressEntry, ProjectView } from "../types";
+
+describe("接力后归档原会话", () => {
+  it("四个引擎分别选择正确的会话标识，Claude 优先使用任务 ID", () => {
+    const source = { sourceSessionId: "session", sourceJobId: "job", sourceT3ThreadId: "thread" };
+    for (const engine of ["t3", "claude", "agy", "codex"] as const) {
+      expect(relayArchiveKey({ ...source, sourceEngine: engine })).toEqual({
+        engine, id: engine === "t3" ? "thread" : engine === "claude" ? "job" : "session",
+      });
+      expect(relayArchiveKey({ ...source, sourceEngine: engine, isSourceRunning: true })).toBeNull();
+    }
+    expect(relayArchiveKey({ sourceEngine: "claude", sourceSessionId: "s" })?.id).toBe("s");
+    expect(relayArchiveKey({ sourceEngine: "t3", sourceSessionId: "s" })).toBeNull();
+    expect(relayArchiveKey({ sourceEngine: "agy", sourceSessionId: " " })).toBeNull();
+  });
+});
 
 const mockProject = {
   id: "p-1",
@@ -84,7 +100,7 @@ describe("contextRelay", () => {
       openChanges: mockChanges,
       extraNote: "请重点补齐单测",
     });
-    expect(prompt).toContain("Claude Code → Codex CLI");
+    expect(prompt).toContain("Claude Code → Codex");
     expect(prompt).toContain("已完成 remote_bot 移除");
     expect(prompt).toContain("`src/App.tsx`");
     expect(prompt).toContain("实现跨引擎一键接力弹窗");

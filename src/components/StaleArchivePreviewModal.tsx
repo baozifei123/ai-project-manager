@@ -211,7 +211,7 @@ export function StaleArchivePreviewModal({
                   <span>
                     自动跳过运行中
                     {(preview?.skippedRunning ?? 0) > 0 ? ` (${preview?.skippedRunning})` : ""}
-                    、已置顶/受保护
+                    、已置顶/已收藏/受保护
                     {(preview?.skippedProtected ?? 0) > 0
                       ? ` (${preview?.skippedProtected})`
                       : ""}

@@ -194,7 +194,7 @@ export function AgySkillDiscoveryModal({
             <Compass className="h-4 w-4 text-[var(--accent)]" />
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                反重力 Skill 发现与安装中心
+                Antigravity Skill 发现与安装中心
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">
                 打通本机多端冷库、cc-switch 精选仓库缓存（毫秒级离线搜索）与 skills.sh 直连在线市场

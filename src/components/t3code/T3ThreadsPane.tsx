@@ -843,15 +843,36 @@ export function T3ThreadsPane({
             <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
               {t.title || "(无标题会话)"}
             </span>
-            {t.isRunning && (
-              <span
-                title={t.activeSubagentTitle ?? undefined}
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
-              >
-                <Play className="h-2.5 w-2.5 fill-current" />
-                {(t.activeSubagentCount ?? 0) > 0 ? `子代理运行中 (${t.activeSubagentCount})` : "运行中"}
-              </span>
-            )}
+            {t.isRunning &&
+              (() => {
+                const isWaitingOnly =
+                  !["running", "preparing", "starting", "queued", "waiting"].includes(
+                    t.latestRunStatus
+                  ) &&
+                  (t.activeSubagentCount ?? 0) === 0 &&
+                  (t.waitingTaskCount ?? 0) > 0;
+                return isWaitingOnly ? (
+                  <span
+                    title={t.waitingTaskTitle ?? "等待后台任务完成"}
+                    className="inline-flex items-center gap-1 rounded-full bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300"
+                  >
+                    <Play className="h-2.5 w-2.5 fill-current" />
+                    {(t.waitingTaskCount ?? 0) > 1
+                      ? `等待中 (${t.waitingTaskCount})`
+                      : "等待中"}
+                  </span>
+                ) : (
+                  <span
+                    title={t.activeSubagentTitle ?? undefined}
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <Play className="h-2.5 w-2.5 fill-current" />
+                    {(t.activeSubagentCount ?? 0) > 0
+                      ? `子代理运行中 (${t.activeSubagentCount})`
+                      : "运行中"}
+                  </span>
+                );
+              })()}
             {t.isPinned && (
               <span className="rounded-full bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
                 已置顶

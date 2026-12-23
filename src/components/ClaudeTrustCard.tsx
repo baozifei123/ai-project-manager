@@ -79,7 +79,7 @@ export function ClaudeTrustCard({
       ]);
       const agyPart =
         repAgy && repAgy.updatedPaths > 0
-          ? `；反重力新增 ${repAgy.updatedPaths} 个`
+          ? `；Antigravity 新增 ${repAgy.updatedPaths} 个`
           : "";
       const codexPart =
         repCodex && repCodex.addedCount > 0
@@ -163,7 +163,7 @@ export function ClaudeTrustCard({
               }`}
             />
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              三引擎文件夹信任治理（Claude Code + 反重力 CLI + Codex CLI）
+              三引擎文件夹信任管理（Claude Code + Antigravity + Codex）
             </h2>
           </div>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -242,7 +242,7 @@ export function ClaudeTrustCard({
                   ) : (
                     <CheckCircle2 className="h-3 w-3" />
                   )}
-                  反重力待信任：{agyUntrustedManaged} / {agyOverview.managedTotal}
+                  Antigravity 待信任：{agyUntrustedManaged} / {agyOverview.managedTotal}
                 </span>
               )}
               {codexOverview && (

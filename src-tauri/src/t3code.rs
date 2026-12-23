@@ -137,6 +137,10 @@ pub struct T3ThreadEntry {
     pub active_subagent_count: usize,
     #[serde(default)]
     pub active_subagent_title: Option<String>,
+    #[serde(default)]
+    pub waiting_task_count: usize,
+    #[serde(default)]
+    pub waiting_task_title: Option<String>,
     pub is_pinned: bool,
     pub pinned_at: Option<String>,
     pub is_archived: bool,
@@ -505,7 +509,7 @@ pub struct T3FloatingBallSession {
     pub workspace_root: String,
     pub title: String,
     pub provider: String,
-    /// `"blocked"` | `"working"` | `"rate_limited"` | `"failed"` | `"interrupted"` | `"completed"`
+    /// `"blocked"` | `"working"` | `"waiting"` | `"rate_limited"` | `"failed"` | `"interrupted"` | `"completed"`
     pub state: String,
     pub is_live: bool,
     #[serde(default)]
@@ -514,6 +518,10 @@ pub struct T3FloatingBallSession {
     pub active_subagent_title: Option<String>,
     #[serde(default)]
     pub failed_subagent_title: Option<String>,
+    #[serde(default)]
+    pub waiting_task_count: usize,
+    #[serde(default)]
+    pub waiting_task_title: Option<String>,
     pub is_unread: bool,
     /// ISO timestamp when the user explicitly marked this thread unread in T3 Code
     /// (`orchestration_events` `thread.marked-unread`), if still active and newer than
@@ -554,6 +562,8 @@ pub struct T3FloatingBallSnapshot {
     pub server_online: bool,
     pub live_count: usize,
     pub working_count: usize,
+    #[serde(default)]
+    pub waiting_count: usize,
     pub blocked_count: usize,
     pub unread_count: usize,
     pub sessions: Vec<T3FloatingBallSession>,
@@ -1476,9 +1486,13 @@ pub fn get_t3_overview(
         }
     }
 
-    let subagents = load_t3_subagents(&conn, &latest_runs, true, None);
-
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(&conn);
+    let active_workflow_waits = load_t3_active_workflow_waits(&conn, &now.to_rfc3339());
+    let waiting_thread_ids = collect_t3_waiting_thread_ids(
+        &pt_ctx_latest_by_thread,
+        &active_workflow_waits,
+    );
+    let subagents = load_t3_subagents(&conn, &latest_runs, &waiting_thread_ids, true, None);
 
     // 3. Load threads (prefer V2, fallback to V1 projection_threads)
     let mut threads: Vec<T3ThreadEntry> = Vec::new();
@@ -1615,7 +1629,25 @@ pub fn get_t3_overview(
             let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
             let active_subagent_title =
                 summary.and_then(|s| s.active_subagent_titles.first().cloned());
-            let is_running = is_live_t3_status(&latest_run_status) || active_subagent_count > 0;
+            let active_pt_hint = payload
+                .get("activeProviderThreadId")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            let (pt_wait_count, pt_wait_title) = resolve_t3_awaited_background_tasks(
+                &thread_id,
+                active_pt_hint,
+                &pt_ctx_by_id,
+                &pt_ctx_latest_by_thread,
+            );
+            let (wf_wait_count, wf_wait_title) = active_workflow_waits
+                .get(&thread_id)
+                .cloned()
+                .unwrap_or((0, None));
+            let waiting_task_count = pt_wait_count + wf_wait_count;
+            let waiting_task_title = pt_wait_title.or(wf_wait_title);
+            let is_running = is_live_t3_status(&latest_run_status)
+                || active_subagent_count > 0
+                || waiting_task_count > 0;
 
             let (project_title, workspace_root) = project_map
                 .get(&project_id)
@@ -1624,10 +1656,6 @@ pub fn get_t3_overview(
 
             let item_count = item_count_map.get(&thread_id).copied().unwrap_or(0);
             let idle_days = parse_iso_days_ago(&updated_at, now);
-            let active_pt_hint = payload
-                .get("activeProviderThreadId")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty());
             let (active_provider_thread_id, context_used_tokens, context_max_tokens) =
                 resolve_t3_thread_context(
                     &thread_id,
@@ -1651,6 +1679,8 @@ pub fn get_t3_overview(
                 is_running,
                 active_subagent_count,
                 active_subagent_title,
+                waiting_task_count,
+                waiting_task_title,
                 is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                 pinned_at,
                 is_archived: archived_at
@@ -1763,6 +1793,8 @@ pub fn get_t3_overview(
                         is_running,
                         active_subagent_count: 0,
                         active_subagent_title: None,
+                        waiting_task_count: 0,
+                        waiting_task_title: None,
                         is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                         pinned_at,
                         is_archived: archived_at
@@ -5365,6 +5397,8 @@ struct ProviderThreadContextInfo {
     max_tokens: Option<u64>,
     native_id: Option<String>,
     updated_at: String,
+    awaited_background_task_count: usize,
+    awaited_background_task_label: Option<String>,
 }
 
 type ClaudeJsonlIndexMap = HashMap<String, PathBuf>;
@@ -5516,6 +5550,49 @@ fn read_claude_jsonl_last_context_from_path(path: &Path) -> Option<(u64, u64)> {
     result
 }
 
+fn extract_awaited_background_tasks(parsed: &Value) -> (usize, Option<String>) {
+    let Some(tasks) = parsed
+        .get("pendingBackgroundTasks")
+        .and_then(Value::as_array)
+    else {
+        return (0, None);
+    };
+    let mut count = 0usize;
+    let mut first_label: Option<String> = None;
+    for task in tasks {
+        if task.get("awaited").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        count += 1;
+        if first_label.is_none() {
+            let desc = task
+                .get("description")
+                .and_then(Value::as_str)
+                .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()))
+                .or_else(|| {
+                    task.get("kind")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(raw) = desc {
+                let compact = normalize_ws_single(raw);
+                let trimmed = if compact.chars().count() > 60 {
+                    let mut out: String = compact.chars().take(60).collect();
+                    out.push('…');
+                    out
+                } else {
+                    compact
+                };
+                if !trimmed.is_empty() {
+                    first_label = Some(trimmed);
+                }
+            }
+        }
+    }
+    (count, first_label)
+}
+
 fn load_t3_provider_thread_contexts(
     conn: &Connection,
 ) -> (
@@ -5528,18 +5605,33 @@ fn load_t3_provider_thread_contexts(
         return (by_pt_id, latest_by_thread);
     }
 
-    let has_updated = table_has_column(conn, "orchestration_v2_projection_provider_threads", "updated_at");
-    let sql = if has_updated {
-        "SELECT provider_thread_id, thread_id, COALESCE(updated_at, ''), payload_json
-         FROM orchestration_v2_projection_provider_threads
-         WHERE thread_id IS NOT NULL"
+    let has_pt_id = table_has_column(
+        conn,
+        "orchestration_v2_projection_provider_threads",
+        "provider_thread_id",
+    );
+    let has_updated = table_has_column(
+        conn,
+        "orchestration_v2_projection_provider_threads",
+        "updated_at",
+    );
+    let pt_expr = if has_pt_id {
+        "COALESCE(provider_thread_id, '')"
     } else {
-        "SELECT provider_thread_id, thread_id, '', payload_json
+        "''"
+    };
+    let updated_expr = if has_updated {
+        "COALESCE(updated_at, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT {pt_expr}, thread_id, {updated_expr}, payload_json
          FROM orchestration_v2_projection_provider_threads
          WHERE thread_id IS NOT NULL"
-    };
+    );
 
-    if let Ok(mut stmt) = conn.prepare(sql) {
+    if let Ok(mut stmt) = conn.prepare(&sql) {
         if let Ok(rows) = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -5563,6 +5655,8 @@ fn load_t3_provider_thread_contexts(
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+                let (awaited_background_task_count, awaited_background_task_label) =
+                    extract_awaited_background_tasks(&parsed);
 
                 let info = ProviderThreadContextInfo {
                     provider_thread_id: pt_id.clone(),
@@ -5570,8 +5664,12 @@ fn load_t3_provider_thread_contexts(
                     max_tokens,
                     native_id,
                     updated_at: updated_at.clone(),
+                    awaited_background_task_count,
+                    awaited_background_task_label,
                 };
-                by_pt_id.insert(pt_id, info.clone());
+                if !pt_id.is_empty() {
+                    by_pt_id.insert(pt_id, info.clone());
+                }
 
                 let replace_latest = match latest_by_thread.get(&tid) {
                     None => true,
@@ -5579,10 +5677,14 @@ fn load_t3_provider_thread_contexts(
                         if !updated_at.is_empty() && !prev.updated_at.is_empty() {
                             ts_gt(&updated_at, &prev.updated_at)
                                 || (updated_at == prev.updated_at
-                                    && info.used_tokens.is_some()
-                                    && prev.used_tokens.is_none())
+                                    && ((info.awaited_background_task_count > 0
+                                        && prev.awaited_background_task_count == 0)
+                                        || (info.used_tokens.is_some()
+                                            && prev.used_tokens.is_none())))
                         } else {
-                            info.used_tokens.is_some() && prev.used_tokens.is_none()
+                            (info.awaited_background_task_count > 0
+                                && prev.awaited_background_task_count == 0)
+                                || (info.used_tokens.is_some() && prev.used_tokens.is_none())
                         }
                     }
                 };
@@ -5594,6 +5696,109 @@ fn load_t3_provider_thread_contexts(
     }
 
     (by_pt_id, latest_by_thread)
+}
+
+fn resolve_t3_awaited_background_tasks(
+    thread_id: &str,
+    active_pt_hint: Option<&str>,
+    by_pt_id: &HashMap<String, ProviderThreadContextInfo>,
+    latest_by_thread: &HashMap<String, ProviderThreadContextInfo>,
+) -> (usize, Option<String>) {
+    let matched = active_pt_hint
+        .and_then(|pt| by_pt_id.get(pt))
+        .or_else(|| latest_by_thread.get(thread_id));
+    match matched {
+        Some(info) => (
+            info.awaited_background_task_count,
+            info.awaited_background_task_label.clone(),
+        ),
+        None => (0, None),
+    }
+}
+
+fn load_t3_active_workflow_waits(
+    conn: &Connection,
+    now_iso: &str,
+) -> HashMap<String, (usize, Option<String>)> {
+    let mut out: HashMap<String, (usize, Option<String>)> = HashMap::new();
+    if !table_exists(conn, "workflow_waits") || !table_exists(conn, "workflow_runs") {
+        return out;
+    }
+    if !table_has_column(conn, "workflow_waits", "signalled_at")
+        || !table_has_column(conn, "workflow_runs", "subject_kind")
+        || !table_has_column(conn, "workflow_runs", "subject_key")
+    {
+        return out;
+    }
+    let has_ended = table_has_column(conn, "workflow_runs", "ended_at");
+    let has_deadline = table_has_column(conn, "workflow_waits", "deadline");
+    let has_name = table_has_column(conn, "workflow_waits", "name");
+    let ended_clause = if has_ended {
+        "AND (r.ended_at IS NULL OR r.ended_at = '')"
+    } else {
+        ""
+    };
+    let name_expr = if has_name {
+        "COALESCE(w.name, '')"
+    } else {
+        "''"
+    };
+    let deadline_expr = if has_deadline {
+        "COALESCE(w.deadline, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT r.subject_key, {name_expr}, {deadline_expr}
+         FROM workflow_waits w
+         INNER JOIN workflow_runs r ON r.run_id = w.run_id
+         WHERE (w.signalled_at IS NULL OR w.signalled_at = '')
+           AND r.subject_kind = 'thread'
+           AND r.subject_key IS NOT NULL
+           AND r.subject_key != ''
+           {ended_clause}"
+    );
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, String>(2).unwrap_or_default(),
+            ))
+        }) {
+            for (tid, name, deadline) in rows.flatten() {
+                if !deadline.is_empty() && !now_iso.is_empty() && !ts_gt(&deadline, now_iso) {
+                    continue;
+                }
+                let entry = out.entry(tid).or_insert((0, None));
+                entry.0 += 1;
+                if entry.1.is_none() {
+                    let clean = name.trim();
+                    if !clean.is_empty() {
+                        entry.1 = Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_t3_waiting_thread_ids(
+    pt_latest_by_thread: &HashMap<String, ProviderThreadContextInfo>,
+    workflow_waits: &HashMap<String, (usize, Option<String>)>,
+) -> HashSet<String> {
+    let mut ids: HashSet<String> = pt_latest_by_thread
+        .iter()
+        .filter(|(_, info)| info.awaited_background_task_count > 0)
+        .map(|(tid, _)| tid.clone())
+        .collect();
+    for (tid, (cnt, _)) in workflow_waits {
+        if *cnt > 0 {
+            ids.insert(tid.clone());
+        }
+    }
+    ids
 }
 
 fn resolve_t3_thread_context(
@@ -5777,6 +5982,7 @@ pub fn get_t3_floating_ball_snapshot(
             server_online: effective_online,
             live_count: 0,
             working_count: 0,
+            waiting_count: 0,
             blocked_count: 0,
             unread_count: 0,
             sessions: Vec::new(),
@@ -6405,6 +6611,7 @@ fn subagent_title(conn: &Connection, row: &rusqlite::Row<'_>, child_id: &str) ->
 fn load_t3_subagents(
     conn: &Connection,
     runs: &HashMap<String, LatestRunInfo>,
+    waiting_threads: &HashSet<String>,
     online: bool,
     snapshot: Option<SubagentSnapshotContext<'_>>,
 ) -> T3Subagents {
@@ -6444,13 +6651,14 @@ fn load_t3_subagents(
         }
         let status = field("status");
         let child_run = runs.get(&child);
+        let child_waiting = !child.is_empty() && waiting_threads.contains(&child);
         // Idle is common for finished native agents. Only an independent live child
-        // run can establish activity when the projection itself isn't live.
+        // run or awaited background wait can establish activity when the projection itself isn't live.
         let live = is_live_t3_status(&status)
             || (!matches!(
                 status.as_str(),
                 "completed" | "failed" | "interrupted" | "cancelled"
-            ) && child_run.is_some_and(|r| is_live_t3_status(&r.status)));
+            ) && (child_run.is_some_and(|r| is_live_t3_status(&r.status)) || child_waiting));
         if online && live {
             let summary = result.by_parent.entry(parent).or_default();
             summary.active_subagent_count += 1;
@@ -6525,15 +6733,25 @@ fn load_t3_subagents(
 }
 
 // The project strip reads the projection directly instead of going through T3Overview.
-pub(crate) fn t3_project_thread_activity(conn: &Connection) -> (HashSet<String>, HashSet<String>) {
+pub(crate) fn t3_project_thread_activity(
+    conn: &Connection,
+) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let runs = load_latest_t3_runs(conn);
-    let agents = load_t3_subagents(conn, &runs, true, None);
+    let (_, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
+    let active_workflow_waits = load_t3_active_workflow_waits(conn, &Utc::now().to_rfc3339());
+    let waiting_threads =
+        collect_t3_waiting_thread_ids(&pt_ctx_latest_by_thread, &active_workflow_waits);
+    let agents = load_t3_subagents(conn, &runs, &waiting_threads, true, None);
     let mut running: HashSet<_> = runs
         .into_iter()
         .filter_map(|(tid, r)| is_live_t3_status(&r.status).then_some(tid))
         .collect();
     running.extend(agents.by_parent.into_keys());
-    (running, agents.parents.into_keys().collect())
+    let waiting: HashSet<_> = waiting_threads
+        .into_iter()
+        .filter(|tid| !running.contains(tid))
+        .collect();
+    (running, waiting, agents.parents.into_keys().collect())
 }
 
 /// Core Floating Ball T3 snapshot query (separated so tests can verify live/blocked/unread
@@ -6549,6 +6767,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             server_online,
             live_count: 0,
             working_count: 0,
+            waiting_count: 0,
             blocked_count: 0,
             unread_count: 0,
             sessions: Vec::new(),
@@ -6589,6 +6808,16 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     // 2. Latest run id + status + requested_at + completed_at per thread
     let latest_run_by_thread = load_latest_t3_runs(conn);
     let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
+    let active_workflow_waits = if server_online {
+        load_t3_active_workflow_waits(conn, &now.to_rfc3339())
+    } else {
+        HashMap::new()
+    };
+    let waiting_thread_ids = if server_online {
+        collect_t3_waiting_thread_ids(&pt_ctx_latest_by_thread, &active_workflow_waits)
+    } else {
+        HashSet::new()
+    };
 
     // 2b. Batch-load structured failure details (`usage_limit`, `resetAt`, `message`) for
     // recent failed runs so floating ball can distinguish rate-limited runs and keep them
@@ -6685,6 +6914,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     let subagents = load_t3_subagents(
         conn,
         &latest_run_by_thread,
+        &waiting_thread_ids,
         server_online,
         Some(SubagentSnapshotContext {
             pending: &pending_request_at,
@@ -6791,7 +7021,10 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     }
 
     // The parent may have stopped updating days ago, or fallen outside the top 120.
-    if !manual_unread_by_thread.is_empty() || !subagents.by_parent.is_empty() {
+    if !manual_unread_by_thread.is_empty()
+        || !subagents.by_parent.is_empty()
+        || !waiting_thread_ids.is_empty()
+    {
         if let Ok(mut single_stmt) = conn.prepare(
             "SELECT t.thread_id, t.project_id, COALESCE(p.title, '未知项目'),
                     COALESCE(p.workspace_root, ''), t.title, t.default_provider,
@@ -6803,11 +7036,19 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
                AND t.archived_at IS NULL
                AND (p.archived_at IS NULL OR ?2)",
         ) {
-            for tid in manual_unread_by_thread.keys().chain(subagents.by_parent.keys()) {
+            for tid in manual_unread_by_thread
+                .keys()
+                .chain(subagents.by_parent.keys())
+                .chain(waiting_thread_ids.iter())
+            {
                 if seen_candidate_ids.contains(tid) {
                     continue;
                 }
-                let live = subagents.by_parent.get(tid).is_some_and(|s| s.active_subagent_count > 0);
+                let live = subagents
+                    .by_parent
+                    .get(tid)
+                    .is_some_and(|s| s.active_subagent_count > 0)
+                    || waiting_thread_ids.contains(tid);
                 if let Ok(row) = single_stmt.query_row(rusqlite::params![tid, live], map_candidate_row) {
                     seen_candidate_ids.insert(row.thread_id.clone());
                     candidate_rows.push(row);
@@ -6819,6 +7060,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     let mut sessions: Vec<T3FloatingBallSession> = Vec::new();
     let mut live_count = 0usize;
     let mut working_count = 0usize;
+    let mut waiting_count = 0usize;
     let mut blocked_count = 0usize;
     let mut unread_count = 0usize;
 
@@ -6855,6 +7097,11 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             .unwrap_or(&default_provider)
             .to_string();
 
+        let active_pt_hint = payload
+            .get("activeProviderThreadId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty());
+
         let latest_run = latest_run_by_thread.get(&thread_id);
         let run_id = latest_run.map(|r| r.run_id.as_str()).unwrap_or("");
         let own_status = latest_run.map_or("idle", |r| r.status.as_str());
@@ -6862,7 +7109,33 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         let own_is_running = server_online && is_live_t3_status(own_status);
         let summary = subagents.by_parent.get(&thread_id);
         let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
-        let is_running = own_is_running || active_subagent_count > 0;
+        let (pt_wait_count, pt_wait_title) = if server_online {
+            resolve_t3_awaited_background_tasks(
+                &thread_id,
+                active_pt_hint,
+                &pt_ctx_by_id,
+                &pt_ctx_latest_by_thread,
+            )
+        } else {
+            (0, None)
+        };
+        let (wf_wait_count, wf_wait_title) = active_workflow_waits
+            .get(&thread_id)
+            .cloned()
+            .unwrap_or((0, None));
+        let waiting_task_count = if server_online {
+            pt_wait_count + wf_wait_count
+        } else {
+            0
+        };
+        let waiting_task_title = if waiting_task_count > 0 {
+            pt_wait_title.or(wf_wait_title)
+        } else {
+            None
+        };
+        let is_actively_working = own_is_running || active_subagent_count > 0;
+        let is_waiting = server_online && !is_actively_working && waiting_task_count > 0;
+        let is_running = is_actively_working || is_waiting;
         let is_blocked = (own_is_running
             && has_current_request(&pending_request_at, &thread_id, run_requested_at))
             || summary.is_some_and(|s| s.has_blocked_subagent);
@@ -6969,10 +7242,14 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             blocked_count += 1;
             live_count += 1;
             ("blocked".to_string(), true)
-        } else if is_running {
+        } else if is_actively_working {
             working_count += 1;
             live_count += 1;
             ("working".to_string(), true)
+        } else if is_waiting {
+            waiting_count += 1;
+            live_count += 1;
+            ("waiting".to_string(), true)
         } else {
             if is_unread {
                 unread_count += 1;
@@ -7007,10 +7284,6 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             updated_at
         };
 
-        let active_pt_hint = payload
-            .get("activeProviderThreadId")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
         let (active_provider_thread_id, context_used_tokens, context_max_tokens) =
             resolve_t3_thread_context(
                 &thread_id,
@@ -7037,10 +7310,20 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
             active_subagent_count,
             active_subagent_title: summary.and_then(|s| s.active_subagent_titles.first().cloned()),
             failed_subagent_title: bubbled.and_then(|f| f.title.clone()),
+            waiting_task_count,
+            waiting_task_title,
             started_at: if own_is_running {
                 (!run_requested_at.is_empty()).then(|| run_requested_at.to_string())
-            } else {
+            } else if active_subagent_count > 0 {
                 summary.and_then(|s| s.earliest_active_started_at.clone())
+            } else if is_waiting {
+                if !run_completed_at.is_empty() {
+                    Some(run_completed_at.to_string())
+                } else {
+                    (!run_requested_at.is_empty()).then(|| run_requested_at.to_string())
+                }
+            } else {
+                None
             },
             latest_run_id: (!run_id.is_empty()).then(|| run_id.to_string()),
             failure_class: failure_detail.and_then(|d| d.class.clone()),
@@ -7067,10 +7350,12 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
                 3
             } else if s.is_unread {
                 4
-            } else if s.is_live {
+            } else if s.is_live && s.state != "waiting" {
                 5
-            } else {
+            } else if s.is_live && s.state == "waiting" {
                 6
+            } else {
+                7
             }
         };
         rank(a).cmp(&rank(b)).then_with(|| {
@@ -7088,6 +7373,7 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
         server_online,
         live_count,
         working_count,
+        waiting_count,
         blocked_count,
         unread_count,
         sessions,
@@ -7932,6 +8218,7 @@ pub fn list_t3_project_activity_map(
                 workspace_root: p.workspace_root.clone(),
                 active_threads: 0,
                 running_threads: 0,
+                archived_threads: 0,
                 last_active_ts: None,
                 is_archived: p.is_archived,
             });
@@ -7951,6 +8238,7 @@ pub fn list_t3_project_activity_map(
                 workspace_root: t.workspace_root.clone(),
                 active_threads: 0,
                 running_threads: 0,
+                archived_threads: 0,
                 last_active_ts: None,
                 is_archived: false,
             });
@@ -7960,6 +8248,7 @@ pub fn list_t3_project_activity_map(
             entry.last_active_ts = Some(entry.last_active_ts.map_or(t_ts, |cur| cur.max(t_ts)));
         }
         if t.is_archived || t.is_settled {
+            entry.archived_threads += 1;
             continue;
         }
         // Exclude non-running threads belonging to archived T3 projects so paused/archived
@@ -9874,6 +10163,8 @@ mod tests {
             active_subagent_count: 0,
             active_subagent_title: None,
             failed_subagent_title: None,
+            waiting_task_count: 0,
+            waiting_task_title: None,
             is_unread,
             marked_unread_at: None,
             is_sticky_issue: false,
@@ -10229,5 +10520,255 @@ mod tests {
             Some("2026-12-20T08:35:00.000Z"),
             now_ms
         ));
+    }
+
+    #[test]
+    fn test_pending_background_tasks_waiting_suppresses_unread_and_protects_overview_archive() {
+        let home = TempDir::new().unwrap();
+        let userdata = home.path().join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let conn = Connection::open(userdata.join("statev2.sqlite")).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE projection_projects (
+                project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT,
+                scripts_json TEXT, created_at TEXT, updated_at TEXT,
+                default_model_selection_json TEXT, default_thread_env_mode TEXT,
+                auto_pull INTEGER, pinned_at TEXT, archived_at TEXT, tracked_folders_json TEXT,
+                deleted_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT,
+                provider_instance_id TEXT, runtime_mode TEXT, interaction_mode TEXT,
+                created_at TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_thread_item_counts (thread_id TEXT, item_count INTEGER);
+            CREATE TABLE orchestration_v2_projection_runs (
+                run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT,
+                requested_at TEXT, completed_at TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_provider_threads (
+                provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_messages (
+                thread_id TEXT, run_id TEXT, role TEXT, search_text TEXT, payload_json TEXT, created_at TEXT
+            );
+            CREATE TABLE orchestration_events (
+                sequence INTEGER PRIMARY KEY, event_type TEXT, occurred_at TEXT, stream_id TEXT
+            );
+            CREATE TABLE workflow_runs (
+                run_id TEXT PRIMARY KEY, subject_kind TEXT, subject_key TEXT, ended_at TEXT
+            );
+            CREATE TABLE workflow_waits (
+                run_id TEXT, name TEXT, signalled_at TEXT, deadline TEXT
+            );
+        "#,
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let baseline = (now - chrono::Duration::minutes(30)).to_rfc3339();
+        let req_at = (now - chrono::Duration::minutes(6)).to_rfc3339();
+        let done_at = (now - chrono::Duration::minutes(4)).to_rfc3339();
+        let mark_at = (now - chrono::Duration::minutes(3)).to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO projection_projects VALUES ('p1','AI-PM','E:/code/demo','[]',?1,?1,NULL,'local',0,NULL,NULL,'[]',NULL)",
+            [&req_at],
+        )
+        .unwrap();
+        // Thread 1: run completed, assistant reply ends with a question, manual unread also exists,
+        // BUT active provider thread has awaited=true background command -> must be `waiting` (no red dot!).
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_wait','p1','构建任务','antigravity','antigravity','full-access','default',?1,?2,NULL,NULL,'{\"activeProviderThreadId\":\"pt_wait\"}')",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r_wait','th_wait',1,'completed',?1,?2)",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_messages VALUES ('th_wait','r_wait','assistant','后台构建已启动，完成后要顺便打包吗？','{}',?1)",
+            [&done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_events VALUES (1,'thread.marked-unread',?1,'th_wait')",
+            [&mark_at],
+        )
+        .unwrap();
+        conn.execute(
+            r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES (
+                'pt_wait','th_wait','idle',?1,
+                '{"pendingBackgroundTasks":[{"taskId":"bg1","kind":"command","awaited":true,"description":"pnpm build:installer\nsecond line"}]}'
+            )"#,
+            [&done_at],
+        )
+        .unwrap();
+
+        // Thread 2: non-awaited daemon background task (`awaited: false`) -> must NOT suppress unread red dot.
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_daemon','p1','开发服务','antigravity','antigravity','full-access','default',?1,?2,NULL,NULL,'{\"activeProviderThreadId\":\"pt_daemon\"}')",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r_daemon','th_daemon',1,'completed',?1,?2)",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            r#"INSERT INTO orchestration_v2_projection_provider_threads VALUES (
+                'pt_daemon','th_daemon','idle',?1,
+                '{"pendingBackgroundTasks":[{"taskId":"bg2","kind":"command","awaited":false,"description":"pnpm dev"}]}'
+            )"#,
+            [&done_at],
+        )
+        .unwrap();
+
+        // Thread 3: active workflow_waits record -> must also be treated as `waiting`.
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_threads VALUES ('th_wf','p1','工作流等待','antigravity','antigravity','full-access','default',?1,?2,NULL,NULL,'{}')",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_v2_projection_runs VALUES ('r_wf','th_wf',1,'completed',?1,?2)",
+            [&req_at, &done_at],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workflow_runs VALUES ('wf_1','thread','th_wf',NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workflow_waits VALUES ('wf_1','ci-check',NULL,NULL)",
+            [],
+        )
+        .unwrap();
+
+        let snap =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &HashMap::new())
+                .unwrap();
+        assert_eq!(
+            (snap.live_count, snap.working_count, snap.waiting_count, snap.unread_count),
+            (2, 0, 2, 1)
+        );
+        let s_wait = snap
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_wait")
+            .unwrap();
+        assert_eq!(s_wait.state, "waiting");
+        assert!(s_wait.is_live);
+        assert!(!s_wait.is_unread);
+        assert!(!s_wait.needs_reply);
+        assert!(!s_wait.is_sticky_issue);
+        assert_eq!(s_wait.waiting_task_count, 1);
+        assert_eq!(
+            s_wait.waiting_task_title.as_deref(),
+            Some("pnpm build:installer")
+        );
+
+        let s_daemon = snap
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_daemon")
+            .unwrap();
+        assert_eq!(s_daemon.state, "completed");
+        assert!(!s_daemon.is_live);
+        assert!(s_daemon.is_unread);
+
+        let s_wf = snap
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_wf")
+            .unwrap();
+        assert_eq!(s_wf.state, "waiting");
+        assert!(s_wf.is_live && !s_wf.is_unread);
+        assert_eq!(s_wf.waiting_task_title.as_deref(), Some("ci-check"));
+
+        // Offline T3 must not keep stale waiting sessions live.
+        let offline =
+            query_t3_floating_ball_snapshot_from_conn(&conn, false, &baseline, &HashMap::new())
+                .unwrap();
+        assert_eq!((offline.live_count, offline.waiting_count), (0, 0));
+
+        // Project strip reflects `waiting` status for awaited threads.
+        let strip = crate::t3_code::query_project_threads(&conn, "p1").unwrap();
+        assert_eq!(
+            strip
+                .iter()
+                .find(|t| t.thread_id == "th_wait")
+                .unwrap()
+                .status,
+            "waiting"
+        );
+        assert_eq!(
+            strip
+                .iter()
+                .find(|t| t.thread_id == "th_daemon")
+                .unwrap()
+                .status,
+            "idle"
+        );
+
+        // Once the background task finishes and pendingBackgroundTasks clears, unread red dot appears normally.
+        conn.execute(
+            "UPDATE orchestration_v2_projection_provider_threads SET payload_json = '{\"pendingBackgroundTasks\":[]}' WHERE provider_thread_id = 'pt_wait'",
+            [],
+        )
+        .unwrap();
+        let after_clear =
+            query_t3_floating_ball_snapshot_from_conn(&conn, true, &baseline, &HashMap::new())
+                .unwrap();
+        let s_wait_done = after_clear
+            .sessions
+            .iter()
+            .find(|s| s.thread_id == "th_wait")
+            .unwrap();
+        assert_eq!(s_wait_done.state, "completed");
+        assert!(!s_wait_done.is_live && s_wait_done.is_unread && s_wait_done.needs_reply);
+
+        // Re-arm waiting on th_wait to verify overview + skip_running archive protection.
+        conn.execute(
+            r#"UPDATE orchestration_v2_projection_provider_threads SET payload_json = '{"pendingBackgroundTasks":[{"taskId":"bg1","kind":"command","awaited":true,"description":"pnpm build:installer"}]}' WHERE provider_thread_id = 'pt_wait'"#,
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let overview = get_t3_overview(home.path().to_str(), &[]).unwrap();
+        let ov_wait = overview
+            .threads
+            .iter()
+            .find(|t| t.thread_id == "th_wait")
+            .unwrap();
+        assert!(ov_wait.is_running);
+        assert_eq!(ov_wait.waiting_task_count, 1);
+        assert_eq!(
+            ov_wait.waiting_task_title.as_deref(),
+            Some("pnpm build:installer")
+        );
+
+        let report = run_t3_thread_batch(
+            None,
+            &T3ThreadBatchRequest {
+                home_override: Some(home.path().to_string_lossy().into_owned()),
+                thread_ids: vec!["th_wait".into(), "th_daemon".into()],
+                action: "archive".into(),
+                skip_running: true,
+                skip_pinned: true,
+                dry_run: true,
+                text_arg: None,
+                replace_with: None,
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!((report.skipped, report.succeeded, report.failed), (1, 1, 0));
     }
 }

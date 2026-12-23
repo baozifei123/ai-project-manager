@@ -560,6 +560,138 @@ pub fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) 
             );
             Ok(())
         }
+        "showcase" => {
+            let days_opt: Option<u32> = args
+                .get("days")
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|d| d.min(3650));
+            let is_all = args.has("all");
+            let start_date = if is_all {
+                Some("all".to_string())
+            } else {
+                args.get("from")
+                    .or_else(|| args.get("since"))
+                    .map(|s| s.to_string())
+            };
+            let end_date = args
+                .get("to")
+                .or_else(|| args.get("until"))
+                .map(|s| s.to_string());
+            let category_filter = args
+                .get("category")
+                .and_then(ai_project_manager_lib::showcase::normalize_showcase_category);
+            let kind_filter = args.get("kind").map(|s| s.trim().to_lowercase());
+            let period_only = args.has("period-only");
+            let include_excluded = args.has("include-excluded");
+            let preset = args.get("preset").unwrap_or("portfolio");
+            let work_only = preset.eq_ignore_ascii_case("work");
+            let format = args.get("format").unwrap_or("text");
+            let include_github = args.has("include-github");
+            let limit: usize = args
+                .get("limit")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(50)
+                .clamp(1, 500);
+
+            let snap = ai_project_manager_lib::showcase::compute_showcase_snapshot(
+                db,
+                &ai_project_manager_lib::showcase::ShowcaseRequest {
+                    days: days_opt,
+                    start_date,
+                    end_date,
+                    include_cover_data: Some(false),
+                    force_refresh: None,
+                },
+            )?;
+
+            if format.eq_ignore_ascii_case("markdown") && !as_json {
+                let md = ai_project_manager_lib::showcase::format_showcase_markdown_cli(
+                    &snap,
+                    preset,
+                    period_only,
+                    include_github,
+                );
+                println!("{md}");
+                return Ok(());
+            }
+
+            let mut filtered: Vec<_> = snap
+                .items
+                .iter()
+                .filter(|it| include_excluded || it.is_included)
+                .filter(|it| !work_only || !it.is_non_work_group)
+                .filter(|it| category_filter.is_none_or(|c| it.category == c))
+                .filter(|it| kind_filter.as_deref().is_none_or(|k| it.item_kind == k))
+                .filter(|it| {
+                    !period_only
+                        || snap.is_all_time
+                        || it.is_new_in_period
+                        || it.has_release_in_period
+                        || it.has_iteration_in_period
+                })
+                .cloned()
+                .collect();
+            filtered.truncate(limit);
+
+            let lines: Vec<String> = filtered
+                .iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    let mut tags = vec![ai_project_manager_lib::showcase::showcase_category_label(&it.category).to_string()];
+                    if let Some(v) = &it.latest_version {
+                        tags.push(v.clone());
+                    }
+                    if it.release_artifact_count > 0 {
+                        tags.push(format!("{}产物", it.release_artifact_count));
+                    }
+                    if it.has_companion_cli {
+                        tags.push("CLI".to_string());
+                    }
+                    if it.skill_count > 0 {
+                        tags.push("Skill".to_string());
+                    }
+                    let star = if it.is_flagship { "★" } else { " " };
+                    let pitch_preview = if it.pitch.is_empty() {
+                        "—".to_string()
+                    } else {
+                        it.pitch.chars().take(48).collect()
+                    };
+                    format!(
+                        "{:>2}. {} {} [{} {}分] ({}) — {}",
+                        i + 1,
+                        star,
+                        it.title,
+                        it.maturity_grade,
+                        it.maturity_score,
+                        tags.join(" · "),
+                        pitch_preview
+                    )
+                })
+                .collect();
+
+            let val = json!({
+                "ok": true,
+                "startDate": snap.start_date,
+                "endDate": snap.end_date,
+                "elapsedMs": snap.elapsed_ms,
+                "summary": snap.summary,
+                "items": filtered,
+                "shipLogCount": snap.ship_log.len(),
+            });
+            let human = if lines.is_empty() {
+                "成果榜暂无匹配项".to_string()
+            } else {
+                format!(
+                    "个人成果榜（已收录 {} 项，代表作 {} 项，里程碑 {} 条）:\n{}",
+                    snap.summary.total_included,
+                    snap.summary.flagship_count,
+                    snap.summary.total_milestones,
+                    lines.join("\n")
+                )
+            };
+            print_output(as_json, &val, &human);
+            Ok(())
+        }
         _ => Err(format!("未知 stats 子命令：{sub}\n\n{}", module_help("stats"))),
     }
 }

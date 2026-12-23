@@ -158,6 +158,7 @@ struct Row {
     running: bool,
     protected: bool,
     pinned: bool,
+    bookmarked: bool,
     updated: Option<i64>,
     rollout: Option<String>,
 }
@@ -187,10 +188,11 @@ fn inventory(
     db: &Database,
     req: &ArchiveRequest,
     report: &mut ArchiveActionReport,
+    enabled: &[String],
 ) -> Result<(Vec<Row>, HashSet<String>), String> {
     let needed = |engine: &str| {
         !req.project_ids.is_empty()
-            || req.stale_days.is_some()
+            || (req.stale_days.is_some() && enabled.iter().any(|e| e == engine))
             || req.sessions.iter().any(|k| k.engine == engine)
     };
     let mut rows = Vec::new();
@@ -254,22 +256,26 @@ fn inventory(
     Ok((rows, protected))
 }
 
-fn transition(
+fn prepare_transition(
     db: &Database,
     targets: &[&ProjectRecord],
     archive: bool,
-    restore_stage: Option<&LifecycleStage>,
+    exact: bool,
     state: &mut State,
 ) -> Result<(), String> {
     for p in targets {
         let snap = state.entry(p.id.clone()).or_default();
         if archive {
             // A completed prior rollback may leave missing or independently
-            // re-archived IDs. Never carry those into a new archive cycle.
-            if snap.pending_t3_sync == Some(false) {
-                snap.sessions.retain(|k| k.engine == "t3");
-            } else {
-                snap.sessions.clear();
+            // re-archived IDs. Never carry those into a new archive cycle,
+            // EXCEPT during an exact rollback/undo (`exact == true`) where
+            // remaining still-archived sessions must stay in the snapshot.
+            if !exact {
+                if snap.pending_t3_sync == Some(false) {
+                    snap.sessions.retain(|k| k.engine == "t3");
+                } else {
+                    snap.sessions.clear();
+                }
             }
             snap.previous_stage = Some(p.stage.clone());
         } else {
@@ -283,6 +289,29 @@ fn transition(
         snap.pending_t3_sync = Some(archive);
         snap.pending_threads = None;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn transition(
+    db: &Database,
+    targets: &[&ProjectRecord],
+    archive: bool,
+    restore_stage: Option<&LifecycleStage>,
+    state: &mut State,
+) -> Result<(), String> {
+    transition_with_mode(db, targets, archive, restore_stage, false, state)
+}
+
+fn transition_with_mode(
+    db: &Database,
+    targets: &[&ProjectRecord],
+    archive: bool,
+    restore_stage: Option<&LifecycleStage>,
+    exact: bool,
+    state: &mut State,
+) -> Result<(), String> {
+    prepare_transition(db, targets, archive, exact, state)?;
     db.with_conn(|c| {
         let tx = c.transaction().map_err(|e| e.to_string())?;
         for p in targets {
@@ -396,6 +425,59 @@ fn t3_rows(ov: &T3Overview) -> impl Iterator<Item = Row> + '_ {
         ..Default::default()
     })
 }
+fn collect_t3_shells_to_sync(
+    ov: &T3Overview,
+    projects: &[ProjectRecord],
+    report_project_ids: &[String],
+    threads: &[String],
+    archive: bool,
+) -> (Vec<String>, Vec<(String, bool)>) {
+    let mut shells = Vec::new();
+    let mut mapped = Vec::new();
+    let mut shell_seen: HashSet<String> = HashSet::new();
+    for p in projects
+        .iter()
+        .filter(|p| report_project_ids.contains(&p.id))
+    {
+        let pk = path_key(&p.path);
+        if let Some(tp) = ov
+            .projects
+            .iter()
+            .find(|t| path_key(&t.workspace_root) == pk)
+        {
+            if tp.is_archived != archive && shell_seen.insert(tp.project_id.clone()) {
+                shells.push(tp.project_id.clone());
+            }
+            mapped.push((pk, tp.is_pinned));
+        }
+    }
+    // Unarchiving any T3 thread must also unarchive its archived parent T3 project shell,
+    // otherwise the thread remains hidden inside an archived project in T3 and excluded from
+    // active overview counts.
+    if !archive && !threads.is_empty() {
+        let tid_set: HashSet<&str> = threads.iter().map(String::as_str).collect();
+        let parent_project_ids: HashSet<&str> = ov
+            .threads
+            .iter()
+            .filter(|th| tid_set.contains(th.thread_id.as_str()))
+            .map(|th| th.project_id.as_str())
+            .collect();
+        for tp in &ov.projects {
+            if tp.is_archived
+                && parent_project_ids.contains(tp.project_id.as_str())
+                && shell_seen.insert(tp.project_id.clone())
+            {
+                shells.push(tp.project_id.clone());
+                let pk = path_key(&tp.workspace_root);
+                if !pk.is_empty() && !mapped.iter().any(|(existing, _)| existing == &pk) {
+                    mapped.push((pk, tp.is_pinned));
+                }
+            }
+        }
+    }
+    (shells, mapped)
+}
+
 fn t3_apply(
     db: &Database,
     home: Option<&str>,
@@ -416,24 +498,8 @@ fn t3_apply(
     let action = if archive { "archive" } else { "unarchive" };
     let start = report.errors.len();
     let mut baselines = db.get_t3_sync_baselines()?;
-    let mut shells = Vec::new();
-    let mut mapped = Vec::new();
-    for p in projects
-        .iter()
-        .filter(|p| report.project_ids.contains(&p.id))
-    {
-        let pk = path_key(&p.path);
-        if let Some(tp) = ov
-            .projects
-            .iter()
-            .find(|t| path_key(&t.workspace_root) == pk)
-        {
-            if tp.is_archived != archive {
-                shells.push(tp.project_id.clone());
-            }
-            mapped.push((pk, tp.is_pinned));
-        }
-    }
+    let (shells, mapped) =
+        collect_t3_shells_to_sync(ov, projects, &report.project_ids, threads, archive);
     if !shells.is_empty() {
         let req = T3ProjectBatchRequest {
             project_ids: shells,
@@ -495,6 +561,7 @@ fn t3_apply(
         }
     }
     if report.errors.len() == start {
+        let has_mapped = !mapped.is_empty();
         for (pk, pinned) in mapped {
             baselines.insert(
                 pk,
@@ -504,7 +571,7 @@ fn t3_apply(
                 },
             );
         }
-        if !report.project_ids.is_empty() {
+        if has_mapped {
             db.save_t3_sync_baselines(&baselines)?;
         }
         for id in &report.project_ids {
@@ -544,13 +611,14 @@ fn choose(
     if row.archived == req.archive {
         return false;
     }
-    let linked = snap.is_some_and(|s| {
-        if req.archive {
-            !req.exact
-        } else {
-            s.sessions.contains(&row.key)
-        }
-    });
+    let linked = !req.exact
+        && snap.is_some_and(|s| {
+            if req.archive {
+                true
+            } else {
+                s.sessions.contains(&row.key)
+            }
+        });
     if !(linked || explicit || stale) {
         return false;
     }
@@ -558,12 +626,52 @@ fn choose(
         report.skipped_running += 1;
         return false;
     }
-    if req.archive && (row.protected || (req.stale_days.is_some() && row.pinned)) {
+    if req.archive
+        && (row.protected || (req.stale_days.is_some() && (row.pinned || row.bookmarked)))
+    {
         report.skipped_protected += 1;
         return false;
     }
     true
 }
+
+fn find_auto_promoted_project_ids(
+    projects: &[ProjectRecord],
+    rows: &[Row],
+    explicit: &HashSet<&SessionKey>,
+    explicit_project_ids: &HashSet<String>,
+    t3_online: bool,
+) -> HashSet<String> {
+    let mut owner_ids: HashSet<String> = HashSet::new();
+    for r in rows {
+        if !r.archived || r.running {
+            continue;
+        }
+        if r.key.engine == "t3" && !t3_online {
+            continue;
+        }
+        let selected = explicit.contains(&r.key)
+            || r.alias
+                .as_ref()
+                .is_some_and(|a| explicit.contains(&key(&r.key.engine, a)));
+        if selected {
+            if let Some(oid) = &r.owner {
+                owner_ids.insert(oid.clone());
+            }
+        }
+    }
+    projects
+        .iter()
+        .filter(|p| {
+            p.is_archived()
+                && owner_ids.contains(&p.id)
+                && !explicit_project_ids.contains(&p.id)
+        })
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+pub use apply as apply_archive_action;
 
 pub fn apply(
     db: &Database,
@@ -607,23 +715,24 @@ fn apply_inner(
         .stale_days
         .map(|days| Utc::now().timestamp() - i64::from(days.max(1)) * 86400);
     if deadline.is_some() && !req.archive {
-        return Err("清理只允许收纳".into());
+        return Err("超期筛选仅支持归档".into());
+    }
+    let enabled = db.get_settings()?.enabled_ai_engines;
+    if req.project_ids.is_empty() && req.sessions.is_empty() && deadline.is_none() {
+        return Ok(report);
     }
     let mut targets: Vec<_> = projects
         .iter()
         .filter(|p| {
-            (p.is_archived() != req.archive || restore_visible) && req.project_ids.contains(&p.id)
+            !req.sessions_only
+                && (p.is_archived() != req.archive || restore_visible)
+                && req.project_ids.contains(&p.id)
         })
         .collect();
-    if req.project_ids.is_empty() && req.sessions.is_empty() && deadline.is_none() {
-        return Ok(report);
-    }
-    if deadline.is_none() && !targets.is_empty() && !req.dry_run {
-        transition(db, &targets, req.archive, req.restore_stage.as_ref(), &mut state)?;
-    }
-    let (mut rows, protected) = inventory(db, &req, &mut report)?;
-    let ov = if !targets.is_empty()
-        || deadline.is_some()
+    let explicit_project_ids: HashSet<String> = targets.iter().map(|p| p.id.clone()).collect();
+    let (mut rows, protected) = inventory(db, &req, &mut report, &enabled)?;
+    let mut ov = if !targets.is_empty()
+        || (deadline.is_some() && enabled.iter().any(|e| e == "t3"))
         || req.sessions.iter().any(|k| k.engine == "t3")
     {
         t3code::get_t3_overview(home, &projects).ok()
@@ -638,8 +747,15 @@ fn apply_inner(
     if let Some(o) = &ov {
         rows.extend(t3_rows(o));
     }
+    let bookmarked_keys = db.list_bookmarked_session_keys().unwrap_or_default();
     let roots = project_roots(&projects);
     for row in &mut rows {
+        let primary_key = format!("{}:{}", row.key.engine, row.key.id);
+        row.bookmarked = bookmarked_keys.contains(&primary_key)
+            || row
+                .alias
+                .as_deref()
+                .is_some_and(|a| bookmarked_keys.contains(&format!("{}:{}", row.key.engine, a)));
         if let Some(p) = row.cwd.as_deref().and_then(|cwd| owner(&roots, cwd)) {
             row.owner = Some(p.id.clone());
             if let Some(cut) = deadline {
@@ -652,6 +768,40 @@ fn apply_inner(
                 row.protected |= p.is_pinned || protected.contains(&path_key(&p.path));
             }
         }
+    }
+    let explicit: HashSet<_> = req.sessions.iter().collect();
+    // Restoring any session owned by an archived project automatically restores that
+    // owner project too (keeping AI-PM stage and T3 project shell consistent), while
+    // restoring ONLY the explicitly requested session(s) rather than expanding the
+    // project's full archive snapshot.
+    let mut auto_promoted_ids: HashSet<String> = HashSet::new();
+    if !req.archive && !explicit.is_empty() {
+        let t3_online = ov.as_ref().is_some_and(|o| o.env.server_online);
+        auto_promoted_ids = find_auto_promoted_project_ids(
+            &projects,
+            &rows,
+            &explicit,
+            &explicit_project_ids,
+            t3_online,
+        );
+        for p in &projects {
+            if auto_promoted_ids.contains(&p.id) {
+                targets.push(p);
+            }
+        }
+        if !auto_promoted_ids.is_empty() && ov.is_none() && enabled.iter().any(|e| e == "t3") {
+            ov = t3code::get_t3_overview(home, &projects).ok();
+        }
+    }
+    if deadline.is_none() && !targets.is_empty() && !req.dry_run {
+        transition_with_mode(
+            db,
+            &targets,
+            req.archive,
+            req.restore_stage.as_ref(),
+            req.exact,
+            &mut state,
+        )?;
     }
     if let Some(cut) = deadline {
         targets.retain(|p| {
@@ -669,30 +819,38 @@ fn apply_inner(
                 })
         });
         if !targets.is_empty() && !req.dry_run {
-            transition(db, &targets, true, None, &mut state)?;
+            transition_with_mode(db, &targets, true, None, req.exact, &mut state)?;
         }
+    }
+    if req.dry_run {
+        // Simulate the same linked-session selection without persisting snapshots or stages.
+        prepare_transition(db, &targets, req.archive, req.exact, &mut state)?;
     }
     report.project_ids = targets.iter().map(|p| p.id.clone()).collect();
     let ids: HashSet<_> = report.project_ids.clone().into_iter().collect();
-    let explicit: HashSet<_> = req.sessions.iter().collect();
     let chosen: Vec<_> = rows
         .iter()
         .filter(|r| {
             let snap = r
                 .owner
                 .as_ref()
-                .filter(|id| ids.contains(*id))
+                .filter(|id| ids.contains(*id) && !auto_promoted_ids.contains(*id))
                 .and_then(|id| state.get(id));
             let selected = explicit.contains(&r.key)
                 || r.alias
                     .as_ref()
                     .is_some_and(|a| explicit.contains(&key(&r.key.engine, a)));
-            let stale = deadline.is_some_and(|cut| r.updated.is_some_and(|t| t < cut));
+            let stale = deadline.is_some_and(|cut| r.updated.is_some_and(|t| t < cut))
+                && enabled.contains(&r.key.engine)
+                && (req.project_ids.is_empty() || r.owner.as_ref().is_some_and(|id| req.project_ids.contains(id)));
             choose(r, &req, snap, selected, stale, &mut report)
         })
         .collect();
     if req.dry_run {
         report.sessions = chosen.iter().map(|r| r.key.clone()).collect();
+        return Ok(report);
+    }
+    if chosen.is_empty() && targets.is_empty() {
         return Ok(report);
     }
     let tids: Vec<_> = chosen
@@ -709,6 +867,18 @@ fn apply_inner(
                     .map(|r| r.key.id.clone())
                     .collect(),
             );
+        }
+    } else if !req.archive && (req.exact || !auto_promoted_ids.is_empty()) {
+        for p in &targets {
+            if req.exact || auto_promoted_ids.contains(&p.id) {
+                state.get_mut(&p.id).unwrap().pending_threads = Some(
+                    chosen
+                        .iter()
+                        .filter(|r| r.key.engine == "t3" && r.owner.as_ref() == Some(&p.id))
+                        .map(|r| r.key.id.clone())
+                        .collect(),
+                );
+            }
         }
     }
     local_actions(db, &chosen, &mut report, codex::archive_codex_session);
@@ -826,7 +996,10 @@ pub fn retry(db: &Database, home: Option<&str>) -> Result<bool, String> {
                                 .as_ref()
                                 .is_none_or(|ids| ids.contains(&r.key.id))
                         } else {
-                            s.sessions.contains(&r.key)
+                            s.pending_threads.as_ref().map_or_else(
+                                || s.sessions.contains(&r.key),
+                                |ids| ids.contains(&r.key.id),
+                            )
                         }
                     })
             })
@@ -1148,9 +1321,19 @@ mod tests {
         r.pinned = true;
         assert!(!choose(&r, &req, None, false, true, &mut rep));
         r.pinned = false;
+        r.bookmarked = true;
+        assert!(!choose(&r, &req, None, false, true, &mut rep));
+        // Manual explicit archive (no stale_days) still allows archiving a bookmarked session
+        let manual_req = ArchiveRequest {
+            archive: true,
+            exact: true,
+            ..Default::default()
+        };
+        assert!(choose(&r, &manual_req, None, true, false, &mut rep));
+        r.bookmarked = false;
         r.protected = true;
         assert!(!choose(&r, &req, None, false, true, &mut rep));
-        assert_eq!((rep.skipped_running, rep.skipped_protected), (1, 2));
+        assert_eq!((rep.skipped_running, rep.skipped_protected), (1, 3));
     }
 
     #[test]
@@ -1225,9 +1408,170 @@ mod tests {
             active_provider_thread_id: None,
             active_subagent_count: 0,
             active_subagent_title: None,
+            waiting_task_count: 0,
+            waiting_task_title: None,
         });
         let rows: Vec<_> = t3_rows(&ov).collect();
         assert_eq!(rows.len(), 1);
         assert!(rows[0].archived);
+    }
+
+    #[test]
+    fn restoring_single_session_auto_promotes_archived_owner_without_expanding_snapshot() {
+        let db = Database::open_in_memory().unwrap();
+        let p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let mut state = State::new();
+        transition(&db, &[&p], true, None, &mut state).unwrap();
+        state
+            .get_mut(&p.id)
+            .unwrap()
+            .sessions
+            .extend([key("agy", "s1"), key("agy", "s2")]);
+        save(&db, &state).unwrap();
+
+        let archived = db.get_project(&p.id).unwrap().unwrap();
+        assert!(archived.is_archived());
+
+        let mut r1 = row("agy", "s1", &p.id);
+        r1.archived = true;
+        let mut r2 = row("agy", "s2", &p.id);
+        r2.archived = true;
+        let mut r_t3 = row("t3", "th-1", &p.id);
+        r_t3.archived = true;
+
+        // Restoring s1 auto-promotes archived owner project
+        let k1 = key("agy", "s1");
+        let explicit = HashSet::from([&k1]);
+        let promoted = find_auto_promoted_project_ids(
+            std::slice::from_ref(&archived),
+            &[r1, r2],
+            &explicit,
+            &HashSet::new(),
+            false,
+        );
+        assert!(promoted.contains(&p.id));
+
+        // Offline T3-only restore must NOT auto-promote archived owner project
+        let kt3 = key("t3", "th-1");
+        let explicit_t3 = HashSet::from([&kt3]);
+        let promoted_offline = find_auto_promoted_project_ids(
+            std::slice::from_ref(&archived),
+            std::slice::from_ref(&r_t3),
+            &explicit_t3,
+            &HashSet::new(),
+            false,
+        );
+        assert!(promoted_offline.is_empty());
+        let promoted_online = find_auto_promoted_project_ids(
+            std::slice::from_ref(&archived),
+            std::slice::from_ref(&r_t3),
+            &explicit_t3,
+            &HashSet::new(),
+            true,
+        );
+        assert!(promoted_online.contains(&p.id));
+
+        // Exact restore chooses ONLY explicit session, not sibling snapshotted session
+        let exact_restore = ArchiveRequest {
+            archive: false,
+            exact: true,
+            ..Default::default()
+        };
+        let mut rep = ArchiveActionReport::default();
+        let mut sibling = row("agy", "s2", &p.id);
+        sibling.archived = true;
+        assert!(!choose(
+            &sibling,
+            &exact_restore,
+            state.get(&p.id),
+            false,
+            false,
+            &mut rep
+        ));
+
+        // Exact undo re-archive preserves remaining snapshotted session s2
+        transition_with_mode(&db, &[&archived], false, None, true, &mut state).unwrap();
+        state.get_mut(&p.id).unwrap().sessions.remove(&key("agy", "s1"));
+        let restored = db.get_project(&p.id).unwrap().unwrap();
+        assert!(!restored.is_archived());
+        transition_with_mode(&db, &[&restored], true, None, true, &mut state).unwrap();
+        assert!(state[&p.id].sessions.contains(&key("agy", "s2")));
+    }
+
+    #[test]
+    fn unarchiving_t3_thread_also_collects_archived_parent_t3_project_shell() {
+        let db = Database::open_in_memory().unwrap();
+        let p = db.upsert_discovered_project("E:/demo", true).unwrap();
+        let mut ov = t3code::get_t3_overview(Some("Z:/ai-pm-fixture-missing"), &[]).unwrap();
+        ov.projects.push(t3code::T3ProjectEntry {
+            project_id: "tp-archived".into(),
+            workspace_root: p.path.clone(),
+            title: "Demo".into(),
+            path_exists: true,
+            default_provider: None,
+            default_model: None,
+            default_thread_env_mode: None,
+            scripts_count: 0,
+            tracked_folders_count: 0,
+            auto_pull: false,
+            is_pinned: false,
+            pinned_at: None,
+            is_archived: true,
+            archived_at: Some("2026-12-01T00:00:00Z".into()),
+            created_at: String::new(),
+            updated_at: String::new(),
+            thread_count: 1,
+            active_thread_count: 0,
+            archived_thread_count: 1,
+            running_thread_count: 0,
+            linked_ai_pm_project_id: Some(p.id.clone()),
+            linked_ai_pm_project_name: Some("demo".into()),
+        });
+        ov.threads.push(t3code::T3ThreadEntry {
+            thread_id: "th-archived".into(),
+            project_id: "tp-archived".into(),
+            project_title: "Demo".into(),
+            workspace_root: p.path.clone(),
+            title: "Old thread".into(),
+            provider: "claudeAgent".into(),
+            model: None,
+            runtime_mode: "full-access".into(),
+            interaction_mode: "default".into(),
+            latest_run_status: "idle".into(),
+            is_running: false,
+            is_pinned: false,
+            pinned_at: None,
+            is_archived: true,
+            is_settled: false,
+            is_snoozed: false,
+            is_subagent: false,
+            branch: None,
+            worktree_path: None,
+            item_count: 2,
+            idle_days: 5,
+            created_at: String::new(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            archived_at: Some("2026-12-01T00:00:00Z".into()),
+            settled_at: None,
+            snoozed_until: None,
+            linked_pr_url: None,
+            context_used_tokens: None,
+            context_max_tokens: None,
+            active_provider_thread_id: None,
+            active_subagent_count: 0,
+            active_subagent_title: None,
+            waiting_task_count: 0,
+            waiting_task_title: None,
+        });
+
+        let (shells, mapped) = collect_t3_shells_to_sync(
+            &ov,
+            std::slice::from_ref(&p),
+            &[],
+            &["th-archived".to_string()],
+            false,
+        );
+        assert_eq!(shells, vec!["tp-archived".to_string()]);
+        assert_eq!(mapped.len(), 1);
     }
 }

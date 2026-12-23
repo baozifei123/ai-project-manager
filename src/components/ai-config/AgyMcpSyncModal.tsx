@@ -166,7 +166,7 @@ export function AgyMcpSyncModal({
             <Plug className="h-4 w-4 text-[var(--accent)]" />
             <div>
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                从 Claude Code 选择性同步 MCP 到反重力
+                从 Claude Code 选择性同步 MCP 到 Antigravity
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">
                 自动汇总 Claude 项目共享 (.mcp.json)、项目本机与全局 MCP，并拦截 AGY 不支持的旧版 SSE 协议

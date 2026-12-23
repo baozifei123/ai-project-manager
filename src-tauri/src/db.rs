@@ -1,17 +1,18 @@
 use crate::models::{
-    normalize_display_path, path_key, AiConfigPreset, AiPresetPayload, AppSettings, BackupPayload,
-    ChangeItem, ChangeKind, ChangeStatus, CompanionCliConfig, CreateChangeItemInput,
-    FloatingBallPosition,
-    GlobalChangeItem, IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry,
-    ProjectKind, ProjectRecord, ProjectSkillProvenance, RetroArchiveRecord, RetroFlagItem,
-    RunbookCommand, SaveAiPresetInput, SaveRetroArchiveInput, ScanRoot, UpdateChangeItemInput,
-    UpdateProjectInput, WindowGeometry,
+    normalize_display_path, path_key, AddShowcaseMilestoneInput, AiConfigPreset, AiPresetPayload,
+    AppSettings, BackupPayload, BookmarkRecord, ChangeItem, ChangeKind, ChangeStatus,
+    CompanionCliConfig, CreateChangeItemInput, FloatingBallPosition, GlobalChangeItem,
+    IgnoredDirectory, LifecycleStage, NextChange, Priority, ProgressEntry, ProjectKind,
+    ProjectRecord, ProjectSkillProvenance, RetroArchiveRecord, RetroFlagItem, RunbookCommand,
+    SaveAiPresetInput, SaveRetroArchiveInput, ScanRoot, ShowcaseMilestoneRecord,
+    ShowcaseOverrideRecord, UpdateChangeItemInput, UpdateProjectInput, UpsertBookmarkInput,
+    UpsertShowcaseOverrideInput, WindowGeometry,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -29,6 +30,8 @@ pub struct Database {
     /// Dedicated concurrent read-only WAL connection for file-backed DBs so UI reads
     /// never block behind background index/token/cache write transactions.
     read_conn: Option<Arc<Mutex<Connection>>>,
+    /// Parent directory of file-backed SQLite DB (AppData root), `None` for in-memory test DBs.
+    data_dir: Option<PathBuf>,
     /// True only for `open_in_memory()` test databases so host-OS session discovery stays isolated.
     is_in_memory: bool,
 }
@@ -39,6 +42,34 @@ pub struct ProjectCounts {
     pub in_progress_changes: u32,
     pub high_priority_changes: u32,
     pub progress_entries: u32,
+}
+
+pub type AssetUsageCacheMap = HashMap<(String, String), AssetUsageCacheRow>;
+
+#[derive(Debug, Clone, Default)]
+pub struct AssetUsageCacheRow {
+    pub asset_kind: String,
+    pub asset_id: String,
+    pub invoke_count: u64,
+    pub mention_count: u64,
+    pub session_count: u64,
+    pub last_used_at: Option<String>,
+    pub scanned_at: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AssetTrashRow {
+    pub id: String,
+    pub asset_kind: String,
+    pub asset_id: String,
+    pub display_name: String,
+    pub category: Option<String>,
+    pub original_path: Option<String>,
+    pub trash_path: Option<String>,
+    pub cc_switch_row_json: Option<String>,
+    pub engine_configs_json: Option<String>,
+    pub size_bytes: u64,
+    pub deleted_at: String,
 }
 
 pub type ProjectStringListMap = HashMap<String, Vec<String>>;
@@ -66,13 +97,15 @@ pub struct TokenCacheStats {
 
 impl Database {
     pub fn open(db_path: &Path) -> Result<Self, String> {
-        if let Some(parent) = db_path.parent() {
+        let data_dir = db_path.parent().map(|p| p.to_path_buf());
+        if let Some(parent) = &data_dir {
             std::fs::create_dir_all(parent).map_err(|e| format!("创建数据目录失败: {e}"))?;
         }
         let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
         let mut db = Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
+            data_dir,
             is_in_memory: false,
         };
         db.init_schema()?;
@@ -122,10 +155,15 @@ impl Database {
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             read_conn: None,
+            data_dir: None,
             is_in_memory: true,
         };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub fn showcase_covers_dir(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|d| d.join("showcase-covers"))
     }
 
     pub(crate) fn is_in_memory(&self) -> bool {
@@ -240,6 +278,47 @@ impl Database {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS asset_category_overrides (
+                asset_kind TEXT NOT NULL,
+                asset_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (asset_kind, asset_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS asset_custom_tags (
+                asset_kind TEXT NOT NULL,
+                asset_id TEXT NOT NULL,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (asset_kind, asset_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS asset_usage_cache (
+                asset_kind TEXT NOT NULL,
+                asset_id TEXT NOT NULL,
+                invoke_count INTEGER NOT NULL DEFAULT 0,
+                mention_count INTEGER NOT NULL DEFAULT 0,
+                session_count INTEGER NOT NULL DEFAULT 0,
+                last_used_at TEXT,
+                scanned_at TEXT NOT NULL,
+                PRIMARY KEY (asset_kind, asset_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS asset_trash (
+                id TEXT PRIMARY KEY,
+                asset_kind TEXT NOT NULL,
+                asset_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                category TEXT,
+                original_path TEXT,
+                trash_path TEXT,
+                cc_switch_row_json TEXT,
+                engine_configs_json TEXT,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS project_skill_provenance (
                 project_key TEXT NOT NULL,
                 skill_name TEXT NOT NULL,
@@ -292,6 +371,55 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_retro_archives_created
                 ON retro_archives(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS showcase_overrides (
+                item_key TEXT PRIMARY KEY,
+                item_kind TEXT NOT NULL,
+                inclusion TEXT NOT NULL DEFAULT 'auto',
+                is_flagship INTEGER NOT NULL DEFAULT 0,
+                category TEXT,
+                pitch TEXT,
+                highlights_json TEXT NOT NULL DEFAULT '[]',
+                cover_image TEXT,
+                display_name_override TEXT,
+                group_override TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS showcase_milestones (
+                id TEXT PRIMARY KEY,
+                item_key TEXT NOT NULL,
+                date TEXT NOT NULL,
+                version TEXT,
+                title TEXT NOT NULL,
+                detail TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_showcase_milestones_key_date
+                ON showcase_milestones(item_key, date DESC);
+
+            CREATE TABLE IF NOT EXISTS bookmarks (
+                id TEXT PRIMARY KEY,
+                entity_kind TEXT NOT NULL,
+                entity_key TEXT NOT NULL,
+                engine TEXT,
+                raw_id TEXT,
+                title_snapshot TEXT NOT NULL DEFAULT '',
+                subtitle_snapshot TEXT,
+                project_id TEXT,
+                project_name TEXT,
+                project_path TEXT,
+                source_updated_at TEXT,
+                note TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(entity_kind, entity_key)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_bookmarks_kind_updated
+                ON bookmarks(entity_kind, updated_at DESC);
             "#,
         )
         .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
@@ -2748,6 +2876,8 @@ impl Database {
                 "t3_context_notify_enabled" => {
                     settings.t3_context_notify_enabled = v != "false" && v != "0";
                 }
+                "auto_archive_idle_sessions" => settings.auto_archive_idle_sessions = v == "true",
+                "prompt_templates" => settings.prompt_templates = serde_json::from_str(&v).unwrap_or_default(),
                 "stale_archive_days" => {
                     if let Ok(n) = v.parse::<u32>() {
                         settings.stale_archive_days = n.clamp(1, 3650);
@@ -2771,6 +2901,13 @@ impl Database {
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
+        Self::write_settings(&tx, settings)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_settings()
+    }
+
+    fn write_settings(tx: &rusqlite::Transaction<'_>, settings: &AppSettings) -> Result<(), String> {
         let mut clean_extra_dirs: Vec<String> = Vec::new();
         let mut seen_dirs: HashSet<String> = HashSet::new();
         for d in &settings.extra_skill_dirs {
@@ -3019,6 +3156,11 @@ impl Database {
                 settings.t3_context_notify_enabled.to_string(),
             ),
             (
+                "auto_archive_idle_sessions",
+                settings.auto_archive_idle_sessions.to_string(),
+            ),
+            ("prompt_templates", serde_json::to_string(&settings.prompt_templates).map_err(|e| e.to_string())?),
+            (
                 "stale_archive_days",
                 settings.stale_archive_days.clamp(1, 3650).to_string(),
             ),
@@ -3030,9 +3172,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())?;
-        drop(conn);
-        self.get_settings()
+        Ok(())
     }
 
     /// One-time migration: if `codex` CLI is detected on this machine and we have not
@@ -3693,6 +3833,300 @@ impl Database {
         Ok(clean)
     }
 
+    pub fn list_asset_category_overrides(
+        &self,
+        asset_kind: &str,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT asset_id, category FROM asset_category_overrides WHERE asset_kind = ?1 ORDER BY asset_id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![asset_kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (id, cat) = row.map_err(|e| e.to_string())?;
+            out.insert(id, cat);
+        }
+        Ok(out)
+    }
+
+    pub fn set_asset_category_override(
+        &self,
+        asset_kind: &str,
+        asset_id: &str,
+        category: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let id = asset_id.trim();
+        if id.is_empty() {
+            return Err("资产标识不能为空".to_string());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        match category.map(str::trim).filter(|c| !c.is_empty()) {
+            None => {
+                conn.execute(
+                    "DELETE FROM asset_category_overrides WHERE asset_kind = ?1 AND asset_id = ?2",
+                    params![asset_kind, id],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(None)
+            }
+            Some(cat) => {
+                let now = Utc::now().to_rfc3339();
+                conn.execute(
+                    "INSERT INTO asset_category_overrides (asset_kind, asset_id, category, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(asset_kind, asset_id) DO UPDATE SET category = excluded.category, updated_at = excluded.updated_at",
+                    params![asset_kind, id, cat, now],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(Some(cat.to_string()))
+            }
+        }
+    }
+
+    pub fn list_asset_custom_tags(
+        &self,
+        asset_kind: &str,
+    ) -> Result<BTreeMap<String, Vec<String>>, String> {
+        if asset_kind == "skill" {
+            return self.list_skill_custom_tags();
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT asset_id, tags_json FROM asset_custom_tags WHERE asset_kind = ?1 ORDER BY asset_id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![asset_kind], |r| {
+                let id: String = r.get(0)?;
+                let json: String = r.get(1)?;
+                let tags = serde_json::from_str::<Vec<String>>(&json).unwrap_or_default();
+                Ok((id, tags))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (id, tags) = row.map_err(|e| e.to_string())?;
+            if !tags.is_empty() {
+                out.insert(id, tags);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_asset_custom_tags(
+        &self,
+        asset_kind: &str,
+        asset_id: &str,
+        tags: &[String],
+    ) -> Result<Vec<String>, String> {
+        if asset_kind == "skill" {
+            return self.set_skill_custom_tags(asset_id, tags);
+        }
+        let id = asset_id.trim();
+        if id.is_empty() {
+            return Err("资产标识不能为空".to_string());
+        }
+        let mut clean = Vec::new();
+        let mut seen = HashSet::new();
+        for t in tags {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                clean.push(trimmed.chars().take(40).collect::<String>());
+            }
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if clean.is_empty() {
+            conn.execute(
+                "DELETE FROM asset_custom_tags WHERE asset_kind = ?1 AND asset_id = ?2",
+                params![asset_kind, id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            let json = serde_json::to_string(&clean).unwrap_or_else(|_| "[]".to_string());
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO asset_custom_tags (asset_kind, asset_id, tags_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(asset_kind, asset_id) DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at",
+                params![asset_kind, id, json, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(clean)
+    }
+
+    pub fn list_asset_usage_cache(
+        &self,
+    ) -> Result<(AssetUsageCacheMap, Option<String>), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT asset_kind, asset_id, invoke_count, mention_count, session_count, last_used_at, scanned_at
+                 FROM asset_usage_cache",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AssetUsageCacheRow {
+                    asset_kind: r.get(0)?,
+                    asset_id: r.get(1)?,
+                    invoke_count: r.get::<_, i64>(2)?.max(0) as u64,
+                    mention_count: r.get::<_, i64>(3)?.max(0) as u64,
+                    session_count: r.get::<_, i64>(4)?.max(0) as u64,
+                    last_used_at: r.get(5)?,
+                    scanned_at: r.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        let mut latest_scan: Option<String> = None;
+        for row in rows {
+            let item = row.map_err(|e| e.to_string())?;
+            if latest_scan.as_deref() < Some(item.scanned_at.as_str()) {
+                latest_scan = Some(item.scanned_at.clone());
+            }
+            map.insert((item.asset_kind.clone(), item.asset_id.clone()), item);
+        }
+        Ok((map, latest_scan))
+    }
+
+    pub fn replace_asset_usage_cache(&self, rows: &[AssetUsageCacheRow]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM asset_usage_cache", [])
+            .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO asset_usage_cache
+                     (asset_kind, asset_id, invoke_count, mention_count, session_count, last_used_at, scanned_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| e.to_string())?;
+            for r in rows {
+                stmt.execute(params![
+                    r.asset_kind,
+                    r.asset_id,
+                    r.invoke_count as i64,
+                    r.mention_count as i64,
+                    r.session_count as i64,
+                    r.last_used_at,
+                    r.scanned_at,
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_asset_trash(&self) -> Result<Vec<AssetTrashRow>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, asset_kind, asset_id, display_name, category, original_path, trash_path,
+                        cc_switch_row_json, engine_configs_json, size_bytes, deleted_at
+                 FROM asset_trash
+                 ORDER BY deleted_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AssetTrashRow {
+                    id: r.get(0)?,
+                    asset_kind: r.get(1)?,
+                    asset_id: r.get(2)?,
+                    display_name: r.get(3)?,
+                    category: r.get(4)?,
+                    original_path: r.get(5)?,
+                    trash_path: r.get(6)?,
+                    cc_switch_row_json: r.get(7)?,
+                    engine_configs_json: r.get(8)?,
+                    size_bytes: r.get::<_, i64>(9)?.max(0) as u64,
+                    deleted_at: r.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_asset_trash(&self, id: &str) -> Result<Option<AssetTrashRow>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, asset_kind, asset_id, display_name, category, original_path, trash_path,
+                        cc_switch_row_json, engine_configs_json, size_bytes, deleted_at
+                 FROM asset_trash
+                 WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt
+            .query_map(params![id], |r| {
+                Ok(AssetTrashRow {
+                    id: r.get(0)?,
+                    asset_kind: r.get(1)?,
+                    asset_id: r.get(2)?,
+                    display_name: r.get(3)?,
+                    category: r.get(4)?,
+                    original_path: r.get(5)?,
+                    trash_path: r.get(6)?,
+                    cc_switch_row_json: r.get(7)?,
+                    engine_configs_json: r.get(8)?,
+                    size_bytes: r.get::<_, i64>(9)?.max(0) as u64,
+                    deleted_at: r.get(10)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        match rows.next() {
+            Some(Ok(row)) => Ok(Some(row)),
+            Some(Err(e)) => Err(e.to_string()),
+            None => Ok(None),
+        }
+    }
+
+    pub fn insert_asset_trash(&self, row: &AssetTrashRow) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO asset_trash
+             (id, asset_kind, asset_id, display_name, category, original_path, trash_path,
+              cc_switch_row_json, engine_configs_json, size_bytes, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.id,
+                row.asset_kind,
+                row.asset_id,
+                row.display_name,
+                row.category,
+                row.original_path,
+                row.trash_path,
+                row.cc_switch_row_json,
+                row.engine_configs_json,
+                row.size_bytes as i64,
+                row.deleted_at,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_asset_trash(&self, id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let n = conn
+            .execute("DELETE FROM asset_trash WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(n > 0)
+    }
+
     pub fn list_project_skill_provenance(
         &self,
         project_path: &str,
@@ -4077,6 +4511,607 @@ impl Database {
         Ok(())
     }
 
+    // --- Showcase Curation Overrides & Manual Milestones ---
+
+    fn row_to_showcase_override(r: &rusqlite::Row<'_>) -> rusqlite::Result<ShowcaseOverrideRecord> {
+        let highlights_json: String = r.get(6)?;
+        let highlights: Vec<String> =
+            serde_json::from_str(&highlights_json).unwrap_or_default();
+        Ok(ShowcaseOverrideRecord {
+            item_key: r.get(0)?,
+            item_kind: r.get(1)?,
+            inclusion: r.get(2)?,
+            is_flagship: r.get::<_, i64>(3)? != 0,
+            category: r.get(4)?,
+            pitch: r.get(5)?,
+            highlights,
+            cover_image: r.get(7)?,
+            display_name_override: r.get(8)?,
+            group_override: r.get(9)?,
+            updated_at: r.get(10)?,
+        })
+    }
+
+    pub fn list_showcase_overrides(&self) -> Result<Vec<ShowcaseOverrideRecord>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at
+                 FROM showcase_overrides
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], Self::row_to_showcase_override)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_showcase_override(
+        &self,
+        item_key: &str,
+    ) -> Result<Option<ShowcaseOverrideRecord>, String> {
+        let conn = self.lock_read()?;
+        conn.query_row(
+            "SELECT item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at
+             FROM showcase_overrides WHERE item_key = ?1",
+            params![item_key],
+            Self::row_to_showcase_override,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn upsert_showcase_override(
+        &self,
+        input: UpsertShowcaseOverrideInput,
+    ) -> Result<ShowcaseOverrideRecord, String> {
+        let item_key = input.item_key.trim().to_string();
+        if item_key.is_empty() {
+            return Err("itemKey 不能为空".to_string());
+        }
+        let item_kind = match input.item_kind.trim().to_lowercase().as_str() {
+            "project" => "project".to_string(),
+            "cli" => "cli".to_string(),
+            "skill" => "skill".to_string(),
+            other => return Err(format!("不支持的成果类型: {other}")),
+        };
+        let existing = self.get_showcase_override(&item_key)?;
+        let inclusion = match input.inclusion.as_deref() {
+            Some("include") => "include".to_string(),
+            Some("exclude") => "exclude".to_string(),
+            Some("auto") => "auto".to_string(),
+            Some(other) => return Err(format!("不支持的收录状态: {other}")),
+            None => existing
+                .as_ref()
+                .map(|e| e.inclusion.clone())
+                .unwrap_or_else(|| "auto".to_string()),
+        };
+        let is_flagship = input
+            .is_flagship
+            .unwrap_or_else(|| existing.as_ref().map(|e| e.is_flagship).unwrap_or(false));
+        let category = match input.category {
+            Some(Some(raw)) => {
+                let norm = crate::showcase::normalize_showcase_category(&raw)
+                    .ok_or_else(|| format!("不支持的成果形态: {raw}"))?;
+                Some(norm.to_string())
+            }
+            Some(None) => None,
+            None => existing.as_ref().and_then(|e| e.category.clone()),
+        };
+        let pitch = match input.pitch {
+            Some(Some(raw)) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.chars().take(240).collect())
+                }
+            }
+            Some(None) => None,
+            None => existing.as_ref().and_then(|e| e.pitch.clone()),
+        };
+        let highlights = match input.highlights {
+            Some(list) => list
+                .into_iter()
+                .map(|s| s.trim().chars().take(80).collect::<String>())
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .collect(),
+            None => existing
+                .as_ref()
+                .map(|e| e.highlights.clone())
+                .unwrap_or_default(),
+        };
+        let cover_image = existing.as_ref().and_then(|e| e.cover_image.clone());
+        let display_name_override = match input.display_name_override {
+            Some(Some(raw)) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() { None } else { Some(trimmed.chars().take(80).collect()) }
+            }
+            Some(None) => None,
+            None => existing
+                .as_ref()
+                .and_then(|e| e.display_name_override.clone()),
+        };
+        let group_override = match input.group_override {
+            Some(Some(raw)) => {
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() { None } else { Some(trimmed.chars().take(60).collect()) }
+            }
+            Some(None) => None,
+            None => existing.as_ref().and_then(|e| e.group_override.clone()),
+        };
+        let now = Utc::now().to_rfc3339();
+        let highlights_json =
+            serde_json::to_string(&highlights).unwrap_or_else(|_| "[]".to_string());
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO showcase_overrides
+                (item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(item_key) DO UPDATE SET
+                item_kind = excluded.item_kind,
+                inclusion = excluded.inclusion,
+                is_flagship = excluded.is_flagship,
+                category = excluded.category,
+                pitch = excluded.pitch,
+                highlights_json = excluded.highlights_json,
+                cover_image = excluded.cover_image,
+                display_name_override = excluded.display_name_override,
+                group_override = excluded.group_override,
+                updated_at = excluded.updated_at",
+            params![
+                item_key,
+                item_kind,
+                inclusion,
+                if is_flagship { 1 } else { 0 },
+                category,
+                pitch,
+                highlights_json,
+                cover_image,
+                display_name_override,
+                group_override,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+
+        Ok(ShowcaseOverrideRecord {
+            item_key,
+            item_kind,
+            inclusion,
+            is_flagship,
+            category,
+            pitch,
+            highlights,
+            cover_image,
+            display_name_override,
+            group_override,
+            updated_at: now,
+        })
+    }
+
+    pub fn set_showcase_cover_filename(
+        &self,
+        item_key: &str,
+        item_kind: &str,
+        cover_image: Option<String>,
+    ) -> Result<ShowcaseOverrideRecord, String> {
+        let key = item_key.trim();
+        if key.is_empty() {
+            return Err("itemKey 不能为空".to_string());
+        }
+        let existing = self.get_showcase_override(key)?;
+        let kind = existing
+            .as_ref()
+            .map(|e| e.item_kind.clone())
+            .unwrap_or_else(|| item_kind.to_string());
+        let inclusion = existing
+            .as_ref()
+            .map(|e| e.inclusion.clone())
+            .unwrap_or_else(|| "auto".to_string());
+        let is_flagship = existing.as_ref().map(|e| e.is_flagship).unwrap_or(false);
+        let category = existing.as_ref().and_then(|e| e.category.clone());
+        let pitch = existing.as_ref().and_then(|e| e.pitch.clone());
+        let highlights = existing
+            .as_ref()
+            .map(|e| e.highlights.clone())
+            .unwrap_or_default();
+        let display_name_override = existing
+            .as_ref()
+            .and_then(|e| e.display_name_override.clone());
+        let group_override = existing.as_ref().and_then(|e| e.group_override.clone());
+        let now = Utc::now().to_rfc3339();
+        let highlights_json =
+            serde_json::to_string(&highlights).unwrap_or_else(|_| "[]".to_string());
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO showcase_overrides
+                (item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(item_key) DO UPDATE SET
+                cover_image = excluded.cover_image,
+                updated_at = excluded.updated_at",
+            params![
+                key,
+                kind,
+                inclusion,
+                if is_flagship { 1 } else { 0 },
+                category,
+                pitch,
+                highlights_json,
+                cover_image,
+                display_name_override,
+                group_override,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        drop(conn);
+
+        Ok(ShowcaseOverrideRecord {
+            item_key: key.to_string(),
+            item_kind: kind,
+            inclusion,
+            is_flagship,
+            category,
+            pitch,
+            highlights,
+            cover_image,
+            display_name_override,
+            group_override,
+            updated_at: now,
+        })
+    }
+
+    pub fn list_showcase_milestones(&self) -> Result<Vec<ShowcaseMilestoneRecord>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, item_key, date, version, title, detail, created_at
+                 FROM showcase_milestones
+                 ORDER BY date DESC, created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ShowcaseMilestoneRecord {
+                    id: r.get(0)?,
+                    item_key: r.get(1)?,
+                    date: r.get(2)?,
+                    version: r.get(3)?,
+                    title: r.get(4)?,
+                    detail: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn add_showcase_milestone(
+        &self,
+        input: AddShowcaseMilestoneInput,
+    ) -> Result<ShowcaseMilestoneRecord, String> {
+        let item_key = input.item_key.trim().to_string();
+        let date = input.date.trim().to_string();
+        let title = input.title.trim().to_string();
+        if item_key.is_empty() {
+            return Err("itemKey 不能为空".to_string());
+        }
+        if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+            return Err(format!("里程碑日期格式需为 YYYY-MM-DD，当前值: {date}"));
+        }
+        if title.is_empty() {
+            return Err("里程碑标题不能为空".to_string());
+        }
+        let version = input
+            .version
+            .map(|v| v.trim().chars().take(40).collect::<String>())
+            .filter(|v| !v.is_empty());
+        let detail = input
+            .detail
+            .map(|d| d.trim().chars().take(400).collect::<String>())
+            .filter(|d| !d.is_empty());
+        let rec = ShowcaseMilestoneRecord {
+            id: Uuid::new_v4().to_string(),
+            item_key,
+            date,
+            version,
+            title: title.chars().take(120).collect(),
+            detail,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO showcase_milestones (id, item_key, date, version, title, detail, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                rec.id,
+                rec.item_key,
+                rec.date,
+                rec.version,
+                rec.title,
+                rec.detail,
+                rec.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(rec)
+    }
+
+    pub fn delete_showcase_milestone(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM showcase_milestones WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // --- Bookmarks (Extensible Local Favorites) ---
+
+    fn row_to_bookmark(r: &rusqlite::Row<'_>) -> rusqlite::Result<BookmarkRecord> {
+        let tags_raw: String = r.get(12)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_raw).unwrap_or_default();
+        Ok(BookmarkRecord {
+            id: r.get(0)?,
+            entity_kind: r.get(1)?,
+            entity_key: r.get(2)?,
+            engine: r.get(3)?,
+            raw_id: r.get(4)?,
+            title_snapshot: r.get(5)?,
+            subtitle_snapshot: r.get(6)?,
+            project_id: r.get(7)?,
+            project_name: r.get(8)?,
+            project_path: r.get(9)?,
+            source_updated_at: r.get(10)?,
+            note: r.get(11)?,
+            tags,
+            created_at: r.get(13)?,
+            updated_at: r.get(14)?,
+        })
+    }
+
+    pub fn list_bookmarks(&self, entity_kind: Option<&str>) -> Result<Vec<BookmarkRecord>, String> {
+        let conn = self.lock_read()?;
+        if let Some(kind) = entity_kind.map(str::trim).filter(|k| !k.is_empty()) {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, entity_kind, entity_key, engine, raw_id, title_snapshot, subtitle_snapshot,
+                            project_id, project_name, project_path, source_updated_at, note, tags_json, created_at, updated_at
+                     FROM bookmarks
+                     WHERE entity_kind = ?1
+                     ORDER BY updated_at DESC, created_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![kind], Self::row_to_bookmark)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, entity_kind, entity_key, engine, raw_id, title_snapshot, subtitle_snapshot,
+                            project_id, project_name, project_path, source_updated_at, note, tags_json, created_at, updated_at
+                     FROM bookmarks
+                     ORDER BY updated_at DESC, created_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], Self::row_to_bookmark)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        }
+    }
+
+    pub fn list_bookmarked_session_keys(&self) -> Result<HashSet<String>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare("SELECT entity_key, engine, raw_id FROM bookmarks WHERE entity_kind = 'session'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut set = HashSet::new();
+        for (ek, eng, rid) in rows.flatten() {
+            let trimmed = ek.trim();
+            if !trimmed.is_empty() {
+                set.insert(trimmed.to_string());
+            }
+            if let (Some(e), Some(r)) = (eng.as_deref(), rid.as_deref()) {
+                let et = e.trim();
+                let rt = r.trim();
+                if !et.is_empty() && !rt.is_empty() {
+                    set.insert(format!("{et}:{rt}"));
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    pub fn upsert_bookmark(&self, input: UpsertBookmarkInput) -> Result<BookmarkRecord, String> {
+        let kind = input.entity_kind.trim().to_ascii_lowercase();
+        if kind.is_empty() {
+            return Err("entity_kind 不能为空".to_string());
+        }
+        let key = input.entity_key.trim().to_string();
+        if key.is_empty() {
+            return Err("entity_key 不能为空".to_string());
+        }
+
+        let clean_opt = |v: Option<String>, max_chars: usize| -> Option<String> {
+            v.map(|s| s.trim().chars().take(max_chars).collect::<String>())
+                .filter(|s| !s.is_empty())
+        };
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Option<BookmarkRecord> = conn
+            .query_row(
+                "SELECT id, entity_kind, entity_key, engine, raw_id, title_snapshot, subtitle_snapshot,
+                        project_id, project_name, project_path, source_updated_at, note, tags_json, created_at, updated_at
+                 FROM bookmarks WHERE entity_kind = ?1 AND entity_key = ?2",
+                params![&kind, &key],
+                Self::row_to_bookmark,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let now = Utc::now().to_rfc3339();
+        let id = existing
+            .as_ref()
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let created_at = existing
+            .as_ref()
+            .map(|e| e.created_at.clone())
+            .unwrap_or_else(|| now.clone());
+
+        let engine = match input.engine {
+            Some(v) => clean_opt(v, 32),
+            None => existing.as_ref().and_then(|e| e.engine.clone()),
+        };
+        let raw_id = match input.raw_id {
+            Some(v) => clean_opt(v, 200),
+            None => existing.as_ref().and_then(|e| e.raw_id.clone()),
+        };
+        let title_snapshot = match input.title_snapshot {
+            Some(t) => {
+                let trimmed: String = t.trim().chars().take(240).collect();
+                if trimmed.is_empty() {
+                    existing
+                        .as_ref()
+                        .map(|e| e.title_snapshot.clone())
+                        .unwrap_or_else(|| key.clone())
+                } else {
+                    trimmed
+                }
+            }
+            None => existing
+                .as_ref()
+                .map(|e| e.title_snapshot.clone())
+                .unwrap_or_else(|| key.clone()),
+        };
+        let subtitle_snapshot = match input.subtitle_snapshot {
+            Some(v) => clean_opt(v, 400),
+            None => existing.as_ref().and_then(|e| e.subtitle_snapshot.clone()),
+        };
+        let project_id = match input.project_id {
+            Some(v) => clean_opt(v, 100),
+            None => existing.as_ref().and_then(|e| e.project_id.clone()),
+        };
+        let project_name = match input.project_name {
+            Some(v) => clean_opt(v, 160),
+            None => existing.as_ref().and_then(|e| e.project_name.clone()),
+        };
+        let project_path = match input.project_path {
+            Some(v) => clean_opt(v, 500),
+            None => existing.as_ref().and_then(|e| e.project_path.clone()),
+        };
+        let source_updated_at = match input.source_updated_at {
+            Some(v) => clean_opt(v, 64),
+            None => existing.as_ref().and_then(|e| e.source_updated_at.clone()),
+        };
+        let note = match input.note {
+            Some(v) => clean_opt(v, 500),
+            None => existing.as_ref().and_then(|e| e.note.clone()),
+        };
+        let tags: Vec<String> = match input.tags {
+            Some(list) => {
+                let mut seen = HashSet::new();
+                let mut cleaned = Vec::new();
+                for t in list {
+                    let s: String = t.trim().chars().take(32).collect();
+                    if !s.is_empty() && seen.insert(s.to_lowercase()) {
+                        cleaned.push(s);
+                    }
+                    if cleaned.len() >= 12 {
+                        break;
+                    }
+                }
+                cleaned
+            }
+            None => existing.map(|e| e.tags).unwrap_or_default(),
+        };
+        let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
+
+        conn.execute(
+            "INSERT INTO bookmarks
+                (id, entity_kind, entity_key, engine, raw_id, title_snapshot, subtitle_snapshot,
+                 project_id, project_name, project_path, source_updated_at, note, tags_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(entity_kind, entity_key) DO UPDATE SET
+                engine = excluded.engine,
+                raw_id = excluded.raw_id,
+                title_snapshot = excluded.title_snapshot,
+                subtitle_snapshot = excluded.subtitle_snapshot,
+                project_id = excluded.project_id,
+                project_name = excluded.project_name,
+                project_path = excluded.project_path,
+                source_updated_at = excluded.source_updated_at,
+                note = excluded.note,
+                tags_json = excluded.tags_json,
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                kind,
+                key,
+                engine,
+                raw_id,
+                title_snapshot,
+                subtitle_snapshot,
+                project_id,
+                project_name,
+                project_path,
+                source_updated_at,
+                note,
+                tags_json,
+                created_at,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(BookmarkRecord {
+            id,
+            entity_kind: kind,
+            entity_key: key,
+            engine,
+            raw_id,
+            title_snapshot,
+            subtitle_snapshot,
+            project_id,
+            project_name,
+            project_path,
+            source_updated_at,
+            note,
+            tags,
+            created_at,
+            updated_at: now,
+        })
+    }
+
+    pub fn remove_bookmark(&self, entity_kind: &str, entity_key: &str) -> Result<bool, String> {
+        let kind = entity_kind.trim().to_ascii_lowercase();
+        let key = entity_key.trim();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let affected = conn
+            .execute(
+                "DELETE FROM bookmarks WHERE entity_kind = ?1 AND entity_key = ?2",
+                params![kind, key],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(affected > 0)
+    }
+
     // --- Backup Export / Import ---
 
     pub fn export_backup(&self) -> Result<BackupPayload, String> {
@@ -4088,6 +5123,9 @@ impl Database {
         let ai_config_presets = self.list_ai_presets()?;
         let project_skill_provenance = self.list_all_project_skill_provenance()?;
         let retro_archives = self.list_retro_archives(200)?;
+        let showcase_overrides = self.list_showcase_overrides()?;
+        let showcase_milestones = self.list_showcase_milestones()?;
+        let bookmarks = self.list_bookmarks(None)?;
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let progress_entries = {
@@ -4138,6 +5176,9 @@ impl Database {
             ai_config_presets,
             project_skill_provenance,
             retro_archives,
+            showcase_overrides,
+            showcase_milestones,
+            bookmarks,
         })
     }
 
@@ -4146,7 +5187,7 @@ impl Database {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
 
         tx.execute_batch(
-            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings; DELETE FROM skill_custom_tags; DELETE FROM ai_config_presets; DELETE FROM project_skill_provenance; DELETE FROM retro_archives;",
+            "DELETE FROM change_items; DELETE FROM progress_entries; DELETE FROM projects; DELETE FROM ignored_directories; DELETE FROM scan_roots; DELETE FROM settings; DELETE FROM skill_custom_tags; DELETE FROM ai_config_presets; DELETE FROM project_skill_provenance; DELETE FROM retro_archives; DELETE FROM showcase_overrides; DELETE FROM showcase_milestones; DELETE FROM bookmarks;",
         )
         .map_err(|e| e.to_string())?;
 
@@ -4160,147 +5201,7 @@ impl Database {
                 tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2)", params![key,value]).map_err(|e|e.to_string())?;
             }
         }
-        let extra_dirs_json = serde_json::to_string(&payload.settings.extra_skill_dirs)
-            .unwrap_or_else(|_| "[]".to_string());
-        let setting_pairs = [
-            ("editor_command", payload.settings.editor_command),
-            ("terminal_command", payload.settings.terminal_command),
-            ("theme", payload.settings.theme),
-            (
-                "stale_threshold_minutes",
-                payload.settings.stale_threshold_minutes.max(1).to_string(),
-            ),
-            ("close_to_tray", payload.settings.close_to_tray.to_string()),
-            ("launch_at_login", payload.settings.launch_at_login.to_string()),
-            (
-                "silent_launch_at_login",
-                payload.settings.silent_launch_at_login.to_string(),
-            ),
-            (
-                "release_keep_versions",
-                payload.settings.release_keep_versions.clamp(1, 20).to_string(),
-            ),
-            ("extra_skill_dirs_json", extra_dirs_json),
-            (
-                "default_ai_engine",
-                match payload.settings.default_ai_engine.as_str() {
-                    "agy" => "agy".to_string(),
-                    "t3" => "t3".to_string(),
-                    _ => "claude".to_string(),
-                },
-            ),
-            (
-                "agy_default_mode",
-                match payload.settings.agy_default_mode.as_str() {
-                    "auto" | "accept-edits" | "plan" => payload.settings.agy_default_mode.clone(),
-                    _ => String::new(),
-                },
-            ),
-            (
-                "agy_default_model",
-                payload.settings.agy_default_model.trim().to_string(),
-            ),
-            (
-                "agy_default_effort",
-                match payload.settings.agy_default_effort.as_str() {
-                    "low" | "medium" | "high" | "xhigh" | "max" => {
-                        payload.settings.agy_default_effort.clone()
-                    }
-                    _ => String::new(),
-                },
-            ),
-            (
-                "agy_bg_permission_mode",
-                match payload.settings.agy_bg_permission_mode.as_str() {
-                    "skip-permissions" | "default" | "auto" => {
-                        payload.settings.agy_bg_permission_mode.clone()
-                    }
-                    _ => "auto".to_string(),
-                },
-            ),
-            (
-                "include_agy_desktop_sessions",
-                payload.settings.include_agy_desktop_sessions.to_string(),
-            ),
-            (
-                "t3code_home_path",
-                payload.settings.t3code_home_path.trim().to_string(),
-            ),
-            (
-                "t3_default_provider",
-                payload.settings.t3_default_provider.trim().to_string(),
-            ),
-            (
-                "t3_default_model",
-                payload.settings.t3_default_model.trim().to_string(),
-            ),
-            (
-                "codex_default_model",
-                payload.settings.codex_default_model.trim().to_string(),
-            ),
-            (
-                "codex_default_sandbox",
-                match payload.settings.codex_default_sandbox.as_str() {
-                    "read-only" | "workspace-write" | "danger-full-access" => {
-                        payload.settings.codex_default_sandbox.clone()
-                    }
-                    _ => String::new(),
-                },
-            ),
-            (
-                "codex_default_approval",
-                match payload.settings.codex_default_approval.as_str() {
-                    "on-request" | "never" => payload.settings.codex_default_approval.clone(),
-                    _ => String::new(),
-                },
-            ),
-            (
-                "enabled_ai_engines",
-                {
-                    let mut clean: Vec<String> = Vec::new();
-                    for e in &payload.settings.enabled_ai_engines {
-                        let norm = e.trim().to_ascii_lowercase();
-                        if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
-                            && !clean.contains(&norm)
-                        {
-                            clean.push(norm);
-                        }
-                    }
-                    if clean.is_empty() {
-                        clean = vec![
-                            "claude".to_string(),
-                            "agy".to_string(),
-                            "t3".to_string(),
-                        ];
-                    }
-                    serde_json::to_string(&clean)
-                        .unwrap_or_else(|_| "[\"claude\",\"agy\",\"t3\"]".to_string())
-                },
-            ),
-            (
-                "auto_sync_stage_to_sessions",
-                payload.settings.auto_sync_stage_to_sessions.to_string(),
-            ),
-            (
-                "auto_discover_projects",
-                payload.settings.auto_discover_projects.to_string(),
-            ),
-            (
-                "auto_import_t3_projects",
-                payload.settings.auto_import_t3_projects.to_string(),
-            ),
-            (
-                "prompt_progress_on_session_close",
-                payload.settings.prompt_progress_on_session_close.to_string(),
-            ),
-        ];
-        for (k, v) in setting_pairs {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
-                params![k, v],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        Self::write_settings(&tx, &payload.settings)?;
 
         for r in payload.scan_roots {
             let norm = normalize_display_path(&r.path);
@@ -4468,6 +5369,76 @@ impl Database {
                     flags_json,
                     arch.created_at,
                     arch.updated_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for ov in payload.showcase_overrides {
+            let highlights_json =
+                serde_json::to_string(&ov.highlights).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO showcase_overrides
+                    (item_key, item_kind, inclusion, is_flagship, category, pitch, highlights_json, cover_image, display_name_override, group_override, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    ov.item_key,
+                    ov.item_kind,
+                    ov.inclusion,
+                    if ov.is_flagship { 1 } else { 0 },
+                    ov.category,
+                    ov.pitch,
+                    highlights_json,
+                    ov.cover_image,
+                    ov.display_name_override,
+                    ov.group_override,
+                    ov.updated_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for ms in payload.showcase_milestones {
+            tx.execute(
+                "INSERT OR REPLACE INTO showcase_milestones (id, item_key, date, version, title, detail, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    ms.id,
+                    ms.item_key,
+                    ms.date,
+                    ms.version,
+                    ms.title,
+                    ms.detail,
+                    ms.created_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for bm in payload.bookmarks {
+            let tags_json =
+                serde_json::to_string(&bm.tags).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT OR REPLACE INTO bookmarks
+                    (id, entity_kind, entity_key, engine, raw_id, title_snapshot, subtitle_snapshot,
+                     project_id, project_name, project_path, source_updated_at, note, tags_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    bm.id,
+                    bm.entity_kind,
+                    bm.entity_key,
+                    bm.engine,
+                    bm.raw_id,
+                    bm.title_snapshot,
+                    bm.subtitle_snapshot,
+                    bm.project_id,
+                    bm.project_name,
+                    bm.project_path,
+                    bm.source_updated_at,
+                    bm.note,
+                    tags_json,
+                    bm.created_at,
+                    bm.updated_at
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -4889,5 +5860,58 @@ mod tests {
 
         drop(db2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_bookmarks_crud_and_backup_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let bm = db
+            .upsert_bookmark(UpsertBookmarkInput {
+                entity_kind: "session".to_string(),
+                entity_key: "t3:thr-001".to_string(),
+                engine: Some(Some("t3".to_string())),
+                raw_id: Some(Some("thr-001".to_string())),
+                title_snapshot: Some("重构成果榜与收藏夹设计".to_string()),
+                subtitle_snapshot: Some(Some("确定通用收藏模型与防死链快照".to_string())),
+                project_id: None,
+                project_name: Some(Some("AI项目管理器".to_string())),
+                project_path: Some(Some(r"E:\code\AI项目管理器".to_string())),
+                source_updated_at: Some(Some("2026-12-23T12:00:00Z".to_string())),
+                note: Some(Some("非常清晰的架构讨论".to_string())),
+                tags: Some(vec!["架构方案".to_string(), "架构方案".to_string(), "复盘范例".to_string()]),
+            })
+            .unwrap();
+        assert_eq!(bm.tags, vec!["架构方案".to_string(), "复盘范例".to_string()]);
+        assert_eq!(bm.note.as_deref(), Some("非常清晰的架构讨论"));
+
+        // Partial update preserves snapshot while updating note
+        let updated = db
+            .upsert_bookmark(UpsertBookmarkInput {
+                entity_kind: "session".to_string(),
+                entity_key: "t3:thr-001".to_string(),
+                note: Some(Some("更新后的备注".to_string())),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated.id, bm.id);
+        assert_eq!(updated.title_snapshot, "重构成果榜与收藏夹设计");
+        assert_eq!(updated.note.as_deref(), Some("更新后的备注"));
+        assert_eq!(updated.tags.len(), 2);
+
+        let keys = db.list_bookmarked_session_keys().unwrap();
+        assert!(keys.contains("t3:thr-001"));
+
+        // Backup roundtrip
+        let backup = db.export_backup().unwrap();
+        assert_eq!(backup.bookmarks.len(), 1);
+        let db2 = Database::open_in_memory().unwrap();
+        db2.import_backup(backup).unwrap();
+        let restored = db2.list_bookmarks(Some("session")).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].note.as_deref(), Some("更新后的备注"));
+
+        assert!(db2.remove_bookmark("session", "t3:thr-001").unwrap());
+        assert!(!db2.remove_bookmark("session", "t3:thr-001").unwrap());
+        assert!(db2.list_bookmarks(None).unwrap().is_empty());
     }
 }
