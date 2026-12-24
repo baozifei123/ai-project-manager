@@ -67,13 +67,26 @@ pub async fn scan_all_projects(
     app: AppHandle,
     db: State<'_, Database>,
 ) -> Result<Vec<ProjectView>, String> {
+    scanner::reset_scan_cancel_flag();
     let db = db.inner().clone();
-    let (views, discovered) =
-        run_blocking(move || scanner::sync_and_scan_all_with_discovery(&db)).await?;
+    let app_for_progress = app.clone();
+    let (views, discovered) = run_blocking(move || {
+        let cancel = scanner::global_scan_cancel_flag();
+        scanner::sync_and_scan_all_with_progress(&db, cancel, &|ev| {
+            let _ = app_for_progress.emit("scan-projects-progress", &ev);
+        })
+    })
+    .await?;
     if !discovered.is_empty() {
         let _ = app.emit("projects-auto-discovered", &discovered);
     }
     Ok(views)
+}
+
+#[tauri::command]
+pub fn cancel_scan_all_projects() -> Result<(), String> {
+    scanner::request_cancel_scan_all();
+    Ok(())
 }
 
 #[tauri::command]

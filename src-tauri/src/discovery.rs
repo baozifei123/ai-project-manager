@@ -22,7 +22,7 @@ use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -516,13 +516,22 @@ fn collect_engine_session_observations(
     obs
 }
 
-fn collect_scan_root_observations(
+type ScanDirCallback<'a> = &'a (dyn Fn(usize, &str) + Sync);
+type DiscoveryProgressCallback<'a> = &'a (dyn Fn(usize, Option<&str>, usize) + Sync);
+
+fn collect_scan_root_observations_with_progress(
     db: &Database,
-) -> Result<(Vec<RawDiscoveryObservation>, HashSet<String>), String> {
+    cancel: Option<&AtomicBool>,
+    on_dir: Option<ScanDirCallback<'_>>,
+) -> Result<(Vec<RawDiscoveryObservation>, HashSet<String>, bool), String> {
     let roots = db.list_scan_roots()?;
     let mut root_keys: HashSet<String> = HashSet::new();
     let mut obs: Vec<RawDiscoveryObservation> = Vec::new();
+    let mut scanned_dirs: usize = 0;
     for root in roots.iter().filter(|r| r.enabled) {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok((obs, root_keys, true));
+        }
         let rk = path_key(&root.path);
         if !rk.is_empty() {
             root_keys.insert(rk);
@@ -531,10 +540,16 @@ fn collect_scan_root_observations(
         if !root_path.is_dir() {
             continue;
         }
+        if let Some(cb) = on_dir {
+            cb(scanned_dirs, &root.path);
+        }
         let Ok(entries) = fs::read_dir(root_path) else {
             continue;
         };
         for entry in entries.flatten() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok((obs, root_keys, true));
+            }
             let p = entry.path();
             if !p.is_dir() {
                 continue;
@@ -545,8 +560,15 @@ fn collect_scan_root_observations(
             if name.starts_with('.') {
                 continue;
             }
+            let path_str = p.to_string_lossy().to_string();
+            scanned_dirs += 1;
+            if let Some(cb) = on_dir {
+                if scanned_dirs <= 8 || scanned_dirs.is_multiple_of(3) {
+                    cb(scanned_dirs, &path_str);
+                }
+            }
             obs.push(RawDiscoveryObservation {
-                raw_path: p.to_string_lossy().to_string(),
+                raw_path: path_str,
                 source: "scan_root".to_string(),
                 last_active_ts: None,
                 session_count: 0,
@@ -555,7 +577,7 @@ fn collect_scan_root_observations(
             });
         }
     }
-    Ok((obs, root_keys))
+    Ok((obs, root_keys, false))
 }
 
 #[derive(Debug)]
@@ -797,8 +819,23 @@ pub fn discover_and_ingest_projects(
     dry_run: bool,
     now_ts: Option<i64>,
 ) -> Result<ProjectDiscoveryReport, String> {
+    discover_and_ingest_projects_with_progress(db, dry_run, now_ts, None, None)
+}
+
+/// Discovery variant with optional cooperative cancellation and directory-level progress callback
+/// `on_progress(scanned_dirs, current_path, newly_discovered)`.
+pub fn discover_and_ingest_projects_with_progress(
+    db: &Database,
+    dry_run: bool,
+    now_ts: Option<i64>,
+    cancel: Option<&AtomicBool>,
+    on_progress: Option<DiscoveryProgressCallback<'_>>,
+) -> Result<ProjectDiscoveryReport, String> {
     let _guard = discovery_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     let settings = db.get_settings()?;
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::scanner::SCAN_CANCELLED_ERR.to_string());
+    }
     let enabled_engines = enabled_engine_set(&settings.enabled_ai_engines);
     let t3_home_override = settings.t3code_home_path.trim();
     let t3_home_opt = if t3_home_override.is_empty() {
@@ -815,8 +852,25 @@ pub fn discover_and_ingest_projects(
         .map(|d| d.path)
         .collect();
 
-    let (mut observations, scan_root_keys) = collect_scan_root_observations(db)?;
+    let dir_cb = |count: usize, path: &str| {
+        if let Some(cb) = on_progress {
+            cb(count, Some(path), 0);
+        }
+    };
+    let (mut observations, scan_root_keys, cancelled) =
+        collect_scan_root_observations_with_progress(
+            db,
+            cancel,
+            on_progress.map(|_| &dir_cb as &(dyn Fn(usize, &str) + Sync)),
+        )?;
+    if cancelled || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::scanner::SCAN_CANCELLED_ERR.to_string());
+    }
+    let scanned_root_dirs = observations.len();
     if !db.is_in_memory() {
+        if let Some(cb) = on_progress {
+            cb(scanned_root_dirs, None, 0);
+        }
         let session_obs = collect_engine_session_observations(
             db,
             &managed_projects,
@@ -825,6 +879,9 @@ pub fn discover_and_ingest_projects(
             t3_home_opt,
         );
         observations.extend(session_obs);
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(crate::scanner::SCAN_CANCELLED_ERR.to_string());
     }
 
     let home = dirs::home_dir();

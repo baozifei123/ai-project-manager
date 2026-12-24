@@ -2085,6 +2085,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::list_projects_fast,
             commands::scan_all_projects,
+            commands::cancel_scan_all_projects,
             commands::refresh_project_view,
             commands::get_project_detail,
             commands::create_project_scaffold,

@@ -12,14 +12,11 @@ import {
   Code2,
   Copy,
   Edit3,
-  Flag,
   FolderOpen,
   FolderSync,
   GitBranch,
   GripVertical,
-  Layers,
   LayoutDashboard,
-  Network,
   Play,
   Plug,
   Plus,
@@ -41,7 +38,6 @@ import {
   buildInitCreatePrompt,
   buildInitRefreshPrompt,
   formatDateTime,
-  formatLag,
   formatRelativeTime,
   readIncludePromptContextPref,
   resolvePrimaryInitDocName,
@@ -90,12 +86,13 @@ import type { ConfirmState } from "./ConfirmModal";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import {
   ChangeStatusBadge,
-  HealthIconStrip,
   KindBadge,
   PriorityBadge,
 } from "./HealthBadges";
-import { ContextMenu, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
-import { CompanionCliCard } from "./CompanionCliCard";
+import { ProjectHealthSection } from "./project-detail/ProjectHealthSection";
+import { ProjectProgressRunbookSidebar } from "./project-detail/ProjectProgressRunbookSidebar";
+import { ProjectChangeContextMenu } from "./project-detail/ProjectChangeContextMenu";
+import { useContextMenu } from "./ContextMenu";
 const DeliveryPanel = lazy(() =>
   import("./DeliveryPanel").then((m) => ({ default: m.DeliveryPanel }))
 );
@@ -2308,481 +2305,23 @@ export function ProjectDetailPage({
         )}
 
         {/* Engineering Health: compact summary, details on demand */}
-        {!view.isMissing && (
-          <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
-            <button
-              type="button"
-              onClick={() => setHealthExpanded((v) => !v)}
-              className="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-[var(--surface-subtle)]/50"
-            >
-              <div className="flex items-center gap-3">
-                <span
-                  data-testid="detail-env-heading"
-                  className="text-xs font-semibold text-[var(--text-secondary)]"
-                >
-                  {view.projectKind === "general" ? "AI 环境" : "开发环境"}
-                </span>
-                {view.projectKind === "general" ? (
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {view.health.aiInit.initialized
-                      ? `AI 上下文已就绪 (${resolvePrimaryInitDocName(view.health.aiInit)})`
-                      : "AI 上下文未初始化"}
-                  </span>
-                ) : (
-                  <HealthIconStrip health={view.health} />
-                )}
-              </div>
-              <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                {healthExpanded ? "收起" : "查看详情"}
-                <ChevronDown
-                  className={`h-3.5 w-3.5 transition-transform ${
-                    healthExpanded ? "rotate-180" : ""
-                  }`}
-                />
-              </span>
-            </button>
-
-            {healthExpanded && (
-              <div
-                className={`grid grid-cols-1 gap-3 border-t border-[var(--border-hairline)] p-3 ${
-                  view.projectKind === "general" ? "" : "md:grid-cols-3"
-                }`}
-              >
-            {/* Git Card (dev projects only) */}
-            {view.projectKind !== "general" && (
-            <div
-              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
-                !view.health.git.initialized
-                  ? "border-l-rose-500"
-                  : view.health.git.state === "dirty"
-                  ? "border-l-amber-500"
-                  : "border-l-emerald-500"
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                    <GitBranch className="h-4 w-4 text-[var(--accent)]" />
-                    Git 仓库状态
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
-                      !view.health.git.initialized
-                        ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                        : view.health.git.state === "dirty"
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                        : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                    }`}
-                  >
-                    {!view.health.git.initialized
-                      ? "未初始化"
-                      : view.health.git.state === "dirty"
-                      ? `${view.health.git.dirtyCount} 处未提交`
-                      : "工作区干净"}
-                  </span>
-                </div>
-                {view.health.git.initialized ? (
-                  <div className="mt-2.5 space-y-1 text-xs text-[var(--text-secondary)]">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">当前分支</span>
-                      <span className="font-mono font-medium text-[var(--text-primary)]">
-                        {view.health.git.branch ?? "—"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">远程仓库</span>
-                      <span>{view.health.git.hasRemote ? "已关联" : "未关联"}</span>
-                    </div>
-                    {view.health.git.lastCommitSubject && (
-                      <div
-                        className="truncate pt-1 text-[11px] text-[var(--text-muted)]"
-                        title={view.health.git.lastCommitSubject}
-                      >
-                        最近提交：{view.health.git.lastCommitSubject}（
-                        {formatRelativeTime(view.health.git.lastCommitTs)}）
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className="mt-2 text-xs text-[var(--text-muted)]">
-                    当前目录尚未执行 git init，建议开启版本控制再让 AI 改代码。
-                  </p>
-                )}
-              </div>
-              {!view.health.git.initialized ? (
-                <button
-                  onClick={handleGitInit}
-                  className="mt-3 w-full rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
-                >
-                  执行 git init
-                </button>
-              ) : (
-                <button
-                  onClick={() => setActiveTab("git_workflow")}
-                  className="mt-3 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
-                >
-                  前往 Git 提交 / 分支 / 合并 →
-                </button>
-              )}
-            </div>
-            )}
-
-            {/* AI Init Card */}
-            <div
-              data-testid="detail-ai-init-card"
-              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
-                view.health.aiInit.initialized &&
-                !view.health.aiInit.stale &&
-                view.health.aiInit.bgIsolationNone
-                  ? "border-l-emerald-500"
-                  : view.health.aiInit.initialized ||
-                    view.health.aiInit.hasClaudeDir
-                  ? "border-l-amber-500"
-                  : "border-l-rose-500"
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                    <Sparkles className="h-4 w-4 text-violet-500" />
-                    AI Init 上下文
-                  </span>
-                  <span
-                    data-testid="detail-ai-init-status"
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
-                      view.health.aiInit.initialized && view.health.aiInit.stale
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                        : view.health.aiInit.initialized
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                        : view.health.aiInit.hasClaudeDir
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                        : "bg-zinc-500/15 text-zinc-500"
-                    }`}
-                  >
-                    {view.health.aiInit.initialized && view.health.aiInit.stale
-                      ? "建议更新"
-                      : view.health.aiInit.initialized
-                      ? "已就绪"
-                      : view.health.aiInit.hasClaudeDir
-                      ? "仅 .claude/"
-                      : "未初始化"}
-                  </span>
-                </div>
-                {view.health.aiInit.initialized && view.health.aiInit.stale && (
-                  <div
-                    data-testid="detail-ai-init-stale-banner"
-                    className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300"
-                  >
-                    {view.health.aiInit.staleReason ?? "近期变动较大，建议增量刷新上下文文档"}
-                  </div>
-                )}
-                <div className="mt-2.5 space-y-1 text-xs">
-                  <div className="flex justify-between">
-                    <span className="font-mono text-[var(--text-muted)]">AGENTS.md</span>
-                    <span
-                      className={
-                        view.health.aiInit.hasAgentsMd
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-[var(--text-muted)]"
-                      }
-                    >
-                      {view.health.aiInit.hasAgentsMd
-                        ? view.health.aiInit.agentsMdUpdatedTs
-                          ? `主文档 · ${formatRelativeTime(view.health.aiInit.agentsMdUpdatedTs)}`
-                          : "存在"
-                        : "缺失"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="font-mono text-[var(--text-muted)]">CLAUDE.md</span>
-                    <span
-                      title={
-                        view.health.aiInit.claudeMdPointsToAgents
-                          ? "已通过 @AGENTS.md 引用主文档，Claude Code 与其他 AI 共用同一份规范"
-                          : undefined
-                      }
-                      className={
-                        view.health.aiInit.claudeMdPointsToAgents
-                          ? "text-cyan-600 dark:text-cyan-400"
-                          : view.health.aiInit.hasClaudeMd
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-[var(--text-muted)]"
-                      }
-                    >
-                      {view.health.aiInit.claudeMdPointsToAgents
-                        ? "→ @AGENTS.md"
-                        : view.health.aiInit.hasClaudeMd
-                        ? view.health.aiInit.claudeMdUpdatedTs ??
-                          view.health.aiInit.initDocUpdatedTs
-                          ? `存在 · ${formatRelativeTime(
-                              (view.health.aiInit.claudeMdUpdatedTs ??
-                                view.health.aiInit.initDocUpdatedTs)!
-                            )}`
-                          : "存在"
-                        : "缺失"}
-                    </span>
-                  </div>
-                  {(enabledAiEngines.includes("agy") ||
-                    view.health.aiInit.hasGeminiMd) && (
-                    <div className="flex justify-between">
-                      <span className="font-mono text-[var(--text-muted)]">GEMINI.md</span>
-                      <span
-                        className={
-                          view.health.aiInit.hasGeminiMd
-                            ? "text-[var(--accent)]"
-                            : "text-[var(--text-muted)]"
-                        }
-                      >
-                        {view.health.aiInit.hasGeminiMd
-                          ? view.health.aiInit.geminiMdUpdatedTs
-                            ? `存在 · ${formatRelativeTime(view.health.aiInit.geminiMdUpdatedTs)}`
-                            : "存在"
-                          : "无"}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span className="font-mono text-[var(--text-muted)]">.claude/</span>
-                    <span
-                      className={
-                        view.health.aiInit.hasClaudeDir
-                          ? "text-[var(--accent)]"
-                          : "text-[var(--text-muted)]"
-                      }
-                    >
-                      {view.health.aiInit.hasClaudeDir ? "存在" : "无"}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[var(--text-muted)]">
-                      bgIsolation
-                    </span>
-                    <span
-                      title={
-                        view.health.aiInit.bgIsolationSource
-                          ? `来源：${view.health.aiInit.bgIsolationSource}`
-                          : "未在 .claude/settings*.json 中配置"
-                      }
-                      className={`font-mono ${
-                        view.health.aiInit.bgIsolationNone
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : view.health.aiInit.bgIsolation
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-[var(--text-muted)]"
-                      }`}
-                    >
-                      {view.health.aiInit.bgIsolation
-                        ? `"${view.health.aiInit.bgIsolation}"${
-                            view.health.aiInit.bgIsolationSource?.includes("全局")
-                              ? " (全局)"
-                              : ""
-                          }`
-                        : "未配置"}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <div className="mt-3 flex flex-col gap-1.5">
-                {(() => {
-                  const primaryDoc = resolvePrimaryInitDocName(view.health.aiInit);
-                  const effEngine = resolveEffectiveEngine(view, {
-                    defaultAiEngine,
-                    enabledAiEngines,
-                  });
-                  const effLabel = engineDisplayName(effEngine);
-                  if (!view.health.aiInit.initialized) {
-                    return (
-                      <>
-                        <button
-                          type="button"
-                          data-testid="detail-create-agents-init-btn"
-                          onClick={handleCreateAiInit}
-                          title={`使用当前默认引擎（${effLabel}）扫描仓库并生成通用的 AGENTS.md 与 @AGENTS.md 指针`}
-                          className="w-full rounded-lg border border-violet-500/35 bg-violet-500/10 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-                        >
-                          用 {effLabel} 初始化 AGENTS.md
-                        </button>
-                        {enabledAiEngines.includes("claude") && (
-                          <button
-                            type="button"
-                            onClick={handleClaudeInit}
-                            className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
-                          >
-                            或打开 Claude 终端手动 /init
-                          </button>
-                        )}
-                      </>
-                    );
-                  }
-                  if (view.health.aiInit.stale) {
-                    return (
-                      <>
-                        <div className="flex gap-1.5">
-                          <button
-                            type="button"
-                            data-testid="detail-refresh-init-btn"
-                            onClick={handleRefreshClaudeInit}
-                            title={`使用 ${effLabel} 增量刷新 ${primaryDoc}，仅更新过时结构与命令，保留手写规则`}
-                            className="flex-1 rounded-lg bg-amber-600 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-amber-700"
-                          >
-                            增量更新 {primaryDoc}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="detail-mark-init-checked-btn"
-                            onClick={handleMarkInitChecked}
-                            title={`确认当前 ${primaryDoc} 依然准确，将当前 HEAD 记为新的同步基准`}
-                            className="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                          >
-                            确认仍有效
-                          </button>
-                        </div>
-                        {enabledAiEngines.includes("claude") && (
-                          <button
-                            type="button"
-                            onClick={handleClaudeInit}
-                            className="text-right text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline"
-                          >
-                            或打开空白终端手动 /init
-                          </button>
-                        )}
-                      </>
-                    );
-                  }
-                  return (
-                    <button
-                      type="button"
-                      data-testid="detail-refresh-init-btn"
-                      onClick={handleRefreshClaudeInit}
-                      title={`使用 ${effLabel} 按最新代码增量同步更新 ${primaryDoc}`}
-                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                    >
-                      增量刷新 {primaryDoc}
-                    </button>
-                  );
-                })()}
-                {view.health.aiInit.hasClaudeMd && !view.health.aiInit.hasAgentsMd && (
-                  <button
-                    type="button"
-                    data-testid="detail-migrate-agents-btn"
-                    onClick={handleMigrateToAgentsMd}
-                    title="将现有 CLAUDE.md 无损迁移为 AGENTS.md，并将 CLAUDE.md 改为 @AGENTS.md 指针"
-                    className="w-full rounded-lg border border-cyan-500/35 bg-cyan-500/10 py-1.5 text-xs font-medium text-cyan-700 hover:bg-cyan-500/20 dark:text-cyan-300"
-                  >
-                    迁移至 AGENTS.md（全 AI 通用）
-                  </button>
-                )}
-                <div className="flex gap-1.5">
-                  {!view.health.aiInit.bgIsolationNone && (
-                    <button
-                      onClick={handleSetBgIsolationNone}
-                      className="flex-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
-                    >
-                      写入 bgIsolation: &quot;none&quot;
-                    </button>
-                  )}
-                  {view.health.aiInit.bgIsolation &&
-                    view.health.aiInit.bgIsolationSource?.startsWith(
-                      ".claude/"
-                    ) && (
-                      <button
-                        onClick={handleRemoveBgIsolation}
-                        className={`${
-                          view.health.aiInit.bgIsolationNone
-                            ? "w-full"
-                            : "shrink-0 px-2.5"
-                        } rounded-lg border border-rose-500/35 bg-rose-500/8 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-500/15 dark:text-rose-300`}
-                      >
-                        移除 bgIsolation
-                      </button>
-                    )}
-                </div>
-              </div>
-            </div>
-
-            {/* CodeGraph Card (dev projects only) */}
-            {view.projectKind !== "general" && (
-            <div
-              className={`flex flex-col justify-between rounded-xl border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-panel)] p-4 ${
-                view.health.codegraph.state === "indexed" ||
-                view.health.codegraph.state === "indexed_no_git"
-                  ? "border-l-emerald-500"
-                  : view.health.codegraph.state === "stale"
-                  ? "border-l-amber-500"
-                  : "border-l-rose-500"
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                    <Network className="h-4 w-4 text-emerald-500" />
-                    CodeGraph 知识图谱
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
-                      view.health.codegraph.state === "indexed"
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                        : view.health.codegraph.state === "stale"
-                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                        : view.health.codegraph.state === "indexed_no_git"
-                        ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                        : "bg-zinc-500/15 text-zinc-500"
-                    }`}
-                  >
-                    {view.health.codegraph.state === "indexed"
-                      ? "已同步"
-                      : view.health.codegraph.state === "stale"
-                      ? "可能滞后"
-                      : view.health.codegraph.state === "indexed_no_git"
-                      ? "已索引"
-                      : "未建立"}
-                  </span>
-                </div>
-                {view.health.codegraph.exists ? (
-                  <div className="mt-2.5 space-y-1 text-xs text-[var(--text-secondary)]">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">最近索引</span>
-                      <span>
-                        {formatRelativeTime(view.health.codegraph.lastIndexedTs)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">相对提交</span>
-                      <span>
-                        {view.health.codegraph.state === "indexed_no_git"
-                          ? "无 Git 提交基准"
-                          : formatLag(view.health.codegraph.lagSeconds)}
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="mt-2 text-xs text-[var(--text-muted)]">
-                    尚未建立 .codegraph/ 索引，建立后 AI 可一次查询调用链与源码。
-                  </p>
-                )}
-              </div>
-              <button
-                onClick={() =>
-                  handleCodegraphAction(
-                    view.health.codegraph.exists ? "index" : "init"
-                  )
-                }
-                className={`mt-3 w-full rounded-lg border py-1.5 text-xs font-medium transition ${
-                  view.health.codegraph.state === "stale"
-                    ? "border-amber-500/40 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                    : "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                }`}
-              >
-                {view.health.codegraph.exists
-                  ? "后台重建索引 (codegraph index)"
-                  : "初始化索引 (codegraph init)"}
-              </button>
-            </div>
-            )}
-              </div>
-            )}
-          </div>
-        )}
+        <ProjectHealthSection
+          view={view}
+          expanded={healthExpanded}
+          onToggleExpanded={() => setHealthExpanded((v) => !v)}
+          defaultAiEngine={defaultAiEngine}
+          enabledAiEngines={enabledAiEngines}
+          onGitInit={handleGitInit}
+          onOpenGitTab={() => setActiveTab("git_workflow")}
+          onCreateAiInit={handleCreateAiInit}
+          onClaudeInit={handleClaudeInit}
+          onRefreshClaudeInit={handleRefreshClaudeInit}
+          onMarkInitChecked={handleMarkInitChecked}
+          onMigrateToAgentsMd={handleMigrateToAgentsMd}
+          onSetBgIsolationNone={handleSetBgIsolationNone}
+          onRemoveBgIsolation={handleRemoveBgIsolation}
+          onCodegraphAction={handleCodegraphAction}
+        />
 
         {/* Delivery Readiness Pipeline & Actions */}
         {!view.isMissing && view.projectKind !== "general" && (
@@ -3519,558 +3058,58 @@ export function ProjectDetailPage({
             </div>
           </div>
 
-          {/* Right Secondary: Progress Log + Planning Artifacts */}
-          <div className="space-y-5 lg:col-span-5">
-            {/* Progress Log */}
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  进度日志
-                </h2>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  {progressEntries.length} 条
-                </span>
-              </div>
-
-              <div className="mb-4 space-y-2">
-                <textarea
-                  rows={2}
-                  value={progressInput}
-                  onChange={(e) => setProgressInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                      handleAddProgress();
-                    }
-                  }}
-                  placeholder="记录今日进展、里程碑或踩坑上下文（Ctrl + Enter 提交）..."
-                  className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                />
-                <div className="flex justify-end">
-                  <button
-                    onClick={handleAddProgress}
-                    disabled={!progressInput.trim()}
-                    className="rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--accent-solid-hover)] disabled:opacity-40"
-                  >
-                    记一条进度
-                  </button>
-                </div>
-              </div>
-
-              {progressEntries.length === 0 ? (
-                <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                  还没有进度日志
-                </div>
-              ) : (
-                <div className="max-h-96 space-y-3 overflow-y-auto pr-1">
-                  {progressEntries.map((entry) => {
-                    const isEditing = editingProgressId === entry.id;
-                    return (
-                      <div
-                        key={entry.id}
-                        className="group relative border-l-2 border-[var(--accent-border)] pl-3"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                          <span className="font-mono">
-                            {formatDateTime(entry.createdAt)}
-                          </span>
-                          <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-                            <button
-                              onClick={() => {
-                                setEditingProgressId(entry.id);
-                                setEditingProgressDraft(entry.content);
-                              }}
-                              className="rounded p-0.5 hover:text-[var(--text-primary)]"
-                            >
-                              <Edit3 className="h-3 w-3" />
-                            </button>
-                            <button
-                              onClick={() =>
-                                onConfirm({
-                                  title: "删除进度日志",
-                                  description: `确定要删除这条进度日志吗？\n\n${entry.content.slice(0, 100)}`,
-                                  confirmLabel: "删除",
-                                  danger: true,
-                                  onConfirm: async () => {
-                                    await api.deleteProgressEntry(entry.id);
-                                    await loadDetail(true);
-                                    onProjectUpdated();
-                                    onToast("已删除进度日志", "info");
-                                  },
-                                })
-                              }
-                              title="删除进度日志"
-                              className="rounded p-0.5 hover:text-rose-500"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                        {isEditing ? (
-                          <div className="mt-1 space-y-1.5">
-                            <textarea
-                              rows={3}
-                              value={editingProgressDraft}
-                              onChange={(e) =>
-                                setEditingProgressDraft(e.target.value)
-                              }
-                              className="w-full rounded border border-[var(--accent)] bg-[var(--surface-base)] p-2 text-xs text-[var(--text-primary)] focus:outline-none"
-                            />
-                            <div className="flex justify-end gap-1.5">
-                              <button
-                                onClick={() => setEditingProgressId(null)}
-                                className="rounded px-2 py-0.5 text-xs text-[var(--text-muted)]"
-                              >
-                                取消
-                              </button>
-                              <button
-                                onClick={async () => {
-                                  await api.updateProgressEntry(
-                                    entry.id,
-                                    editingProgressDraft
-                                  );
-                                  setEditingProgressId(null);
-                                  await loadDetail(true);
-                                }}
-                                className="rounded bg-[var(--accent-solid)] px-2.5 py-0.5 text-xs text-white"
-                              >
-                                保存
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-primary)]">
-                            {entry.content}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Quick Runbook Commands */}
-            {!view.isMissing && (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                    <Terminal className="h-4 w-4 text-[var(--accent)]" />
-                    常用命令速查 (Runbook)
-                  </h2>
-                  <button
-                    onClick={() => setShowAddCmd((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                  >
-                    <Plus className="h-3 w-3" />
-                    添加命令
-                  </button>
-                </div>
-
-                {showAddCmd && (
-                  <form
-                    onSubmit={handleAddCustomCommand}
-                    className="mb-3 space-y-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-base)] p-2.5 text-xs"
-                  >
-                    <input
-                      value={cmdLabel}
-                      onChange={(e) => setCmdLabel(e.target.value)}
-                      placeholder="说明（如：本地启动服务）"
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 focus:border-[var(--accent)] focus:outline-none"
-                    />
-                    <input
-                      required
-                      value={cmdText}
-                      onChange={(e) => setCmdText(e.target.value)}
-                      placeholder="命令（如：pnpm dev 或 uv run python main.py）"
-                      className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 font-mono focus:border-[var(--accent)] focus:outline-none"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowAddCmd(false)}
-                        className="rounded px-2 py-0.5 text-[var(--text-muted)]"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="submit"
-                        className="rounded bg-[var(--accent-solid)] px-2.5 py-0.5 font-medium text-white hover:bg-[var(--accent-solid-hover)]"
-                      >
-                        保存
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {view.customCommands.length === 0 &&
-                detail.detectedCommands.length === 0 ? (
-                  <p className="py-3 text-center text-xs text-[var(--text-muted)]">
-                    未检测到脚本命令，点右上角「添加命令」可记住启动/打包命令
-                  </p>
-                ) : (
-                  <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
-                    {[...view.customCommands, ...detail.detectedCommands].map(
-                      (cmd) => (
-                        <div
-                          key={cmd.id}
-                          className="group flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate font-medium text-[var(--text-primary)]">
-                                {cmd.label}
-                              </span>
-                              {cmd.source === "detected" && (
-                                <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
-                                  自动识别
-                                </span>
-                              )}
-                            </div>
-                            <div
-                              className="truncate font-mono text-[11px] text-[var(--text-muted)]"
-                              title={cmd.command}
-                            >
-                              {cmd.command}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-0.5">
-                            <button
-                              onClick={async () => {
-                                await copyTextToClipboard(cmd.command);
-                                onToast(`已复制命令：${cmd.command}`, "success");
-                              }}
-                              title="复制命令"
-                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              onClick={() =>
-                                api
-                                  .runCommandInTerminal(view.id, cmd.command)
-                                  .then(() =>
-                                    onToast(
-                                      `已在终端运行：${cmd.command}`,
-                                      "success"
-                                    )
-                                  )
-                                  .catch((e) => onToast(String(e), "error"))
-                              }
-                              title="在终端中执行该命令"
-                              className="rounded p-1 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                            >
-                              <Play className="h-3.5 w-3.5" />
-                            </button>
-                            {cmd.source === "custom" && (
-                              <button
-                                onClick={() =>
-                                  handleDeleteCustomCommand(cmd.id)
-                                }
-                                title="删除自定义命令"
-                                className="rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-500"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!view.isMissing && (
-              <CompanionCliCard
-                view={view}
-                defaultAiEngine={defaultAiEngine}
-                enabledAiEngines={enabledAiEngines}
-                onViewUpdated={(updated) => {
-                  setDetail((d) => (d ? { ...d, view: updated } : d));
-                  onProjectUpdated();
-                }}
-                onToast={onToast}
-              />
-            )}
-          </div>
+          {/* Right Secondary: Progress Log + Runbook + Companion CLI */}
+          <ProjectProgressRunbookSidebar
+            view={view}
+            progressEntries={progressEntries}
+            detectedCommands={detail.detectedCommands}
+            progressInput={progressInput}
+            setProgressInput={setProgressInput}
+            editingProgressId={editingProgressId}
+            setEditingProgressId={setEditingProgressId}
+            editingProgressDraft={editingProgressDraft}
+            setEditingProgressDraft={setEditingProgressDraft}
+            showAddCmd={showAddCmd}
+            setShowAddCmd={setShowAddCmd}
+            cmdLabel={cmdLabel}
+            setCmdLabel={setCmdLabel}
+            cmdText={cmdText}
+            setCmdText={setCmdText}
+            defaultAiEngine={defaultAiEngine}
+            enabledAiEngines={enabledAiEngines}
+            onAddProgress={handleAddProgress}
+            onAddCustomCommand={handleAddCustomCommand}
+            onDeleteCustomCommand={handleDeleteCustomCommand}
+            onReloadDetail={() => loadDetail(true)}
+            onViewUpdated={(updated) =>
+              setDetail((d) => (d ? { ...d, view: updated } : d))
+            }
+            onProjectUpdated={onProjectUpdated}
+            onConfirm={onConfirm}
+            onToast={onToast}
+          />
         </div>
           </>
         )}
       </div>
 
-      {changeCtxMenu.state && (() => {
-        const item = changeCtxMenu.state.data;
-        const resolvePrompt = () =>
-          buildEnrichedPromptBundle(view, [item], {
-            includeContext: includePromptContext,
-            prefetchedProgress: progressEntries,
-          });
-        const isUnfinished = item.status === "open" || item.status === "in_progress";
-        const isNextItem = item.id === firstOpenChangeId;
-        const statusOrder: ChangeStatus[] = ["open", "in_progress", "done", "dropped"];
-
-        const dispatchToEngine = async (engine: AiEngine, background = false) => {
-          try {
-            const prompt = await resolvePrompt();
-            if (background) {
-              const out = await launchEngineBackground(
-                engine,
-                view.path,
-                prompt,
-                false,
-                item.title,
-                view.health.git.branch || "HEAD"
-              );
-              await api.batchMarkInProgress([item.id]);
-              await loadDetail(true);
-              onProjectUpdated();
-              onToast(
-                `已通过 ${engineDisplayName(engine)} 后台派发「${item.title}」· ${out.split(/\r?\n/)[0]}`,
-                "success"
-              );
-            } else {
-              await launchEngineWithPrompt(
-                engine,
-                view.path,
-                prompt,
-                item.title
-              );
-              await api.batchMarkInProgress([item.id]);
-              await loadDetail(true);
-              onProjectUpdated();
-              onToast(`已启动 ${engineDisplayName(engine)} 执行「${item.title}」`, "success");
-            }
-          } catch (err) {
-            onToast(`派发失败: ${String(err)}`, "error");
-          }
-        };
-
-        const menuItems: ContextMenuEntry[] = [
-          {
-            type: "header",
-            label: item.title,
-            badge: STATUS_META[item.status].label,
-          },
-          { type: "separator" },
-        ];
-
-        if (isUnfinished && !view.isMissing) {
-          const dispatchEntries: ContextMenuEntry[] = [];
-          if (enabledAiEngines.includes("claude")) {
-            dispatchEntries.push(
-              {
-                type: "item",
-                id: "detail-dispatch-claude",
-                label: "派发给 Claude Code 终端",
-                icon: <Play className="h-3.5 w-3.5" />,
-                tone: "accent",
-                onSelect: () => void dispatchToEngine("claude", false),
-              },
-              {
-                type: "item",
-                id: "detail-dispatch-claude-bg",
-                label: "Claude 后台静默执行 (--bg)",
-                icon: <Send className="h-3.5 w-3.5" />,
-                onSelect: () => void dispatchToEngine("claude", true),
-              }
-            );
-          }
-          if (enabledAiEngines.includes("agy")) {
-            dispatchEntries.push({
-              type: "item",
-              id: "detail-dispatch-agy",
-              label: "派发给 Antigravity (AGY)",
-              icon: <Sparkles className="h-3.5 w-3.5" />,
-              tone: "indigo",
-              onSelect: () => void dispatchToEngine("agy", false),
-            });
-          }
-          if (enabledAiEngines.includes("t3")) {
-            dispatchEntries.push({
-              type: "item",
-              id: "detail-dispatch-t3",
-              label: "在 T3 Code 新建线程执行",
-              icon: <Sparkles className="h-3.5 w-3.5" />,
-              onSelect: () => void dispatchToEngine("t3", true),
-            });
-          }
-          if (enabledAiEngines.includes("codex")) {
-            dispatchEntries.push(
-              {
-                type: "item",
-                id: "detail-dispatch-codex",
-                label: "派发给 Codex CLI",
-                icon: <Terminal className="h-3.5 w-3.5" />,
-                tone: "warning",
-                onSelect: () => void dispatchToEngine("codex", false),
-              },
-              {
-                type: "item",
-                id: "detail-dispatch-codex-bg",
-                label: "Codex 后台静默执行 (exec)",
-                icon: <Send className="h-3.5 w-3.5" />,
-                onSelect: () => void dispatchToEngine("codex", true),
-              }
-            );
-          }
-          if (dispatchEntries.length > 0) {
-            menuItems.push({
-              type: "submenu",
-              id: "detail-dispatch-ai",
-              label: "派发给 AI 执行",
-              icon: <Sparkles className="h-3.5 w-3.5" />,
-              tone: "accent",
-              items: dispatchEntries,
-            });
-          }
-        }
-
-        menuItems.push(
-          {
-            type: "submenu",
-            id: "detail-change-status",
-            label: "更改状态",
-            icon: <Layers className="h-3.5 w-3.5" />,
-            badge: STATUS_META[item.status].label,
-            items: statusOrder.map((st) => ({
-              type: "item" as const,
-              id: `detail-st-${st}`,
-              label: STATUS_META[st].label,
-              checked: item.status === st,
-              onSelect: async () => {
-                if (st === item.status) return;
-                const prevStatus = item.status;
-                try {
-                  await api.updateChangeItem({ id: item.id, status: st });
-                  await loadDetail(true);
-                  onProjectUpdated();
-                  onToast(
-                    `已将「${item.title}」设为 ${STATUS_META[st].label}`,
-                    "success",
-                    {
-                      label: "撤销",
-                      onClick: async () => {
-                        await api.updateChangeItem({ id: item.id, status: prevStatus });
-                        await loadDetail(true);
-                        onProjectUpdated();
-                      },
-                    }
-                  );
-                } catch (err) {
-                  onToast(`更新状态失败: ${String(err)}`, "error");
-                }
-              },
-            })),
-          },
-          {
-            type: "submenu",
-            id: "detail-change-priority",
-            label: "设置优先级",
-            icon: <Flag className="h-3.5 w-3.5" />,
-            badge: PRIORITY_META[item.priority].label,
-            items: PRIORITY_ORDER.map((pr) => ({
-              type: "item" as const,
-              id: `detail-pr-${pr}`,
-              label: `${PRIORITY_META[pr].label}优先级`,
-              checked: item.priority === pr,
-              onSelect: async () => {
-                if (pr === item.priority) return;
-                const prevPriority = item.priority;
-                try {
-                  await api.updateChangeItem({ id: item.id, priority: pr });
-                  await loadDetail(true);
-                  onProjectUpdated();
-                  onToast(
-                    `已将「${item.title}」设为${PRIORITY_META[pr].label}优先级`,
-                    "success",
-                    {
-                      label: "撤销",
-                      onClick: async () => {
-                        await api.updateChangeItem({ id: item.id, priority: prevPriority });
-                        await loadDetail(true);
-                        onProjectUpdated();
-                      },
-                    }
-                  );
-                } catch (err) {
-                  onToast(`更新优先级失败: ${String(err)}`, "error");
-                }
-              },
-            })),
-          }
-        );
-
-        if (isUnfinished && !isNextItem) {
-          menuItems.push({
-            type: "item",
-            id: "detail-promote-next",
-            label: "置顶为项目「下一步」",
-            icon: <ArrowUpToLine className="h-3.5 w-3.5" />,
-            onSelect: async () => {
-              try {
-                await api.promoteChangeItemToNext(item.id);
-                await loadDetail(true);
-                onProjectUpdated();
-                onToast(`已将「${item.title}」设为下一步`, "success");
-              } catch (err) {
-                onToast(`设为下一步失败: ${String(err)}`, "error");
-              }
-            },
-          });
-        }
-
-        menuItems.push(
-          { type: "separator" },
-          {
-            type: "item",
-            id: "detail-copy-prompt",
-            label: "复制任务 Prompt 包",
-            icon: <Copy className="h-3.5 w-3.5" />,
-            onSelect: () => {
-              resolvePrompt()
-                .then((p) => copyTextToClipboard(p))
-                .then(() => onToast("已复制任务 Prompt 包", "success"))
-                .catch((err) => onToast(String(err), "error"));
-            },
-          },
-          {
-            type: "item",
-            id: "detail-edit-change",
-            label: "编辑待改项",
-            icon: <Edit3 className="h-3.5 w-3.5" />,
-            onSelect: () => {
-              setEditingItemId(item.id);
-              setEditItemDraft({
-                title: item.title,
-                description: item.description,
-                kind: item.kind,
-                priority: item.priority,
-                status: item.status,
-                tagsStr: item.tags.join(", "),
-              });
-            },
-          },
-          { type: "separator" },
-          {
-            type: "item",
-            id: "detail-delete-change",
-            label: "删除待改项",
-            icon: <Trash2 className="h-3.5 w-3.5" />,
-            tone: "danger",
-            onSelect: () => void handleDeleteChangeItem(item),
-          }
-        );
-
-        return (
-          <ContextMenu
-            x={changeCtxMenu.state.x}
-            y={changeCtxMenu.state.y}
-            items={menuItems}
-            onClose={changeCtxMenu.close}
-          />
-        );
-      })()}
+      <ProjectChangeContextMenu
+        menuState={changeCtxMenu.state}
+        onClose={changeCtxMenu.close}
+        view={view}
+        progressEntries={progressEntries}
+        includePromptContext={includePromptContext}
+        firstOpenChangeId={firstOpenChangeId}
+        enabledAiEngines={enabledAiEngines}
+        onReloadDetail={() => loadDetail(true)}
+        onProjectUpdated={onProjectUpdated}
+        onStartEditItem={(itemId, draft) => {
+          setEditingItemId(itemId);
+          setEditItemDraft(draft);
+        }}
+        onDeleteItem={handleDeleteChangeItem}
+        onToast={onToast}
+      />
     </div>
   );
 }

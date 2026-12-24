@@ -9,6 +9,7 @@ import {
   Pin,
   RefreshCw,
   Settings,
+  Square,
   Star,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -26,6 +27,7 @@ import {
   type AiEngine,
   type BookmarkRecord,
   type ProjectView,
+  type ScanProgressEvent,
   type T3ProjectActivitySummary,
 } from "../types";
 
@@ -60,8 +62,11 @@ export function Sidebar({
   cliBoundCount = 0,
   cliAlertCount = 0,
   scanning,
+  scanCancelling = false,
+  scanProgress = null,
   lastScannedAt,
   onRefreshAll,
+  onCancelScan,
   collapsed,
 }: {
   activeTab: NavTab;
@@ -83,8 +88,11 @@ export function Sidebar({
   cliBoundCount?: number;
   cliAlertCount?: number;
   scanning: boolean;
+  scanCancelling?: boolean;
+  scanProgress?: ScanProgressEvent | null;
   lastScannedAt: string | null;
   onRefreshAll: () => void;
+  onCancelScan?: () => void;
   collapsed: boolean;
 }) {
   const [pinsCollapsed, setPinsCollapsed] = useState<boolean>(() => {
@@ -538,20 +546,22 @@ export function Sidebar({
         <div className="flex flex-col items-center gap-1 border-t border-[var(--border-hairline)] py-2">
           <button
             type="button"
-            onClick={onRefreshAll}
-            disabled={scanning}
+            onClick={scanning && onCancelScan ? onCancelScan : onRefreshAll}
+            disabled={scanCancelling}
             title={
-              lastScannedAt
+              scanning
+                ? "点击取消当前扫描"
+                : lastScannedAt
                 ? `刷新全部项目状态（上次扫描：${formatRelativeTime(lastScannedAt)}）`
                 : "刷新全部项目状态"
             }
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${
-                scanning ? "animate-spin text-[var(--accent)]" : ""
-              }`}
-            />
+            {scanning ? (
+              <Square className="h-3 w-3 fill-rose-500 text-rose-500" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       ) : (
@@ -561,24 +571,47 @@ export function Sidebar({
             onClick={onRefreshAll}
             disabled={scanning}
             title={
-              lastScannedAt
+              scanning && scanProgress?.message
+                ? scanProgress.message
+                : lastScannedAt
                 ? `上次扫描：${formatRelativeTime(lastScannedAt)}`
                 : "刷新全部项目状态"
             }
-            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-75"
           >
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               <RefreshCw
-                className={`h-3.5 w-3.5 ${
+                className={`h-3.5 w-3.5 shrink-0 ${
                   scanning ? "animate-spin text-[var(--accent)]" : ""
                 }`}
               />
-              {scanning ? "扫描中..." : "刷新"}
+              <span className="truncate">
+                {scanning
+                  ? scanCancelling
+                    ? "取消中..."
+                    : scanProgress && scanProgress.totalCount > 0
+                    ? `扫描 ${scanProgress.scannedCount}/${scanProgress.totalCount}`
+                    : "扫描中..."
+                  : "刷新"}
+              </span>
             </span>
-            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-              {lastScannedAt ? formatRelativeTime(lastScannedAt) : ""}
-            </span>
+            {!scanning && (
+              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                {lastScannedAt ? formatRelativeTime(lastScannedAt) : ""}
+              </span>
+            )}
           </button>
+          {scanning && onCancelScan && (
+            <button
+              type="button"
+              disabled={scanCancelling}
+              onClick={onCancelScan}
+              title="取消当前扫描"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-45 dark:text-rose-300"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" />
+            </button>
+          )}
         </div>
       )}
     </aside>
