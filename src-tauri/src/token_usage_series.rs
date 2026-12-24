@@ -114,6 +114,40 @@ pub fn normalize_app_bucket(raw: &str) -> &'static str {
     }
 }
 
+/// Normalizes a `cc-switch.db` `input_tokens` value into cache-exclusive (non-cached fresh)
+/// input tokens so `DailyTokenBucket` (`total = input + output + cache_creation + cache_read`,
+/// `billed = input + output + cache_creation`) never double-counts cache tokens.
+///
+/// Upstream `cc-switch` `input_token_semantics`:
+/// - `2` (FRESH): already cache-exclusive.
+/// - `1` (TOTAL): includes `cache_read_tokens + cache_creation_tokens` -> subtract both.
+/// - `0` (LEGACY / column absent): cache-inclusive apps (`codex`, `gemini`, `grokbuild`, `agy`,
+///   `antigravity`) include `cache_read_tokens` when `raw_input >= cache_read`.
+pub(crate) fn normalize_cc_switch_input_tokens(
+    raw_app: &str,
+    raw_input: u64,
+    cache_creation: u64,
+    cache_read: u64,
+    semantics: i64,
+) -> u64 {
+    match semantics {
+        2 => raw_input,
+        1 => raw_input.saturating_sub(cache_read.saturating_add(cache_creation)),
+        _ => {
+            let lower = raw_app.trim().to_ascii_lowercase();
+            let cache_inclusive = matches!(
+                lower.as_str(),
+                "codex" | "gemini" | "grokbuild" | "agy" | "antigravity"
+            );
+            if cache_inclusive && raw_input >= cache_read {
+                raw_input.saturating_sub(cache_read)
+            } else {
+                raw_input
+            }
+        }
+    }
+}
+
 fn app_display_name(app_bucket: &str) -> &'static str {
     match app_bucket {
         "claude" => "Claude",
@@ -479,15 +513,41 @@ fn query_cc_switch_series(
     let today = now.date_naive();
     let preset = query.preset.as_str();
 
-    // Determine earliest proxy date so rollups never double-count days present in proxy_request_logs.
-    let proxy_min_ts: Option<i64> = conn
-        .query_row("SELECT MIN(created_at) FROM proxy_request_logs", [], |r| {
-            r.get(0)
-        })
-        .unwrap_or(None);
-    let proxy_min_date = proxy_min_ts
-        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
-        .map(|dt| dt.date_naive());
+    // Determine earliest proxy date per app_bucket so rollups never double-count days present in
+    // proxy_request_logs AND importing an older session for one app never erases rollups of other apps.
+    let mut proxy_min_date_by_app: HashMap<String, String> = HashMap::new();
+    let mut proxy_min_date: Option<NaiveDate> = None;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT app_type, MIN(created_at) FROM proxy_request_logs
+         WHERE (COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                + COALESCE(cache_creation_tokens, 0) + COALESCE(cache_read_tokens, 0)) > 0
+            OR (status_code >= 200 AND status_code < 300)
+         GROUP BY app_type",
+    ) {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(r)) = rows.next() {
+                let raw_app: String = r.get(0).unwrap_or_default();
+                let min_ts: Option<i64> = r.get(1).unwrap_or(None);
+                if let Some(dt) = min_ts.and_then(|ts| Local.timestamp_opt(ts, 0).single()) {
+                    let d = dt.date_naive();
+                    proxy_min_date = Some(match proxy_min_date {
+                        Some(cur) => cur.min(d),
+                        None => d,
+                    });
+                    let d_str = d.format("%Y-%m-%d").to_string();
+                    let bucket = normalize_app_bucket(&raw_app).to_string();
+                    proxy_min_date_by_app
+                        .entry(bucket)
+                        .and_modify(|cur| {
+                            if d_str < *cur {
+                                *cur = d_str.clone();
+                            }
+                        })
+                        .or_insert(d_str);
+                }
+            }
+        }
+    }
     let rollup_min_date: Option<NaiveDate> = conn
         .query_row("SELECT MIN(date) FROM usage_daily_rollups", [], |r| {
             r.get::<_, Option<String>>(0)
@@ -500,7 +560,10 @@ fn query_cc_switch_series(
     let proxy_agy_min_ts: Option<i64> = conn
         .query_row(
             "SELECT MIN(created_at) FROM proxy_request_logs
-             WHERE LOWER(TRIM(app_type)) IN ('antigravity', 'agy')",
+             WHERE LOWER(TRIM(app_type)) IN ('antigravity', 'agy')
+               AND ((COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                     + COALESCE(cache_creation_tokens, 0) + COALESCE(cache_read_tokens, 0)) > 0
+                    OR (status_code >= 200 AND status_code < 300))",
             [],
             |r| r.get(0),
         )
@@ -567,17 +630,19 @@ fn query_cc_switch_series(
                     ),
                 )
             } else {
-                // Rolling 24 hours aligned to the current hour bucket (24 buckets ending at current hour)
+                // Rolling 24-hour window aligned to the 24 displayed hour buckets (`start_hour..=now`)
+                // so every included row lands inside `overview.buckets` (chart bar sum == KPI total).
                 let end_hour = now
                     .with_minute(0)
                     .and_then(|d| d.with_second(0))
                     .and_then(|d| d.with_nanosecond(0))
                     .unwrap_or(now);
                 let start_hour = end_hour - Duration::hours(23);
-                let s_ts = now.timestamp() - 24 * 3600;
+                let s_ts = start_hour.timestamp();
                 let e_ts = now.timestamp();
                 let p_e = s_ts - 1;
-                let p_s = p_e - 24 * 3600 + 1;
+                let elapsed = (e_ts - s_ts).max(0);
+                let p_s = p_e - elapsed;
                 let mut bkts = Vec::with_capacity(24);
                 for i in 0..24 {
                     let h = start_hour + Duration::hours(i);
@@ -603,23 +668,31 @@ fn query_cc_switch_series(
         let mut prev_agg: BTreeMap<(String, String, String), TokenSeriesRow> = BTreeMap::new();
 
         let has_cost = cc_switch_table_has_column(&conn, "proxy_request_logs", "total_cost_usd");
-        let sql = if has_cost {
-            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
-             FROM proxy_request_logs
-             WHERE created_at >= ?1 AND created_at <= ?2
-               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-                    OR (status_code >= 200 AND status_code < 300))"
+        let has_sem =
+            cc_switch_table_has_column(&conn, "proxy_request_logs", "input_token_semantics");
+        let cost_expr = if has_cost {
+            "CAST(COALESCE(total_cost_usd, 0.0) AS REAL)"
         } else {
-            "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, 0.0
+            "0.0"
+        };
+        let sem_expr = if has_sem {
+            "COALESCE(input_token_semantics, 0)"
+        } else {
+            "0"
+        };
+        let sql = format!(
+            "SELECT created_at, app_type, session_id,
+                    COALESCE(input_tokens, 0), COALESCE(output_tokens, 0),
+                    COALESCE(cache_creation_tokens, 0), COALESCE(cache_read_tokens, 0),
+                    {cost_expr}, {sem_expr}
              FROM proxy_request_logs
              WHERE created_at >= ?1 AND created_at <= ?2
-               AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+               AND ((COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                     + COALESCE(cache_creation_tokens, 0) + COALESCE(cache_read_tokens, 0)) > 0
                     OR (status_code >= 200 AND status_code < 300))"
-        };
+        );
         let mut stmt = conn
-            .prepare(sql)
+            .prepare(&sql)
             .map_err(|e| format!("查询 cc-switch 请求日志失败: {e}"))?;
 
         let mut rows = stmt
@@ -629,11 +702,13 @@ fn query_cc_switch_series(
             let ts: i64 = row.get(0).unwrap_or(0);
             let raw_app: String = row.get(1).unwrap_or_default();
             let sid: Option<String> = row.get(2).unwrap_or(None);
-            let input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+            let raw_input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
             let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
             let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
             let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
             let raw_cost = row.get::<_, f64>(7).unwrap_or(0.0);
+            let sem = row.get::<_, i64>(8).unwrap_or(0);
+            let input = normalize_cc_switch_input_tokens(&raw_app, raw_input, cc, cr, sem);
             let cost_usd = if raw_cost.is_finite() {
                 raw_cost.max(0.0)
             } else {
@@ -834,44 +909,56 @@ fn query_cc_switch_series(
         }
     }
 
-    // 2. Read usage_daily_rollups ONLY for dates strictly earlier than proxy_min_date
-    let rollup_cutoff = proxy_min_date
-        .map(|d| d.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| "9999-12-31".to_string());
-    if fetch_start_str < rollup_cutoff {
+    // 2. Read usage_daily_rollups ONLY for dates strictly earlier than each app_bucket's proxy_min_date
+    // (per-app cutoff ensures an older imported session for one app never erases rollups of other apps).
+    {
         let has_rollup_cost =
             cc_switch_table_has_column(&conn, "usage_daily_rollups", "total_cost_usd");
-        let rollup_sql = if has_rollup_cost {
-            "SELECT date, app_type, request_count, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
-             FROM usage_daily_rollups
-             WHERE date >= ?1 AND date <= ?2 AND date < ?3"
+        let has_rollup_sem =
+            cc_switch_table_has_column(&conn, "usage_daily_rollups", "input_token_semantics");
+        let cost_expr = if has_rollup_cost {
+            "CAST(COALESCE(total_cost_usd, 0.0) AS REAL)"
         } else {
-            "SELECT date, app_type, request_count, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, 0.0
-             FROM usage_daily_rollups
-             WHERE date >= ?1 AND date <= ?2 AND date < ?3"
+            "0.0"
         };
-        if let Ok(mut stmt) = conn.prepare(rollup_sql) {
-            if let Ok(mut rows) =
-                stmt.query(rusqlite::params![fetch_start_str, end_str, rollup_cutoff])
-            {
+        let sem_expr = if has_rollup_sem {
+            "COALESCE(input_token_semantics, 0)"
+        } else {
+            "0"
+        };
+        let rollup_sql = format!(
+            "SELECT date, app_type, COALESCE(request_count, 0),
+                    COALESCE(input_tokens, 0), COALESCE(output_tokens, 0),
+                    COALESCE(cache_creation_tokens, 0), COALESCE(cache_read_tokens, 0),
+                    {cost_expr}, {sem_expr}
+             FROM usage_daily_rollups
+             WHERE date >= ?1 AND date <= ?2"
+        );
+        if let Ok(mut stmt) = conn.prepare(&rollup_sql) {
+            if let Ok(mut rows) = stmt.query(rusqlite::params![fetch_start_str, end_str]) {
                 while let Ok(Some(row)) = rows.next() {
                     let date_str: String = row.get(0).unwrap_or_default();
                     let raw_app: String = row.get(1).unwrap_or_default();
+                    let app_bucket = normalize_app_bucket(&raw_app);
+                    if let Some(app_cutoff) = proxy_min_date_by_app.get(app_bucket) {
+                        if date_str.as_str() >= app_cutoff.as_str() {
+                            continue;
+                        }
+                    }
                     let reqs = row.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
-                    let input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
+                    let raw_input = row.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
                     let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
                     let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
                     let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
                     let raw_cost = row.get::<_, f64>(7).unwrap_or(0.0);
+                    let sem = row.get::<_, i64>(8).unwrap_or(0);
+                    let input = normalize_cc_switch_input_tokens(&raw_app, raw_input, cc, cr, sem);
                     let cost_usd = if raw_cost.is_finite() {
                         raw_cost.max(0.0)
                     } else {
                         0.0
                     };
 
-                    let app_bucket = normalize_app_bucket(&raw_app);
                     available_apps_set.insert(app_bucket.to_string());
                     if !matches_app_filter(app_bucket, &app_filter) {
                         continue;
@@ -1001,10 +1088,11 @@ fn query_jsonl_hourly_series(
                 .and_then(|d| d.with_nanosecond(0))
                 .unwrap_or(now);
             let start_hour = end_hour - Duration::hours(23);
-            let s_ts = now.timestamp() - 24 * 3600;
+            let s_ts = start_hour.timestamp();
             let e_ts = now.timestamp();
             let p_e = s_ts - 1;
-            let p_s = p_e - 24 * 3600 + 1;
+            let elapsed = (e_ts - s_ts).max(0);
+            let p_s = p_e - elapsed;
             let mut bkts = Vec::with_capacity(24);
             for i in 0..24 {
                 let h = start_hour + Duration::hours(i);
@@ -1453,10 +1541,17 @@ fn merge_t3_agy_turns_into_series(
             let p_e = (p_s + elapsed).min(s_ts - 1);
             (s_ts, e_ts, p_s, p_e)
         } else {
+            let end_hour = now
+                .with_minute(0)
+                .and_then(|d| d.with_second(0))
+                .and_then(|d| d.with_nanosecond(0))
+                .unwrap_or(now);
+            let start_hour = end_hour - Duration::hours(23);
+            let s_ts = start_hour.timestamp();
             let e_ts = now.timestamp();
-            let s_ts = e_ts - 24 * 3600;
             let p_e = s_ts - 1;
-            let p_s = p_e - 24 * 3600 + 1;
+            let elapsed = (e_ts - s_ts).max(0);
+            let p_s = p_e - elapsed;
             (s_ts, e_ts, p_s, p_e)
         }
     } else {
@@ -1623,8 +1718,12 @@ pub fn get_token_usage_series(
         .map(|s| s.t3code_home_path.trim().to_string())
         .filter(|s| !s.is_empty());
     let t3_home = crate::t3code::resolve_t3_home(eff_t3_override.as_deref());
-    // Ensure T3 Antigravity turns are up to date (O(Δ), ~0.05ms when desktop watcher is clean)
+    // Ensure T3 Antigravity turns, Codex sessions & AGY sessions are up to date
+    // (O(Δ) fast-paths when desktop watchers are clean, preventing new Codex/AGY sessions
+    // from falling into "未归属" on immediate refresh).
     let _ = crate::telemetry::sync_t3_threads_light(db, eff_t3_override.as_deref(), false);
+    let _ = crate::telemetry::sync_codex_sessions(db, false);
+    let _ = crate::telemetry::sync_agy_sessions(db, false);
     get_token_usage_series_at_with_roots(
         db,
         &claude_root,
@@ -2037,5 +2136,148 @@ mod tests {
         let today_cost: f64 = res_today.rows.iter().map(|r| r.usage.cost_usd).sum();
         assert_eq!(today_total, 4600 + 2350); // Zero double-counting with turn-dup!
         assert!((today_cost - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn codex_input_token_semantics_per_app_rollup_cutoff_and_24h_bucket_alignment() {
+        // 1. Unit check on cache-inclusive semantics normalization
+        assert_eq!(
+            normalize_cc_switch_input_tokens("codex", 16850, 0, 16660, 1),
+            190
+        );
+        assert_eq!(
+            normalize_cc_switch_input_tokens("agy", 2572, 0, 321464, 2),
+            2572
+        );
+        assert_eq!(
+            normalize_cc_switch_input_tokens("claude", 1000, 0, 500, 0),
+            1000
+        );
+        assert_eq!(
+            normalize_cc_switch_input_tokens("codex", 1000, 0, 800, 0),
+            200
+        );
+
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let claude_root = temp.path().join("claude");
+        let cc_db_path = temp.path().join("cc-switch.db");
+        let cc = Connection::open(&cc_db_path).unwrap();
+        cc.execute_batch(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                input_token_semantics INTEGER NOT NULL DEFAULT 0,
+                status_code INTEGER NOT NULL DEFAULT 200,
+                session_id TEXT,
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE usage_daily_rollups (
+                date TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                input_token_semantics INTEGER NOT NULL DEFAULT 0
+             );",
+        )
+        .unwrap();
+
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 10, 30, 0).unwrap();
+        // Old codex row on 2026-11-01 must NOT erase Claude rollup on 2026-11-15!
+        let old_codex_ts = Local.with_ymd_and_hms(2026, 11, 1, 9, 0, 0).unwrap().timestamp();
+        let recent_codex_ts = Local.with_ymd_and_hms(2026, 12, 24, 10, 15, 0).unwrap().timestamp();
+        // Timestamp 23h45m ago (10:45 yesterday, strictly BEFORE start_hour=11:00 yesterday)
+        // must NOT leak into `24h` current rows outside `overview.buckets`!
+        let pre_bucket_ts = Local.with_ymd_and_hms(2026, 12, 23, 10, 45, 0).unwrap().timestamp();
+
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('c-old','codex',10000,100,0,9500,'0.05',1,200,'s0',?1)",
+            rusqlite::params![old_codex_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('c-now','codex',16850,39,0,16660,'0.02051',1,200,'s1',?1)",
+            rusqlite::params![recent_codex_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('c-pre','claude',5000,100,0,0,'0.10',2,200,'s2',?1)",
+            rusqlite::params![pre_bucket_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO usage_daily_rollups VALUES ('2026-11-15','claude',10,1000,200,0,5000,'1.50',2)",
+            [],
+        )
+        .unwrap();
+        drop(cc);
+
+        // 2. Daily `all`: Codex total = 190 + 39 + 16660 = 16889 (NOT 33549!), and Claude 11-15 rollup survives!
+        let res_all = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            TokenUsageSeriesQuery {
+                preset: "all".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+        let codex_today = res_all
+            .rows
+            .iter()
+            .find(|r| r.app_type == "codex" && r.bucket == "2026-12-24")
+            .unwrap();
+        assert_eq!(codex_today.usage.input_tokens, 190);
+        assert_eq!(codex_today.usage.cache_read_tokens, 16660);
+        assert_eq!(codex_today.usage.total_tokens(), 16889);
+        assert!((codex_today.usage.cost_usd - 0.02051).abs() < 1e-6);
+        assert!(
+            res_all
+                .rows
+                .iter()
+                .any(|r| r.is_rollup && r.app_type == "claude" && r.bucket == "2026-11-15"),
+            "older codex proxy log must not drop claude rollup"
+        );
+
+        // 3. Rolling `24h`: every current row bucket MUST exist in `overview.buckets`
+        let res_24h = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            TokenUsageSeriesQuery {
+                preset: "24h".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+        for r in &res_24h.rows {
+            assert!(
+                res_24h.buckets.contains(&r.bucket),
+                "24h row bucket {} missing from overview.buckets",
+                r.bucket
+            );
+        }
+        assert!(
+            res_24h.rows.iter().all(|r| r.bucket != "2026-12-23 10:00"),
+            "row prior to start_hour belongs to previous_rows, not current rows"
+        );
     }
 }

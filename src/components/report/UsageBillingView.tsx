@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
   CheckCircle2,
   Filter,
@@ -11,8 +12,15 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { DonutChart, StackedBar } from "../charts";
-import { CHART_PALETTE, engineComposition, filterBillingRows, tokenComposition } from "../../lib/chartUtils";
+import { DonutChart, StackedBar, StackedDailyBar } from "../charts";
+import {
+  CHART_PALETTE,
+  buildDailyEngineSeries,
+  engineComposition,
+  filterBillingRows,
+  tokenComposition,
+} from "../../lib/chartUtils";
+import { UsageFullRankingModal } from "./UsageFullRankingModal";
 import {
   buildModelUsageBreakdown,
   buildUsageTopProjects,
@@ -29,6 +37,7 @@ import {
   ALL_PROJECTS,
   LEVEL_CLASS,
   UNASSIGNED,
+  UNASSIGNED_BUCKET_PREFIX,
   addTotals,
   buildSeriesBucketMap,
   calcCacheHitRate,
@@ -41,8 +50,9 @@ import {
   matchesFilter,
   metricOfTotals,
   parseLocalIso,
-  resolveCostUsd,
+  resolveRowsCostUsd,
   rowTotals,
+  unassignedBucketFilterKey,
   type MetricMode,
 } from "../../lib/tokenHeatmap";
 import type {
@@ -117,6 +127,10 @@ export function UsageBillingView({
   const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shareLens, setShareLens] = useState<"engine" | "model">("engine");
+  const [expandAllModels, setExpandAllModels] = useState(false);
+  const [visualMode, setVisualMode] = useState<"heatmap" | "trend">("heatmap");
+  const [trendMetric, setTrendMetric] = useState<"cost" | "tokens">("cost");
+  const [fullRankingOpen, setFullRankingOpen] = useState(false);
   const [highlightT3, setHighlightT3] = useState(false);
   const [hoveredBucket, setHoveredBucket] = useState<string | null>(null);
 
@@ -220,19 +234,44 @@ export function UsageBillingView({
       previousRows: filterBillingRows(rawSeries.previousRows, appFilter),
     };
   }, [rawSeries, appFilter]);
+  const granularity = tokenSeries?.granularity ?? "day";
+  const effectivePinnedDay =
+    granularity === "day" && pinnedDate ? pinnedDate : null;
+
+  // Heatmap stays on full multi-day `tokenSeries` so the calendar remains visible while pinned;
+  // KPIs, donuts & Top Projects follow `effectivePinnedDay` so clicking a day drills down coherently.
+  const scopedTokenSeries = useMemo(() => {
+    if (!tokenSeries || !effectivePinnedDay) return tokenSeries;
+    return {
+      ...tokenSeries,
+      rows: tokenSeries.rows.filter((r) => r.bucket === effectivePinnedDay),
+      previousRows: [],
+      previousStartLabel: null,
+      previousEndLabel: null,
+    };
+  }, [tokenSeries, effectivePinnedDay]);
+
   const currentRows = useMemo(() => tokenSeries?.rows ?? [], [tokenSeries]);
-  const previousRows = useMemo(
-    () => tokenSeries?.previousRows ?? [],
-    [tokenSeries]
+  const scopedCurrentRows = useMemo(
+    () => scopedTokenSeries?.rows ?? [],
+    [scopedTokenSeries]
+  );
+  const scopedPreviousRows = useMemo(
+    () => scopedTokenSeries?.previousRows ?? [],
+    [scopedTokenSeries]
   );
 
   const visibleCurrentRows = useMemo(
     () => currentRows.filter((row) => matchesFilter(row, projectFilter)),
     [currentRows, projectFilter]
   );
-  const visiblePreviousRows = useMemo(
-    () => previousRows.filter((row) => matchesFilter(row, projectFilter)),
-    [previousRows, projectFilter]
+  const kpiCurrentRows = useMemo(
+    () => scopedCurrentRows.filter((row) => matchesFilter(row, projectFilter)),
+    [scopedCurrentRows, projectFilter]
+  );
+  const kpiPreviousRows = useMemo(
+    () => scopedPreviousRows.filter((row) => matchesFilter(row, projectFilter)),
+    [scopedPreviousRows, projectFilter]
   );
 
   const filterProjectOptions = useMemo(() => {
@@ -245,63 +284,130 @@ export function UsageBillingView({
     return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1], "zh-CN"));
   }, [currentRows]);
 
+  const coveredProjectCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of kpiCurrentRows) {
+      if (row.projectId) ids.add(row.projectId);
+    }
+    return ids.size;
+  }, [kpiCurrentRows]);
+
   useEffect(() => {
     if (projectFilter === ALL_PROJECTS || projectFilter === UNASSIGNED) return;
+    if (projectFilter.startsWith(UNASSIGNED_BUCKET_PREFIX)) {
+      const targetName = projectFilter.slice(UNASSIGNED_BUCKET_PREFIX.length);
+      if (!currentRows.some((r) => r.projectId == null && r.projectName === targetName)) {
+        setProjectFilter(ALL_PROJECTS);
+      }
+      return;
+    }
     if (!filterProjectOptions.some(([id]) => id === projectFilter)) {
       setProjectFilter(ALL_PROJECTS);
     }
-  }, [projectFilter, filterProjectOptions]);
+  }, [projectFilter, filterProjectOptions, currentRows]);
 
   const totals = useMemo(() => {
     const sum = emptyTotals();
-    for (const r of visibleCurrentRows) addTotals(sum, rowTotals(r));
+    for (const r of kpiCurrentRows) addTotals(sum, rowTotals(r));
     return sum;
-  }, [visibleCurrentRows]);
+  }, [kpiCurrentRows]);
 
   const prevTotals = useMemo(() => {
     const sum = emptyTotals();
-    for (const r of visiblePreviousRows) addTotals(sum, rowTotals(r));
+    for (const r of kpiPreviousRows) addTotals(sum, rowTotals(r));
     return sum;
-  }, [visiblePreviousRows]);
+  }, [kpiPreviousRows]);
 
   const rangeMetric = metricOfTotals(totals, mode);
   const prevMetric = metricOfTotals(prevTotals, mode);
   const hasRealCost = tokenSeries?.activeSource === "cc_switch";
-  const rangeCost = resolveCostUsd(totals, hasRealCost);
+  const rangeCost = useMemo(
+    () => resolveRowsCostUsd(kpiCurrentRows, hasRealCost),
+    [kpiCurrentRows, hasRealCost]
+  );
   const cacheHitRate = calcCacheHitRate(totals);
   const deltaPct =
-    tokenSeries?.previousStartLabel && prevMetric > 0
+    !effectivePinnedDay &&
+    scopedTokenSeries?.previousStartLabel &&
+    prevMetric > 0
       ? ((rangeMetric - prevMetric) / prevMetric) * 100
       : null;
 
   const toolBreakdown = useMemo(
-    () => engineComposition(visibleCurrentRows, mode),
-    [visibleCurrentRows, mode]
+    () => engineComposition(kpiCurrentRows, mode),
+    [kpiCurrentRows, mode]
   );
 
+  const filteredModelSessions = useMemo(() => {
+    return (rankings?.sessions ?? []).filter((s) => {
+      if (projectFilter === UNASSIGNED || projectFilter.startsWith(UNASSIGNED_BUCKET_PREFIX)) {
+        if (!s.isUnassigned && s.projectId != null) return false;
+      } else if (projectFilter !== ALL_PROJECTS && s.projectId !== projectFilter) {
+        return false;
+      }
+      if (appFilter !== "all") {
+        const eng = (s.engine ?? "").toLowerCase();
+        const prov = (s.provider ?? "").toLowerCase();
+        if (appFilter === "claude" && eng !== "claude") return false;
+        if (appFilter === "codex" && eng !== "codex") return false;
+        if (
+          appFilter === "antigravity" &&
+          eng !== "antigravity" &&
+          eng !== "agy" &&
+          prov !== "antigravity"
+        ) {
+          return false;
+        }
+        if (appFilter === "workbuddy" && eng !== "workbuddy") return false;
+      }
+      return true;
+    });
+  }, [rankings, projectFilter, appFilter]);
+
+  const allModelBreakdown = useMemo(
+    () => buildModelUsageBreakdown(filteredModelSessions, null),
+    [filteredModelSessions]
+  );
   const modelBreakdown = useMemo(
-    () => buildModelUsageBreakdown(rankings?.sessions ?? [], 7),
-    [rankings]
+    () =>
+      expandAllModels
+        ? allModelBreakdown
+        : buildModelUsageBreakdown(filteredModelSessions, 7),
+    [expandAllModels, allModelBreakdown, filteredModelSessions]
   );
 
-  // Top projects beside heatmap (always computed from ALL projects so user can toggle filter easily)
-  const topProjects = useMemo(
+  // Full & Top-7 project consumption beside heatmap (follows pinnedDate; keeps ALL projects so user can toggle filter easily)
+  const allTopProjects = useMemo(
     () =>
       buildUsageTopProjects({
-        tokenSeries,
+        tokenSeries: scopedTokenSeries,
         projectFilter: ALL_PROJECTS,
         mode,
-        limit: 7,
+        limit: null,
+        includeDailySeries: true,
       }),
-    [tokenSeries, mode]
+    [scopedTokenSeries, mode]
   );
+  const topProjects = useMemo(() => allTopProjects.slice(0, 7), [allTopProjects]);
   const topMax = topProjects.length > 0 ? Math.max(1, topProjects[0].metricTokens) : 1;
 
-  const granularity = tokenSeries?.granularity ?? "day";
   const buckets = useMemo(() => tokenSeries?.buckets ?? [], [tokenSeries]);
   const bucketMap = useMemo(
     () => buildSeriesBucketMap(visibleCurrentRows),
     [visibleCurrentRows]
+  );
+  const dailyEngineSeries = useMemo(
+    () =>
+      granularity === "day"
+        ? buildDailyEngineSeries({
+            rows: visibleCurrentRows,
+            buckets,
+            hasRealCost,
+            metric: trendMetric,
+            mode,
+          })
+        : { points: [], engines: [], maxValue: 1 },
+    [granularity, visibleCurrentRows, buckets, hasRealCost, trendMetric, mode]
   );
 
   useEffect(() => {
@@ -421,10 +527,21 @@ export function UsageBillingView({
   const activeProjectLabel = useMemo(() => {
     if (projectFilter === ALL_PROJECTS) return null;
     if (projectFilter === UNASSIGNED) return "未归属 / 历史归档";
+    if (projectFilter.startsWith(UNASSIGNED_BUCKET_PREFIX)) {
+      return projectFilter.slice(UNASSIGNED_BUCKET_PREFIX.length);
+    }
     return (
       filterProjectOptions.find(([id]) => id === projectFilter)?.[1] ?? "单项目"
     );
   }, [projectFilter, filterProjectOptions]);
+
+  const activeBucketCost = useMemo(() => {
+    if (!activeBucket) return null;
+    const rowsForBucket = visibleCurrentRows.filter(
+      (r) => r.bucket === activeBucket.date
+    );
+    return resolveRowsCostUsd(rowsForBucket, hasRealCost);
+  }, [activeBucket, visibleCurrentRows, hasRealCost]);
 
   return (
     <div
@@ -440,12 +557,14 @@ export function UsageBillingView({
                 {mode === "total" ? "总消耗（含缓存）" : "新增消耗（计费）"}
               </div>
               <div className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {visibleCurrentRows.length > 0
+                {kpiCurrentRows.length > 0
                   ? formatTokenCount(rangeMetric)
                   : "0"}
               </div>
               <div className="mt-1 text-xs tabular-nums text-[var(--text-muted)]">
-                {deltaPct !== null
+                {effectivePinnedDay
+                  ? `单日下钻 ${effectivePinnedDay}`
+                  : deltaPct !== null
                   ? `较上期 ${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%`
                   : tokenSeries?.activeSource === "cc_switch"
                   ? "cc-switch 网关统计"
@@ -458,12 +577,12 @@ export function UsageBillingView({
                 {rangeCost.estimated ? "估算费用" : "实际费用"}
               </div>
               <div className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-[var(--text-primary)]">
-                {visibleCurrentRows.length > 0
+                {kpiCurrentRows.length > 0
                   ? formatCostUsd(rangeCost.usd, rangeCost.estimated)
                   : "$0.00"}
               </div>
               <div className="mt-1 text-xs text-[var(--text-muted)]">
-                {rangeCost.estimated ? "按主流模型牌价估算" : "网关实计账单"}
+                {rangeCost.estimated ? "含估算费用（按主流模型牌价）" : "网关实计账单"}
               </div>
             </div>
 
@@ -497,7 +616,7 @@ export function UsageBillingView({
                 {totals.messages.toLocaleString()}
               </div>
               <div className="mt-1 text-xs tabular-nums text-[var(--text-muted)]">
-                覆盖 {filterProjectOptions.length} 个项目
+                覆盖 {coveredProjectCount} 个项目
               </div>
             </div>
           </div>
@@ -751,6 +870,17 @@ export function UsageBillingView({
                       </span>
                     </button>
                   ))}
+                  {allModelBreakdown.length > 7 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandAllModels((v) => !v)}
+                      className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      {expandAllModels
+                        ? "收起长尾模型"
+                        : `展开全部 (${allModelBreakdown.length})`}
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
@@ -771,9 +901,13 @@ export function UsageBillingView({
         >
           <div>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2.5">
+              <div className="flex flex-wrap items-baseline gap-2.5">
                 <h2 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
-                  {granularity === "hour" ? "今日按小时消耗" : "消耗热力分布"}
+                  {granularity === "hour"
+                    ? "今日按小时消耗"
+                    : visualMode === "trend"
+                    ? "每日分引擎趋势"
+                    : "消耗热力分布"}
                 </h2>
                 {tokenSeries && (
                   <span className="font-mono text-xs text-[var(--text-muted)]">
@@ -782,21 +916,93 @@ export function UsageBillingView({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                <span>少</span>
-                {[0, 1, 2, 3, 4].map((lv) => (
-                  <span
-                    key={lv}
-                    title={legend[lv]}
-                    className={`h-2.5 w-2.5 rounded-[2px] ${LEVEL_CLASS[lv]}`}
-                  />
-                ))}
-                <span>多</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {granularity === "day" && (
+                  <>
+                    {visualMode === "trend" && (
+                      <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[10.5px]">
+                        <button
+                          type="button"
+                          onClick={() => setTrendMetric("cost")}
+                          className={`rounded px-1.5 py-0.5 font-medium transition ${
+                            trendMetric === "cost"
+                              ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          费用 $
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTrendMetric("tokens")}
+                          className={`rounded px-1.5 py-0.5 font-medium transition ${
+                            trendMetric === "tokens"
+                              ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          用量
+                        </button>
+                      </div>
+                    )}
+                    <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[10.5px]">
+                      <button
+                        type="button"
+                        data-testid="usage-visual-heatmap"
+                        onClick={() => setVisualMode("heatmap")}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          visualMode === "heatmap"
+                            ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        热力图
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="usage-visual-trend"
+                        onClick={() => setVisualMode("trend")}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          visualMode === "trend"
+                            ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        每日趋势
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {(granularity === "hour" || visualMode === "heatmap") && (
+                  <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                    <span>少</span>
+                    {[0, 1, 2, 3, 4].map((lv) => (
+                      <span
+                        key={lv}
+                        title={legend[lv]}
+                        className={`h-2.5 w-2.5 rounded-[2px] ${LEVEL_CLASS[lv]}`}
+                      />
+                    ))}
+                    <span>多</span>
+                  </div>
+                )}
               </div>
             </div>
 
             {tokenSeriesLoading && !tokenSeries ? (
               <div className="h-36 animate-pulse rounded-lg bg-[var(--surface-subtle)]/70" />
+            ) : granularity === "day" && visualMode === "trend" ? (
+              <StackedDailyBar
+                points={dailyEngineSeries.points}
+                engines={dailyEngineSeries.engines}
+                maxValue={dailyEngineSeries.maxValue}
+                metric={trendMetric}
+                pinnedBucket={effectivePinnedDay}
+                onSelectBucket={(b) => {
+                  if (isIsoDate(b)) onSelectDate(b);
+                }}
+              />
             ) : granularity === "hour" ? (
               <div
                 className="select-none"
@@ -911,43 +1117,47 @@ export function UsageBillingView({
             )}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 text-xs text-[var(--text-muted)]">
-            {activeBucketKey && activeBucket ? (
-              <>
-                <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    {activeBucketKey}
-                  </span>
-                  <span className="text-[var(--text-secondary)]">
-                    {formatTokenCount(metricOfTotals(activeBucket, mode))}
-                  </span>
-                  <span>
-                    {formatCostUsd(
-                      resolveCostUsd(activeBucket, hasRealCost).usd,
-                      resolveCostUsd(activeBucket, hasRealCost).estimated
-                    )}
-                  </span>
-                  <span>{activeBucket.messages} 次</span>
-                </div>
-                <div className="truncate text-[11px]">
-                  {[...activeBucket.projects]
-                    .sort(
-                      (a, b) => metricOfTotals(b, mode) - metricOfTotals(a, mode)
-                    )
-                    .slice(0, 3)
-                    .map(
-                      (p) =>
-                        `${p.projectName} (${formatTokenCount(
-                          metricOfTotals(p, mode)
-                        )})`
-                    )
-                    .join(" · ")}
-                </div>
-              </>
-            ) : (
-              <span>悬浮看单日明细 · 点击格子可联动全页下钻</span>
-            )}
-          </div>
+          {(granularity === "hour" || visualMode === "heatmap") && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-3 text-xs text-[var(--text-muted)]">
+              {activeBucketKey && activeBucket ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {activeBucketKey}
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      {formatTokenCount(metricOfTotals(activeBucket, mode))}
+                    </span>
+                    <span>
+                      {activeBucketCost
+                        ? formatCostUsd(
+                            activeBucketCost.usd,
+                            activeBucketCost.estimated
+                          )
+                        : "$0.00"}
+                    </span>
+                    <span>{activeBucket.messages} 次</span>
+                  </div>
+                  <div className="truncate text-[11px]">
+                    {[...activeBucket.projects]
+                      .sort(
+                        (a, b) => metricOfTotals(b, mode) - metricOfTotals(a, mode)
+                      )
+                      .slice(0, 3)
+                      .map(
+                        (p) =>
+                          `${p.projectName} (${formatTokenCount(
+                            metricOfTotals(p, mode)
+                          )})`
+                      )
+                      .join(" · ")}
+                  </div>
+                </>
+              ) : (
+                <span>悬浮看单日明细 · 点击格子可联动全页下钻</span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right: Interval Top Consuming Projects (with Cache Hit & Cost + Heatmap Funnel Filter) */}
@@ -956,12 +1166,32 @@ export function UsageBillingView({
           className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-5 xl:col-span-5"
         >
           <div className="mb-3.5 flex items-center justify-between gap-2">
-            <h2 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
-              区间消耗 Top 项目
-            </h2>
-            <span className="text-[11px] text-[var(--text-muted)]">
-              缓存命中 · 费用 · 用量
-            </span>
+            <div className="flex items-baseline gap-2">
+              <h2 className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+                区间消耗 Top 项目
+              </h2>
+              {allTopProjects.length > 0 && (
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {allTopProjects.length}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
+                缓存命中 · 费用 · 用量
+              </span>
+              {allTopProjects.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="usage-full-ranking-btn"
+                  onClick={() => setFullRankingOpen(true)}
+                  className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                >
+                  完整榜 ({allTopProjects.length})
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
           </div>
 
           {topProjects.length === 0 ? (
@@ -972,7 +1202,8 @@ export function UsageBillingView({
             <div className="space-y-2.5 text-xs">
               {topProjects.map((p) => {
                 const pct = Math.max(4, Math.round((p.metricTokens / topMax) * 100));
-                const filterKey = p.projectId ?? UNASSIGNED;
+                const filterKey =
+                  p.projectId ?? unassignedBucketFilterKey(p.projectName);
                 const isFiltered = projectFilter === filterKey;
                 const lowHit =
                   p.cacheHitRate !== null &&
@@ -1044,6 +1275,16 @@ export function UsageBillingView({
                   </div>
                 );
               })}
+              {allTopProjects.length > topProjects.length && (
+                <button
+                  type="button"
+                  onClick={() => setFullRankingOpen(true)}
+                  className="mt-1 flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--border-hairline)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  查看剩余 {allTopProjects.length - topProjects.length} 个项目（完整榜）
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1188,6 +1429,22 @@ export function UsageBillingView({
           </div>
         </section>
       )}
+
+      <UsageFullRankingModal
+        open={fullRankingOpen}
+        items={allTopProjects}
+        buckets={buckets}
+        rangeLabel={
+          effectivePinnedDay
+            ? `单日 ${effectivePinnedDay}`
+            : sharedRange.label
+        }
+        mode={mode}
+        projectFilter={projectFilter}
+        onClose={() => setFullRankingOpen(false)}
+        onFilterProject={(fk) => setProjectFilter(fk)}
+        onInspectProject={onInspectProject}
+      />
     </div>
   );
 }

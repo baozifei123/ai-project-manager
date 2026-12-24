@@ -141,13 +141,31 @@ export function buildCrossEngineTopSessions(params: {
   for (const p of projects) {
     projectByPath.set(normalizeWinPathKey(p.path), p);
   }
+  const projectEntriesDesc = [...projectByPath.entries()].sort(
+    (a, b) => b[0].length - a[0].length
+  );
   const matchProject = (cwd?: string | null): ProjectView | null => {
     if (!cwd) return null;
     const key = normalizeWinPathKey(cwd);
     const exact = projectByPath.get(key);
     if (exact) return exact;
-    for (const [pk, pv] of projectByPath.entries()) {
+    for (const [pk, pv] of projectEntriesDesc) {
       if (key.startsWith(pk + "/")) return pv;
+    }
+    const wtMarker = "/.t3/worktrees/";
+    const wtIdx = key.indexOf(wtMarker);
+    if (wtIdx >= 0) {
+      const wtFolder = key
+        .slice(wtIdx + wtMarker.length)
+        .split("/")[0]
+        ?.trim()
+        .toLowerCase();
+      if (wtFolder) {
+        const matches = projects.filter(
+          (p) => p.folderName.toLowerCase() === wtFolder
+        );
+        if (matches.length === 1) return matches[0];
+      }
     }
     return null;
   };
@@ -175,7 +193,9 @@ export function buildCrossEngineTopSessions(params: {
   for (const cx of codexSessions) {
     const ts = cx.updatedTs ?? 0;
     if (cx.tokensUsed <= 0) continue;
-    if (ts > 0 && (ts < minSec || ts > maxSec)) continue;
+    if (hasExplicitRange ? ts <= 0 || ts < minSec || ts > maxSec : ts > 0 && (ts < minSec || ts > maxSec)) {
+      continue;
+    }
     const mp = matchProject(cx.cwd);
     rows.push({
       id: `codex:${cx.id}`,
@@ -200,7 +220,7 @@ export function buildCrossEngineTopSessions(params: {
     const ts = Number.isFinite(Date.parse(th.updatedAt))
       ? Math.floor(Date.parse(th.updatedAt) / 1000)
       : 0;
-    if (hasExplicitRange && ts > 0 && (ts < minSec || ts > maxSec)) continue;
+    if (hasExplicitRange && (ts <= 0 || ts < minSec || ts > maxSec)) continue;
     const mp = matchProject(th.workspaceRoot);
     const ctxStatus = classifyT3ContextStatus(
       {
@@ -448,7 +468,7 @@ export function generateTokenDiagnostics(params: {
       title: `高消耗低收敛：「${top.projectName}」尚未落地产出`,
       detail: `${params.rangeLabel ?? `近 ${report?.days ?? 14} 天`}已消耗 ${formatTokenCount(
         top.tokenTotal
-      )}（${top.tokenMessages} 轮），但同期 Git 提交 0 次、完成待改 0 项。建议先切 Plan 模式收口边界，或将大任务拆成 2~3 条小待改逐个闭环。`,
+      )}${top.tokenMessages > 0 ? `（${top.tokenMessages} 轮）` : ""}，但同期 Git 提交 0 次、完成待改 0 项。建议先切 Plan 模式收口边界，或将大任务拆成 2~3 条小待改逐个闭环。`,
       metricBadge: `${formatTokenCount(top.tokenTotal)} / 0 提交`,
       action: {
         label: "打开项目拆任务",
@@ -458,8 +478,9 @@ export function generateTokenDiagnostics(params: {
     });
   }
 
-  // 5. Top-2 session concentration insight
-  const totalClaude = claudeSessions.reduce((acc, s) => acc + s.totalTokens, 0);
+  // 5. Top-2 session concentration insight (use total Claude tokens from report when larger than top-25 cap)
+  const totalClaudeTop = claudeSessions.reduce((acc, s) => acc + s.totalTokens, 0);
+  const totalClaude = Math.max(totalClaudeTop, report?.totalTokens ?? 0);
   if (claudeSessions.length >= 4 && totalClaude >= 3_000_000) {
     const top2 = claudeSessions[0].totalTokens + claudeSessions[1].totalTokens;
     const share = top2 / totalClaude;

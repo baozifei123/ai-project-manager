@@ -2,14 +2,15 @@ use crate::db::Database;
 use crate::models::ProjectRecord;
 use chrono::{Duration, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 #[cfg(test)]
 use std::fs::File;
 #[cfg(test)]
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration as StdDuration, Instant};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +78,7 @@ fn match_managed_project_direct<'a>(
 
 /// Extracts `<project_folder>` from a T3 Code worktree path like
 /// `C:\Users\alice\.t3\worktrees\<project_folder>\<branch-slug>[...]`.
-fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str> {
+pub(crate) fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str> {
     const MARKER: &str = "\\.t3\\worktrees\\";
     let idx = cwd_norm.find(MARKER)?;
     let rest = &cwd_norm[idx + MARKER.len()..];
@@ -89,44 +90,166 @@ fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str> {
     }
 }
 
-/// If `cwd` lies inside an on-disk Git linked worktree (`.git` file pointing to
-/// `<main_repo>/.git/worktrees/<name>`), resolves the parent repository root path.
-fn resolve_git_worktree_main_repo(cwd: &str) -> Option<String> {
+const WORKTREE_MAIN_REPO_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
+const WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES: usize = 512;
+
+type WorktreeMainRepoCacheMap = HashMap<String, (Instant, Option<String>)>;
+
+static WORKTREE_MAIN_REPO_CACHE: OnceLock<Mutex<WorktreeMainRepoCacheMap>> = OnceLock::new();
+
+fn worktree_main_repo_cache() -> &'static Mutex<WorktreeMainRepoCacheMap> {
+    WORKTREE_MAIN_REPO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_git_worktree_main_repo_cache() {
+    if let Ok(mut cache) = worktree_main_repo_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// Lexically normalizes a path by folding `.` and `..` components without touching
+/// the filesystem (avoids Windows `\\?\` verbatim prefixes and symlink/junction drift).
+fn normalize_path_lexical(path: &Path) -> PathBuf {
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(_) => {
+                stack.clear();
+                stack.push(comp);
+            }
+            Component::RootDir => {
+                if matches!(stack.first(), Some(Component::Prefix(_))) {
+                    stack.truncate(1);
+                } else {
+                    stack.clear();
+                }
+                stack.push(comp);
+            }
+            Component::CurDir => {}
+            Component::ParentDir => match stack.last() {
+                Some(Component::Normal(_)) => {
+                    stack.pop();
+                }
+                Some(Component::RootDir) => {
+                    // Cannot ascend above filesystem root.
+                }
+                Some(Component::Prefix(_)) | Some(Component::ParentDir) | None => {
+                    stack.push(comp);
+                }
+                Some(Component::CurDir) => unreachable!(),
+            },
+            Component::Normal(_) => {
+                stack.push(comp);
+            }
+        }
+    }
+    let mut out = PathBuf::new();
+    for c in stack {
+        out.push(c.as_os_str());
+    }
+    out
+}
+
+/// Parses a linked worktree `.git` file directly inside `worktree_dir` and returns the
+/// lexically-normalized parent repository root path (requires `<repo>/.git/worktrees/<name>`).
+/// Uncached: suitable for live disk inspection such as worktree cleanup scans.
+pub(crate) fn parse_git_worktree_main_repo_dir(worktree_dir: &Path) -> Option<PathBuf> {
+    let dot_git = worktree_dir.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = fs::read_to_string(&dot_git).ok()?;
+    let gitdir = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+        .trim();
+    if gitdir.is_empty() {
+        return None;
+    }
+    let raw_gd = {
+        let p = PathBuf::from(gitdir);
+        if p.is_absolute() {
+            p
+        } else {
+            worktree_dir.join(p)
+        }
+    };
+    let gd_path = normalize_path_lexical(&raw_gd);
+    let worktrees_dir = gd_path.parent()?;
+    if !worktrees_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("worktrees"))
+    {
+        return None;
+    }
+    let dot_git_dir = worktrees_dir.parent()?;
+    if !dot_git_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(".git"))
+    {
+        return None;
+    }
+    let repo_root = dot_git_dir.parent()?;
+    if repo_root.as_os_str().is_empty() {
+        return None;
+    }
+    Some(repo_root.to_path_buf())
+}
+
+fn resolve_git_worktree_main_repo_uncached(cwd: &str) -> Option<String> {
     let mut cur = Path::new(cwd);
-    for _ in 0..=2 {
+    for _ in 0..=6 {
         let dot_git = cur.join(".git");
         if dot_git.is_file() {
-            let content = fs::read_to_string(&dot_git).ok()?;
-            let gitdir = content
-                .lines()
-                .find_map(|line| line.trim().strip_prefix("gitdir:"))?
-                .trim();
-            if gitdir.is_empty() {
-                return None;
-            }
-            let gd_path = {
-                let p = PathBuf::from(gitdir);
-                if p.is_absolute() {
-                    p
-                } else {
-                    cur.join(p)
-                }
-            };
-            let worktrees_dir = gd_path.parent()?;
-            if !worktrees_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("worktrees"))
-            {
-                return None;
-            }
-            let dot_git_dir = worktrees_dir.parent()?;
-            let repo_root = dot_git_dir.parent()?;
-            return Some(repo_root.to_string_lossy().to_string());
+            return parse_git_worktree_main_repo_dir(cur)
+                .map(|p| p.to_string_lossy().to_string());
+        }
+        if dot_git.is_dir() {
+            return None;
         }
         cur = cur.parent()?;
     }
     None
+}
+
+/// If `cwd` lies inside an on-disk Git linked worktree (`.git` file pointing to
+/// `<main_repo>/.git/worktrees/<name>`), resolves the parent repository root path.
+///
+/// Results (including negative lookups) are cached in a bounded short-TTL in-memory map
+/// so hot per-turn / per-request attribution loops avoid repeated disk `stat`/reads.
+pub(crate) fn resolve_git_worktree_main_repo(cwd: &str) -> Option<String> {
+    let key = norm_path_lower(cwd);
+    if key.is_empty() {
+        return None;
+    }
+
+    let now = Instant::now();
+    if let Ok(cache) = worktree_main_repo_cache().lock() {
+        if let Some((inserted_at, cached)) = cache.get(&key) {
+            if now.saturating_duration_since(*inserted_at) < WORKTREE_MAIN_REPO_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+
+    let resolved = resolve_git_worktree_main_repo_uncached(cwd);
+
+    if let Ok(mut cache) = worktree_main_repo_cache().lock() {
+        if cache.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES {
+            cache.retain(|_, (ts, _)| {
+                now.saturating_duration_since(*ts) < WORKTREE_MAIN_REPO_CACHE_TTL
+            });
+            if cache.len() >= WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (now, resolved.clone()));
+    }
+
+    resolved
 }
 
 pub(crate) fn match_managed_project<'a>(
@@ -1037,5 +1160,112 @@ mod tests {
         fs::write(&fp2, format!("{c1}\n")).unwrap();
         let title2 = extract_first_prompt_title(&fp2).unwrap();
         assert!(title2.contains("[续接]") && title2.contains("优化试算表导出公式重算链路"));
+    }
+
+    #[test]
+    fn resolves_relative_gitdir_with_parent_segments_and_matches_main_project() {
+        clear_git_worktree_main_repo_cache();
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("db.sqlite")).unwrap();
+
+        let main_repo = temp.path().join("repos").join("alpha");
+        let worktree = temp.path().join("custom_t3").join("worktrees").join("alpha-wt").join("feat-x");
+        let nested_cwd = worktree.join("src").join("nested");
+        fs::create_dir_all(main_repo.join(".git").join("worktrees").join("feat-x")).unwrap();
+        fs::create_dir_all(&nested_cwd).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../../../repos/alpha/.git/worktrees/feat-x\n",
+        )
+        .unwrap();
+
+        let resolved = resolve_git_worktree_main_repo(&nested_cwd.to_string_lossy())
+            .expect("relative gitdir with .. should resolve main repo");
+        assert!(
+            !resolved.contains(".."),
+            "resolved main repo must not contain uncollapsed '..': {resolved}"
+        );
+        assert_eq!(
+            norm_path_lower(&resolved),
+            norm_path_lower(&main_repo.to_string_lossy())
+        );
+
+        let project = db
+            .upsert_discovered_project(&main_repo.to_string_lossy(), true)
+            .unwrap();
+        let projects = [project];
+        let sorted_projects: Vec<(String, &ProjectRecord)> = projects
+            .iter()
+            .map(|p| (norm_path_lower(&p.path), p))
+            .collect();
+        let matched = match_managed_project(Some(&nested_cwd.to_string_lossy()), &sorted_projects)
+            .expect("custom worktree with relative gitdir should attribute to main repo");
+        assert_eq!(matched.id, projects[0].id);
+    }
+
+    #[test]
+    fn rejects_non_dot_git_and_submodule_gitdir_and_caches_results() {
+        clear_git_worktree_main_repo_cache();
+        let temp = tempdir().unwrap();
+
+        // 1. Non-.git directory containing "worktrees" must be rejected
+        let fake_wt = temp.path().join("worktrees").join("fake-bare");
+        fs::create_dir_all(&fake_wt).unwrap();
+        fs::write(
+            fake_wt.join(".git"),
+            "gitdir: ../../bare.git/worktrees/feat-x\n",
+        )
+        .unwrap();
+        assert_eq!(parse_git_worktree_main_repo_dir(&fake_wt), None);
+
+        // 2. Submodule .git file must be rejected
+        let sub_dir = temp.path().join("worktrees").join("submod");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(
+            sub_dir.join(".git"),
+            "gitdir: ../../repo/.git/modules/submod\n",
+        )
+        .unwrap();
+        assert_eq!(parse_git_worktree_main_repo_dir(&sub_dir), None);
+
+        // 3. Cached positive & negative lookups avoid re-reading disk within TTL
+        let repo_root = temp.path().join("main-repo");
+        let live_wt = temp.path().join("worktrees").join("live");
+        fs::create_dir_all(repo_root.join(".git").join("worktrees").join("live")).unwrap();
+        fs::create_dir_all(&live_wt).unwrap();
+        let dot_git = live_wt.join(".git");
+        fs::write(
+            &dot_git,
+            "gitdir: ../../main-repo/.git/worktrees/live\n",
+        )
+        .unwrap();
+
+        let live_str = live_wt.to_string_lossy().to_string();
+        let first = resolve_git_worktree_main_repo(&live_str);
+        assert_eq!(
+            first.as_deref().map(norm_path_lower),
+            Some(norm_path_lower(&repo_root.to_string_lossy()))
+        );
+
+        // Remove .git on disk: cache hit still returns prior value (normalized slash variant too)
+        fs::remove_file(&dot_git).unwrap();
+        let alt_slash = format!("{}/", live_str.replace('\\', "/"));
+        assert_eq!(resolve_git_worktree_main_repo(&alt_slash), first);
+
+        // After clearing cache, disk absence is observed and negative result is cached
+        clear_git_worktree_main_repo_cache();
+        assert_eq!(resolve_git_worktree_main_repo(&live_str), None);
+        fs::write(
+            &dot_git,
+            "gitdir: ../../main-repo/.git/worktrees/live\n",
+        )
+        .unwrap();
+        assert_eq!(resolve_git_worktree_main_repo(&live_str), None);
+        // Uncached helper still sees live disk immediately (used by t3code worktree safety scan)
+        assert_eq!(
+            parse_git_worktree_main_repo_dir(&live_wt)
+                .map(|p| norm_path_lower(&p.to_string_lossy())),
+            Some(norm_path_lower(&repo_root.to_string_lossy()))
+        );
     }
 }

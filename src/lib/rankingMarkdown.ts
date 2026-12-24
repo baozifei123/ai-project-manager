@@ -443,7 +443,10 @@ export function filterAndSortSessions(
     }
   });
 
-  return sorted.slice(0, Math.max(1, opts.limit));
+  if (opts.limit <= 0) {
+    return sorted;
+  }
+  return sorted.slice(0, opts.limit);
 }
 
 export interface GroupFilterOptions {

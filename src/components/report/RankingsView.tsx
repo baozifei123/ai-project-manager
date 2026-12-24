@@ -1,4 +1,4 @@
-import { ScatterPlot } from "../charts";
+import { ScatterPlot, SessionScatterPlot } from "../charts";
 import {
   ArrowRight,
   CheckCircle2,
@@ -60,6 +60,8 @@ interface RankingsViewProps {
   report: PeriodReport | null;
   loading: boolean;
   t3HomeOverride: string | null;
+  fullSessionsLoaded?: boolean;
+  onRequestFullSessions?: () => void;
   deepLink?: RankingsDeepLink | null;
   onDeepLinkConsumed?: () => void;
   onInspect: (target: InspectorTarget) => void;
@@ -103,6 +105,8 @@ export function RankingsView({
   report,
   loading,
   t3HomeOverride,
+  fullSessionsLoaded = false,
+  onRequestFullSessions,
   deepLink,
   onDeepLinkConsumed,
   onInspect,
@@ -139,9 +143,15 @@ export function RankingsView({
   const [onlyGems, setOnlyGems] = useState<boolean>(false);
   const [hideUnassigned, setHideUnassigned] = useState<boolean>(false);
   const [sessionLimit, setSessionLimit] = useState<number>(50);
+  const [sessionVisibleCap, setSessionVisibleCap] = useState<number>(100);
+  const [showSessionScatter, setShowSessionScatter] = useState<boolean | null>(
+    null
+  );
 
   const [filterOpen, setFilterOpen] = useState<boolean>(false);
   const [unassignedOpen, setUnassignedOpen] = useState<boolean>(false);
+  const [expandAllUnassigned, setExpandAllUnassigned] =
+    useState<boolean>(false);
   const [busyAdoptCwd, setBusyAdoptCwd] = useState<string | null>(null);
 
   const filterRef = useRef<HTMLDivElement | null>(null);
@@ -245,13 +255,13 @@ export function RankingsView({
       snapshot
         ? filterAndSortProjects(snapshot.projects, {
             lens: "risk",
-            archiveMode: "exclude",
+            archiveMode: effectiveArchiveMode,
             groupFilter,
             excludeSandbox,
             search,
           })
         : [],
-    [snapshot, groupFilter, excludeSandbox, search]
+    [snapshot, effectiveArchiveMode, groupFilter, excludeSandbox, search]
   );
 
   const wallArchivedRows = useMemo(
@@ -361,7 +371,7 @@ export function RankingsView({
     });
   }, [snapshot, groupLens, archiveModeOverride, excludeSandbox, search]);
 
-  const sessionRows = useMemo(() => {
+  const allFilteredSessions = useMemo(() => {
     if (!snapshot) return [];
     return filterAndSortSessions(snapshot.sessions, {
       lens: sessionLens,
@@ -370,7 +380,7 @@ export function RankingsView({
       onlyGems,
       hideUnassigned,
       search,
-      limit: sessionLimit,
+      limit: 0,
     });
   }, [
     snapshot,
@@ -380,8 +390,35 @@ export function RankingsView({
     onlyGems,
     hideUnassigned,
     search,
-    sessionLimit,
   ]);
+
+  const effectiveSessionCap =
+    sessionLimit === 0 ? sessionVisibleCap : sessionLimit;
+  const sessionRows = useMemo(
+    () => allFilteredSessions.slice(0, effectiveSessionCap),
+    [allFilteredSessions, effectiveSessionCap]
+  );
+
+  const sessionScatterPoints = useMemo(
+    () =>
+      allFilteredSessions
+        .filter((s) => !s.isContextWindowOnly && s.metricTokens > 0)
+        .slice(0, 400)
+        .map((s) => ({
+          key: s.id,
+          label: s.title,
+          projectName: s.projectName || "未归属",
+          engine: s.engine,
+          turns: Math.max(1, s.messages > 0 ? s.messages : s.activityUnits),
+          tokens: s.metricTokens,
+          bloatScore: s.bloat.score,
+          bloatGrade: s.bloat.grade,
+          session: s,
+        })),
+    [allFilteredSessions]
+  );
+  const sessionScatterExpanded =
+    showSessionScatter ?? sessionScatterPoints.length >= 4;
 
   const curatedProjectLenses = useMemo(
     () =>
@@ -783,15 +820,25 @@ export function RankingsView({
                           展示条数
                         </span>
                         <select
+                          data-testid="rankings-session-limit-select"
                           value={sessionLimit}
-                          onChange={(e) =>
-                            setSessionLimit(Number(e.target.value))
-                          }
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            setSessionLimit(next);
+                            if (next === 0) {
+                              setSessionVisibleCap(100);
+                              if (!fullSessionsLoaded) {
+                                onRequestFullSessions?.();
+                              }
+                            }
+                          }}
                           className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)]"
                         >
                           <option value={20}>Top 20</option>
                           <option value={50}>Top 50</option>
                           <option value={100}>Top 100</option>
+                          <option value={300}>Top 300</option>
+                          <option value={0}>全部（完整榜）</option>
                         </select>
                       </div>
                     </>
@@ -815,7 +862,37 @@ export function RankingsView({
         {/* Sub-bar: Lens switcher for single-board views, or burn attribution summary in Wall view */}
         {target !== "wall" ? (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] px-5 py-2.5 text-xs">
-            {target === "projects" ? (
+            {target === "sessions" && sessionScatterPoints.length > 0 && (
+            <div className="border-b border-[var(--border-hairline)]">
+              <button
+                type="button"
+                aria-expanded={sessionScatterExpanded}
+                onClick={() => setShowSessionScatter(!sessionScatterExpanded)}
+                className="flex w-full items-center gap-2 px-5 py-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              >
+                <ChevronDown
+                  className={`size-3.5 transition-transform ${
+                    sessionScatterExpanded ? "" : "-rotate-90"
+                  }`}
+                />
+                轮次 × 消耗
+                <span className="font-normal text-[var(--text-muted)]">
+                  {sessionScatterPoints.length} 条可计量会话
+                </span>
+              </button>
+              {sessionScatterExpanded && (
+                <div className="px-5 pb-4">
+                  <SessionScatterPlot
+                    points={sessionScatterPoints}
+                    onSelect={(pt) =>
+                      onInspect({ kind: "session", session: pt.session })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
+          {target === "projects" ? (
               <div className="flex flex-wrap items-center gap-1.5">
                 {curatedProjectLenses.map((l) => {
                   const active = projectLens === l.id;
@@ -938,36 +1015,54 @@ export function RankingsView({
               </div>
 
               {unassignedOpen && unassignedBuckets.length > 0 && (
-                <div className="mt-3 grid grid-cols-1 gap-2 border-t border-[var(--border-hairline)] pt-3 md:grid-cols-2">
-                  {unassignedBuckets.map((b) => (
-                    <div
-                      key={b.cwd ?? b.folderName}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-[var(--text-primary)]">
-                          {b.folderName}
+                <div className="mt-3 border-t border-[var(--border-hairline)] pt-3">
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {(expandAllUnassigned
+                      ? unassignedBuckets
+                      : unassignedBuckets.slice(0, 12)
+                    ).map((b) => (
+                      <div
+                        key={b.cwd ?? b.folderName}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[var(--text-primary)]">
+                            {b.folderName}
+                          </div>
+                          <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                            {formatTokenCount(b.totalTokens)} · {b.sessionCount}{" "}
+                            会话
+                          </div>
                         </div>
-                        <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                          {formatTokenCount(b.totalTokens)} · {b.sessionCount}{" "}
-                          会话
-                        </div>
+                        {b.cwd && (
+                          <button
+                            type="button"
+                            disabled={busyAdoptCwd === b.cwd}
+                            onClick={() =>
+                              void handleAdoptDir(b.cwd!, b.folderName)
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-50"
+                          >
+                            <FolderPlus className="h-3 w-3" />
+                            一键纳管
+                          </button>
+                        )}
                       </div>
-                      {b.cwd && (
-                        <button
-                          type="button"
-                          disabled={busyAdoptCwd === b.cwd}
-                          onClick={() =>
-                            void handleAdoptDir(b.cwd!, b.folderName)
-                          }
-                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent)] disabled:opacity-50"
-                        >
-                          <FolderPlus className="h-3 w-3" />
-                          一键纳管
-                        </button>
-                      )}
+                    ))}
+                  </div>
+                  {unassignedBuckets.length > 12 && (
+                    <div className="mt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setExpandAllUnassigned((v) => !v)}
+                        className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+                      >
+                        {expandAllUnassigned
+                          ? "收起未纳管目录"
+                          : `展开全部 ${unassignedBuckets.length} 个未纳管目录`}
+                      </button>
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </div>
@@ -1462,6 +1557,36 @@ export function RankingsView({
               )}
             </div>
           )}
+          {target === "sessions" && sessionScatterPoints.length > 0 && (
+            <div className="border-b border-[var(--border-hairline)]">
+              <button
+                type="button"
+                aria-expanded={sessionScatterExpanded}
+                onClick={() => setShowSessionScatter(!sessionScatterExpanded)}
+                className="flex w-full items-center gap-2 px-5 py-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+              >
+                <ChevronDown
+                  className={`size-3.5 transition-transform ${
+                    sessionScatterExpanded ? "" : "-rotate-90"
+                  }`}
+                />
+                轮次 × 消耗
+                <span className="font-normal text-[var(--text-muted)]">
+                  {sessionScatterPoints.length} 条可计量会话
+                </span>
+              </button>
+              {sessionScatterExpanded && (
+                <div className="px-5 pb-4">
+                  <SessionScatterPlot
+                    points={sessionScatterPoints}
+                    onSelect={(pt) =>
+                      onInspect({ kind: "session", session: pt.session })
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
           {target === "projects" ? (
             projectRows.length === 0 ? (
               <div className="px-5 py-14 text-center text-xs text-[var(--text-muted)]">
@@ -1857,6 +1982,60 @@ export function RankingsView({
                   })}
                 </tbody>
               </table>
+              {(allFilteredSessions.length > sessionRows.length ||
+                (!fullSessionsLoaded &&
+                  (snapshot?.sessions.length ?? 0) >= 300)) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40 px-5 py-3 text-xs">
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    当前展示 {sessionRows.length} / {allFilteredSessions.length}{" "}
+                    条
+                    {!fullSessionsLoaded &&
+                      (snapshot?.sessions.length ?? 0) >= 300 &&
+                      "（默认仅拉取 Top 300 保持秒开）"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {allFilteredSessions.length > sessionRows.length && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (sessionLimit !== 0) {
+                            setSessionLimit(0);
+                            setSessionVisibleCap(
+                              Math.max(100, sessionRows.length + 100)
+                            );
+                          } else {
+                            setSessionVisibleCap((v) => v + 100);
+                          }
+                        }}
+                        className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                      >
+                        展开更多 (+100)
+                      </button>
+                    )}
+                    {(!fullSessionsLoaded &&
+                      (snapshot?.sessions.length ?? 0) >= 300) ||
+                    allFilteredSessions.length > sessionRows.length ? (
+                      <button
+                        type="button"
+                        data-testid="rankings-load-all-sessions"
+                        onClick={() => {
+                          setSessionLimit(0);
+                          setSessionVisibleCap(5000);
+                          if (!fullSessionsLoaded) {
+                            onRequestFullSessions?.();
+                          }
+                        }}
+                        className="rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:brightness-95"
+                      >
+                        {!fullSessionsLoaded &&
+                        (snapshot?.sessions.length ?? 0) >= 300
+                          ? "拉取完整会话榜"
+                          : `显示全部 (${allFilteredSessions.length})`}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

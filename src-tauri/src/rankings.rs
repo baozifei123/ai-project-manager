@@ -345,6 +345,27 @@ fn parse_rfc3339_ts(raw: &str) -> i64 {
         .unwrap_or(0)
 }
 
+fn match_project_by_key<'a>(
+    key: &str,
+    by_key: &'a HashMap<String, &'a ProjectView>,
+    keys_desc: &[(String, String)],
+) -> Option<&'a ProjectView> {
+    if let Some(pv) = by_key.get(key) {
+        return Some(*pv);
+    }
+    for (pk, _) in keys_desc {
+        if key.len() > pk.len()
+            && key.starts_with(pk)
+            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
+        {
+            if let Some(pv) = by_key.get(pk) {
+                return Some(*pv);
+            }
+        }
+    }
+    None
+}
+
 fn match_project_by_cwd<'a>(
     cwd: Option<&str>,
     by_key: &'a HashMap<String, &'a ProjectView>,
@@ -355,16 +376,48 @@ fn match_project_by_cwd<'a>(
         return None;
     }
     let key = path_key(raw);
-    if let Some(pv) = by_key.get(&key) {
-        return Some(*pv);
+    if let Some(pv) = match_project_by_key(&key, by_key, keys_desc) {
+        return Some(pv);
     }
-    for (pk, _) in keys_desc {
-        if key.len() > pk.len()
-            && key.starts_with(pk)
-            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
-        {
-            if let Some(pv) = by_key.get(pk) {
-                return Some(*pv);
+
+    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) and linked git
+    // worktrees back to their managed main project so rankings stay consistent with token_usage_series.
+    let norm_bs = key.replace('/', "\\");
+    if let Some(wt_folder) =
+        crate::token_usage_range::extract_t3_worktree_project_folder(&norm_bs)
+    {
+        let mut folder_matches: Vec<&'a ProjectView> = by_key
+            .values()
+            .copied()
+            .filter(|pv| pv.project.folder_name.to_lowercase() == wt_folder)
+            .collect();
+        if folder_matches.len() == 1 {
+            return folder_matches.pop();
+        }
+        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
+            let main_key = path_key(&main_repo);
+            if let Some(pv) = match_project_by_key(&main_key, by_key, keys_desc) {
+                return Some(pv);
+            }
+        }
+        let mut display_matches: Vec<&'a ProjectView> = by_key
+            .values()
+            .copied()
+            .filter(|pv| {
+                pv.project
+                    .display_name
+                    .as_deref()
+                    .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
+            })
+            .collect();
+        if display_matches.len() == 1 {
+            return display_matches.pop();
+        }
+    } else if norm_bs.contains("\\worktrees\\") {
+        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
+            let main_key = path_key(&main_repo);
+            if let Some(pv) = match_project_by_key(&main_key, by_key, keys_desc) {
+                return Some(pv);
             }
         }
     }
@@ -699,7 +752,12 @@ pub fn compute_rankings_snapshot(
     };
 
     let now_ts = Utc::now().timestamp();
-    let session_limit = req.session_limit.unwrap_or(200).clamp(10, 500);
+    // `session_limit == Some(0)` means full session leaderboard (capped safely at 5000).
+    let session_limit = match req.session_limit {
+        Some(0) => 5000,
+        Some(n) => n.clamp(10, 5000),
+        None => 200,
+    };
 
     Ok(assemble_rankings_snapshot(AssemblyInput {
         views: &views,
@@ -3359,7 +3417,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
                 .then_with(|| b.activity_units.cmp(&a.activity_units))
                 .then_with(|| b.last_active_ts.cmp(&a.last_active_ts))
         });
-        top_sessions.truncate(10);
+        top_sessions.truncate(30);
 
         project_records.push(ProjectRankRecord {
             project_id: pid.clone(),
@@ -3446,7 +3504,6 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
         })
         .collect();
     unassigned_buckets.sort_by_key(|b| std::cmp::Reverse(b.total_tokens));
-    unassigned_buckets.truncate(12);
 
     let archived_projects = project_records
         .iter()

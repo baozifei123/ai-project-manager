@@ -3749,24 +3749,9 @@ fn probe_git_worktree_safety(dir: &Path) -> (Option<String>, u32, u32, Option<St
     let mut parent_repo: Option<String> = None;
 
     // Detect parent repo via .git file `gitdir: .../.git/worktrees/<name>`
-    let dot_git = dir.join(".git");
-    if dot_git.is_file() {
-        if let Ok(txt) = fs::read_to_string(&dot_git) {
-            if let Some(gitdir_line) = txt.lines().find(|l| l.trim().starts_with("gitdir:")) {
-                let raw = gitdir_line.trim().trim_start_matches("gitdir:").trim();
-                let gd_path = PathBuf::from(raw);
-                // Walk up from .git/worktrees/<name> -> repo root
-                if let Some(worktrees_dir) = gd_path.parent() {
-                    if let Some(dot_git_dir) = worktrees_dir.parent() {
-                        if let Some(repo_root) = dot_git_dir.parent() {
-                            if repo_root.is_dir() {
-                                parent_repo =
-                                    Some(normalize_display_path(&repo_root.to_string_lossy()));
-                            }
-                        }
-                    }
-                }
-            }
+    if let Some(repo_root) = crate::token_usage_range::parse_git_worktree_main_repo_dir(dir) {
+        if repo_root.is_dir() {
+            parent_repo = Some(normalize_display_path(&repo_root.to_string_lossy()));
         }
     }
 

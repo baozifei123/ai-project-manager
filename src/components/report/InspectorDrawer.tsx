@@ -56,6 +56,7 @@ interface InspectorDrawerProps {
   onOpenProjectTab?: (projectId: string, tab: DetailTab) => void;
   onOpenT3Thread?: (threadId: string) => void;
   onOpenRemediation?: (projectId: string) => void;
+  onJumpToProjectSessions?: (projectName: string) => void;
   onMutated: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }
@@ -151,13 +152,21 @@ export function InspectorDrawer({
   onOpenProjectTab,
   onOpenT3Thread,
   onOpenRemediation,
+  onJumpToProjectSessions,
   onMutated,
   onToast,
 }: InspectorDrawerProps) {
   const [activeLens, setActiveLens] = useState<ProjectRankingLens>("value");
   const [memoText, setMemoText] = useState<string>("");
   const [expandCommits, setExpandCommits] = useState<boolean>(false);
+  const [expandAllSessions, setExpandAllSessions] = useState<boolean>(false);
   const [busy, setBusy] = useState<string | null>(null);
+
+  const targetProjectId =
+    target?.kind === "project" ? target.project.projectId : null;
+  useEffect(() => {
+    setExpandAllSessions(false);
+  }, [targetProjectId]);
 
   const projectViewById = useMemo(
     () => new Map(projects.map((pv) => [pv.id, pv])),
@@ -881,11 +890,26 @@ export function InspectorDrawer({
           {/* 5. Top Sessions in Project */}
           {p.topSessions.length > 0 && (
             <div className="space-y-2 border-t border-[var(--border-hairline)] pt-4">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                近期关键会话（一键续接）
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  近期关键会话（{p.topSessions.length}）
+                </div>
+                {onJumpToProjectSessions && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToProjectSessions(p.projectName)}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                  >
+                    会话榜查看全部
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                )}
               </div>
               <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/40">
-                {p.topSessions.slice(0, 5).map((s) => {
+                {(expandAllSessions
+                  ? p.topSessions
+                  : p.topSessions.slice(0, 5)
+                ).map((s) => {
                   const canResume = Boolean(
                     (s.engine === "t3" && s.t3ThreadId) ||
                       (s.projectPath && s.sessionId)
@@ -921,6 +945,17 @@ export function InspectorDrawer({
                   );
                 })}
               </div>
+              {p.topSessions.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setExpandAllSessions((v) => !v)}
+                  className="w-full rounded-md border border-dashed border-[var(--border-hairline)] py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                >
+                  {expandAllSessions
+                    ? "收起会话列表"
+                    : `展开全部 ${p.topSessions.length} 条关键会话`}
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -9,6 +9,11 @@ export type RangePresetKey = "30d" | "12w" | "6m" | "1y" | "month" | "custom";
 
 export const ALL_PROJECTS = "__all__";
 export const UNASSIGNED = "__unassigned__";
+export const UNASSIGNED_BUCKET_PREFIX = "__unassigned__:";
+
+export function unassignedBucketFilterKey(projectName: string): string {
+  return `${UNASSIGNED_BUCKET_PREFIX}${projectName}`;
+}
 
 export const APP_FILTER_LABELS: Record<TokenSeriesAppFilter, string> = {
   all: "全部工具",
@@ -206,8 +211,23 @@ export function calcCacheHitRate(t: UsageTotals): number | null {
 
 /**
  * Fallback cost estimation (Claude Sonnet-class standard list rates per 1M tokens)
- * used only when `costUsd` is unavailable (e.g. `.jsonl` fallback source).
+ * used only when `costUsd` is unavailable (e.g. `.jsonl` fallback or 0-cost rows).
  */
+export function estimateCostUsd(
+  t: Pick<
+    UsageTotals,
+    "inputTokens" | "outputTokens" | "cacheCreationTokens" | "cacheReadTokens"
+  >
+): number {
+  return (
+    (t.inputTokens * 3.0 +
+      t.outputTokens * 15.0 +
+      t.cacheCreationTokens * 3.75 +
+      t.cacheReadTokens * 0.3) /
+    1_000_000
+  );
+}
+
 export function resolveCostUsd(
   t: UsageTotals,
   hasRealCost: boolean
@@ -215,13 +235,38 @@ export function resolveCostUsd(
   if (hasRealCost && t.costUsd > 0) {
     return { usd: t.costUsd, estimated: false };
   }
-  const est =
-    (t.inputTokens * 3.0 +
-      t.outputTokens * 15.0 +
-      t.cacheCreationTokens * 3.75 +
-      t.cacheReadTokens * 0.3) /
-    1_000_000;
-  return { usd: est, estimated: true };
+  return { usd: estimateCostUsd(t), estimated: t.totalTokens > 0 };
+}
+
+/**
+ * Per-row cost aggregation: rows with real gateway `costUsd > 0` contribute exact USD,
+ * while 0-cost rows with tokens contribute estimated USD so mixed totals never silently
+ * drop 0-cost rows or mislabel estimated sums as exact `$`.
+ */
+export function resolveRowsCostUsd(
+  rows: Pick<
+    TokenRangeRow,
+    | "inputTokens"
+    | "outputTokens"
+    | "cacheCreationTokens"
+    | "cacheReadTokens"
+    | "messages"
+    | "costUsd"
+  >[],
+  hasRealCost: boolean
+): { usd: number; estimated: boolean } {
+  let usd = 0;
+  let anyEstimated = false;
+  for (const row of rows) {
+    const t = rowTotals(row);
+    if (hasRealCost && t.costUsd > 0) {
+      usd += t.costUsd;
+    } else if (t.totalTokens > 0) {
+      usd += estimateCostUsd(t);
+      anyEstimated = true;
+    }
+  }
+  return { usd, estimated: anyEstimated };
 }
 
 export function formatCostUsd(usd: number, estimated: boolean): string {
@@ -238,11 +283,17 @@ export function metricOfTotals(totals: UsageTotals, mode: MetricMode): number {
 }
 
 export function matchesFilter(
-  row: Pick<TokenRangeRow, "projectId">,
+  row: Pick<TokenRangeRow, "projectId"> & { projectName?: string },
   filter: string
 ): boolean {
   if (filter === ALL_PROJECTS) return true;
   if (filter === UNASSIGNED) return row.projectId == null;
+  if (filter.startsWith(UNASSIGNED_BUCKET_PREFIX)) {
+    return (
+      row.projectId == null &&
+      row.projectName === filter.slice(UNASSIGNED_BUCKET_PREFIX.length)
+    );
+  }
   return row.projectId === filter;
 }
 

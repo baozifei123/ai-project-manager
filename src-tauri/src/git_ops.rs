@@ -655,6 +655,25 @@ fn ts_to_local_date(ts: i64) -> Option<String> {
         .map(|dt| dt.format("%Y-%m-%d").to_string())
 }
 
+fn match_project_id_by_key(
+    key: &str,
+    by_key: &HashMap<String, String>,
+    keys_desc: &[(String, String)],
+) -> Option<String> {
+    if let Some(id) = by_key.get(key) {
+        return Some(id.clone());
+    }
+    for (pk, id) in keys_desc {
+        if key.len() > pk.len()
+            && key.starts_with(pk)
+            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
+        {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
 fn match_project_id_by_cwd(
     cwd: Option<&str>,
     by_key: &HashMap<String, String>,
@@ -665,15 +684,43 @@ fn match_project_id_by_cwd(
         return None;
     }
     let key = path_key(raw);
-    if let Some(id) = by_key.get(&key) {
-        return Some(id.clone());
+    if let Some(id) = match_project_id_by_key(&key, by_key, keys_desc) {
+        return Some(id);
     }
-    for (pk, id) in keys_desc {
-        if key.len() > pk.len()
-            && key.starts_with(pk)
-            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
-        {
-            return Some(id.clone());
+
+    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) and linked git
+    // worktrees back to their managed main project.
+    let norm_bs = key.replace('/', "\\");
+    if let Some(wt_folder) =
+        crate::token_usage_range::extract_t3_worktree_project_folder(&norm_bs)
+    {
+        let mut folder_matches: Vec<&str> = keys_desc
+            .iter()
+            .filter(|(pk, _)| {
+                pk.trim_end_matches(['\\', '/'])
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .is_some_and(|seg| seg.eq_ignore_ascii_case(wt_folder) || seg == wt_folder)
+            })
+            .map(|(_, id)| id.as_str())
+            .collect();
+        folder_matches.sort_unstable();
+        folder_matches.dedup();
+        if folder_matches.len() == 1 {
+            return Some(folder_matches[0].to_string());
+        }
+        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
+            let main_key = path_key(&main_repo);
+            if let Some(id) = match_project_id_by_key(&main_key, by_key, keys_desc) {
+                return Some(id);
+            }
+        }
+    } else if norm_bs.contains("\\worktrees\\") {
+        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
+            let main_key = path_key(&main_repo);
+            if let Some(id) = match_project_id_by_key(&main_key, by_key, keys_desc) {
+                return Some(id);
+            }
         }
     }
     None

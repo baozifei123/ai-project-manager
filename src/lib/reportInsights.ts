@@ -6,6 +6,7 @@ import type {
   RankingsSnapshot,
   SessionDrilldownItem,
   SessionRankRecord,
+  TokenSeriesRow,
   TokenUsageSeriesOverview,
   UnassignedBurnBucket,
 } from "../types";
@@ -17,12 +18,13 @@ import {
   dayCount,
   emptyTotals,
   enumerateDays,
+  estimateCostUsd,
   formatTokenCount,
   isIsoDate,
   matchesFilter,
   metricOfTotals,
   parseLocalIso,
-  resolveCostUsd,
+  resolveRowsCostUsd,
   rowTotals,
   type MetricMode,
 } from "./tokenHeatmap";
@@ -248,6 +250,10 @@ export interface UsageTopProjectItem {
   costEstimated: boolean;
   cacheHitRate: number | null;
   messages: number;
+  /** Per-bucket token series aligned to `tokenSeries.buckets` (for Sparklines). */
+  dailyTokens?: number[];
+  /** Distinct engines seen for this project in the window. */
+  engines?: string[];
 }
 
 
@@ -522,6 +528,7 @@ export function buildOverviewProjectRows(params: {
   const viewById = new Map(projects.map((p) => [p.id, p]));
 
   const hasRealCost = tokenSeries?.activeSource === "cc_switch";
+  const seriesRowsByProject = new Map<string, TokenSeriesRow[]>();
   const costTotalsByProject = new Map<string, ReturnType<typeof emptyTotals>>();
   for (const row of tokenSeries?.rows ?? []) {
     if (!row.projectId) continue;
@@ -531,6 +538,12 @@ export function buildOverviewProjectRows(params: {
       costTotalsByProject.set(row.projectId, bucket);
     }
     addTotals(bucket, rowTotals(row));
+    let list = seriesRowsByProject.get(row.projectId);
+    if (!list) {
+      list = [];
+      seriesRowsByProject.set(row.projectId, list);
+    }
+    list.push(row);
   }
 
   const allIds = new Set<string>([
@@ -572,17 +585,28 @@ export function buildOverviewProjectRows(params: {
     const tokens = Math.max(repTokens, rank?.periodTokens ?? 0);
 
     const seriesTotals = costTotalsByProject.get(id);
+    const seriesRows = seriesRowsByProject.get(id);
     let costUsd = 0;
-    let costEstimated = true;
-    if (seriesTotals) {
-      const resolved = resolveCostUsd(seriesTotals, hasRealCost);
+    let costEstimated = false;
+    if (seriesRows && seriesRows.length > 0) {
+      const resolved = resolveRowsCostUsd(seriesRows, hasRealCost);
       costUsd = resolved.usd;
       costEstimated = resolved.estimated;
     } else if (tokens > 0) {
+      // `rep.tokenBilled` is Claude-only (0 for Codex/AGY-only projects), so only trust > 0
       const billed =
-        rep?.tokenBilled ?? rank?.periodBilledTokens ?? Math.round(tokens * 0.2);
+        (rep?.tokenBilled ?? 0) > 0
+          ? rep!.tokenBilled!
+          : (rank?.periodBilledTokens ?? 0) > 0
+          ? rank!.periodBilledTokens!
+          : Math.round(tokens * 0.2);
       const cached = Math.max(0, tokens - billed);
-      costUsd = (billed * 6.0 + cached * 0.3) / 1_000_000;
+      costUsd = estimateCostUsd({
+        inputTokens: billed * 0.8,
+        outputTokens: billed * 0.2,
+        cacheCreationTokens: 0,
+        cacheReadTokens: cached,
+      });
       costEstimated = true;
     }
 
@@ -755,7 +779,7 @@ export function aggregateOverviewGroups(
         sessions: 0,
         tokens: 0,
         costUsd: 0,
-        costEstimated: true,
+        costEstimated: false,
         attentionCount: 0,
       };
       map.set(key, group);
@@ -770,8 +794,8 @@ export function aggregateOverviewGroups(
     group.sessions += r.sessions;
     group.tokens += r.tokens;
     group.costUsd += r.costUsd;
-    if (!r.costEstimated && r.costUsd > 0) {
-      group.costEstimated = false;
+    if (r.costEstimated && r.costUsd > 0) {
+      group.costEstimated = true;
     }
     if (r.needsAttention) {
       group.attentionCount += 1;
@@ -867,46 +891,49 @@ export function computeOverviewHeroKpis(params: {
   const reportProjects = (report?.projects ?? []).filter((p) =>
     visibleIdSet.has(p.projectId)
   );
-  const claudeTokens =
-    reportProjects.length > 0
-      ? reportProjects.reduce((s, p) => s + (p.tokenTotal ?? 0), 0)
-      : report?.totalTokens ?? 0;
-  const codexTokens =
-    reportProjects.length > 0
-      ? reportProjects.reduce((s, p) => s + (p.codexTokens ?? 0), 0)
-      : report?.totalCodexTokens ?? 0;
-  const agyTokens =
-    reportProjects.length > 0
-      ? reportProjects.reduce((s, p) => s + (p.agyTokens ?? 0), 0)
-      : report?.totalAgyTokens ?? 0;
-  const completedChanges =
-    reportProjects.length > 0
-      ? reportProjects.reduce((s, p) => s + p.completedChanges.length, 0)
-      : report?.totalCompletedChanges ?? 0;
-  const progressEntries =
-    reportProjects.length > 0
-      ? reportProjects.reduce((s, p) => s + p.progressEntries.length, 0)
-      : report?.totalProgressEntries ?? 0;
+  const useReportTotalsFallback =
+    visibleProjects.length === 0 && (report?.projects.length ?? 0) === 0;
+  const claudeTokens = useReportTotalsFallback
+    ? report?.totalTokens ?? 0
+    : reportProjects.reduce((s, p) => s + (p.tokenTotal ?? 0), 0);
+  const codexTokens = useReportTotalsFallback
+    ? report?.totalCodexTokens ?? 0
+    : reportProjects.reduce((s, p) => s + (p.codexTokens ?? 0), 0);
+  const agyTokens = useReportTotalsFallback
+    ? report?.totalAgyTokens ?? 0
+    : reportProjects.reduce((s, p) => s + (p.agyTokens ?? 0), 0);
+  const completedChanges = useReportTotalsFallback
+    ? report?.totalCompletedChanges ?? 0
+    : reportProjects.reduce((s, p) => s + p.completedChanges.length, 0);
+  const progressEntries = useReportTotalsFallback
+    ? report?.totalProgressEntries ?? 0
+    : reportProjects.reduce((s, p) => s + p.progressEntries.length, 0);
 
   const hasRealCost = tokenSeries?.activeSource === "cc_switch";
+  const filterSeriesRow = (row: TokenSeriesRow) =>
+    row.projectId
+      ? visibleIdSet.has(row.projectId)
+      : visibleIdSet.size > 0 || useReportTotalsFallback;
+  const scopedCurrentSeriesRows = (tokenSeries?.rows ?? []).filter(filterSeriesRow);
+  const scopedPreviousSeriesRows = (tokenSeries?.previousRows ?? []).filter(filterSeriesRow);
+
   const curTotals = emptyTotals();
-  for (const row of tokenSeries?.rows ?? []) addTotals(curTotals, rowTotals(row));
+  for (const row of scopedCurrentSeriesRows) addTotals(curTotals, rowTotals(row));
   const prevTotals = emptyTotals();
-  for (const row of tokenSeries?.previousRows ?? [])
-    addTotals(prevTotals, rowTotals(row));
+  for (const row of scopedPreviousSeriesRows) addTotals(prevTotals, rowTotals(row));
 
   const projectTokenSum = visibleProjects.reduce((s, p) => s + p.tokens, 0);
   const totalTokens = Math.max(projectTokenSum, curTotals.totalTokens);
 
   let costUsd = 0;
-  let costEstimated = true;
-  if (curTotals.totalTokens > 0) {
-    const resolved = resolveCostUsd(curTotals, hasRealCost);
+  let costEstimated = false;
+  if (scopedCurrentSeriesRows.length > 0 && curTotals.totalTokens > 0) {
+    const resolved = resolveRowsCostUsd(scopedCurrentSeriesRows, hasRealCost);
     costUsd = resolved.usd;
     costEstimated = resolved.estimated;
   } else {
     costUsd = visibleProjects.reduce((s, p) => s + p.costUsd, 0);
-    costEstimated = visibleProjects.every((p) => p.costEstimated);
+    costEstimated = visibleProjects.some((p) => p.costEstimated && p.costUsd > 0);
   }
 
   let tokenDeltaPct: number | null = null;
@@ -979,12 +1006,20 @@ export function buildUsageTopProjects(params: {
   tokenSeries: TokenUsageSeriesOverview | null;
   projectFilter: string;
   mode: MetricMode;
-  limit?: number;
+  limit?: number | null;
+  includeDailySeries?: boolean;
 }): UsageTopProjectItem[] {
-  const { tokenSeries, projectFilter, mode, limit = 6 } = params;
+  const {
+    tokenSeries,
+    projectFilter,
+    mode,
+    limit = 6,
+    includeDailySeries = false,
+  } = params;
   if (!tokenSeries) return [];
   const hasRealCost = tokenSeries.activeSource === "cc_switch";
   const rows = tokenSeries.rows.filter((r) => matchesFilter(r, projectFilter));
+  const buckets = tokenSeries.buckets;
 
   const map = new Map<
     string,
@@ -992,6 +1027,9 @@ export function buildUsageTopProjects(params: {
       projectId: string | null;
       projectName: string;
       totals: ReturnType<typeof emptyTotals>;
+      rows: TokenSeriesRow[];
+      byBucket: Map<string, number>;
+      engines: Set<string>;
     }
   >();
 
@@ -1003,15 +1041,27 @@ export function buildUsageTopProjects(params: {
         projectId: r.projectId,
         projectName: r.projectName,
         totals: emptyTotals(),
+        rows: [],
+        byBucket: new Map(),
+        engines: new Set(),
       };
       map.set(key, item);
     }
-    addTotals(item.totals, rowTotals(r));
+    const rt = rowTotals(r);
+    addTotals(item.totals, rt);
+    item.rows.push(r);
+    if (r.appType) item.engines.add(r.appType);
+    if (includeDailySeries) {
+      item.byBucket.set(
+        r.bucket,
+        (item.byBucket.get(r.bucket) ?? 0) + metricOfTotals(rt, mode)
+      );
+    }
   }
 
-  return [...map.values()]
+  const all = [...map.values()]
     .map((item) => {
-      const resolved = resolveCostUsd(item.totals, hasRealCost);
+      const resolved = resolveRowsCostUsd(item.rows, hasRealCost);
       return {
         projectId: item.projectId,
         projectName: item.projectName,
@@ -1020,11 +1070,19 @@ export function buildUsageTopProjects(params: {
         costEstimated: resolved.estimated,
         cacheHitRate: calcCacheHitRate(item.totals),
         messages: item.totals.messages,
+        engines: [...item.engines],
+        ...(includeDailySeries
+          ? { dailyTokens: buckets.map((b) => item.byBucket.get(b) ?? 0) }
+          : {}),
       };
     })
     .filter((i) => i.metricTokens > 0)
-    .sort((a, b) => b.metricTokens - a.metricTokens)
-    .slice(0, limit);
+    .sort((a, b) => b.metricTokens - a.metricTokens);
+
+  if (limit === null || limit <= 0) {
+    return all;
+  }
+  return all.slice(0, limit);
 }
 
 export function formatAgyQuotaCompact(report: AgyUsageReport | null): {
@@ -1242,9 +1300,9 @@ export function normalizeModelFamily(rawModel: string | null | undefined): {
   // Strip provider prefixes like "anthropic/", "openai/", "google/"
   const bare = low.includes("/") ? low.slice(low.lastIndexOf("/") + 1) : low;
 
-  // Claude families (strip trailing YYYYMMDD / [1m] / -thinking suffixes)
+  // Claude families (strip trailing YYYYMMDD / [1m] / -thinking suffixes; minor version is 1-2 digits, never an 8-digit date)
   const claudeMatch = bare.match(
-    /claude-(opus|sonnet|haiku)-(\d+)(?:[-.](\d+))?/
+    /claude-(opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2})(?!\d))?/
   );
   if (claudeMatch) {
     const tier =
@@ -1257,7 +1315,7 @@ export function normalizeModelFamily(rawModel: string | null | undefined): {
       searchTerm: `claude-${claudeMatch[1]}-${claudeMatch[2]}`,
     };
   }
-  const claudeLegacy = bare.match(/claude-(\d+)(?:[-.](\d+))?-(opus|sonnet|haiku)/);
+  const claudeLegacy = bare.match(/claude-(\d+)(?:[-.](\d{1,2})(?!\d))?-(opus|sonnet|haiku)/);
   if (claudeLegacy) {
     const tier =
       claudeLegacy[3][0].toUpperCase() + claudeLegacy[3].slice(1);
@@ -1300,7 +1358,7 @@ export function normalizeModelFamily(rawModel: string | null | undefined): {
 
 export function buildModelUsageBreakdown(
   sessions: SessionRankRecord[],
-  limit = 7
+  limit: number | null = 7
 ): ModelUsageBucket[] {
   const map = new Map<
     string,
@@ -1315,6 +1373,7 @@ export function buildModelUsageBreakdown(
 
   let grandTokens = 0;
   for (const s of sessions) {
+    if (s.isContextWindowOnly) continue;
     if (s.metricTokens <= 0 && !s.model) continue;
     const { family, searchTerm } = normalizeModelFamily(s.model);
     let bucket = map.get(family);
@@ -1334,18 +1393,21 @@ export function buildModelUsageBreakdown(
     .filter((b) => b.tokens > 0)
     .sort((a, b) => b.tokens - a.tokens || b.sessions - a.sessions);
 
-  const head = sorted.slice(0, limit - 1);
-  const tail = sorted.slice(limit - 1);
-  if (tail.length === 1) {
-    head.push(tail[0]);
-  } else if (tail.length > 1) {
-    head.push({
-      family: "其他模型",
-      searchTerm: "",
-      tokens: tail.reduce((s, b) => s + b.tokens, 0),
-      sessions: tail.reduce((s, b) => s + b.sessions, 0),
-      messages: tail.reduce((s, b) => s + b.messages, 0),
-    });
+  let head = sorted;
+  if (limit !== null && limit > 0 && sorted.length > limit) {
+    head = sorted.slice(0, limit - 1);
+    const tail = sorted.slice(limit - 1);
+    if (tail.length === 1) {
+      head.push(tail[0]);
+    } else if (tail.length > 1) {
+      head.push({
+        family: "其他模型",
+        searchTerm: "",
+        tokens: tail.reduce((s, b) => s + b.tokens, 0),
+        sessions: tail.reduce((s, b) => s + b.sessions, 0),
+        messages: tail.reduce((s, b) => s + b.messages, 0),
+      });
+    }
   }
 
   return head.map((b, idx) => ({

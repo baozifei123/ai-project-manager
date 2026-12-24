@@ -207,6 +207,7 @@ export function ReportPage({
     useState<InspectorTarget | null>(null);
   const [rankingsDeepLink, setRankingsDeepLink] =
     useState<RankingsDeepLink | null>(null);
+  const [fullSessionsLoaded, setFullSessionsLoaded] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState<number>(0);
   const [hasPendingActivity, setHasPendingActivity] = useState<boolean>(false);
 
@@ -414,13 +415,17 @@ export function ReportPage({
 
   const t3HomeOverride = settings?.t3codeHomePath?.trim() || null;
 
+  useEffect(() => {
+    setFullSessionsLoaded(false);
+  }, [sharedRange.startDate, sharedRange.endDate, spanDays]);
+
   const loadCoreData = useCallback(
     async (forceRefresh = false) => {
       const reqId = coreReqRef.current + 1;
       coreReqRef.current = reqId;
 
       const repKey = `${sharedRange.startDate}|${sharedRange.endDate}`;
-      const rankKey = `${sharedRange.startDate}|${sharedRange.endDate}|${t3HomeOverride ?? ""}`;
+      const rankKey = `${sharedRange.startDate}|${sharedRange.endDate}|${t3HomeOverride ?? ""}|${fullSessionsLoaded ? "all" : "300"}`;
 
       const cachedRep = !forceRefresh ? getCachedPeriodReport(repKey) : null;
       const cachedRank = !forceRefresh ? getCachedRankingsSnapshot(rankKey) : null;
@@ -460,7 +465,7 @@ export function ReportPage({
             startDate: sharedRange.startDate,
             endDate: sharedRange.endDate,
             t3HomeOverride,
-            sessionLimit: 300,
+            sessionLimit: fullSessionsLoaded ? 0 : 300,
           }),
         ]);
         if (coreReqRef.current !== reqId) return;
@@ -483,6 +488,7 @@ export function ReportPage({
       sharedRange.isPinnedDay,
       spanDays,
       t3HomeOverride,
+      fullSessionsLoaded,
       onToast,
     ]
   );
@@ -544,17 +550,22 @@ export function ReportPage({
     };
   }, [preset, baseRange.startDate, baseRange.endDate]);
 
+  const effectiveSeriesSource: TokenSeriesSource =
+    activeTab === "usage" ? tokenSource : "auto";
+
   const loadTokenSeries = useCallback(async () => {
     const reqId = seriesReqRef.current + 1;
     seriesReqRef.current = reqId;
     setSeriesLoading(true);
     try {
+      // Always fetch `appFilter: "all"` at the page level so OverviewView is never silently
+      // mutated by UsageBillingView's engine filter; UsageBillingView slices `appFilter` client-side.
       const res = await api.getTokenUsageSeries({
         preset: seriesQuery.preset,
         startDate: seriesQuery.startDate,
         endDate: seriesQuery.endDate,
-        source: tokenSource,
-        appFilter,
+        source: effectiveSeriesSource,
+        appFilter: "all",
       });
       if (seriesReqRef.current !== reqId) return;
       setTokenSeries(res);
@@ -563,7 +574,7 @@ export function ReportPage({
     } finally {
       if (seriesReqRef.current === reqId) setSeriesLoading(false);
     }
-  }, [seriesQuery, tokenSource, appFilter]);
+  }, [seriesQuery, effectiveSeriesSource]);
 
   useEffect(() => {
     void loadTokenSeries();
@@ -1080,6 +1091,8 @@ export function ReportPage({
             report={report}
             loading={loading}
             t3HomeOverride={t3HomeOverride}
+            fullSessionsLoaded={fullSessionsLoaded}
+            onRequestFullSessions={() => setFullSessionsLoaded(true)}
             deepLink={rankingsDeepLink}
             onDeepLinkConsumed={() => setRankingsDeepLink(null)}
             onInspect={setInspectorTarget}
@@ -1138,6 +1151,16 @@ export function ReportPage({
         onOpenProjectTab={onOpenProjectTab}
         onOpenT3Thread={onOpenT3Thread}
         onOpenRemediation={openSingleRemediation}
+        onJumpToProjectSessions={(projectName) => {
+          setRankingsDeepLink({
+            target: "sessions",
+            sessionLens: "burn",
+            search: projectName,
+            nonce: Date.now(),
+          });
+          setInspectorTarget(null);
+          setActiveTab("rankings");
+        }}
         onMutated={() => {
           onProjectUpdated?.();
           handleGlobalRefresh();

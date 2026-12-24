@@ -698,4 +698,94 @@ describe("reportInsights", () => {
     expect(queue[0].primaryReason).toBe("unfinished");
     expect(queue[1].primaryReason).toBe("dormant_undecided");
   });
+
+  it("handles Claude 4 dated model IDs, filters context-window-only sessions, and keeps mixed costEstimated accurate", () => {
+    expect(normalizeModelFamily("claude-sonnet-4-20250514").family).toBe(
+      "Claude Sonnet 4"
+    );
+    expect(normalizeModelFamily("claude-opus-4-5-20251101").family).toBe(
+      "Claude Opus 4.5"
+    );
+    expect(normalizeModelFamily("claude-3-5-sonnet-20241022").family).toBe(
+      "Claude Sonnet 3.5"
+    );
+
+    const breakdown = buildModelUsageBreakdown([
+      {
+        id: "s1",
+        source: "claude",
+        model: "claude-sonnet-4-20250514",
+        metricTokens: 1_000_000,
+        isContextWindowOnly: false,
+        messages: 10,
+        activityUnits: 10,
+      } as unknown as SessionRankRecord,
+      {
+        id: "s2",
+        source: "t3",
+        model: "gpt-5",
+        metricTokens: 180_000,
+        isContextWindowOnly: true,
+        messages: 1,
+        activityUnits: 1,
+      } as unknown as SessionRankRecord,
+    ]);
+    expect(breakdown).toHaveLength(1);
+    expect(breakdown[0].family).toBe("Claude Sonnet 4");
+    expect(breakdown[0].tokens).toBe(1_000_000);
+
+    // Group aggregation: mixing 1 exact ($1.00) + 1 estimated (~$10.00) MUST remain costEstimated = true
+    const baseRow = {
+      groupName: "核心",
+      isUngrouped: false,
+      stage: "active",
+      isArchived: false,
+      isHidden: false,
+      isMissing: false,
+      isSandbox: false,
+      isNew: false,
+      commits: 1,
+      linesAdded: 10,
+      linesDeleted: 2,
+      sessions: 1,
+      tokenDeltaPct: null,
+      cacheHitRate: 0.8,
+      idleDays: 0,
+      temperatureTier: "hot" as const,
+      workloadScore: 1,
+      needsAttention: false,
+      attentionReason: null,
+      riskScore: 0,
+      sessionOnly: false,
+      rankProject: null,
+      reportProject: null,
+      projectView: null,
+    };
+    const groups = aggregateOverviewGroups(
+      [
+        {
+          ...baseRow,
+          projectId: "p1",
+          projectName: "甲",
+          tokens: 100_000,
+          costUsd: 1.0,
+          costEstimated: false,
+        },
+        {
+          ...baseRow,
+          projectId: "p2",
+          projectName: "乙",
+          tokens: 2_000_000,
+          costUsd: 10.0,
+          costEstimated: true,
+          cacheHitRate: null,
+        },
+      ],
+      "tokens",
+      "desc"
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].costUsd).toBeCloseTo(11.0, 5);
+    expect(groups[0].costEstimated).toBe(true);
+  });
 });

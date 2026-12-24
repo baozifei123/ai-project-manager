@@ -1,5 +1,12 @@
 import type { TokenSeriesAppFilter, TokenSeriesRow } from "../types";
-import { APP_FILTER_LABELS, metricOfTotals, rowTotals, type MetricMode, type UsageTotals } from "./tokenHeatmap";
+import {
+  APP_FILTER_LABELS,
+  estimateCostUsd,
+  metricOfTotals,
+  rowTotals,
+  type MetricMode,
+  type UsageTotals,
+} from "./tokenHeatmap";
 
 export const CHART_PALETTE = [
   "#5686df", "#26a38e", "#9574db", "#da9447",
@@ -16,12 +23,128 @@ export const STATUS_COLORS = {
   all_disabled: "#8793a6", unknown: "#5686df",
 };
 
-type BillingEngine = Exclude<TokenSeriesAppFilter, "all"> | "t3";
-const ENGINE_ORDER: BillingEngine[] = ["claude", "antigravity", "codex", "t3", "workbuddy", "other"];
+export type BillingEngine = Exclude<TokenSeriesAppFilter, "all"> | "t3";
+export const ENGINE_ORDER: BillingEngine[] = ["claude", "antigravity", "codex", "t3", "workbuddy", "other"];
 
-function billingEngine(app: string): BillingEngine {
-  if (app === "agy") return "antigravity";
-  return ENGINE_ORDER.find(k => k === app) ?? "other";
+export function billingEngine(app: string): BillingEngine {
+  const low = app.trim().toLowerCase();
+  if (low === "agy" || low === "antigravity") return "antigravity";
+  return ENGINE_ORDER.find(k => k === low) ?? "other";
+}
+
+export function engineChartLabel(key: BillingEngine): string {
+  return key === "t3" ? "T3" : key === "antigravity" ? "AGY" : APP_FILTER_LABELS[key];
+}
+
+export interface DailyEngineSegment {
+  engine: BillingEngine;
+  label: string;
+  color: string;
+  value: number;
+  tokens: number;
+  costUsd: number;
+  costEstimated: boolean;
+}
+
+export interface DailyEngineBarPoint {
+  bucket: string;
+  totalValue: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  costEstimated: boolean;
+  messages: number;
+  segments: DailyEngineSegment[];
+}
+
+export function buildDailyEngineSeries(params: {
+  rows: readonly TokenSeriesRow[];
+  buckets: readonly string[];
+  hasRealCost: boolean;
+  metric: "tokens" | "cost";
+  mode: MetricMode;
+}): { points: DailyEngineBarPoint[]; engines: BillingEngine[]; maxValue: number } {
+  const { rows, buckets, hasRealCost, metric, mode } = params;
+  const byBucket = new Map<
+    string,
+    Map<
+      BillingEngine,
+      { tokens: number; costUsd: number; costEstimated: boolean; messages: number }
+    >
+  >();
+  const activeEngines = new Set<BillingEngine>();
+
+  for (const row of rows) {
+    const eng = billingEngine(row.appType);
+    const t = rowTotals(row);
+    const tok = metricOfTotals(t, mode);
+    let cost = 0;
+    let est = false;
+    if (hasRealCost && t.costUsd > 0) {
+      cost = t.costUsd;
+    } else if (t.totalTokens > 0) {
+      cost = estimateCostUsd(t);
+      est = true;
+    }
+    if (tok <= 0 && cost <= 0) continue;
+    activeEngines.add(eng);
+    let bMap = byBucket.get(row.bucket);
+    if (!bMap) {
+      bMap = new Map();
+      byBucket.set(row.bucket, bMap);
+    }
+    const cur = bMap.get(eng) ?? { tokens: 0, costUsd: 0, costEstimated: false, messages: 0 };
+    cur.tokens += tok;
+    cur.costUsd += cost;
+    if (est && cost > 0) cur.costEstimated = true;
+    cur.messages += t.messages;
+    bMap.set(eng, cur);
+  }
+
+  const engines = ENGINE_ORDER.filter(e => activeEngines.has(e));
+  let maxValue = 0;
+  const points: DailyEngineBarPoint[] = buckets.map(bucket => {
+    const bMap = byBucket.get(bucket);
+    const segments: DailyEngineSegment[] = [];
+    let totalValue = 0;
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    let costEstimated = false;
+    let messages = 0;
+    if (bMap) {
+      for (const eng of engines) {
+        const entry = bMap.get(eng);
+        if (!entry) continue;
+        const val = metric === "cost" ? entry.costUsd : entry.tokens;
+        if (val <= 0) continue;
+        segments.push({
+          engine: eng,
+          label: engineChartLabel(eng),
+          color: ENGINE_COLORS[eng],
+          value: val,
+          tokens: entry.tokens,
+          costUsd: entry.costUsd,
+          costEstimated: entry.costEstimated,
+        });
+        totalValue += val;
+        totalTokens += entry.tokens;
+        totalCostUsd += entry.costUsd;
+        if (entry.costEstimated && entry.costUsd > 0) costEstimated = true;
+        messages += entry.messages;
+      }
+    }
+    if (totalValue > maxValue) maxValue = totalValue;
+    return {
+      bucket,
+      totalValue,
+      totalTokens,
+      totalCostUsd,
+      costEstimated,
+      messages,
+      segments,
+    };
+  });
+
+  return { points, engines, maxValue: maxValue > 0 ? maxValue : 1 };
 }
 
 // Some sources merge AGY turns after querying the other apps, even for an AGY-only request.
@@ -144,6 +267,41 @@ export function radarGuides(count: number, radius: number, rings = 4) {
   return Array.from({ length: rings }, (_, i) =>
     radarVertices(Array(count).fill(100 * (i + 1) / rings), radius)
   );
+}
+
+export interface SessionScatterValue {
+  turns: number;
+  tokens: number;
+  bloatScore: number;
+}
+
+export function sessionScatterLayout<T extends SessionScatterValue>(points: readonly T[]) {
+  const turnsArr = points.map(p => Math.max(1, positive(p.turns)));
+  const tokensArr = points.map(p => positive(p.tokens));
+  const maxTurns = turnsArr.reduce((a, b) => Math.max(a, b), 1);
+  const maxTokens = tokensArr.reduce((a, b) => Math.max(a, b), 1);
+  const medianTurns = median(turnsArr);
+  const medianTokens = median(tokensArr);
+  const unitX = Math.max(1, medianTurns / 4);
+  const unitY = Math.max(1, medianTokens / 5);
+  const scaleX = (v: number) =>
+    maxTurns > 0 ? (100 * Math.log1p(v / unitX)) / Math.log1p(maxTurns / unitX) : 50;
+  const scaleY = (v: number) =>
+    maxTokens > 0 ? 100 - (100 * Math.log1p(v / unitY)) / Math.log1p(maxTokens / unitY) : 50;
+  return {
+    medianTurns,
+    medianTokens,
+    maxTurns,
+    maxTokens,
+    crossX: scaleX(medianTurns),
+    crossY: scaleY(medianTokens),
+    bubbles: points.map((point, i) => ({
+      point,
+      x: scaleX(turnsArr[i]),
+      y: scaleY(tokensArr[i]),
+      radius: 4 + (Math.min(100, positive(point.bloatScore)) / 100) * 6,
+    })),
+  };
 }
 
 export function sparklinePaths(values: readonly number[], width: number, height: number) {

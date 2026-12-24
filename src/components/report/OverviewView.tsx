@@ -213,6 +213,7 @@ export function OverviewView({
   const scopedProjects = useMemo(
     () =>
       allProjects.filter((p) => {
+        if (p.isHidden || p.isMissing) return false;
         if (!includeArchived && p.isArchived) return false;
         if (excludeSandbox && p.isSandbox) return false;
         return true;

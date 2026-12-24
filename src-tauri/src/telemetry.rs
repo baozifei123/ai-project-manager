@@ -99,6 +99,9 @@ fn last_cc_switch_tz() -> &'static Mutex<String> {
     TZ.get_or_init(|| Mutex::new(String::new()))
 }
 
+static FORCE_FULL_CLAUDE_WALK: AtomicBool = AtomicBool::new(false);
+static FORCE_FULL_GIT_WALK: AtomicBool = AtomicBool::new(false);
+
 fn dirty_claude_paths() -> &'static Mutex<Option<HashSet<PathBuf>>> {
     static PATHS: OnceLock<Mutex<Option<HashSet<PathBuf>>>> = OnceLock::new();
     PATHS.get_or_init(|| Mutex::new(None))
@@ -128,6 +131,8 @@ pub fn mark_all_sources_dirty() {
     DIRTY_CODEX.store(true, Ordering::Release);
     DIRTY_AGY.store(true, Ordering::Release);
     DIRTY_CC_SWITCH.store(true, Ordering::Release);
+    FORCE_FULL_CLAUDE_WALK.store(true, Ordering::Release);
+    FORCE_FULL_GIT_WALK.store(true, Ordering::Release);
     if let Ok(mut g) = dirty_claude_paths().lock() {
         *g = None; // force full dir scan next sync
     }
@@ -897,16 +902,24 @@ pub fn sync_git_commits(
 
     // Swap dirty flag & take dirty dir set BEFORE scanning so concurrent commits aren't lost!
     let was_dirty = DIRTY_GIT.swap(false, Ordering::AcqRel);
-    let dirty_filter: Option<HashSet<PathBuf>> =
-        if !force_full && is_watcher_active() && SYNCED_GIT_ONCE.load(Ordering::Acquire) {
-            dirty_git_dirs().lock().ok().and_then(|mut g| g.take())
-        } else {
-            None
-        };
+    let force_full_git = FORCE_FULL_GIT_WALK.swap(false, Ordering::AcqRel);
+    let dirty_filter: Option<HashSet<PathBuf>> = if !force_full
+        && !force_full_git
+        && is_watcher_active()
+        && SYNCED_GIT_ONCE.load(Ordering::Acquire)
+    {
+        dirty_git_dirs().lock().ok().and_then(|mut g| g.take())
+    } else {
+        if let Ok(mut g) = dirty_git_dirs().lock() {
+            *g = None;
+        }
+        None
+    };
 
     // Zero-syscall fast skip ONLY when every non-missing project is watched, indexed at the same path,
-    // and no git dirty event fired. Newly added / relocated / late `git init` projects are always checked!
+    // and no git dirty event or full-walk request fired. Newly added / relocated / late `git init` projects are always checked!
     if !force_full
+        && !force_full_git
         && is_watcher_active()
         && SYNCED_GIT_ONCE.load(Ordering::Acquire)
         && !was_dirty
@@ -2212,6 +2225,8 @@ pub fn sync_claude_files_at(
     }
 
     // Swap dirty flag & take dirty paths BEFORE scanning so mid-sync appends are never dropped!
+    let force_full_claude =
+        is_default_claude_dir && FORCE_FULL_CLAUDE_WALK.swap(false, Ordering::AcqRel);
     if is_default_claude_dir {
         DIRTY_CLAUDE.swap(false, Ordering::AcqRel);
     }
@@ -2221,6 +2236,7 @@ pub fn sync_claude_files_at(
 
     // Targeted dirty-path fast path: only inspect the 1-3 files that `notify` reported changed!
     let dirty_subset: Option<HashSet<PathBuf>> = if !force_full
+        && !force_full_claude
         && claude_watched
         && tz_unchanged
         && SYNCED_CLAUDE_ONCE.load(Ordering::Acquire)
@@ -3085,15 +3101,22 @@ pub fn sync_t3_threads_light(
     }
 
     // Incremental mode ONLY when same T3 home, zero new soft-deletes, count non-decreasing,
-    // and we already have a baseline watermark. If deleted_count or archived_at changed, do full replace!
-    let prev_arch_part = prev_aux_wm.split('|').next().unwrap_or("");
-    let live_arch_part = live_aux_wm.split('|').next().unwrap_or("");
+    // and auxiliary thread metadata (`archived_at`, `runs`, `provider_threads`, `items`, `projects`)
+    // did not mutate older threads behind `cached_max_updated`.
+    let non_turn_wm = |wm: &str| -> String {
+        wm.split('|')
+            .filter(|part| !part.starts_with("t:"))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let prev_thread_aux = non_turn_wm(&prev_aux_wm);
+    let live_thread_aux = non_turn_wm(&live_aux_wm);
     let incremental_since: Option<String> = if !force_full
         && !home_changed
         && cached_count > 0
         && live_count >= cached_count
         && prev_deleted == deleted_count
-        && prev_arch_part == live_arch_part
+        && prev_thread_aux == live_thread_aux
         && !cached_max_updated.is_empty()
     {
         Some(cached_max_updated)
@@ -3413,6 +3436,7 @@ pub fn sync_t3_threads_light(
     let agy_turns_incremental_since: Option<String> = if !force_full
         && !home_changed
         && !agy_turns_need_backfill
+        && prev_deleted == deleted_count
         && cached_agy_turns_count > 0
         && live_agy_turns_count >= cached_agy_turns_count
         && !cached_agy_max_completed.is_empty()
@@ -3424,6 +3448,7 @@ pub fn sync_t3_threads_light(
 
     let mut agy_turns_out: Vec<RawT3AgyTurn> = Vec::new();
     if table_exists_ro(&conn, "orchestration_v2_projection_provider_turns") && live_agy_turns_count > 0 {
+        let mut active_thread_ids: HashSet<String> = HashSet::new();
         let mut thread_ws_map: HashMap<String, String> = HashMap::new();
         if let Ok(mut tstmt) = conn.prepare(
             "SELECT thread_id, project_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL",
@@ -3432,6 +3457,7 @@ pub fn sync_t3_threads_light(
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1).unwrap_or_default()))
             }) {
                 for (tid, pid) in trows.flatten() {
+                    active_thread_ids.insert(tid.clone());
                     if let Some((_, ws)) = project_map.get(&pid) {
                         thread_ws_map.insert(tid, ws.clone());
                     }
@@ -3471,6 +3497,9 @@ pub fn sync_t3_threads_light(
                         .unwrap_or_default()
                 };
             for (turn_id, thread_id, completed_at, pj) in turn_tuples {
+                if !active_thread_ids.is_empty() && !active_thread_ids.contains(&thread_id) {
+                    continue;
+                }
                 if !has_bytes(pj.as_bytes(), b"\"turnTokenUsage\"") {
                     continue;
                 }
@@ -4089,7 +4118,7 @@ pub fn sync_cc_switch_hourly(
     DIRTY_CC_SWITCH.swap(false, Ordering::AcqRel);
 
     let fp = file_stamp_str(cc_switch_db);
-    const CC_SWITCH_HOURLY_SCHEMA_VERSION: &str = "v2-cost-cast";
+    const CC_SWITCH_HOURLY_SCHEMA_VERSION: &str = "v3-semantics-fix";
     let (prev_fp, prev_rowid, prev_min_rowid, prev_zone, prev_ver) = db.with_read_conn(|conn| {
         Ok((
             get_meta(conn, "cc_switch_fp"),
@@ -4159,24 +4188,30 @@ pub fn sync_cc_switch_hourly(
     }
 
     let has_cost = table_has_col_ro(&conn, "proxy_request_logs", "total_cost_usd");
-    let sql = if has_cost {
-        "SELECT rowid, created_at, app_type, COALESCE(session_id, ''),
-                input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-                CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
-         FROM proxy_request_logs
-         WHERE rowid > ?1
-           AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-                OR (status_code >= 200 AND status_code < 300))"
+    let has_sem = table_has_col_ro(&conn, "proxy_request_logs", "input_token_semantics");
+    let cost_expr = if has_cost {
+        "CAST(COALESCE(total_cost_usd, 0.0) AS REAL)"
     } else {
+        "0.0"
+    };
+    let sem_expr = if has_sem {
+        "COALESCE(input_token_semantics, 0)"
+    } else {
+        "0"
+    };
+    let sql = format!(
         "SELECT rowid, created_at, app_type, COALESCE(session_id, ''),
-                input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, 0.0
+                COALESCE(input_tokens, 0), COALESCE(output_tokens, 0),
+                COALESCE(cache_creation_tokens, 0), COALESCE(cache_read_tokens, 0),
+                {cost_expr}, {sem_expr}
          FROM proxy_request_logs
          WHERE rowid > ?1
-           AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+           AND ((COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
+                 + COALESCE(cache_creation_tokens, 0) + COALESCE(cache_read_tokens, 0)) > 0
                 OR (status_code >= 200 AND status_code < 300))"
-    };
+    );
 
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let mut rows = stmt.query([since_rowid]).map_err(|e| e.to_string())?;
 
     // Aggregate delta rows in memory before a single SQLite write transaction
@@ -4193,11 +4228,15 @@ pub fn sync_cc_switch_hourly(
         let ts: i64 = r.get(1).unwrap_or(0);
         let raw_app: String = r.get(2).unwrap_or_default();
         let sid: String = r.get(3).unwrap_or_default();
-        let inp = r.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
+        let raw_inp = r.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
         let outp = r.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
         let cc = r.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
         let cr = r.get::<_, i64>(7).unwrap_or(0).max(0) as u64;
         let raw_cost = r.get::<_, f64>(8).unwrap_or(0.0);
+        let sem = r.get::<_, i64>(9).unwrap_or(0);
+        let inp = crate::token_usage_series::normalize_cc_switch_input_tokens(
+            &raw_app, raw_inp, cc, cr, sem,
+        );
         let cost = if raw_cost.is_finite() {
             raw_cost.max(0.0)
         } else {
@@ -4541,6 +4580,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
                                 set.insert(p.clone());
                             } else {
                                 *g = None; // overflow -> full walk
+                                FORCE_FULL_CLAUDE_WALK.store(true, Ordering::Release);
                             }
                         }
                         DIRTY_CLAUDE.store(true, Ordering::Release);

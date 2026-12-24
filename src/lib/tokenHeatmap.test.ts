@@ -6,8 +6,11 @@ import {
   formatTokenCount,
   legendLabels,
   levelFor,
+  matchesFilter,
   presetRange,
   resolveCostUsd,
+  resolveRowsCostUsd,
+  unassignedBucketFilterKey,
 } from "./tokenHeatmap";
 import type { TokenRangeRow } from "../types";
 
@@ -131,5 +134,28 @@ describe("TokenHeatmapCard helpers", () => {
     const est = resolveCostUsd({ ...t, costUsd: 0 }, false);
     expect(est.estimated).toBe(true);
     expect(formatCostUsd(est.usd, est.estimated)).toBe("~$2.42");
+  });
+
+  it("resolves mixed real-cost and 0-cost rows per row without dropping 0-cost tokens", () => {
+    const rows = [
+      { ...row("2026-12-20", "p1", "甲", 100_000, 10_000, 0, 500_000, 3), costUsd: 2.0 },
+      { ...row("2026-12-20", "p1", "甲", 1_000_000, 0, 0, 0, 5), costUsd: 0 },
+    ];
+    const mixed = resolveRowsCostUsd(rows, true);
+    expect(mixed.estimated).toBe(true);
+    // $2.00 real + 1M * $3.00/1M = $5.00
+    expect(mixed.usd).toBeCloseTo(5.0, 5);
+
+    const exact = resolveRowsCostUsd([rows[0]], true);
+    expect(exact.estimated).toBe(false);
+    expect(exact.usd).toBeCloseTo(2.0, 5);
+  });
+
+  it("filters specific unassigned buckets without colliding across engines", () => {
+    const agyRow = row("2026-12-20", null, "Antigravity（未归属）", 100, 0, 0, 0, 1);
+    const claudeRow = row("2026-12-20", null, "未归属", 100, 0, 0, 0, 1);
+    const key = unassignedBucketFilterKey("Antigravity（未归属）");
+    expect(matchesFilter(agyRow, key)).toBe(true);
+    expect(matchesFilter(claudeRow, key)).toBe(false);
   });
 });

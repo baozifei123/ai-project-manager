@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHART_PALETTE, donutArc, engineComposition, filterBillingRows,
+  CHART_PALETTE, buildDailyEngineSeries, donutArc, engineComposition, filterBillingRows,
   normalizeSegments, radarGuides, radarVertices,
-  scatterLayout, sparklinePaths, tokenComposition, trackColor,
+  scatterLayout, sessionScatterLayout, sparklinePaths, tokenComposition, trackColor,
 } from "./chartUtils";
 import { emptyTotals } from "./tokenHeatmap";
 
@@ -160,5 +160,49 @@ describe("sparkline geometry", () => {
     expect(flat).toHaveLength(30);
     expect(flat.every(p => p.endsWith(",24"))).toBe(true);
     expect(flat.at(-1)).toBe("116,24");
+  });
+});
+
+describe("daily engine stacked series and session scatter", () => {
+  it("builds per-day stacked engine bars for both cost and tokens with per-row cost resolution", () => {
+    const rows = [
+      {
+        bucket: "2026-12-23", projectId: "p1", projectName: "甲", appType: "claude",
+        isRollup: false, inputTokens: 100_000, outputTokens: 10_000, cacheCreationTokens: 0,
+        cacheReadTokens: 500_000, messages: 3, costUsd: 2.0,
+      },
+      {
+        bucket: "2026-12-23", projectId: "p1", projectName: "甲", appType: "antigravity",
+        isRollup: false, inputTokens: 1_000_000, outputTokens: 0, cacheCreationTokens: 0,
+        cacheReadTokens: 0, messages: 2, costUsd: 0,
+      },
+    ];
+    const costSeries = buildDailyEngineSeries({
+      rows,
+      buckets: ["2026-12-22", "2026-12-23"],
+      hasRealCost: true,
+      metric: "cost",
+      mode: "total",
+    });
+    expect(costSeries.engines).toEqual(["claude", "antigravity"]);
+    expect(costSeries.points[0].totalValue).toBe(0);
+    // $2.00 real (claude) + $3.00 estimated (1M input agy) = $5.00
+    expect(costSeries.points[1].totalCostUsd).toBeCloseTo(5.0, 5);
+    expect(costSeries.points[1].costEstimated).toBe(true);
+    expect(costSeries.points[1].segments).toHaveLength(2);
+  });
+
+  it("computes log-scaled session scatter coordinates and bounded radii", () => {
+    const res = sessionScatterLayout([
+      { turns: 2, tokens: 10_000, bloatScore: 10 },
+      { turns: 20, tokens: 1_000_000, bloatScore: 50 },
+      { turns: 200, tokens: 100_000_000, bloatScore: 95 },
+    ]);
+    expect(res.medianTurns).toBe(20);
+    expect(res.medianTokens).toBe(1_000_000);
+    expect(res.bubbles[0].x).toBeLessThan(res.bubbles[1].x);
+    expect(res.bubbles[1].x).toBeLessThan(res.bubbles[2].x);
+    expect(res.bubbles[2].y).toBeLessThan(res.bubbles[1].y);
+    expect(res.bubbles[2].radius).toBeGreaterThan(res.bubbles[0].radius);
   });
 });

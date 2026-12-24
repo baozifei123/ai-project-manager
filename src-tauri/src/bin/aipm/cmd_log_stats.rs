@@ -3,7 +3,7 @@ use crate::help::module_help;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::models::{LifecycleStage, UpdateProjectInput};
 use ai_project_manager_lib::rankings::{self, RankingsRequest};
-use ai_project_manager_lib::token_usage_range;
+use ai_project_manager_lib::token_usage_series::{self, TokenUsageSeriesQuery};
 use chrono::{Duration, Local};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -105,23 +105,44 @@ pub fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) 
                 .get("to")
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
-            let report = token_usage_range::get_token_usage_range(db, &from, &to)?;
+            let series = token_usage_series::get_token_usage_series(
+                db,
+                TokenUsageSeriesQuery {
+                    preset: "custom".to_string(),
+                    start_date: Some(from.clone()),
+                    end_date: Some(to.clone()),
+                    source: Some("auto".to_string()),
+                    app_filter: Some("all".to_string()),
+                },
+            )?;
+            let has_real_cost = series.active_source == "cc_switch";
             let mut total_tokens: u64 = 0;
             let mut total_messages: u64 = 0;
             let mut total_cost: f64 = 0.0;
+            let mut any_estimated = false;
             let mut by_project: HashMap<String, (u64, f64)> = HashMap::new();
-            for row in &report.rows {
-                if row.date.as_str() >= from.as_str() && row.date.as_str() <= to.as_str() {
-                    let row_tokens = row.usage.total_tokens();
-                    total_tokens += row_tokens;
-                    total_messages += row.usage.messages;
-                    total_cost += row.usage.cost_usd;
-                    let entry = by_project
-                        .entry(row.project_name.clone())
-                        .or_insert((0, 0.0));
-                    entry.0 += row_tokens;
-                    entry.1 += row.usage.cost_usd;
-                }
+            for row in &series.rows {
+                let row_tokens = row.usage.total_tokens();
+                let row_cost = if has_real_cost && row.usage.cost_usd > 0.0 {
+                    row.usage.cost_usd
+                } else if row_tokens > 0 {
+                    any_estimated = true;
+                    (row.usage.input_tokens as f64 * 3.0
+                        + row.usage.output_tokens as f64 * 15.0
+                        + row.usage.cache_creation_tokens as f64 * 3.75
+                        + row.usage.cache_read_tokens as f64 * 0.3)
+                        / 1_000_000.0
+                } else {
+                    0.0
+                };
+                total_tokens += row_tokens;
+                total_messages += row.usage.messages;
+                total_cost += row_cost;
+                let entry = by_project
+                    .entry(row.project_name.clone())
+                    .or_insert((0, 0.0));
+                entry.0 += row_tokens;
+                entry.1 += row_cost;
             }
             let mut top_projects: Vec<_> = by_project.into_iter().collect();
             top_projects.sort_by_key(|a| std::cmp::Reverse(a.1 .0));
@@ -136,15 +157,22 @@ pub fn handle_stats(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) 
                 "ok": true,
                 "startDate": from,
                 "endDate": to,
+                "activeSource": series.active_source,
                 "totalTokens": total_tokens,
                 "totalMessages": total_messages,
                 "estimatedCostUsd": total_cost,
+                "costEstimated": any_estimated,
                 "topProjects": top_json,
-                "coverage": report.coverage,
+                "coverage": series.coverage,
             });
+            let cost_label = if any_estimated {
+                format!("预估费用 ~${:.2}", total_cost)
+            } else {
+                format!("实际费用 ${:.2}", total_cost)
+            };
             let human = format!(
-                "Token 统计 ({} ~ {})：总计 {} tokens · {} 条消息 · 预估费用 ${:.2}",
-                from, to, total_tokens, total_messages, total_cost
+                "Token 统计 ({} ~ {})：总计 {} tokens · {} 条消息 · {}",
+                from, to, total_tokens, total_messages, cost_label
             );
             print_output(as_json, &val, &human);
             Ok(())

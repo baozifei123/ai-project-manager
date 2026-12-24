@@ -5,18 +5,15 @@ import { tokenComposition } from "../lib/chartUtils";
 import { Sparkline, StackedBar } from "./charts";
 import {
   addTotals,
-  buildDayMap,
+  buildSeriesBucketMap,
   calcCacheHitRate,
   emptyTotals,
-  enumerateDays,
   formatCostUsd,
   formatTokenCount,
-  presetRange,
-  resolveCostUsd,
+  resolveRowsCostUsd,
   rowTotals,
-  todayIso,
 } from "../lib/tokenHeatmap";
-import type { TokenRangeOverview } from "../types";
+import type { TokenUsageSeriesOverview } from "../types";
 
 export function ProjectTokenStrip({
   projectId,
@@ -25,7 +22,7 @@ export function ProjectTokenStrip({
   projectId: string;
   refreshNonce?: number;
 }) {
-  const [overview, setOverview] = useState<TokenRangeOverview | null>(null);
+  const [overview, setOverview] = useState<TokenUsageSeriesOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const reqRef = useRef(0);
@@ -34,9 +31,12 @@ export function ProjectTokenStrip({
     const reqId = reqRef.current + 1;
     reqRef.current = reqId;
     setLoading(true);
-    const { start, end } = presetRange("30d", todayIso());
     api
-      .getTokenUsageRange(start, end)
+      .getTokenUsageSeries({
+        preset: "30d",
+        source: "auto",
+        appFilter: "all",
+      })
       .then((res) => {
         if (reqRef.current === reqId) setOverview(res);
       })
@@ -50,34 +50,27 @@ export function ProjectTokenStrip({
 
   const stats = useMemo(() => {
     if (!overview) return null;
-    const currentRows = overview.rows.filter(
-      (r) =>
-        r.projectId === projectId &&
-        r.date >= overview.startDate &&
-        r.date <= overview.endDate
-    );
-    const prevRows = overview.rows.filter(
-      (r) =>
-        r.projectId === projectId &&
-        r.date >= overview.previousStartDate &&
-        r.date <= overview.previousEndDate
-    );
+    const currentRows = overview.rows.filter((r) => r.projectId === projectId);
+    const prevRows = overview.previousRows.filter((r) => r.projectId === projectId);
     const current = emptyTotals();
     for (const r of currentRows) addTotals(current, rowTotals(r));
     const prev = emptyTotals();
     for (const r of prevRows) addTotals(prev, rowTotals(r));
-    const days = enumerateDays(overview.startDate, overview.endDate);
-    const dayMap = buildDayMap(currentRows);
+    const hasRealCost = overview.activeSource === "cc_switch";
+    const cost = resolveRowsCostUsd(currentRows, hasRealCost);
+    const dayMap = buildSeriesBucketMap(currentRows);
     return {
       current,
       prev,
+      cost,
+      activeSource: overview.activeSource,
       hasCurrent: currentRows.length > 0,
       hasPrev: prevRows.length > 0,
       activeDays: dayMap.size,
-      days,
+      days: overview.buckets,
       dayMap,
-      startDate: overview.startDate,
-      endDate: overview.endDate,
+      startDate: overview.startLabel,
+      endDate: overview.endLabel,
     };
   }, [overview, projectId]);
 
@@ -88,6 +81,7 @@ export function ProjectTokenStrip({
   }
   if (!stats) return null;
   const parts = tokenComposition(stats.current);
+  const cacheHit = calcCacheHitRate(stats.current);
 
   const pctChange =
     stats.hasPrev && stats.prev.totalTokens > 0
@@ -121,19 +115,19 @@ export function ProjectTokenStrip({
               </span>
               <span className="font-mono text-[11px] text-[var(--text-muted)]">
                 仅新增 {formatTokenCount(stats.current.billedTokens)} ·{" "}
-                {stats.activeDays}d 活跃 · {stats.current.messages} 条消息
+                {stats.activeDays}d 活跃 · {stats.current.messages} 次请求
               </span>
               {(() => {
-                const hit = calcCacheHitRate(stats.current);
-                const cost = resolveCostUsd(stats.current, false);
                 const lowHit =
-                  hit !== null && stats.current.messages >= 5 && hit < 0.5;
+                  cacheHit !== null &&
+                  stats.current.messages >= 5 &&
+                  cacheHit < 0.5;
                 return (
                   <>
                     <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                      {formatCostUsd(cost.usd, cost.estimated)}
+                      {formatCostUsd(stats.cost.usd, stats.cost.estimated)}
                     </span>
-                    {hit !== null && (
+                    {cacheHit !== null && (
                       <span
                         title="Prompt Cache 命中率 = 缓存读 / (输入 + 缓存写 + 缓存读)"
                         className={`rounded px-1.5 py-0.5 font-mono text-[10.5px] ${
@@ -142,7 +136,7 @@ export function ProjectTokenStrip({
                             : "bg-[var(--surface-subtle)] text-[var(--text-muted)]"
                         }`}
                       >
-                        缓存 {Math.round(hit * 100)}%{lowHit ? " 偏低" : ""}
+                        缓存 {Math.round(cacheHit * 100)}%{lowHit ? " 偏低" : ""}
                       </span>
                     )}
                   </>
@@ -161,7 +155,7 @@ export function ProjectTokenStrip({
             </>
           ) : (
             <span className="text-[11px] text-[var(--text-muted)]">
-              近 30 天无本项目本地记录
+              近 30 天无本项目消耗记录
             </span>
           )}
         </div>
@@ -203,26 +197,22 @@ export function ProjectTokenStrip({
               </div>
               <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
                 <span>
-                  统计区间：{stats.startDate} ~ {stats.endDate}（本地日志）
+                  统计区间：{stats.startDate} ~ {stats.endDate}（
+                  {stats.activeSource === "cc_switch"
+                    ? "cc-switch 全引擎"
+                    : "本地日志"}
+                  ）
                 </span>
-                {stats.current.totalTokens > 0 && (
+                {cacheHit !== null && (
                   <span className="font-mono">
-                    缓存读取占比{" "}
-                    {(
-                      (stats.current.cacheReadTokens /
-                        stats.current.totalTokens) *
-                      100
-                    ).toFixed(1)}
-                    %
+                    Prompt 缓存命中 {(cacheHit * 100).toFixed(1)}%
                   </span>
                 )}
               </div>
             </div>
           ) : (
             <div className="text-xs text-[var(--text-muted)]">
-              在 {stats.startDate} ~ {stats.endDate} 期间未从{" "}
-              <code className="font-mono">~/.claude/projects</code>{" "}
-              匹配到本项目路径的本地日志记录（空白不代表零消耗）。
+              在 {stats.startDate} ~ {stats.endDate} 期间未匹配到本项目的 AI 消耗记录（空白不代表零消耗）。
             </div>
           )}
         </div>
