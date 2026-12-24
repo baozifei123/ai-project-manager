@@ -1686,6 +1686,17 @@ pub struct AutoDiscoveredProject {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub phase: String,
+    pub scanned_count: usize,
+    pub total_count: usize,
+    pub current_path: Option<String>,
+    pub newly_discovered: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiscoveryCandidateItem {
     pub path: String,
     pub folder_name: String,

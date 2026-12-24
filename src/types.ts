@@ -1035,6 +1035,15 @@ export interface AutoDiscoveredProject {
   sources: string[];
 }
 
+export interface ScanProgressEvent {
+  phase: "discovering" | "probing" | "saving" | "done" | "cancelled" | string;
+  scannedCount: number;
+  totalCount: number;
+  currentPath: string | null;
+  newlyDiscovered: number;
+  message: string;
+}
+
 export interface DiscoveryCandidateItem {
   path: string;
   folderName: string;

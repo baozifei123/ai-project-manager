@@ -133,6 +133,7 @@ export const api = {
   retryPendingArchives: () => invoke<boolean>("retry_pending_archives"),
   listProjectsFast: () => invoke<ProjectView[]>("list_projects_fast"),
   scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
+  cancelScanAllProjects: () => invoke<void>("cancel_scan_all_projects"),
   refreshProjectView: (projectId: string) =>
     invoke<ProjectView>("refresh_project_view", { projectId }),
   getProjectDetail: (projectId: string) =>

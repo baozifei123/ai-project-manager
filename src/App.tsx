@@ -12,12 +12,16 @@ import {
   buildProjectBookmarkInput,
 } from "./lib/bookmarks";
 import { listen } from "@tauri-apps/api/event";
-import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { McpMonitorBanner } from "./components/ai-config/McpMonitorBanner";
+import { ScanProgressBanner } from "./components/ScanProgressBanner";
 import { PageViewSkeleton } from "./components/Skeletons";
 import { TitleBar } from "./components/TitleBar";
+import { ToastStack } from "./components/ToastStack";
+import { useAppKeyboardShortcuts } from "./hooks/useAppKeyboardShortcuts";
+import { useToastQueue } from "./hooks/useToastQueue";
+import { translateError } from "./lib/errorTranslator";
 import {
   canGoBack,
   canGoForward,
@@ -27,27 +31,18 @@ import {
   stepNavForward,
 } from "./lib/navHistory";
 import { applyDocumentTheme } from "./lib/themeSync";
-import { findLatestUndoToast } from "./lib/undoManager";
-import { ConfirmModal, type ConfirmState } from "./components/ConfirmModal";
+import { AppModals } from "./components/AppModals";
+import type { ConfirmState } from "./components/ConfirmModal";
 import { OverviewPage } from "./components/OverviewPage";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
-import { QuickCaptureModal } from "./components/QuickCaptureModal";
-import {
-  CrossEngineRelayModal,
-  type CrossEngineRelayTarget,
-} from "./components/CrossEngineRelayModal";
-import {
-  SessionToProgressModal,
-  type SessionProgressTarget,
-} from "./components/SessionToProgressModal";
-import { StaleArchivePreviewModal } from "./components/StaleArchivePreviewModal";
+import type { CrossEngineRelayTarget } from "./components/CrossEngineRelayModal";
+import type { SessionProgressTarget } from "./components/SessionToProgressModal";
 import type { SessionsProjectFilter } from "./components/SessionsCenterPage";
 import type { DetailTab } from "./components/ProjectDetailPage";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import {
   engineDisplayName,
   getEnabledEngines,
-  launchEngineInit,
   launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "./lib/aiEngine";
@@ -66,24 +61,9 @@ const SessionsCenterPage = lazy(() =>
     default: m.SessionsCenterPage,
   }))
 );
-const BatchImportModal = lazy(() =>
-  import("./components/BatchImportModal").then((m) => ({
-    default: m.BatchImportModal,
-  }))
-);
 const ChangePoolPage = lazy(() =>
   import("./components/ChangePoolPage").then((m) => ({
     default: m.ChangePoolPage,
-  }))
-);
-const CommandPalette = lazy(() =>
-  import("./components/CommandPalette").then((m) => ({
-    default: m.CommandPalette,
-  }))
-);
-const NewProjectModal = lazy(() =>
-  import("./components/NewProjectModal").then((m) => ({
-    default: m.NewProjectModal,
   }))
 );
 const ProjectDetailPage = lazy(() =>
@@ -101,11 +81,6 @@ const ReportPage = lazy(() =>
 );
 const SettingsPage = lazy(() =>
   import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage }))
-);
-const ShortcutHelpModal = lazy(() =>
-  import("./components/ShortcutHelpModal").then((m) => ({
-    default: m.ShortcutHelpModal,
-  }))
 );
 const AiAssetsPage = lazy(() =>
   import("./components/AiAssetsPage").then((m) => ({
@@ -130,6 +105,7 @@ import {
   type LifecycleStage,
   type Priority,
   type ProjectView,
+  type ScanProgressEvent,
   type SpotlightShortcutStatus,
   type StealthActionReport,
   type T3Overview,
@@ -137,19 +113,6 @@ import {
   type UnmanagedT3ProjectCandidate,
   type VisualPreset,
 } from "./types";
-
-interface ToastAction {
-  label: string;
-  onClick: () => void;
-}
-
-interface ToastMsg {
-  id: number;
-  text: string;
-  tone: "info" | "success" | "error";
-  action?: ToastAction;
-  ttlMs: number;
-}
 
 const DEFAULT_SETTINGS: AppSettings = {
   editorCommand: 'code "{path}"',
@@ -232,6 +195,9 @@ export function App() {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
+  const [scanCancelling, setScanCancelling] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
+  const [showScanBanner, setShowScanBanner] = useState(false);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [tmpWarnStats, setTmpWarnStats] = useState<{
@@ -266,10 +232,15 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, []);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
-  const [toasts, setToasts] = useState<ToastMsg[]>([]);
-  const toastsRef = useRef<ToastMsg[]>([]);
-  toastsRef.current = toasts;
-  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const {
+    toasts,
+    toastsRef,
+    pushToast,
+    pushErrorToast,
+    dismissToast,
+    scheduleToastDismiss,
+    pauseToastTimer,
+  } = useToastQueue();
   const [bladeWidth, setBladeWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem("ai-pm-blade-width-v1") ?? "0");
@@ -428,89 +399,31 @@ export function App() {
   }, [sidebarCollapsed]);
 
 
-  const dismissToast = useCallback((id: number) => {
-    const timer = toastTimersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      toastTimersRef.current.delete(id);
-    }
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const scheduleToastDismiss = useCallback((id: number, delayMs: number) => {
-    const existing = toastTimersRef.current.get(id);
-    if (existing !== undefined) {
-      window.clearTimeout(existing);
-    }
-    const timer = window.setTimeout(() => {
-      toastTimersRef.current.delete(id);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, delayMs);
-    toastTimersRef.current.set(id, timer);
-  }, []);
-
-  const pauseToastTimer = useCallback((id: number) => {
-    const existing = toastTimersRef.current.get(id);
-    if (existing !== undefined) {
-      window.clearTimeout(existing);
-      toastTimersRef.current.delete(id);
-    }
-  }, []);
+  const scanBannerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const timers = toastTimersRef.current;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<ScanProgressEvent>("scan-projects-progress", (ev) => {
+      if (disposed || !ev.payload) return;
+      setScanProgress(ev.payload);
+      if (ev.payload.phase === "done" || ev.payload.phase === "cancelled") {
+        setScanCancelling(false);
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
     return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      timers.clear();
+      disposed = true;
+      if (unlisten) unlisten();
+      if (scanBannerTimerRef.current !== null) {
+        window.clearTimeout(scanBannerTimerRef.current);
+      }
     };
   }, []);
-
-  const pushToast = useCallback(
-    (
-      text: string,
-      tone: "info" | "success" | "error" = "info",
-      action?: ToastAction
-    ) => {
-      const id = Date.now() + Math.random();
-      const ttlMs = tone === "error" ? 7000 : action ? 5500 : 3600;
-      setToasts((prev) => {
-        const dropped = prev.slice(0, Math.max(0, prev.length - 2));
-        for (const item of dropped) {
-          const t = toastTimersRef.current.get(item.id);
-          if (t !== undefined) {
-            window.clearTimeout(t);
-            toastTimersRef.current.delete(item.id);
-          }
-        }
-        return [...prev.slice(-2), { id, text, tone, action, ttlMs }];
-      });
-      scheduleToastDismiss(id, ttlMs);
-    },
-    [scheduleToastDismiss]
-  );
-
-  const scanAll = useCallback(
-    async (silent = false) => {
-      if (scanningRef.current) return;
-      scanningRef.current = true;
-      setScanning(true);
-      try {
-        const list = await api.scanAllProjects();
-        setProjects(list);
-        const now = new Date().toISOString();
-        setLastScannedAt(now);
-        lastScanTimeRef.current = Date.now();
-      } catch (err) {
-        if (!silent) {
-          pushToast(`扫描项目失败: ${String(err)}`, "error");
-        }
-      } finally {
-        scanningRef.current = false;
-        setScanning(false);
-      }
-    },
-    [pushToast]
-  );
 
   const syncFastSnapshot = useCallback(async () => {
     try {
@@ -522,6 +435,74 @@ export function App() {
       // Fallback to full scan if fast snapshot is unavailable
     }
   }, []);
+
+  const cancelScanAll = useCallback(async () => {
+    if (!scanningRef.current) return;
+    setScanCancelling(true);
+    try {
+      await api.cancelScanAllProjects();
+    } catch (err) {
+      setScanCancelling(false);
+      pushErrorToast("取消扫描失败", err);
+    }
+  }, [pushErrorToast]);
+
+  const scanAll = useCallback(
+    async (silent = false) => {
+      if (scanningRef.current) return;
+      scanningRef.current = true;
+      setScanning(true);
+      setScanCancelling(false);
+      setScanProgress({
+        phase: "discovering",
+        scannedCount: 0,
+        totalCount: 0,
+        currentPath: null,
+        newlyDiscovered: 0,
+        message: "正在扫描根目录与四引擎活跃会话…",
+      });
+      if (scanBannerTimerRef.current !== null) {
+        window.clearTimeout(scanBannerTimerRef.current);
+        scanBannerTimerRef.current = null;
+      }
+      if (silent) {
+        setShowScanBanner(false);
+        scanBannerTimerRef.current = window.setTimeout(() => {
+          if (scanningRef.current) {
+            setShowScanBanner(true);
+          }
+        }, 450);
+      } else {
+        setShowScanBanner(true);
+      }
+      try {
+        const list = await api.scanAllProjects();
+        setProjects(list);
+        const now = new Date().toISOString();
+        setLastScannedAt(now);
+        lastScanTimeRef.current = Date.now();
+      } catch (err) {
+        const translated = translateError(err, "扫描项目失败");
+        if (translated.isCancelled) {
+          void syncFastSnapshot();
+          pushToast("已取消本次扫描，保留当前已加载项目", "info");
+        } else if (!silent) {
+          pushErrorToast("扫描项目失败", err);
+        }
+      } finally {
+        if (scanBannerTimerRef.current !== null) {
+          window.clearTimeout(scanBannerTimerRef.current);
+          scanBannerTimerRef.current = null;
+        }
+        scanningRef.current = false;
+        setScanning(false);
+        setScanCancelling(false);
+        setShowScanBanner(false);
+        setScanProgress(null);
+      }
+    },
+    [pushErrorToast, pushToast, syncFastSnapshot]
+  );
 
   const refreshSingleProject = useCallback(async (projectId: string) => {
     try {
@@ -785,92 +766,18 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [refreshCliBadgeStats]);
 
-  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..5 tabs, / search
-  useEffect(() => {
-    const NAV_ORDER: NavTab[] = [
-      "overview",
-      "sessions",
-      "report",
-      "assets",
-      "settings",
-    ];
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
-      // Never move focus or navigate behind an open modal.
-      if (document.querySelector('.fixed.inset-0, [role="dialog"][aria-modal="true"]')) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      const editing = Boolean(
-        target?.isContentEditable || tag === "input" || tag === "textarea" || tag === "select"
-      );
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-        return;
-      }
-      if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        setQuickCaptureOpen(true);
-        return;
-      }
-      if (mod && !e.shiftKey && !e.altKey && !editing && e.key.toLowerCase() === "z") {
-        const undoToast = findLatestUndoToast(toastsRef.current);
-        if (undoToast?.action) {
-          e.preventDefault();
-          const fn = undoToast.action.onClick;
-          dismissToast(undoToast.id);
-          fn();
-          return;
-        }
-      }
-      if (mod && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setSidebarCollapsed((v) => !v);
-        return;
-      }
-      if (e.altKey && !mod && !e.shiftKey && !editing) {
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          handleNavBack();
-          return;
-        }
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          handleNavForward();
-          return;
-        }
-      }
-      if (mod && !e.altKey && !e.shiftKey && !editing && /^[1-5]$/.test(e.key)) {
-        const idx = Number(e.key) - 1;
-        const targetTab = NAV_ORDER[idx];
-        if (targetTab) {
-          e.preventDefault();
-          handleSelectTab(targetTab);
-        }
-        return;
-      }
-      if (e.key === "?" && !mod && !e.altKey) {
-        if (editing) return;
-        e.preventDefault();
-        setShortcutHelpOpen((v) => !v);
-        return;
-      }
-      if (e.key === "/" && !mod && !e.altKey) {
-        if (editing) return;
-        const input = document.querySelector<HTMLInputElement>(
-          "[data-search-input]"
-        );
-        if (input) {
-          e.preventDefault();
-          input.focus();
-          input.select();
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dismissToast, handleNavBack, handleNavForward, handleSelectTab]);
+  // Global in-app shortcuts: Ctrl+K palette, Ctrl+B sidebar, Ctrl+1..5 tabs, Ctrl+Z undo, / search
+  useAppKeyboardShortcuts({
+    toastsRef,
+    dismissToast,
+    setPaletteOpen,
+    setQuickCaptureOpen,
+    setSidebarCollapsed,
+    setShortcutHelpOpen,
+    handleNavBack,
+    handleNavForward,
+    handleSelectTab,
+  });
 
   // Listen to tray menu "refresh", floating-ball "open-quick-capture", and "settings-changed" events
   useEffect(() => {
@@ -2056,12 +1963,15 @@ export function App() {
           cliBoundCount={cliBadgeStats.boundCount}
           cliAlertCount={cliBadgeStats.alertCount}
           scanning={scanning}
+          scanCancelling={scanCancelling}
+          scanProgress={scanProgress}
           lastScannedAt={lastScannedAt}
           onRefreshAll={() => {
             scanAll(false);
             loadStealthOverview(true);
             void refreshCliBadgeStats();
           }}
+          onCancelScan={() => void cancelScanAll()}
           collapsed={sidebarCollapsed}
         />
 
@@ -2071,6 +1981,12 @@ export function App() {
           setOpenMcp(true);
           handleSelectTab("assets");
         }} />
+        <ScanProgressBanner
+          scanning={scanning && showScanBanner}
+          cancelling={scanCancelling}
+          progress={scanProgress}
+          onCancel={() => void cancelScanAll()}
+        />
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <PageErrorBoundary
           resetKey={`${activeTab}:${selectedProjectId ?? ""}`}
@@ -2200,6 +2116,11 @@ export function App() {
                     onBatchDone={(fastOnly?: boolean) =>
                       fastOnly ? syncFastSnapshot() : scanAll(true)
                     }
+                    scanning={scanning}
+                    scanCancelling={scanCancelling}
+                    scanProgress={scanProgress}
+                    onScanAll={() => void scanAll(false)}
+                    onCancelScan={() => void cancelScanAll()}
                     onBatchProjectsLinked={runBatchProjectsSessionLinkage}
                     onOpenT3Thread={(threadId) => {
                       setFocusT3ThreadId(threadId);
@@ -2419,280 +2340,93 @@ export function App() {
       </main>
       </div>
 
-      <ConfirmModal state={confirmState} onClose={() => setConfirmState(null)} />
-
-      <QuickCaptureModal
-        open={quickCaptureOpen}
-        onClose={() => {
+      <AppModals
+        confirmState={confirmState}
+        onCloseConfirm={() => setConfirmState(null)}
+        quickCaptureOpen={quickCaptureOpen}
+        quickCaptureProjectId={quickCaptureProjectId}
+        selectedProjectId={selectedProjectId}
+        onCloseQuickCapture={() => {
           setQuickCaptureOpen(false);
           setQuickCaptureProjectId(null);
         }}
+        newProjectOpen={newProjectOpen}
+        onCloseNewProject={() => setNewProjectOpen(false)}
+        relayTarget={relayTarget}
+        onCloseRelay={() => setRelayTarget(null)}
+        sessionProgressTarget={sessionProgressTarget}
+        onCloseSessionProgress={() => setSessionProgressTarget(null)}
+        paletteOpen={paletteOpen}
+        onClosePalette={() => setPaletteOpen(false)}
+        shortcutHelpOpen={shortcutHelpOpen}
+        onCloseShortcutHelp={() => setShortcutHelpOpen(false)}
+        batchImportOpen={batchImportOpen}
+        onCloseBatchImport={() => setBatchImportOpen(false)}
+        staleArchiveModal={staleArchiveModal}
+        onCloseStaleArchive={() =>
+          setStaleArchiveModal((s) => ({ ...s, open: false }))
+        }
         projects={projects}
+        settings={settings}
+        onSettingsUpdated={(saved) => setSettings(saved)}
         stealthOverview={stealthOverview}
         t3ActivityMap={t3ActivityMap}
-        defaultProjectId={quickCaptureProjectId ?? selectedProjectId}
-        defaultAiEngine={settings.defaultAiEngine ?? "claude"}
-        enabledAiEngines={getEnabledEngines(settings)}
-        onSubmit={handleQuickAddChange}
-        onSubmitAndDispatch={handleQuickAddAndDispatch}
-      />
-
-      <Suspense fallback={null}>
-        {newProjectOpen && (
-          <NewProjectModal
-            open={newProjectOpen}
-            onClose={() => setNewProjectOpen(false)}
-            onCreated={async (created, openAfter) => {
-              await scanAll(true);
-              setActiveTab("overview");
-              setSelectedProjectId(created.id);
-              pushToast(`已创建并初始化项目：${projectTitle(created)}`, "success");
-              if (openAfter === "editor") {
-                api
-                  .openInEditor(created.path)
-                  .catch((e) => pushToast(String(e), "error"));
-              } else if (openAfter === "claude") {
-                const eff = resolveEffectiveEngine(created, settings);
-                launchEngineInit(eff, created.path, projectTitle(created)).catch(
-                  (e) => pushToast(String(e), "error")
-                );
-              }
-            }}
-            onToast={pushToast}
-          />
-        )}
-
-        {relayTarget && (
-          <CrossEngineRelayModal
-            target={relayTarget}
-            enabledAiEngines={getEnabledEngines(settings)}
-            t3HomeOverride={settings.t3codeHomePath?.trim() || null}
-            onClose={() => setRelayTarget(null)}
-            onRelayed={(pid, opts) => {
-              void refreshSingleProject(pid);
-              setRefreshNonce((n) => n + 1);
-              if (opts?.closedSource) {
-                void loadStealthOverview(true);
-                void refreshT3LinkageState();
-                window.dispatchEvent(new Event("codex-sessions-changed"));
-              }
-            }}
-            onToast={pushToast}
-          />
-        )}
-
-        {sessionProgressTarget && (
-          <SessionToProgressModal
-            target={sessionProgressTarget}
-            projects={projects}
-            onClose={() => setSessionProgressTarget(null)}
-            onSaved={(pid, opts) => {
-              refreshSingleProject(pid);
-              setRefreshNonce((n) => n + 1);
-              if (opts?.closedSession) {
-                void loadStealthOverview(true);
-                void refreshT3LinkageState();
-                window.dispatchEvent(new Event("codex-sessions-changed"));
-              }
-            }}
-            onToast={pushToast}
-          />
-        )}
-
-        {paletteOpen && (
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            projects={projects}
-            stealthOverview={stealthOverview}
-            t3ActivityMap={t3ActivityMap}
-            defaultAiEngine={settings.defaultAiEngine ?? "claude"}
-            enabledAiEngines={getEnabledEngines(settings)}
-            onOpenProject={(id) => {
-              setDetailInitialTab(null);
-              setSelectedProjectId(id);
-            }}
-            onOpenProjectTab={(id, tab) => {
-              setDetailInitialTab(tab);
-              setDetailInitialTabNonce((n) => n + 1);
-              setSelectedProjectId(id);
-            }}
-            onContinueClaude={handleContinueClaude}
-            onOpenEditor={(path) =>
-              api.openInEditor(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onOpenTerminal={(path) =>
-              api.openInTerminal(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onOpenExplorer={(path) =>
-              api.openInExplorer(path).catch((e) => pushToast(String(e), "error"))
-            }
-            onQuickAddChange={handleQuickAddChange}
-            onQuickChangeStage={handleQuickChangeStage}
-            onTogglePin={handleTogglePin}
-            onSelectTab={(tab) => {
-              handleSelectTab(tab);
-            }}
-            onRefreshAll={() => scanAll(false)}
-            onAddManualProject={handleOpenBatchImport}
-            onQuickCapture={() => setQuickCaptureOpen(true)}
-            onSmartHideStale={handleSmartHideFromPalette}
-            onSyncAllSessions={handleSyncAllSessionsFromPalette}
-            onCycleVisualPreset={handleCycleVisualPreset}
-            onToggleUiDensity={handleToggleUiDensity}
-            onToggleFloatingBall={() => {
-              const nextEnabled = !(settings.floatingBallEnabled ?? false);
-              const nextSettings = { ...settings, floatingBallEnabled: nextEnabled };
-              api
-                .saveSettings(nextSettings)
-                .then((saved) => {
-                  setSettings(saved);
-                  pushToast(
-                    nextEnabled ? "已开启桌面悬浮条" : "已隐藏桌面悬浮条",
-                    "success"
-                  );
-                })
-                .catch((e: unknown) => pushToast(String(e), "error"));
-            }}
-            onOpenShortcuts={() => setShortcutHelpOpen(true)}
-            onOpenCliToolbox={() => {
-              setOpenCli(true);
-              handleSelectTab("assets");
-            }}
-            onOpenAiAssets={() => {
-              handleSelectTab("assets");
-            }}
-            onCheckAiUpdates={() => {
-              handleSelectTab("assets");
-              setAssetsAutoCheckNonce((n) => n + 1);
-            }}
-            onStealthChanged={() => {
-              loadStealthOverview(true);
-            }}
-            onOpenT3Thread={(threadId) => {
-              setFocusT3ThreadId(threadId);
-              setActiveTab("sessions");
-              setSelectedProjectId(null);
-            }}
-            bookmarks={sessionBookmarks}
-            starredProjectIds={starredProjectIds}
-            onToggleStar={handleToggleStar}
-            onOpenBookmarkedSession={handleOpenBookmarkedSession}
-            onOpenFavorites={handleOpenFavoritesTab}
-            t3HomeOverride={settings.t3codeHomePath?.trim() || null}
-            onToast={pushToast}
-          />
-        )}
-
-        {shortcutHelpOpen && (
-          <ShortcutHelpModal
-            open={shortcutHelpOpen}
-            onClose={() => setShortcutHelpOpen(false)}
-          />
-        )}
-
-        {batchImportOpen && (
-          <BatchImportModal
-            open={batchImportOpen}
-            onClose={() => setBatchImportOpen(false)}
-            projects={projects}
-            stealthOverview={stealthOverview}
-            onImported={async () => {
-              await scanAll(true);
-              await loadStealthOverview(true);
-              await refreshT3LinkageState();
-            }}
-            onToast={pushToast}
-          />
-        )}
-      </Suspense>
-
-      <StaleArchivePreviewModal
-        open={staleArchiveModal.open}
-        initialDays={staleDays(settings)}
-        sessionsOnly={staleArchiveModal.sessionsOnly}
-        onClose={() => setStaleArchiveModal((s) => ({ ...s, open: false }))}
-        onDaysSaved={(days) => {
-          try {
-            localStorage.setItem("archive-days", String(days));
-          } catch {}
-          void api
-            .saveSettings({ ...settings, staleArchiveDays: days })
-            .then((saved) => setSettings(saved))
-            .catch(() => {});
+        sessionBookmarks={sessionBookmarks}
+        starredProjectIds={starredProjectIds}
+        onSelectTab={handleSelectTab}
+        onOpenProject={(id) => {
+          setDetailInitialTab(null);
+          setSelectedProjectId(id);
         }}
-        onCompleted={() => {
-          void syncFastSnapshot();
-          void loadStealthOverview(true);
+        onOpenProjectTab={(id, tab) => {
+          setDetailInitialTab(tab);
+          setDetailInitialTabNonce((n) => n + 1);
+          setSelectedProjectId(id);
         }}
+        onOpenT3Thread={(threadId) => {
+          setFocusT3ThreadId(threadId);
+          setActiveTab("sessions");
+          setSelectedProjectId(null);
+        }}
+        onOpenCliToolbox={() => {
+          setOpenCli(true);
+          handleSelectTab("assets");
+        }}
+        onOpenAiAssets={() => handleSelectTab("assets")}
+        onCheckAiUpdates={() => {
+          handleSelectTab("assets");
+          setAssetsAutoCheckNonce((n) => n + 1);
+        }}
+        onOpenShortcuts={() => setShortcutHelpOpen(true)}
+        onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+        onAddManualProject={handleOpenBatchImport}
+        onQuickAddChange={handleQuickAddChange}
+        onQuickAddAndDispatch={handleQuickAddAndDispatch}
+        onQuickChangeStage={handleQuickChangeStage}
+        onTogglePin={handleTogglePin}
+        onToggleStar={handleToggleStar}
+        onContinueClaude={handleContinueClaude}
+        onSmartHideStale={handleSmartHideFromPalette}
+        onSyncAllSessions={handleSyncAllSessionsFromPalette}
+        onCycleVisualPreset={handleCycleVisualPreset}
+        onToggleUiDensity={handleToggleUiDensity}
+        onOpenBookmarkedSession={handleOpenBookmarkedSession}
+        onOpenFavorites={handleOpenFavoritesTab}
+        onScanAll={scanAll}
+        onSyncFastSnapshot={syncFastSnapshot}
+        onRefreshSingleProject={refreshSingleProject}
+        onBumpRefreshNonce={() => setRefreshNonce((n) => n + 1)}
+        onLoadStealthOverview={loadStealthOverview}
+        onRefreshT3LinkageState={refreshT3LinkageState}
         onToast={pushToast}
       />
 
-      {/* Refined Frosted Toast Stack — bottom-center so it never covers row right-side actions */}
-      {toasts.length > 0 && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-2"
-        >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              onMouseEnter={() => pauseToastTimer(t.id)}
-              onMouseLeave={() =>
-                scheduleToastDismiss(t.id, Math.min(t.ttlMs, 2600))
-              }
-              className={`pm-glass pm-toast pointer-events-auto flex max-w-[min(90vw,540px)] items-center gap-2.5 rounded-xl border px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] select-text ${
-                t.tone === "success"
-                  ? "border-emerald-500/35"
-                  : t.tone === "error"
-                  ? "border-rose-500/45"
-                  : "border-[var(--border-hairline)]"
-              }`}
-            >
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  t.tone === "success"
-                    ? "bg-emerald-500"
-                    : t.tone === "error"
-                    ? "bg-rose-500"
-                    : "bg-[var(--accent)]"
-                }`}
-              />
-              <span className="min-w-0 break-words">{t.text}</span>
-              {t.action && (
-                <button
-                  type="button"
-                  data-testid="toast-undo-btn"
-                  onClick={() => {
-                    const fn = t.action!.onClick;
-                    dismissToast(t.id);
-                    fn();
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition-colors hover:brightness-110"
-                >
-                  <span>{t.action.label}</span>
-                  {(t.action.label.includes("撤销") ||
-                    t.action.label.includes("撤回")) && (
-                    <kbd className="rounded border border-[var(--accent-border)] bg-[var(--surface-panel)]/70 px-1 py-0 font-mono text-[9px] leading-tight opacity-85">
-                      Ctrl+Z
-                    </kbd>
-                  )}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => dismissToast(t.id)}
-                aria-label="关闭提示"
-                title="关闭"
-                className="-mr-1 shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <ToastStack
+        toasts={toasts}
+        onPauseTimer={pauseToastTimer}
+        onResumeTimer={scheduleToastDismiss}
+        onDismiss={dismissToast}
+      />
     </div>
   );
 }

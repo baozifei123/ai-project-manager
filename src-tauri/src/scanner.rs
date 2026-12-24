@@ -4,7 +4,7 @@ use crate::models::{
     path_key, AgyActivitySummary, AiInitStatus, ClaudeActivitySummary, CodeGraphState,
     CodeGraphStatus, CodexActivitySummary, DeliveryStatus, EngineeringHealth, GitHubSyncState,
     GitState, GitStatus, LifecycleStage, PlanningArtifactInfo, ProjectKind, ProjectRecord,
-    ProjectView, ReleaseArtifactInfo, RunbookCommand,
+    ProjectView, ReleaseArtifactInfo, RunbookCommand, ScanProgressEvent,
 };
 use chrono::Utc;
 use rayon::prelude::*;
@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
@@ -1784,6 +1784,22 @@ pub fn infer_project_kind(project_dir: &Path) -> ProjectKind {
     ProjectKind::General
 }
 
+pub const SCAN_CANCELLED_ERR: &str = "SCAN_CANCELLED";
+
+static SCAN_CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
+
+pub fn request_cancel_scan_all() {
+    SCAN_CANCEL_FLAG.store(true, Ordering::SeqCst);
+}
+
+pub fn reset_scan_cancel_flag() {
+    SCAN_CANCEL_FLAG.store(false, Ordering::SeqCst);
+}
+
+pub fn global_scan_cancel_flag() -> &'static AtomicBool {
+    &SCAN_CANCEL_FLAG
+}
+
 pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
     sync_and_scan_all_with_discovery(db).map(|(views, _)| views)
 }
@@ -1791,16 +1807,96 @@ pub fn sync_and_scan_all(db: &Database) -> Result<Vec<ProjectView>, String> {
 pub fn sync_and_scan_all_with_discovery(
     db: &Database,
 ) -> Result<(Vec<ProjectView>, Vec<crate::models::AutoDiscoveredProject>), String> {
+    let never_cancel = AtomicBool::new(false);
+    sync_and_scan_all_with_progress(db, &never_cancel, &|_| {})
+}
+
+pub fn sync_and_scan_all_with_progress(
+    db: &Database,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(ScanProgressEvent) + Sync),
+) -> Result<(Vec<ProjectView>, Vec<crate::models::AutoDiscoveredProject>), String> {
     let settings = db.get_settings()?;
 
+    let emit_cancelled = |scanned: usize, total: usize, newly: usize| {
+        on_progress(ScanProgressEvent {
+            phase: "cancelled".to_string(),
+            scanned_count: scanned,
+            total_count: total,
+            current_path: None,
+            newly_discovered: newly,
+            message: "已取消扫描".to_string(),
+        });
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        emit_cancelled(0, 0, 0);
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+
+    on_progress(ScanProgressEvent {
+        phase: "discovering".to_string(),
+        scanned_count: 0,
+        total_count: 0,
+        current_path: None,
+        newly_discovered: 0,
+        message: "正在扫描根目录与四引擎活跃会话…".to_string(),
+    });
+
     // 1. Unified discovery across enabled scan roots and all enabled AI engines
-    let discovered = crate::discovery::discover_and_ingest_projects(db, false, None)
-        .map(|rep| rep.ingested)
-        .unwrap_or_default();
+    let discovery_cb = |scanned_dirs: usize, current_path: Option<&str>, newly: usize| {
+        on_progress(ScanProgressEvent {
+            phase: "discovering".to_string(),
+            scanned_count: scanned_dirs,
+            total_count: 0,
+            current_path: current_path.map(str::to_string),
+            newly_discovered: newly,
+            message: if current_path.is_some() {
+                format!("正在发现目录（已扫描 {} 个目录）", scanned_dirs)
+            } else {
+                format!("已扫描 {} 个根目录子项，正在核对四引擎会话…", scanned_dirs)
+            },
+        });
+    };
+
+    let discovered = match crate::discovery::discover_and_ingest_projects_with_progress(
+        db,
+        false,
+        None,
+        Some(cancel),
+        Some(&discovery_cb),
+    ) {
+        Ok(rep) => rep.ingested,
+        Err(ref e) if e == SCAN_CANCELLED_ERR => {
+            emit_cancelled(0, 0, 0);
+            return Err(SCAN_CANCELLED_ERR.to_string());
+        }
+        Err(_) => Vec::new(),
+    };
+    let newly_discovered = discovered.len();
+
+    if cancel.load(Ordering::Relaxed) {
+        emit_cancelled(0, 0, newly_discovered);
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
 
     // 2. Load all projects and check directory existence (never auto-delete!)
     let mut projects = db.list_projects()?;
+    let total_projects = projects.len();
+    on_progress(ScanProgressEvent {
+        phase: "probing".to_string(),
+        scanned_count: 0,
+        total_count: total_projects,
+        current_path: None,
+        newly_discovered,
+        message: format!("正在探测 {} 个项目的工程健康度与会话活跃状态…", total_projects),
+    });
+
     for proj in &mut projects {
+        if cancel.load(Ordering::Relaxed) {
+            emit_cancelled(0, total_projects, newly_discovered);
+            return Err(SCAN_CANCELLED_ERR.to_string());
+        }
         let exists = Path::new(&proj.path).is_dir();
         let should_be_missing = !exists;
         if proj.is_missing != should_be_missing {
@@ -1822,6 +1918,11 @@ pub fn sync_and_scan_all_with_discovery(
     // Hydrate persistent Git graph cache from SQLite once per process (eliminates ~90% of cold-start git.exe spawns!)
     hydrate_git_graph_cache_once(db);
 
+    if cancel.load(Ordering::Relaxed) {
+        emit_cancelled(0, total_projects, newly_discovered);
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+
     let counts = db.project_counts()?;
     let next_changes = db.next_changes_map()?;
     let threshold = settings.stale_threshold_minutes;
@@ -1838,10 +1939,21 @@ pub fn sync_and_scan_all_with_discovery(
         },
     );
 
-    // 3. Probe engineering health in parallel across projects
+    if cancel.load(Ordering::Relaxed) {
+        emit_cancelled(0, total_projects, newly_discovered);
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+
+    // 3. Probe engineering health in parallel across projects (with cooperative cancel & progress)
+    let probed_counter = AtomicUsize::new(0);
+    let step_interval = if total_projects > 60 { 3 } else { 1 };
     let mut views: Vec<ProjectView> = projects
         .into_par_iter()
-        .map(|proj: ProjectRecord| {
+        .filter_map(|proj: ProjectRecord| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let current_path = proj.path.clone();
             let (health, delivery) =
                 probe_project_health_and_delivery(&proj, threshold, keep_versions);
             let c = counts.get(&proj.id).cloned().unwrap_or_default();
@@ -1869,7 +1981,18 @@ pub fn sync_and_scan_all_with_discovery(
                     },
                 );
             }
-            ProjectView {
+            let done = probed_counter.fetch_add(1, Ordering::Relaxed) + 1;
+            if done == total_projects || done == 1 || done.is_multiple_of(step_interval) {
+                on_progress(ScanProgressEvent {
+                    phase: "probing".to_string(),
+                    scanned_count: done,
+                    total_count: total_projects,
+                    current_path: Some(current_path),
+                    newly_discovered,
+                    message: format!("已探测 {}/{} 个项目", done, total_projects),
+                });
+            }
+            Some(ProjectView {
                 project: proj,
                 health,
                 delivery,
@@ -1881,9 +2004,24 @@ pub fn sync_and_scan_all_with_discovery(
                 claude_activity,
                 agy_activity,
                 codex_activity,
-            }
+            })
         })
         .collect();
+
+    if cancel.load(Ordering::Relaxed) {
+        let done = probed_counter.load(Ordering::Relaxed);
+        emit_cancelled(done, total_projects, newly_discovered);
+        return Err(SCAN_CANCELLED_ERR.to_string());
+    }
+
+    on_progress(ScanProgressEvent {
+        phase: "saving".to_string(),
+        scanned_count: total_projects,
+        total_count: total_projects,
+        current_path: None,
+        newly_discovered,
+        message: "正在保存本地快照缓存…".to_string(),
+    });
 
     // Persist updated git graph cache & probe snapshots in two single batched SQLite transactions
     if let Ok(gc) = git_graph_cache().lock() {
@@ -1915,6 +2053,18 @@ pub fn sync_and_scan_all_with_discovery(
     let _ = db.upsert_project_probe_snapshots(&snapshot_rows);
 
     views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
+    on_progress(ScanProgressEvent {
+        phase: "done".to_string(),
+        scanned_count: views.len(),
+        total_count: views.len(),
+        current_path: None,
+        newly_discovered,
+        message: if newly_discovered > 0 {
+            format!("扫描完成：共 {} 个项目（新发现 {} 个）", views.len(), newly_discovered)
+        } else {
+            format!("扫描完成：共 {} 个项目", views.len())
+        },
+    });
     Ok((views, discovered))
 }
 
@@ -2434,6 +2584,37 @@ mod tests {
         let parsed_p: CachedProjectProbe =
             serde_json::from_str(loaded_snaps.get("proj-1").unwrap()).unwrap();
         assert!(!parsed_p.health.git.initialized);
+    }
+
+    #[test]
+    fn scan_with_progress_emits_phases_and_honors_cancel() {
+        let db = Database::open_in_memory().unwrap();
+        let phases = Mutex::new(Vec::<String>::new());
+        let cancel = AtomicBool::new(false);
+        let (views, discovered) = sync_and_scan_all_with_progress(&db, &cancel, &|ev| {
+            phases.lock().unwrap().push(ev.phase);
+        })
+        .unwrap();
+        assert!(views.is_empty());
+        assert!(discovered.is_empty());
+        let recorded = phases.lock().unwrap().clone();
+        assert!(recorded.iter().any(|p| p == "discovering"));
+        assert!(recorded.iter().any(|p| p == "probing"));
+        assert!(recorded.iter().any(|p| p == "saving"));
+        assert_eq!(recorded.last().map(String::as_str), Some("done"));
+
+        // Cancelled before start returns SCAN_CANCELLED and emits cancelled phase
+        let cancelled_phases = Mutex::new(Vec::<String>::new());
+        let pre_cancel = AtomicBool::new(true);
+        let err = sync_and_scan_all_with_progress(&db, &pre_cancel, &|ev| {
+            cancelled_phases.lock().unwrap().push(ev.phase);
+        })
+        .unwrap_err();
+        assert_eq!(err, SCAN_CANCELLED_ERR);
+        assert_eq!(
+            cancelled_phases.lock().unwrap().last().map(String::as_str),
+            Some("cancelled")
+        );
     }
 
     #[test]
