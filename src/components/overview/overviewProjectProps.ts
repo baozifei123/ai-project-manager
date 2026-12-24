@@ -8,8 +8,9 @@ import type { ClickVsDoubleClickController } from "../../lib/clickVsDoubleClick"
 export interface OverviewProjectProps extends Pick<OverviewPageProps,
   "stealthOverview" | "crossEngineAlerts" | "t3ActivityMap" | "onOpenProject" |
   "onQuickChangePriority" | "onCompleteNextChange" | "onBatchDone" | "onToast" |
-  "onOpenEditor" | "onOpenTerminal" | "onRemoveProject"> {
+  "onOpenEditor" | "onOpenTerminal" | "onRemoveProject" | "onToggleStar"> {
   p: ProjectView;
+  isStarred?: boolean;
   checked: boolean;
   inspected: boolean;
   canManualReorder: boolean;

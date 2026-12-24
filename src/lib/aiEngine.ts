@@ -28,33 +28,55 @@ export function getEnabledEngines(
   return clean.length > 0 ? clean : [...ALL_AI_ENGINES];
 }
 
+/** Neutral monospace pill base shared by all 4 AI engines */
+export const ENGINE_NEUTRAL_PILL_CLASS =
+  "border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]";
+
+/** Canonical 6px identity dot per engine across all views */
+export const ENGINE_DOT_CLASS: Record<AiEngine, string> = {
+  claude: "bg-violet-500",
+  t3: "bg-sky-500",
+  codex: "bg-amber-500",
+  agy: "bg-emerald-500",
+};
+
 export const ENGINE_UI_META: Record<
   AiEngine,
-  { label: string; shortLabel: string; badgeClass: string; chipClass: string }
+  {
+    label: string;
+    shortLabel: string;
+    dotClass: string;
+    badgeClass: string;
+    chipClass: string;
+  }
 > = {
   t3: {
     label: "T3",
     shortLabel: "T3",
-    badgeClass: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
-    chipClass: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300",
+    dotClass: ENGINE_DOT_CLASS.t3,
+    badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
+    chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
   claude: {
     label: "Claude",
     shortLabel: "CC",
-    badgeClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    chipClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    dotClass: ENGINE_DOT_CLASS.claude,
+    badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
+    chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
   agy: {
     label: "AGY",
     shortLabel: "AGY",
-    badgeClass: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]",
-    chipClass: "bg-[var(--accent-soft)] text-[var(--accent)]",
+    dotClass: ENGINE_DOT_CLASS.agy,
+    badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
+    chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
   codex: {
     label: "Codex",
     shortLabel: "CDX",
-    badgeClass: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-    chipClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    dotClass: ENGINE_DOT_CLASS.codex,
+    badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
+    chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
 };
 

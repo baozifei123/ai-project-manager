@@ -1,3 +1,5 @@
+import { DonutChart } from "../charts";
+import { trackColor } from "../../lib/chartUtils";
 import {
   ArrowDown,
   ArrowUp,
@@ -115,6 +117,7 @@ export function OverviewView({
   const [includeArchived, setIncludeArchived] = useState<boolean>(false);
   const [excludeSandbox, setExcludeSandbox] = useState<boolean>(false);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const [trackMetric, setTrackMetric] = useState<"tokens" | "sessions" | "commits">("tokens");
   const [temperatureFilter, setTemperatureFilter] =
     useState<ProjectTemperatureTier | null>(null);
   const [search, setSearch] = useState<string>("");
@@ -250,13 +253,12 @@ export function OverviewView({
     [report, scopedProjects, trendPoints]
   );
 
-  const projectRows = useMemo(
+  const trackScope = useMemo(
     () =>
       filterAndSortOverviewProjects(allProjects, {
         filter,
         includeArchived,
         excludeSandbox,
-        groupFilter,
         temperatureFilter,
         search,
         sortKey,
@@ -267,7 +269,6 @@ export function OverviewView({
       filter,
       includeArchived,
       excludeSandbox,
-      groupFilter,
       temperatureFilter,
       search,
       sortKey,
@@ -275,6 +276,18 @@ export function OverviewView({
     ]
   );
 
+  const projectRows = useMemo(
+    () => groupFilter
+      ? trackScope.filter(row => (row.isUngrouped ? "__ungrouped__" : row.groupName) === groupFilter)
+      : trackScope,
+    [trackScope, groupFilter]
+  );
+  const tracks = useMemo(
+    () => aggregateOverviewGroups(trackScope, trackMetric, "desc").map(g => ({
+      key: g.groupKey, label: g.groupName, value: g[trackMetric], color: trackColor(g.groupName),
+    })),
+    [trackScope, trackMetric]
+  );
   const groupRows = useMemo(
     () => aggregateOverviewGroups(projectRows, sortKey, sortDir),
     [projectRows, sortKey, sortDir]
@@ -1090,6 +1103,28 @@ export function OverviewView({
         </div>
       )}
 
+      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">赛道精力配比</h3>
+          <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
+            {([["tokens", "Token"], ["sessions", "会话"], ["commits", "提交"]] as const).map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={trackMetric === key}
+                onClick={() => setTrackMetric(key)}
+                className="rounded-md px-2.5 py-1 text-[var(--text-muted)] aria-pressed:bg-[var(--surface-panel)] aria-pressed:text-[var(--text-primary)] aria-pressed:shadow-2xs">
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <DonutChart label="赛道精力配比" data={tracks} activeKey={groupFilter}
+          sublabel={trackMetric === "tokens" ? "总 Token" : trackMetric === "sessions" ? "总会话" : "总提交"}
+          formatValue={trackMetric === "tokens" ? formatTokenCount : undefined}
+          onSelect={key => {
+            setTableMode("projects");
+            setGroupFilter(groupFilter === key ? null : key);
+          }} />
+      </section>
+
       {/* 5. Unified Sortable Breakdown Table */}
       <section
         ref={tableSectionRef}
@@ -1164,6 +1199,7 @@ export function OverviewView({
                 <button
                   type="button"
                   onClick={() => setGroupFilter(null)}
+                  aria-label="清除赛道筛选"
                   className="rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10"
                 >
                   <X className="h-3 w-3" />

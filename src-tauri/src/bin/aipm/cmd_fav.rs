@@ -1,4 +1,4 @@
-use crate::common::{print_output, ParsedArgs};
+use crate::common::{print_output, project_label, require_project, ParsedArgs};
 use crate::help::module_help;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::models::UpsertBookmarkInput;
@@ -51,11 +51,17 @@ pub fn handle_fav(
                             .as_deref()
                             .map(|n| format!(" — {n}"))
                             .unwrap_or_default();
-                        let proj = b
-                            .project_name
-                            .as_deref()
-                            .map(|p| format!(" ({p})"))
-                            .unwrap_or_default();
+                        let proj = if b.entity_kind == "project" {
+                            b.project_path
+                                .as_deref()
+                                .map(|p| format!(" ({p})"))
+                                .unwrap_or_default()
+                        } else {
+                            b.project_name
+                                .as_deref()
+                                .map(|p| format!(" ({p})"))
+                                .unwrap_or_default()
+                        };
                         format!("★ [{}] {}  {}{}{}{}", eng, b.entity_key, b.title_snapshot, proj, tags, note)
                     })
                     .collect::<Vec<_>>()
@@ -65,35 +71,71 @@ pub fn handle_fav(
             Ok(())
         }
         "add" | "set" => {
-            let Some(entity_key) = args.positionals.first() else {
-                return Err("请提供要收藏的键，例如: aipm fav add claude:<session_id> --title \"标题\"".into());
-            };
-            let kind = args.get("kind").unwrap_or("session").to_string();
-            let (inferred_engine, inferred_raw_id) = if let Some((e, r)) = entity_key.split_once(':') {
-                (Some(e.to_string()), Some(r.to_string()))
-            } else {
-                (args.get("engine").map(str::to_string), Some(entity_key.clone()))
-            };
+            let kind = args.get("kind").unwrap_or("session").to_ascii_lowercase();
             let tags = args.get("tags").map(|raw| {
                 raw.split(',')
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
             });
-            let rec = db.upsert_bookmark(UpsertBookmarkInput {
-                entity_kind: kind,
-                entity_key: entity_key.clone(),
-                engine: inferred_engine.map(Some),
-                raw_id: inferred_raw_id.map(Some),
-                title_snapshot: args.get("title").map(str::to_string),
-                subtitle_snapshot: args.get("subtitle").map(|s| Some(s.to_string())),
-                project_id: None,
-                project_name: args.get("project").map(|s| Some(s.to_string())),
-                project_path: args.get("path").map(|s| Some(s.to_string())),
-                source_updated_at: None,
-                note: args.get("note").map(|s| Some(s.to_string())),
-                tags,
-            })?;
+            let rec = if kind == "project" {
+                let projects = db.list_projects()?;
+                let target = args
+                    .get("project")
+                    .or_else(|| args.positionals.first().map(|s| s.as_str()));
+                let p = require_project(&projects, target)?;
+                let label = project_label(p);
+                db.upsert_bookmark(UpsertBookmarkInput {
+                    entity_kind: "project".to_string(),
+                    entity_key: p.id.clone(),
+                    engine: Some(None),
+                    raw_id: Some(Some(p.id.clone())),
+                    title_snapshot: args
+                        .get("title")
+                        .map(str::to_string)
+                        .or_else(|| Some(label.clone())),
+                    subtitle_snapshot: args
+                        .get("subtitle")
+                        .map(|s| Some(s.to_string()))
+                        .or_else(|| {
+                            if p.current_focus.trim().is_empty() {
+                                None
+                            } else {
+                                Some(Some(p.current_focus.clone()))
+                            }
+                        }),
+                    project_id: Some(Some(p.id.clone())),
+                    project_name: Some(Some(label)),
+                    project_path: Some(Some(p.path.clone())),
+                    source_updated_at: Some(Some(p.updated_at.clone())),
+                    note: args.get("note").map(|s| Some(s.to_string())),
+                    tags,
+                })?
+            } else {
+                let Some(entity_key) = args.positionals.first() else {
+                    return Err("请提供要收藏的键，例如: aipm fav add claude:<session_id> --title \"标题\"".into());
+                };
+                let (inferred_engine, inferred_raw_id) =
+                    if let Some((e, r)) = entity_key.split_once(':') {
+                        (Some(e.to_string()), Some(r.to_string()))
+                    } else {
+                        (args.get("engine").map(str::to_string), Some(entity_key.clone()))
+                    };
+                db.upsert_bookmark(UpsertBookmarkInput {
+                    entity_kind: kind,
+                    entity_key: entity_key.clone(),
+                    engine: inferred_engine.map(Some),
+                    raw_id: inferred_raw_id.map(Some),
+                    title_snapshot: args.get("title").map(str::to_string),
+                    subtitle_snapshot: args.get("subtitle").map(|s| Some(s.to_string())),
+                    project_id: None,
+                    project_name: args.get("project").map(|s| Some(s.to_string())),
+                    project_path: args.get("path").map(|s| Some(s.to_string())),
+                    source_updated_at: None,
+                    note: args.get("note").map(|s| Some(s.to_string())),
+                    tags,
+                })?
+            };
             print_output(
                 as_json,
                 &json!(rec),
@@ -102,19 +144,36 @@ pub fn handle_fav(
             Ok(())
         }
         "remove" | "rm" | "del" => {
-            let Some(entity_key) = args.positionals.first() else {
-                return Err("请提供要取消收藏的键，例如: aipm fav remove claude:<session_id>".into());
-            };
-            let kind = args.get("kind").unwrap_or("session");
-            let removed = db.remove_bookmark(kind, entity_key)?;
-            let human = if removed {
-                format!("已取消收藏: {entity_key}")
+            let kind = args.get("kind").unwrap_or("session").to_ascii_lowercase();
+            let resolved_key = if kind == "project" {
+                let projects = db.list_projects()?;
+                let target = args
+                    .get("project")
+                    .or_else(|| args.positionals.first().map(|s| s.as_str()));
+                match require_project(&projects, target) {
+                    Ok(p) => p.id.clone(),
+                    Err(_) => match target {
+                        Some(raw) => raw.to_string(),
+                        None => {
+                            return Err("请提供要取消收藏的项目（ID/名称/路径），例如: aipm fav remove <项目名> --kind project".into());
+                        }
+                    },
+                }
             } else {
-                format!("未找到收藏项: {entity_key}")
+                let Some(entity_key) = args.positionals.first() else {
+                    return Err("请提供要取消收藏的键，例如: aipm fav remove claude:<session_id>".into());
+                };
+                entity_key.clone()
+            };
+            let removed = db.remove_bookmark(&kind, &resolved_key)?;
+            let human = if removed {
+                format!("已取消收藏: {resolved_key}")
+            } else {
+                format!("未找到收藏项: {resolved_key}")
             };
             print_output(
                 as_json,
-                &json!({ "removed": removed, "entityKind": kind, "entityKey": entity_key }),
+                &json!({ "removed": removed, "entityKind": kind, "entityKey": resolved_key }),
                 &human,
             );
             Ok(())

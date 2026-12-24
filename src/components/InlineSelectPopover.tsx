@@ -20,6 +20,7 @@ export interface InlineSelectPopoverProps<T extends string> {
   showChevron?: boolean;
   align?: "left" | "center" | "right";
   menuWidth?: number;
+  maxHeight?: number;
 }
 
 export function InlineSelectPopover<T extends string>({
@@ -33,6 +34,7 @@ export function InlineSelectPopover<T extends string>({
   showChevron = false,
   align = "center",
   menuWidth = 118,
+  maxHeight = 288,
 }: InlineSelectPopoverProps<T>) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -44,7 +46,7 @@ export function InlineSelectPopover<T extends string>({
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const estH = options.length * 32 + 12;
+    const estH = Math.min(maxHeight, options.length * 32 + 12);
     const spaceBelow = window.innerHeight - rect.bottom;
     const top =
       spaceBelow < estH + 8 && rect.top > estH + 8
@@ -59,7 +61,7 @@ export function InlineSelectPopover<T extends string>({
     }
     left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, left));
     setPos({ top, left });
-  }, [open, align, menuWidth, options.length]);
+  }, [open, align, menuWidth, maxHeight, options.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -79,16 +81,22 @@ export function InlineSelectPopover<T extends string>({
         setOpen(false);
       }
     };
-    const onScroll = () => setOpen(false);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
+        return;
+      }
+      setOpen(false);
+    };
+    const onResize = () => setOpen(false);
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", onResize);
     return () => {
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onResize);
     };
   }, [open]);
 
@@ -133,8 +141,9 @@ export function InlineSelectPopover<T extends string>({
               top: `${pos.top}px`,
               left: `${pos.left}px`,
               width: `${menuWidth}px`,
+              maxHeight: `${maxHeight}px`,
             }}
-            className="pm-popover fixed z-50 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 text-xs shadow-xl"
+            className="pm-popover fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-1 text-xs shadow-xl"
           >
             {options.map((opt) => {
               const active = opt.value === value;
@@ -151,7 +160,7 @@ export function InlineSelectPopover<T extends string>({
                       onChange(opt.value);
                     }
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] transition ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                     active
                       ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)]"
                       : "text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"

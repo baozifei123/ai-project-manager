@@ -1,8 +1,9 @@
 import { Activity, ArrowDownRight, ArrowUpRight, ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
+import { tokenComposition } from "../lib/chartUtils";
+import { Sparkline, StackedBar } from "./charts";
 import {
-  LEVEL_CLASS,
   addTotals,
   buildDayMap,
   calcCacheHitRate,
@@ -10,7 +11,6 @@ import {
   enumerateDays,
   formatCostUsd,
   formatTokenCount,
-  levelFor,
   presetRange,
   resolveCostUsd,
   rowTotals,
@@ -87,6 +87,7 @@ export function ProjectTokenStrip({
     );
   }
   if (!stats) return null;
+  const parts = tokenComposition(stats.current);
 
   const pctChange =
     stats.hasPrev && stats.prev.totalTokens > 0
@@ -167,26 +168,9 @@ export function ProjectTokenStrip({
 
         <div className="flex items-center gap-2">
           {stats.hasCurrent && (
-            <div
-              className="hidden items-center gap-[2px] sm:flex"
-              aria-hidden="true"
-            >
-              {stats.days.map((date) => {
-                const day = stats.dayMap.get(date);
-                const level = day ? levelFor(day.totalTokens, "total") : 0;
-                return (
-                  <span
-                    key={date}
-                    title={
-                      day
-                        ? `${date} · ${formatTokenCount(day.totalTokens)}（${day.messages} 条消息）`
-                        : `${date} · 无本地记录`
-                    }
-                    className={`inline-block h-3 w-[6px] rounded-[2px] ${LEVEL_CLASS[level]}`}
-                  />
-                );
-              })}
-            </div>
+            <Sparkline label="近 30 天每日 Token 用量"
+              values={stats.days.map(date => stats.dayMap.get(date)?.totalTokens ?? 0)}
+              tooltip={(value, i) => `${stats.days[i]} · ${formatTokenCount(value)} Token`} />
           )}
           <ChevronDown
             className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
@@ -200,25 +184,19 @@ export function ProjectTokenStrip({
         <div className="border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/40 px-4 py-3">
           {stats.hasCurrent ? (
             <div className="space-y-2.5">
+              <StackedBar label="Token 构成" data={parts} />
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                  ["输入 Token", formatTokenCount(stats.current.inputTokens)],
-                  ["输出 Token", formatTokenCount(stats.current.outputTokens)],
-                  [
-                    "缓存写入",
-                    formatTokenCount(stats.current.cacheCreationTokens),
-                  ],
-                  ["缓存读取", formatTokenCount(stats.current.cacheReadTokens)],
-                ].map(([label, val]) => (
+                {parts.map(({ label, value, color }) => (
                   <div
                     key={label}
                     className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5"
                   >
                     <div className="text-[10px] text-[var(--text-muted)]">
-                      {label}
+                      <span className="mr-1 inline-block size-1.5 rounded-full" style={{ background: color }} />
+                      {label} Token
                     </div>
                     <div className="mt-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
-                      {val}
+                      {formatTokenCount(value)}
                     </div>
                   </div>
                 ))}

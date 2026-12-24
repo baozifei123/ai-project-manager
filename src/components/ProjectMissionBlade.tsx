@@ -17,6 +17,7 @@ import {
   Play,
   Plus,
   Send,
+  Star,
   Terminal,
   X,
   Zap,
@@ -24,6 +25,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  ENGINE_DOT_CLASS,
   engineDisplayName,
   engineShortTag,
   launchEngineContinue,
@@ -74,6 +76,8 @@ export interface ProjectMissionBladeProps {
   onOpenInSessionsCenter: (project: ProjectView, engine?: AiEngine) => void;
   onQuickChangeStage: (projectId: string, stage: LifecycleStage) => Promise<void> | void;
   onTogglePin: (project: ProjectView) => Promise<void> | void;
+  isStarred?: boolean;
+  onToggleStar?: (project: ProjectView) => Promise<void> | void;
   onRecordSessionProgress: (target: SessionProgressTarget) => void;
   onStartRelay?: (target: CrossEngineRelayTarget) => void;
   onProjectMutated: (projectId: string) => void;
@@ -109,6 +113,8 @@ export function ProjectMissionBlade({
   onOpenInSessionsCenter,
   onQuickChangeStage,
   onTogglePin,
+  isStarred = false,
+  onToggleStar,
   onRecordSessionProgress,
   onStartRelay,
   onProjectMutated,
@@ -127,6 +133,7 @@ export function ProjectMissionBlade({
     })
   );
   const [promptDraft, setPromptDraft] = useState("");
+  const [promptFocused, setPromptFocused] = useState(false);
   const [feedTab, setFeedTab] = useState<"changes" | "progress">("progress");
   const [newTodoTitle, setNewTodoTitle] = useState("");
   const [newTodoPriority, setNewTodoPriority] = useState<Priority>("medium");
@@ -364,35 +371,35 @@ export function ProjectMissionBlade({
       data-testid="project-mission-blade"
       className="flex h-full w-full flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--surface-panel)]"
     >
-      {/* Header: Callsign + Deep Dive + Close */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] px-4 pt-3.5 pb-3">
+      {/* Sticky Header: Title + 4-Stage Stepper + Primary Launch Row (~148px max) */}
+      <div className="pm-blade-section shrink-0 border-b border-[var(--border-hairline)] px-4 pt-3 pb-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-1.5">
               <span
-                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${prioMeta.badgeClass}`}
+                className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] leading-none font-semibold ${prioMeta.badgeClass}`}
               >
                 {prioMeta.label}优
               </span>
               {project.groupName && (
-                <span className="truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                <span className="truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--text-secondary)]">
                   {project.groupName}
                 </span>
               )}
               {project.delivery.declaredVersion && (
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
                   v{project.delivery.declaredVersion}
                 </span>
               )}
             </div>
             <h2
-              className="truncate text-[15px] font-bold tracking-tight text-[var(--text-primary)]"
+              className="truncate text-sm font-semibold tracking-tight text-[var(--text-primary)]"
               title={projectTitle(project)}
             >
               {projectTitle(project)}
             </h2>
             <p
-              className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]"
+              className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]"
               title={project.path}
             >
               {project.path}
@@ -400,6 +407,27 @@ export function ProjectMissionBlade({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onToggleStar && (
+              <button
+                type="button"
+                data-testid="mission-blade-star-btn"
+                onClick={() => void onToggleStar(project)}
+                title={
+                  isStarred
+                    ? "取消收藏"
+                    : "收藏项目（不置顶、跨归档保留）"
+                }
+                className={`flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                  isStarred
+                    ? "border-amber-500/40 bg-amber-500/12 text-amber-500 hover:bg-amber-500/20"
+                    : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-amber-500"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${isStarred ? "fill-amber-500" : ""}`}
+                />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void onTogglePin(project)}
@@ -435,7 +463,7 @@ export function ProjectMissionBlade({
         </div>
 
         {/* Clickable 4-Stage Stepper */}
-        <div className="mt-2.5 grid grid-cols-4 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
+        <div className="mt-2 grid grid-cols-4 gap-1 rounded-lg bg-[var(--surface-base)] p-0.5 ring-1 ring-[var(--border-hairline)]">
           {BLADE_STAGES.map((st) => {
             const active = project.stage === st;
             return (
@@ -445,7 +473,7 @@ export function ProjectMissionBlade({
                 onClick={() => {
                   if (!active) void onQuickChangeStage(project.id, st);
                 }}
-                className={`rounded-md py-1 text-[10.5px] font-medium transition ${
+                className={`rounded-md py-1 text-[11px] font-medium transition ${
                   active
                     ? "bg-[var(--accent-soft)] font-semibold text-[var(--accent)] shadow-2xs ring-1 ring-[var(--accent-border)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -457,13 +485,55 @@ export function ProjectMissionBlade({
           })}
         </div>
 
+        {/* Primary Launch Row (Sticky for instant ignition) */}
+        <div className="mt-2 grid grid-cols-12 gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleContinueAi()}
+            className="pm-btn-primary col-span-6 flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold shadow-2xs"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" />
+            继续 {engineShortTag(activeEngine)}
+          </button>
+          <button
+            type="button"
+            title="在编辑器打开"
+            onClick={() =>
+              api.openInEditor(project.path).catch((e) => onToast(String(e), "error"))
+            }
+            className="col-span-2 flex h-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <Code2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="打开终端"
+            onClick={() =>
+              api.openInTerminal(project.path).catch((e) => onToast(String(e), "error"))
+            }
+            className="col-span-2 flex h-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <Terminal className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="打开目录"
+            onClick={() =>
+              api.openInExplorer(project.path).catch((e) => onToast(String(e), "error"))
+            }
+            className="col-span-2 flex h-8 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
         {project.isMissing && (
           <div className="mt-2 flex flex-wrap gap-1">
             <button
               type="button"
               data-testid="mission-blade-alert-missing"
               onClick={() => onOpenFullDetail(project.id, "overview")}
-              className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/12 px-2 py-0.5 text-[10.5px] font-medium text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--tone-danger)] hover:brightness-95"
             >
               目录路径失效 · 点击重定位
             </button>
@@ -471,13 +541,15 @@ export function ProjectMissionBlade({
         )}
       </div>
 
+      {/* Unified Scrollable Body (keeps progress & changes reachable even on 680px / 150% DPI) */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
       {/* 3-Line Resume Context Card (3 秒恢复现场 + 一键跨引擎接力) */}
       <div
         data-testid="mission-blade-resume-card"
-        className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/75 px-4 py-2.5"
+        className="pm-blade-section border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/65 px-4 py-2.5"
       >
         <div className="mb-1.5 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider text-[var(--accent)] uppercase">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[var(--accent)]">
             <Compass className="h-3 w-3" />
             3 秒现场恢复
           </span>
@@ -502,16 +574,16 @@ export function ProjectMissionBlade({
                 })
               }
               title="将当前项目现场、脏文件与最近结论一键交接给另一 AI 引擎"
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--accent)] transition hover:brightness-110"
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)] transition hover:brightness-105"
             >
               <ArrowLeftRight className="h-3 w-3" />
               跨引擎接力
             </button>
           )}
         </div>
-        <div className="space-y-1 text-[11px] leading-snug">
-          <div className="flex items-baseline gap-1.5">
-            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+        <div className="space-y-1 text-xs leading-snug">
+          <div className="flex items-baseline gap-2">
+            <span className="w-12 shrink-0 text-[11px] text-[var(--text-muted)]">
               上次停
             </span>
             <span
@@ -521,22 +593,22 @@ export function ProjectMissionBlade({
               {resumeSnap.lastStopped}
             </span>
           </div>
-          <div className="flex items-baseline gap-1.5">
-            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="flex items-baseline gap-2">
+            <span className="w-12 shrink-0 text-[11px] text-[var(--text-muted)]">
               工作区
             </span>
             <span
-              className={`min-w-0 flex-1 truncate font-mono text-[10.5px] ${
+              className={`min-w-0 flex-1 truncate font-mono text-[11px] ${
                 resumeSnap.hasDirtyWorkspace
-                  ? "text-amber-600 dark:text-amber-400"
+                  ? "text-[var(--tone-warn)]"
                   : "text-[var(--text-secondary)]"
               }`}
             >
               {resumeSnap.workspaceState}
             </span>
           </div>
-          <div className="flex items-baseline gap-1.5">
-            <span className="w-11 shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="flex items-baseline gap-2">
+            <span className="w-12 shrink-0 text-[11px] text-[var(--text-muted)]">
               下一步
             </span>
             <span
@@ -549,11 +621,11 @@ export function ProjectMissionBlade({
         </div>
       </div>
 
-      {/* Direct AI Ignition Console */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/45 px-4 py-3">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-            快捷启动 · 直发指令
+      {/* Direct Prompt Console (single-line compact at rest, expands to 3 rows on focus) */}
+      <div className="pm-blade-section border-b border-[var(--border-hairline)] bg-[var(--surface-base)]/35 px-4 py-2.5">
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)]">
+            直发指令
           </span>
           <div className="flex items-center gap-1">
             {enabledAiEngines.map((eng) => {
@@ -564,12 +636,15 @@ export function ProjectMissionBlade({
                   type="button"
                   onClick={() => void handleSelectEngine(eng)}
                   title={engineDisplayName(eng)}
-                  className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
                     selected
                       ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[eng]}`}
+                  />
                   {engineShortTag(eng)}
                 </button>
               );
@@ -577,55 +652,16 @@ export function ProjectMissionBlade({
           </div>
         </div>
 
-        <div className="grid grid-cols-12 gap-1.5">
-          <button
-            type="button"
-            onClick={() => void handleContinueAi()}
-            className="pm-btn-primary col-span-6 flex h-8.5 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold shadow-2xs"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            继续 {engineShortTag(activeEngine)}
-          </button>
-          <button
-            type="button"
-            title="在编辑器打开"
-            onClick={() =>
-              api.openInEditor(project.path).catch((e) => onToast(String(e), "error"))
-            }
-            className="col-span-2 flex h-8.5 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <Code2 className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="打开终端"
-            onClick={() =>
-              api.openInTerminal(project.path).catch((e) => onToast(String(e), "error"))
-            }
-            className="col-span-2 flex h-8.5 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <Terminal className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="打开目录"
-            onClick={() =>
-              api.openInExplorer(project.path).catch((e) => onToast(String(e), "error"))
-            }
-            className="col-span-2 flex h-8.5 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
         <PromptTemplatePicker key={project.id} onApply={async (content) => {
           setPromptDraft(await renderProjectPrompt(content, project, activeDetail ? openChanges.map((item) => item.title) : undefined));
         }} />
         {/* Inline Direct Prompt Box */}
-        <div className="mt-2 flex items-end gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 focus-within:border-[var(--accent)]">
+        <div className="mt-1.5 flex items-end gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-1.5 transition focus-within:border-[var(--accent)]">
           <textarea
-            rows={2}
+            rows={promptFocused || promptDraft.includes("\n") || promptDraft.length > 36 ? 3 : 1}
             value={promptDraft}
+            onFocus={() => setPromptFocused(true)}
+            onBlur={() => setPromptFocused(false)}
             onChange={(e) => setPromptDraft(e.target.value)}
             onKeyDown={(e) => {
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -640,7 +676,7 @@ export function ProjectMissionBlade({
             type="button"
             disabled={!promptDraft.trim() || busy}
             onClick={() => void handleFirePrompt()}
-            className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 text-[11px] font-semibold text-[var(--accent)] transition hover:brightness-110 disabled:opacity-40"
+            className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-[var(--accent-soft)] px-2 text-[11px] font-semibold text-[var(--accent)] transition hover:brightness-105 disabled:opacity-40"
           >
             <Send className="h-3 w-3" />
             发射
@@ -649,14 +685,14 @@ export function ProjectMissionBlade({
       </div>
 
       {/* 4-Cell Click-Through Health Strip (drills directly into ProjectDetailPage tabs) */}
-      <div className="grid shrink-0 grid-cols-4 divide-x divide-[var(--border-hairline)] border-b border-[var(--border-hairline)]">
+      <div className="grid grid-cols-4 divide-x divide-[var(--border-hairline)] border-b border-[var(--border-hairline)]">
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "git_workflow")}
           title="点击直达详情 · Git 与交付"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
-          <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
+          <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
             GIT
           </div>
           <div className="mt-0.5 flex items-center gap-1 truncate font-mono text-[11px] font-semibold text-[var(--text-primary)]">
@@ -664,10 +700,10 @@ export function ProjectMissionBlade({
             <span className="truncate">{project.health.git.branch || "无"}</span>
           </div>
           <div
-            className={`font-mono text-[10px] ${
+            className={`text-[11px] ${
               project.health.git.dirtyCount > 0
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-emerald-600 dark:text-emerald-400"
+                ? "text-[var(--tone-warn)]"
+                : "text-[var(--tone-ok)]"
             }`}
           >
             {project.health.git.dirtyCount > 0
@@ -682,7 +718,7 @@ export function ProjectMissionBlade({
           title="点击直达详情 · 交付状态"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
-          <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
+          <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
             REMOTE
           </div>
           <div
@@ -691,7 +727,7 @@ export function ProjectMissionBlade({
               (project.stage === "active" &&
                 !project.skipReviewCheck &&
                 project.delivery.needsReview)
-                ? "text-amber-600 dark:text-amber-400"
+                ? "text-[var(--tone-warn)]"
                 : "text-[var(--text-primary)]"
             }`}
           >
@@ -701,7 +737,7 @@ export function ProjectMissionBlade({
               ? "已同步"
               : "本地"}
           </div>
-          <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="truncate text-[11px] text-[var(--text-muted)]">
             {project.stage === "active" &&
             !project.skipReviewCheck &&
             project.delivery.needsReview
@@ -716,17 +752,17 @@ export function ProjectMissionBlade({
           title="点击直达详情 · AI 配置"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
-          <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
+          <div className="text-[11px] text-[var(--text-muted)]">
             AI 配置
           </div>
           <div
-            className={`mt-0.5 font-mono text-[11px] font-semibold ${
+            className={`mt-0.5 text-[11px] font-semibold ${
               project.health.aiInit.stale ||
               (enabledAiEngines.includes("claude") &&
                 !project.health.aiInit.bgIsolationNone)
-                ? "text-amber-600 dark:text-amber-400"
+                ? "text-[var(--tone-warn)]"
                 : project.health.aiInit.initialized
-                ? "text-emerald-600 dark:text-emerald-400"
+                ? "text-[var(--tone-ok)]"
                 : "text-[var(--text-muted)]"
             }`}
           >
@@ -736,7 +772,7 @@ export function ProjectMissionBlade({
               ? "就绪"
               : "未初始化"}
           </div>
-          <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
             {enabledAiEngines.includes("claude") &&
             !project.health.aiInit.bgIsolationNone
               ? "未配 bg:none"
@@ -754,15 +790,15 @@ export function ProjectMissionBlade({
           title="点击直达详情 · 文档与记忆"
           className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
-          <div className="font-mono text-[9px] text-[var(--text-muted)] uppercase">
-            CODEGRAPH
+          <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
+            GRAPH
           </div>
           <div
-            className={`mt-0.5 font-mono text-[11px] font-semibold ${
+            className={`mt-0.5 text-[11px] font-semibold ${
               project.health.codegraph.state === "indexed"
-                ? "text-emerald-600 dark:text-emerald-400"
+                ? "text-[var(--tone-ok)]"
                 : project.health.codegraph.state === "stale"
-                ? "text-amber-600 dark:text-amber-400"
+                ? "text-[var(--tone-warn)]"
                 : "text-[var(--text-muted)]"
             }`}
           >
@@ -772,7 +808,7 @@ export function ProjectMissionBlade({
               ? "滞后"
               : "未建"}
           </div>
-          <div className="font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="text-[11px] text-[var(--text-muted)]">
             记忆 {project.claudeActivity.memoryCount}
           </div>
         </button>
@@ -796,8 +832,8 @@ export function ProjectMissionBlade({
         onToast={onToast}
       />
 
-      {/* Dual-Feed Switcher */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-4 py-2">
+      {/* Dual-Feed Switcher (sticky inside unified scroll body) */}
+      <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2">
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -825,14 +861,14 @@ export function ProjectMissionBlade({
           </button>
         </div>
         {feedTab === "changes" && doneCount > 0 && (
-          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
             已完成 {doneCount}
           </span>
         )}
       </div>
 
-      {/* Scrollable Feed Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      {/* Feed Body */}
+      <div className="px-4 py-3">
         {feedTab === "changes" ? (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 focus-within:border-[var(--accent)]">
@@ -851,18 +887,18 @@ export function ProjectMissionBlade({
                 placeholder="速记一条待改，回车入列…"
                 className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
               />
-              <button
-                type="button"
-                onClick={() =>
-                  setNewTodoPriority((p) =>
-                    p === "high" ? "medium" : p === "medium" ? "low" : "high"
-                  )
-                }
-                title="点击切换优先级"
-                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${PRIORITY_META[newTodoPriority].badgeClass}`}
-              >
-                {PRIORITY_META[newTodoPriority].label}
-              </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewTodoPriority((p) =>
+                      p === "high" ? "medium" : p === "medium" ? "low" : "high"
+                    )
+                  }
+                  title="点击切换优先级"
+                  className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${PRIORITY_META[newTodoPriority].badgeClass}`}
+                >
+                  {PRIORITY_META[newTodoPriority].label}
+                </button>
               <button
                 type="button"
                 disabled={!newTodoTitle.trim() || busy}
@@ -904,11 +940,11 @@ export function ProjectMissionBlade({
                       <span
                         className={`h-1.5 w-1.5 rounded-full ${PRIORITY_META[item.priority].dotClass}`}
                       />
-                      <span className="text-[10px] text-[var(--text-muted)]">
+                      <span className="text-[11px] text-[var(--text-muted)]">
                         {PRIORITY_META[item.priority].label}
                       </span>
                       {item.status === "in_progress" && (
-                        <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[9.5px] font-semibold text-[var(--accent)]">
+                        <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0 text-[11px] font-semibold text-[var(--accent)]">
                           进行中
                         </span>
                       )}
@@ -921,7 +957,7 @@ export function ProjectMissionBlade({
                     type="button"
                     title={`派发给 ${engineDisplayName(activeEngine)}`}
                     onClick={() => void handleDispatchTodo(item)}
-                    className="flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 text-[10px] font-semibold text-[var(--accent)] opacity-80 transition group-hover:opacity-100 hover:border-[var(--accent-border)]"
+                    className="flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-1 text-[11px] font-semibold text-[var(--accent)] opacity-80 transition group-hover:opacity-100 hover:border-[var(--accent-border)]"
                   >
                     <Zap className="h-3 w-3" />
                     派发
@@ -933,7 +969,7 @@ export function ProjectMissionBlade({
         ) : (
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 focus-within:border-[var(--accent)]">
-              <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ok)]" />
               <input
                 type="text"
                 value={newLogText}
@@ -951,7 +987,7 @@ export function ProjectMissionBlade({
                 type="button"
                 disabled={!newLogText.trim() || busy}
                 onClick={() => void handleAddProgress()}
-                className="rounded p-1 text-emerald-600 dark:text-emerald-400 disabled:opacity-35"
+                className="rounded p-1 text-[var(--tone-ok)] disabled:opacity-35"
               >
                 <CornerDownLeft className="h-3.5 w-3.5" />
               </button>
@@ -965,9 +1001,9 @@ export function ProjectMissionBlade({
               progressEntries.slice(0, 15).map((entry) => (
                 <div
                   key={entry.id}
-                  className="border-l-2 border-[var(--border-strong)] pl-3 py-0.5"
+                  className="border-l-2 border-[var(--border-strong)] py-0.5 pl-3"
                 >
-                  <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                  <div className="font-mono text-[11px] text-[var(--text-muted)]">
                     {new Date(entry.createdAt).toLocaleString("zh-CN", {
                       month: "2-digit",
                       day: "2-digit",
@@ -983,6 +1019,7 @@ export function ProjectMissionBlade({
             )}
           </div>
         )}
+      </div>
       </div>
 
       {/* Footer Quick Deep-Dive Bar */}

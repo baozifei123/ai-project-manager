@@ -9,23 +9,42 @@
   :root,
   :root[data-preset="neutral"] {
     color-scheme: light;
-    --surface-base: #f5f6f8;
-    --surface-sidebar: #fbfcfd;
+    --surface-base: #f1f3f6;
+    --surface-sidebar: #f7f8fa;
     --surface-panel: #ffffff;
     --surface-elevated: #ffffff;
-    --surface-subtle: #eef0f4;
-    --surface-glass: rgba(255, 255, 255, 0.84);
-    --border-hairline: rgba(15, 23, 42, 0.085);
-    --border-strong: rgba(15, 23, 42, 0.16);
+    --surface-subtle: #e9ecf1;
+    --surface-glass: rgba(255, 255, 255, 0.86);
+    --border-hairline: rgba(15, 23, 42, 0.075);
+    --border-strong: rgba(15, 23, 42, 0.15);
     --text-primary: #111827;
     --text-secondary: #475569;
     --text-muted: #64748b;
     --accent: #2563eb;
     --accent-solid: #2563eb;
     --accent-solid-hover: #1d4ed8;
-    --accent-soft: rgba(37, 99, 235, 0.1);
-    --accent-soft-hover: rgba(37, 99, 235, 0.18);
-    --accent-border: rgba(37, 99, 235, 0.28);
+    --accent-soft: rgba(37, 99, 235, 0.09);
+    --accent-soft-hover: rgba(37, 99, 235, 0.16);
+    --accent-border: rgba(37, 99, 235, 0.26);
+    /* Semantic status tokens (restrained, theme-safe) */
+    --tone-ok: #15803d;
+    --tone-ok-soft: rgba(21, 128, 61, 0.09);
+    --tone-ok-border: rgba(21, 128, 61, 0.24);
+    --tone-warn: #b45309;
+    --tone-warn-soft: rgba(180, 83, 9, 0.09);
+    --tone-warn-border: rgba(180, 83, 9, 0.26);
+    --tone-danger: #be123c;
+    --tone-danger-soft: rgba(190, 18, 60, 0.09);
+    --tone-danger-border: rgba(190, 18, 60, 0.26);
+    /* Opaque row state surfaces (prevents sticky-column alpha seam) */
+    --row-hover: #f3f5f8;
+    --row-selected: #edf3fe;
+    /* Global display density spacing tokens */
+    --space-page-x: 1.25rem;
+    --space-page-y: 0.625rem;
+    --space-header-py: 0.5rem;
+    --space-card-p: 1rem;
+    --row-py: 0.5625rem;
     /* Token heatmap: fixed sequential blue ramp (validated against all light
        preset surfaces: #ffffff, #fffefb). Same value always gets same color. */
     --heat-1: #86b6ef;
@@ -33,7 +52,7 @@
     --heat-3: #256abf;
     --heat-4: #104281;
     --shadow-card:
-      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 1px 2px rgba(15, 23, 42, 0.045),
       0 0 0 0.5px rgba(15, 23, 42, 0.03);
     --shadow-card-hover:
       0 6px 18px -6px rgba(15, 23, 42, 0.1),
@@ -51,8 +70,8 @@
     --surface-panel: #131823;
     --surface-elevated: #192030;
     --surface-subtle: #1c2434;
-    --surface-glass: rgba(19, 24, 35, 0.82);
-    --border-hairline: rgba(148, 163, 184, 0.13);
+    --surface-glass: rgba(19, 24, 35, 0.84);
+    --border-hairline: rgba(148, 163, 184, 0.12);
     --border-strong: rgba(148, 163, 184, 0.24);
     --text-primary: #f1f5f9;
     --text-secondary: #9aa7bc;
@@ -60,9 +79,20 @@
     --accent: #60a5fa;
     --accent-solid: #3b82f6;
     --accent-solid-hover: #2563eb;
-    --accent-soft: rgba(96, 165, 250, 0.14);
-    --accent-soft-hover: rgba(96, 165, 250, 0.22);
-    --accent-border: rgba(96, 165, 250, 0.34);
+    --accent-soft: rgba(96, 165, 250, 0.13);
+    --accent-soft-hover: rgba(96, 165, 250, 0.21);
+    --accent-border: rgba(96, 165, 250, 0.32);
+    --tone-ok: #34d399;
+    --tone-ok-soft: rgba(52, 211, 153, 0.12);
+    --tone-ok-border: rgba(52, 211, 153, 0.28);
+    --tone-warn: #fbbf24;
+    --tone-warn-soft: rgba(251, 191, 36, 0.12);
+    --tone-warn-border: rgba(251, 191, 36, 0.3);
+    --tone-danger: #fb7185;
+    --tone-danger-soft: rgba(251, 113, 133, 0.13);
+    --tone-danger-border: rgba(251, 113, 133, 0.32);
+    --row-hover: #19202e;
+    --row-selected: #17253e;
     /* Token heatmap dark ramp (validated against #131823, #1e1a16, #0f1629). */
     --heat-1: #184f95;
     --heat-2: #2a78d6;
@@ -84,14 +114,14 @@
      Preset 2: Warm Paper (Craft / Notion soft daylight comfort)
      ===================================================================== */
   :root[data-preset="paper"] {
-    --surface-base: #f6f3ec;
-    --surface-sidebar: #fbf9f4;
+    --surface-base: #f2eee5;
+    --surface-sidebar: #f8f5ee;
     --surface-panel: #fffefb;
     --surface-elevated: #fffefb;
-    --surface-subtle: #ede8dc;
-    --surface-glass: rgba(255, 254, 251, 0.86);
-    --border-hairline: rgba(68, 56, 40, 0.1);
-    --border-strong: rgba(68, 56, 40, 0.19);
+    --surface-subtle: #e9e3d5;
+    --surface-glass: rgba(255, 254, 251, 0.88);
+    --border-hairline: rgba(68, 56, 40, 0.09);
+    --border-strong: rgba(68, 56, 40, 0.18);
     --text-primary: #241f1a;
     --text-secondary: #5c5246;
     --text-muted: #827668;
@@ -101,6 +131,8 @@
     --accent-soft: rgba(180, 83, 9, 0.1);
     --accent-soft-hover: rgba(180, 83, 9, 0.18);
     --accent-border: rgba(180, 83, 9, 0.28);
+    --row-hover: #f6f2e9;
+    --row-selected: #f9efe1;
     --shadow-card:
       0 1px 2px rgba(68, 56, 40, 0.05),
       0 0 0 0.5px rgba(68, 56, 40, 0.03);
@@ -127,20 +159,22 @@
     --accent-soft: rgba(245, 158, 11, 0.14);
     --accent-soft-hover: rgba(245, 158, 11, 0.22);
     --accent-border: rgba(245, 158, 11, 0.34);
+    --row-hover: #25201a;
+    --row-selected: #312618;
   }
 
   /* =====================================================================
      Preset 3: Deep Obsidian (Cool Slate & Indigo Studio)
      ===================================================================== */
   :root[data-preset="obsidian"] {
-    --surface-base: #f0f4f8;
-    --surface-sidebar: #f7fafe;
+    --surface-base: #edf2f7;
+    --surface-sidebar: #f5f8fc;
     --surface-panel: #ffffff;
     --surface-elevated: #ffffff;
-    --surface-subtle: #e5edf6;
-    --surface-glass: rgba(247, 250, 254, 0.86);
-    --border-hairline: rgba(30, 58, 138, 0.09);
-    --border-strong: rgba(30, 58, 138, 0.18);
+    --surface-subtle: #e2ebf5;
+    --surface-glass: rgba(247, 250, 254, 0.88);
+    --border-hairline: rgba(30, 58, 138, 0.085);
+    --border-strong: rgba(30, 58, 138, 0.17);
     --text-primary: #0f172a;
     --text-secondary: #3b4c6b;
     --text-muted: #64748b;
@@ -150,6 +184,8 @@
     --accent-soft: rgba(79, 70, 229, 0.1);
     --accent-soft-hover: rgba(79, 70, 229, 0.18);
     --accent-border: rgba(79, 70, 229, 0.28);
+    --row-hover: #f1f5fb;
+    --row-selected: #eef0fe;
   }
 
   .dark[data-preset="obsidian"] {
@@ -158,7 +194,7 @@
     --surface-panel: #0f1629;
     --surface-elevated: #151e36;
     --surface-subtle: #1a2642;
-    --surface-glass: rgba(15, 22, 41, 0.82);
+    --surface-glass: rgba(15, 22, 41, 0.84);
     --border-hairline: rgba(129, 140, 248, 0.16);
     --border-strong: rgba(129, 140, 248, 0.3);
     --text-primary: #eef2ff;
@@ -170,29 +206,33 @@
     --accent-soft: rgba(129, 140, 248, 0.15);
     --accent-soft-hover: rgba(129, 140, 248, 0.24);
     --accent-border: rgba(129, 140, 248, 0.38);
+    --row-hover: #151f38;
+    --row-selected: #1c2447;
   }
 
   /* =====================================================================
      Preset 4: Vanguard Industrial (Drafting Paper / Anodized Tungsten + Safety Orange)
      ===================================================================== */
   :root[data-preset="vanguard"] {
-    --surface-base: #ece8df;
-    --surface-sidebar: #f4f0e7;
-    --surface-panel: #f9f7f2;
+    --surface-base: #eae5db;
+    --surface-sidebar: #f3efe6;
+    --surface-panel: #faf8f3;
     --surface-elevated: #ffffff;
-    --surface-subtle: #e3ded3;
+    --surface-subtle: #e0dad0;
     --surface-glass: rgba(249, 247, 242, 0.88);
-    --border-hairline: rgba(20, 20, 19, 0.12);
-    --border-strong: rgba(20, 20, 19, 0.28);
+    --border-hairline: rgba(20, 20, 19, 0.11);
+    --border-strong: rgba(20, 20, 19, 0.26);
     --text-primary: #141413;
     --text-secondary: #4a4842;
     --text-muted: #767268;
     --accent: #e64200;
     --accent-solid: #e64200;
     --accent-solid-hover: #c93800;
-    --accent-soft: rgba(230, 66, 0, 0.1);
-    --accent-soft-hover: rgba(230, 66, 0, 0.18);
-    --accent-border: rgba(230, 66, 0, 0.34);
+    --accent-soft: rgba(230, 66, 0, 0.09);
+    --accent-soft-hover: rgba(230, 66, 0, 0.16);
+    --accent-border: rgba(230, 66, 0, 0.32);
+    --row-hover: #f2eee6;
+    --row-selected: #f9ebe4;
     --shadow-card:
       0 1px 2px rgba(20, 20, 19, 0.05),
       0 0 0 0.5px rgba(20, 20, 19, 0.04);
@@ -219,6 +259,8 @@
     --accent-soft: rgba(255, 77, 0, 0.15);
     --accent-soft-hover: rgba(255, 77, 0, 0.24);
     --accent-border: rgba(255, 77, 0, 0.42);
+    --row-hover: #191d25;
+    --row-selected: #2c1b16;
   }
 
   html,
@@ -230,8 +272,10 @@
     background-color: var(--surface-base);
     color: var(--text-primary);
     font-family:
+      "Segoe UI Variable Text",
       "Segoe UI Variable",
       "Segoe UI",
+      "PingFang SC",
       "Microsoft YaHei UI",
       -apple-system,
       BlinkMacSystemFont,
@@ -333,6 +377,15 @@
     animation: pm-blade-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  /* Soft left fade for sticky row actions (replaces harsh border-l seam) */
+  .pm-sticky-actions-edge {
+    box-shadow: -10px 0 14px -12px rgba(15, 23, 42, 0.22);
+  }
+
+  .dark .pm-sticky-actions-edge {
+    box-shadow: -12px 0 16px -10px rgba(0, 0, 0, 0.65);
+  }
+
   /* Matching structured skeleton shimmer */
   .pm-skeleton {
     background: linear-gradient(
@@ -346,16 +399,29 @@
   }
 }
 
-/* Global Compact Display Density */
+/* Global Compact Display Density (unified CSS spacing variables) */
+:root[data-density="compact"] {
+  --space-page-x: 0.875rem;
+  --space-page-y: 0.5rem;
+  --space-header-py: 0.375rem;
+  --space-card-p: 0.75rem;
+  --row-py: 0.375rem;
+}
+
 :root[data-density="compact"] table td,
 :root[data-density="compact"] table th {
-  padding-top: 0.375rem !important;
-  padding-bottom: 0.375rem !important;
+  padding-top: var(--row-py) !important;
+  padding-bottom: var(--row-py) !important;
 }
 
 :root[data-density="compact"] [data-testid="app-sidebar"] nav button {
   padding-top: 0.25rem;
   padding-bottom: 0.25rem;
+}
+
+:root[data-density="compact"] [data-testid="project-mission-blade"] .pm-blade-section {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
 }
 
 @keyframes pm-blade-slide-in {

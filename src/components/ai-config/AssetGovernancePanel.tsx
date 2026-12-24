@@ -19,12 +19,14 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, copyTextToClipboard } from "../../api";
+import { DonutChart, StackedBar } from "../charts";
 import {
   SKILL_CATEGORY_META,
   SKILL_CATEGORY_ORDER,
   formatEstTokens,
 } from "../../lib/aiConfigUtils";
 import {
+  HEALTH_LABELS,
   SIGNAL_META,
   computeMcpBatchSavings,
   computeSkillBatchSavings,
@@ -33,6 +35,7 @@ import {
   formatDiskBytes,
   formatLastUsed,
   groupByCategory,
+  governanceDistribution,
   type GovernanceSortKey,
   type GovernanceViewMode,
   type McpGovStatusFilter,
@@ -95,6 +98,7 @@ export function AssetGovernancePanel({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  const [showCharts, setShowCharts] = useState(true);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   // Inline category / custom tags editor modal state
@@ -110,6 +114,11 @@ export function AssetGovernancePanel({
   const mcps = snapshot?.mcps ?? [];
   const trashItems = snapshot?.trash ?? [];
   const summary = snapshot?.summary;
+  const status = kind === "skill" ? skillStatus : mcpStatus;
+  const { health, consumers } = useMemo(
+    () => governanceDistribution(kind === "skill" ? skills : mcps),
+    [kind, skills, mcps]
+  );
 
   const filteredSkills = useMemo(
     () =>
@@ -889,6 +898,50 @@ export function AssetGovernancePanel({
         </div>
       </div>
 
+      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+        <button type="button" aria-expanded={showCharts} onClick={() => setShowCharts(!showCharts)}
+          className="flex w-full items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)]">
+          <ChevronDown className={`size-3.5 transition-transform ${showCharts ? "" : "-rotate-90"}`} />
+          健康状态与常驻开销
+        </button>
+        {showCharts && (
+          <div className="grid items-center gap-5 px-4 pt-1 pb-3 lg:grid-cols-2">
+            <DonutChart label="健康状态分布" sublabel={kind === "skill" ? "Skills" : "MCP"}
+              data={health} activeKey={status}
+              onSelect={key => {
+                if (kind === "skill") setSkillStatus(key === skillStatus ? "all" : key);
+                else if (key !== "agy_ghost") setMcpStatus(key === mcpStatus ? "all" : key);
+              }} />
+            <div className="min-w-0 space-y-1.5 text-[11px] text-[var(--text-secondary)] lg:border-l lg:border-[var(--border-hairline)] lg:pl-5">
+              <h4 className="font-medium">常驻上下文 · Token 消耗前五</h4>
+              {!consumers.length && <p className="text-[var(--text-muted)]">暂无常驻开销</p>}
+              {consumers.map(item => (
+                <div key={"dirName" in item ? item.dirName : item.name}
+                  className="grid grid-cols-[minmax(0,2fr)_3fr_3rem] items-center gap-2"
+                  title={`${item.name} · 约 ${item.estimatedTokens.toLocaleString()} Token`}>
+                  <span className="truncate">{item.name}</span>
+                  <div className="h-1.5 rounded-full bg-[var(--surface-subtle)]">
+                    <div className="h-full rounded-full bg-[var(--accent)] opacity-75"
+                      style={{ width: `${item.estimatedTokens / consumers[0].estimatedTokens * 100}%` }} />
+                  </div>
+                  <span className="text-right tabular-nums">{formatEstTokens(item.estimatedTokens)}</span>
+                </div>
+              ))}
+              <div className="flex items-center gap-3 pt-1">
+                <span>用途分类</span>
+                <div className="min-w-0 flex-1">
+                  <StackedBar label="用途分类占比" activeKey={categoryFilter}
+                    data={SKILL_CATEGORY_ORDER.map(key => ({
+                      key, label: SKILL_CATEGORY_META[key].label, value: categoryCounts[key] ?? 0,
+                    }))}
+                    onSelect={key => setCategoryFilter(key === categoryFilter ? "all" : key)} />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Consolidated Filter + Category + View Mode + Sort Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -914,6 +967,12 @@ export function AssetGovernancePanel({
             })}
           </select>
 
+          {(status === "used" || status === "unused" || status === "unknown") && (
+            <button type="button" className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)]"
+              onClick={() => kind === "skill" ? setSkillStatus("all") : setMcpStatus("all")}>
+              {HEALTH_LABELS[status]} <X className="size-3" />
+            </button>
+          )}
           {kind === "skill"
             ? (
                 [

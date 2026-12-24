@@ -21,7 +21,7 @@ pub fn root_help() -> &'static str {
   doctor    全局环境体检（DB / 扫描根 / 四引擎就绪度 / 信任状态 / 伴生 CLI / 遗留 MCP）
   cli       本机项目伴生 CLI 台账巡检、绑定/解绑与 --help 探测
   archive   四引擎项目与会话归档、取消归档、归档超期
-  fav       本地收藏夹查询/添加/移除（四引擎精选会话备注与标签沉淀）
+  fav       本地收藏夹查询/添加/移除（精选会话与项目星标，纯本地不干扰外部置顶）
   backup    全量配置/项目/待改/进展 JSON 备份导出与还原（不含敏感密钥）
   report    生成指定天数的阶段工作复盘报告（Markdown / 文本 / JSON）
   digest    四维只读全局每日巡检摘要（资产更新 / CLI / 交付提醒 / 空闲 Worktree）
@@ -41,10 +41,10 @@ pub fn module_help(module: &str) -> &'static str {
             r#"aipm project - 项目管理
 
 子命令:
-  list    [--stage s1,s2] [--group name] [--priority high|medium|low] [--hidden] [--query q]
+  list    [--stage s1,s2] [--group name] [--priority high|medium|low] [--starred] [--hidden] [--query q]
   show    [<id|name|path>]                       查看项目详情上下文（默认当前目录）
   update  [<id|name|path>] [--stage ...] [--priority ...] [--group ...] [--name ...]
-                           [--focus ...] [--pin|--unpin] [--hide|--unhide] [--sync]
+                           [--focus ...] [--pin|--unpin] [--star|--unstar] [--hide|--unhide] [--sync]
   add     <dir-path> [--stage active|...]        手动纳管本地目录
   remove  <id|name|path> [--dry-run]             从管理器移除并加入忽略名单（绝不删磁盘文件）
   residues                                       只读检测缓存残留和关联工作树
@@ -255,15 +255,15 @@ aipm archive --session t3:abc,codex:def --restore"#
   - 强烈建议先带 --dry-run 预演目标项目列表。"#
         }
         "fav" => {
-            r#"aipm fav - 本地收藏夹（精选会话与长期沉淀）
+            r#"aipm fav - 本地收藏夹（精选会话与项目星标）
 
 子命令:
-  list    [--kind session|all] [--engine claude|codex|agy|t3] [--tag <标签>] [--query <关键词>] [--json]
-  add     <engine:id> [--kind session] [--title <标题>] [--note <备注>] [--tags t1,t2] [--project <项目名>]
-  remove  <engine:id> [--kind session]
+  list    [--kind session|project|all] [--engine claude|codex|agy|t3] [--tag <标签>] [--query <关键词>] [--json]
+  add     <engine:id | 项目ID/名/路径> [--kind session|project] [--title <标题>] [--note <备注>] [--tags t1,t2] [--project <项目名>]
+  remove  <engine:id | 项目ID/名/路径> [--kind session|project]
 
 说明:
-  - 收藏纯本地存储在 SQLite 中，不污染外部引擎状态，跨归档常驻且默认受超期清理保护。"#
+  - 收藏纯本地存储在 SQLite 中，不污染外部引擎置顶状态，跨归档常驻（项目亦可用 aipm project update --star|--unstar）。"#
         }
         _ => root_help(),
     }

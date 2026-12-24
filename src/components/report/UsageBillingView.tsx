@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
+import { DonutChart, StackedBar } from "../charts";
+import { CHART_PALETTE, engineComposition, filterBillingRows, tokenComposition } from "../../lib/chartUtils";
 import {
   buildModelUsageBreakdown,
   buildUsageTopProjects,
@@ -25,7 +27,6 @@ import {
 } from "../../lib/tokenDiagnostics";
 import {
   ALL_PROJECTS,
-  APP_FILTER_LABELS,
   LEVEL_CLASS,
   UNASSIGNED,
   addTotals,
@@ -59,22 +60,6 @@ import type {
   T3Overview,
 } from "../../types";
 import type { DetailTab } from "../ProjectDetailPage";
-
-const TOOL_ORDER: TokenSeriesAppFilter[] = [
-  "claude",
-  "codex",
-  "antigravity",
-  "workbuddy",
-  "other",
-];
-
-const TOOL_COLORS: Record<string, string> = {
-  claude: "#3b82f6",
-  codex: "#f59e0b",
-  antigravity: "#10b981",
-  workbuddy: "#8b5cf6",
-  other: "#64748b",
-};
 
 export interface UsageBillingViewProps {
   projects: ProjectView[];
@@ -111,7 +96,7 @@ export function UsageBillingView({
   spanDays,
   report,
   rankings = null,
-  tokenSeries,
+  tokenSeries: rawSeries,
   tokenSeriesLoading,
   source,
   appFilter,
@@ -132,6 +117,7 @@ export function UsageBillingView({
   const [projectFilter, setProjectFilter] = useState<string>(ALL_PROJECTS);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [shareLens, setShareLens] = useState<"engine" | "model">("engine");
+  const [highlightT3, setHighlightT3] = useState(false);
   const [hoveredBucket, setHoveredBucket] = useState<string | null>(null);
 
   const [claudeBoardSessions, setClaudeBoardSessions] = useState<
@@ -226,6 +212,14 @@ export function UsageBillingView({
     void loadAgyQuota();
   }, [loadAgyQuota, refreshNonce]);
 
+  const tokenSeries = useMemo(() => {
+    if (!rawSeries || appFilter === "all") return rawSeries;
+    return {
+      ...rawSeries,
+      rows: filterBillingRows(rawSeries.rows, appFilter),
+      previousRows: filterBillingRows(rawSeries.previousRows, appFilter),
+    };
+  }, [rawSeries, appFilter]);
   const currentRows = useMemo(() => tokenSeries?.rows ?? [], [tokenSeries]);
   const previousRows = useMemo(
     () => tokenSeries?.previousRows ?? [],
@@ -280,28 +274,10 @@ export function UsageBillingView({
       ? ((rangeMetric - prevMetric) / prevMetric) * 100
       : null;
 
-  const toolBreakdown = useMemo(() => {
-    const byApp = new Map<TokenSeriesAppFilter, number>();
-    let grand = 0;
-    for (const row of visibleCurrentRows) {
-      const key: TokenSeriesAppFilter =
-        row.appType === "claude" ||
-        row.appType === "codex" ||
-        row.appType === "antigravity" ||
-        row.appType === "workbuddy"
-          ? row.appType
-          : "other";
-      const val = metricOfTotals(rowTotals(row), mode);
-      if (val <= 0) continue;
-      byApp.set(key, (byApp.get(key) ?? 0) + val);
-      grand += val;
-    }
-    if (grand <= 0) return [];
-    return TOOL_ORDER.filter((app) => (byApp.get(app) ?? 0) > 0).map((app) => {
-      const tokens = byApp.get(app) ?? 0;
-      return { app, tokens, pct: (tokens / grand) * 100 };
-    });
-  }, [visibleCurrentRows, mode]);
+  const toolBreakdown = useMemo(
+    () => engineComposition(visibleCurrentRows, mode),
+    [visibleCurrentRows, mode]
+  );
 
   const modelBreakdown = useMemo(
     () => buildModelUsageBreakdown(rankings?.sessions ?? [], 7),
@@ -661,7 +637,7 @@ export function UsageBillingView({
           </div>
         </div>
 
-        {(toolBreakdown.length > 0 || modelBreakdown.length > 0) && (
+        {(visibleCurrentRows.length > 0 || appFilter !== "all" || modelBreakdown.length > 0) && (
           <div className="border-t border-[var(--border-hairline)] px-5 py-3.5">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
@@ -692,91 +668,42 @@ export function UsageBillingView({
               </div>
               <span className="text-[11px] text-[var(--text-muted)]">
                 {shareLens === "engine"
-                  ? "点击色段或引擎名可按引擎过滤热力图"
+                  ? "点击圆环或引擎名筛选，再次点击取消"
                   : "按跨引擎会话遥测家族归并 · 点击模型下钻会话榜"}
               </span>
             </div>
 
             {shareLens === "engine" ? (
-              toolBreakdown.length > 0 ? (
-                <>
-                  <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--surface-subtle)]">
-                    {toolBreakdown.map((item) => {
-                      const selected = appFilter === item.app;
-                      const dimmed = appFilter !== "all" && !selected;
-                      return (
-                        <button
-                          key={item.app}
-                          type="button"
-                          onClick={() =>
-                            onChangeAppFilter(selected ? "all" : item.app)
-                          }
-                          style={{
-                            width: `${Math.max(item.pct, 1.5)}%`,
-                            backgroundColor:
-                              TOOL_COLORS[item.app] ?? TOOL_COLORS.other,
-                          }}
-                          title={`${APP_FILTER_LABELS[item.app]} · ${formatTokenCount(
-                            item.tokens
-                          )} (${item.pct.toFixed(1)}%)`}
-                          className={`h-full transition-opacity ${
-                            dimmed
-                              ? "opacity-25 hover:opacity-70"
-                              : "opacity-90 hover:opacity-100"
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-4">
-                      {toolBreakdown.map((item) => {
-                        const selected = appFilter === item.app;
-                        return (
-                          <button
-                            key={item.app}
-                            type="button"
-                            onClick={() =>
-                              onChangeAppFilter(selected ? "all" : item.app)
-                            }
-                            className={`inline-flex items-center gap-1.5 transition ${
-                              selected
-                                ? "font-semibold text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            }`}
-                          >
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{
-                                backgroundColor:
-                                  TOOL_COLORS[item.app] ?? TOOL_COLORS.other,
-                              }}
-                            />
-                            <span>{APP_FILTER_LABELS[item.app]}</span>
-                            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                              {item.pct.toFixed(0)}% ·{" "}
-                              {formatTokenCount(item.tokens)}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+              <div className="grid items-center gap-5 lg:grid-cols-2">
+                <div className="min-w-0">
+                  <DonutChart label="引擎算力占比" data={toolBreakdown} formatValue={formatTokenCount}
+                    sublabel={mode === "total" ? "总 Token" : "新增 Token"}
+                    activeKey={highlightT3 ? "t3" : appFilter}
+                    onSelect={key => {
+                      setHighlightT3(key === "t3" && !highlightT3);
+                      if (key !== "t3") onChangeAppFilter(appFilter === key ? "all" : key);
+                    }} />
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                    <span>T3 的 Antigravity 用量已计入 AGY，仅有上下文快照的线程不计入消耗。</span>
                     {appFilter !== "all" && (
-                      <button
-                        type="button"
-                        onClick={() => onChangeAppFilter("all")}
-                        className="text-[11px] font-medium text-[var(--accent)] hover:underline"
-                      >
-                        显示全部引擎
-                      </button>
+                      <button type="button" onClick={() => onChangeAppFilter("all")}
+                        className="font-medium text-[var(--accent)] hover:underline">显示全部引擎</button>
                     )}
                   </div>
-                </>
-              ) : (
-                <div className="text-xs text-[var(--text-muted)]">
-                  当前范围暂无引擎消耗分布
                 </div>
-              )
+                <div className="flex flex-wrap items-center gap-4 lg:border-l lg:border-[var(--border-hairline)] lg:pl-5">
+                  <div className="min-w-44 flex-1">
+                    <h3 className="mb-1 text-xs font-medium text-[var(--text-primary)]">Token 构成 · 含缓存</h3>
+                    <StackedBar label="Token 构成" data={tokenComposition(totals)} legend />
+                  </div>
+                  <DonutChart label="缓存命中率" size={104} sublabel="命中率" legend={false}
+                    center={cacheHitRate === null ? "—" : `${(cacheHitRate * 100).toFixed(1)}%`}
+                    data={[
+                      { key: "hit", label: "缓存读取", value: totals.cacheReadTokens, color: CHART_PALETTE[1] },
+                      { key: "miss", label: "输入及缓存写入", value: totals.inputTokens + totals.cacheCreationTokens, color: "var(--border-strong)" },
+                    ]} />
+                </div>
+              </div>
             ) : modelBreakdown.length > 0 ? (
               <>
                 <div className="flex h-2 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--surface-subtle)]">

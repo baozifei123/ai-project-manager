@@ -640,6 +640,10 @@ impl Database {
         .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM projects WHERE id = ?1", params![project_id])
             .map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "DELETE FROM bookmarks WHERE entity_kind = 'project' AND entity_key = ?1",
+            params![project_id],
+        );
         let _ = conn.execute("DELETE FROM telemetry_git_commits WHERE project_id = ?1", params![project_id]);
         let _ = conn.execute("DELETE FROM telemetry_git_heads WHERE project_id = ?1", params![project_id]);
         conn.commit().map_err(|e| e.to_string())?;
@@ -1401,6 +1405,10 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "DELETE FROM bookmarks WHERE entity_kind = 'project' AND entity_key = ?1",
+            params![id],
+        );
         let _ = conn.execute("DELETE FROM telemetry_git_commits WHERE project_id = ?1", params![id]);
         let _ = conn.execute("DELETE FROM telemetry_git_heads WHERE project_id = ?1", params![id]);
         crate::telemetry::bump_telemetry_epoch();
@@ -4726,6 +4734,24 @@ impl Database {
         Ok(set)
     }
 
+    pub fn list_starred_project_ids(&self) -> Result<HashSet<String>, String> {
+        let conn = self.lock_read()?;
+        let mut stmt = conn
+            .prepare("SELECT entity_key FROM bookmarks WHERE entity_kind = 'project'")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut set = HashSet::new();
+        for ek in rows.flatten() {
+            let trimmed = ek.trim();
+            if !trimmed.is_empty() {
+                set.insert(trimmed.to_string());
+            }
+        }
+        Ok(set)
+    }
+
     pub fn upsert_bookmark(&self, input: UpsertBookmarkInput) -> Result<BookmarkRecord, String> {
         let kind = input.entity_kind.trim().to_ascii_lowercase();
         if kind.is_empty() {
@@ -5701,5 +5727,57 @@ mod tests {
         assert!(db2.remove_bookmark("session", "t3:thr-001").unwrap());
         assert!(!db2.remove_bookmark("session", "t3:thr-001").unwrap());
         assert!(db2.list_bookmarks(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_project_bookmarks_and_orphan_cleanup() {
+        let db = Database::open_in_memory().unwrap();
+        let p1 = db.upsert_discovered_project(r"E:\demo\fav_p1", false).unwrap();
+        let p2 = db.upsert_discovered_project(r"E:\demo\fav_p2", false).unwrap();
+
+        db.upsert_bookmark(UpsertBookmarkInput {
+            entity_kind: "project".to_string(),
+            entity_key: p1.id.clone(),
+            title_snapshot: Some("fav_p1".to_string()),
+            project_id: Some(Some(p1.id.clone())),
+            project_name: Some(Some("fav_p1".to_string())),
+            project_path: Some(Some(p1.path.clone())),
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_bookmark(UpsertBookmarkInput {
+            entity_kind: "project".to_string(),
+            entity_key: p2.id.clone(),
+            title_snapshot: Some("fav_p2".to_string()),
+            project_id: Some(Some(p2.id.clone())),
+            project_name: Some(Some("fav_p2".to_string())),
+            project_path: Some(Some(p2.path.clone())),
+            ..Default::default()
+        })
+        .unwrap();
+        db.upsert_bookmark(UpsertBookmarkInput {
+            entity_kind: "session".to_string(),
+            entity_key: "t3:keep-me".to_string(),
+            title_snapshot: Some("keep session".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let starred = db.list_starred_project_ids().unwrap();
+        assert!(starred.contains(&p1.id));
+        assert!(starred.contains(&p2.id));
+        assert_eq!(starred.len(), 2);
+
+        // delete_project cleans up its project bookmark only
+        db.delete_project(&p1.id).unwrap();
+        let starred_after_del = db.list_starred_project_ids().unwrap();
+        assert!(!starred_after_del.contains(&p1.id));
+        assert!(starred_after_del.contains(&p2.id));
+        assert_eq!(db.list_bookmarks(Some("session")).unwrap().len(), 1);
+
+        // remove_project_from_manager (ignore_project) also cleans up its project bookmark
+        db.remove_project_from_manager(&p2.id).unwrap();
+        assert!(db.list_starred_project_ids().unwrap().is_empty());
+        assert_eq!(db.list_bookmarks(Some("session")).unwrap().len(), 1);
     }
 }

@@ -249,8 +249,8 @@ export function TitleBar({
       {/* Left Zone: Brand + Sidebar Toggle + History Back/Forward */}
       <div className="flex min-w-0 shrink-0 items-center gap-1.5">
         <div className="flex items-center gap-2 pr-1">
-          <BrandLogo className="h-[22px] w-[22px] shrink-0 drop-shadow-2xs" />
-          <span className="hidden text-[12.5px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
+          <BrandLogo adaptive className="h-5 w-5 shrink-0" />
+          <span className="hidden text-[13px] font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
             AI 项目管理器
           </span>
         </div>
@@ -298,17 +298,17 @@ export function TitleBar({
         </div>
       </div>
 
-      {/* Center Zone: Unified Command / Breadcrumb Pill + Quick Capture */}
+      {/* Center Zone: Ghost Command / Breadcrumb Trigger + Quick Capture */}
       <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5 px-2">
         <button
           type="button"
           data-testid="titlebar-command-pill"
           onClick={onOpenCommandPalette}
           title="打开命令面板与跨项目检索 (Ctrl+K)"
-          className="group flex h-7 w-full max-w-[440px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/85 px-2.5 text-[11.5px] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+          className="group flex h-7 w-full max-w-[340px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-transparent px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
-            <Search className="h-3 w-3 shrink-0 opacity-70 transition group-hover:text-[var(--accent)] group-hover:opacity-100" />
+            <Search className="h-3.5 w-3.5 shrink-0 opacity-65 transition group-hover:text-[var(--accent)] group-hover:opacity-100" />
             <span className="shrink-0 font-medium text-[var(--text-secondary)]">
               {tabLabel}
             </span>
@@ -321,11 +321,11 @@ export function TitleBar({
               </>
             ) : (
               <span className="truncate text-[var(--text-muted)]/80">
-                · 搜索项目、会话或命令...
+                · 跳转项目、会话或命令…
               </span>
             )}
           </span>
-          <kbd className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-[var(--text-muted)]">
+          <kbd className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
             Ctrl K
           </kbd>
         </button>
@@ -336,7 +336,7 @@ export function TitleBar({
           onClick={onOpenQuickCapture}
           title="全局快速记待改 (Ctrl+Shift+N)"
           aria-label="快速记待改"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]/85 text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-transparent text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -353,10 +353,10 @@ export function TitleBar({
             title="四引擎实时状态 · 点击直达脉冲雷达"
             className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition ${
               blockedCount > 0
-                ? "border-rose-500/35 bg-rose-500/12 text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] hover:brightness-95"
                 : redlineCount > 0
-                ? "border-amber-500/35 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
-                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/18 dark:text-emerald-300"
+                ? "border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)] hover:brightness-95"
+                : "border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] hover:brightness-95"
             }`}
           >
             <span
@@ -404,7 +404,7 @@ export function TitleBar({
               ) : (
                 <CheckCircle2 className="h-3 w-3 text-emerald-500" />
               )}
-              <span className="font-mono text-[10.5px]">
+              <span className="font-mono text-[11px]">
                 {runningJobsCount > 0 ? `${runningJobsCount}` : `${jobs.length}`}
               </span>
             </button>
@@ -465,7 +465,7 @@ export function TitleBar({
                         </p>
                       )}
                       {job.lines.length > 0 && (
-                        <pre className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-[var(--surface-base)] p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                        <pre className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-[var(--surface-base)] p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
                           {job.lines.slice(-16).join("\n")}
                         </pre>
                       )}
@@ -529,7 +529,7 @@ export function TitleBar({
                       type="button"
                       onClick={() => onRefreshDigest()}
                       title="立即刷新四维全局巡检摘要"
-                      className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                      className="rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     >
                       立即巡检
                     </button>
@@ -586,7 +586,7 @@ export function TitleBar({
                             </div>
                           ))}
                           {globalDigest.deliveryAlerts.length > 3 && (
-                            <p className="text-[10.5px] text-[var(--text-muted)]">
+                            <p className="text-[11px] text-[var(--text-muted)]">
                               其余 {globalDigest.deliveryAlerts.length - 3} 个项目有交付提醒
                             </p>
                           )}
@@ -701,7 +701,7 @@ export function TitleBar({
                             setNotifOpen(false);
                             onRequestCleanTmp();
                           }}
-                          className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700 disabled:opacity-40"
+                          className="rounded-lg border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--tone-warn)] transition hover:brightness-95 disabled:opacity-40"
                         >
                           {tmpCleaning ? "清理中..." : "一键安全清理"}
                         </button>

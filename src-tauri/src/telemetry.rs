@@ -4089,7 +4089,8 @@ pub fn sync_cc_switch_hourly(
     DIRTY_CC_SWITCH.swap(false, Ordering::AcqRel);
 
     let fp = file_stamp_str(cc_switch_db);
-    let (prev_fp, prev_rowid, prev_min_rowid, prev_zone) = db.with_read_conn(|conn| {
+    const CC_SWITCH_HOURLY_SCHEMA_VERSION: &str = "v2-cost-cast";
+    let (prev_fp, prev_rowid, prev_min_rowid, prev_zone, prev_ver) = db.with_read_conn(|conn| {
         Ok((
             get_meta(conn, "cc_switch_fp"),
             get_meta(conn, "cc_switch_last_rowid")
@@ -4099,10 +4100,16 @@ pub fn sync_cc_switch_hourly(
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0),
             get_meta(conn, "cc_switch_tz"),
+            get_meta(conn, "cc_switch_hourly_ver"),
         ))
     })?;
 
-    if !force_full && prev_fp.as_deref() == Some(fp.as_str()) && prev_zone.as_deref() == Some(zone.as_str()) {
+    let ver_matches = prev_ver.as_deref() == Some(CC_SWITCH_HOURLY_SCHEMA_VERSION);
+    if !force_full
+        && ver_matches
+        && prev_fp.as_deref() == Some(fp.as_str())
+        && prev_zone.as_deref() == Some(zone.as_str())
+    {
         if let Ok(mut tz) = last_cc_switch_tz().lock() {
             *tz = zone;
         }
@@ -4126,8 +4133,10 @@ pub fn sync_cc_switch_hourly(
         .unwrap_or((0, 0));
 
     // Rolling retention deletes old rows into `usage_daily_rollups`, advancing `MIN(rowid)` without
-    // lowering `MAX(rowid)`. Trigger full reset whenever `min_rowid > prev_min_rowid` to prevent 2x overlap!
+    // lowering `MAX(rowid)`. Trigger full reset whenever `min_rowid > prev_min_rowid` or schema
+    // version changes (e.g. backfilling real `cost_usd` from TEXT columns) to keep cache exact.
     let full_reset = force_full
+        || !ver_matches
         || prev_zone.as_deref() != Some(zone.as_str())
         || max_rowid < prev_rowid
         || (prev_min_rowid > 0 && min_rowid > prev_min_rowid);
@@ -4136,6 +4145,7 @@ pub fn sync_cc_switch_hourly(
     if !full_reset && max_rowid == prev_rowid {
         db.with_conn(|wconn| {
             set_meta(wconn, "cc_switch_fp", &fp)?;
+            set_meta(wconn, "cc_switch_hourly_ver", CC_SWITCH_HOURLY_SCHEMA_VERSION)?;
             if prev_min_rowid == 0 && min_rowid > 0 {
                 set_meta(wconn, "cc_switch_min_rowid", &min_rowid.to_string())?;
             }
@@ -4152,7 +4162,7 @@ pub fn sync_cc_switch_hourly(
     let sql = if has_cost {
         "SELECT rowid, created_at, app_type, COALESCE(session_id, ''),
                 input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-                COALESCE(total_cost_usd, 0.0)
+                CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
          FROM proxy_request_logs
          WHERE rowid > ?1
            AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
@@ -4187,7 +4197,12 @@ pub fn sync_cc_switch_hourly(
         let outp = r.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
         let cc = r.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
         let cr = r.get::<_, i64>(7).unwrap_or(0).max(0) as u64;
-        let cost = r.get::<_, f64>(8).unwrap_or(0.0).max(0.0);
+        let raw_cost = r.get::<_, f64>(8).unwrap_or(0.0);
+        let cost = if raw_cost.is_finite() {
+            raw_cost.max(0.0)
+        } else {
+            0.0
+        };
 
         let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
             continue;
@@ -4251,6 +4266,7 @@ pub fn sync_cc_switch_hourly(
         set_meta(&tx, "cc_switch_last_rowid", &final_rowid.to_string())?;
         set_meta(&tx, "cc_switch_min_rowid", &min_rowid.to_string())?;
         set_meta(&tx, "cc_switch_tz", &zone)?;
+        set_meta(&tx, "cc_switch_hourly_ver", CC_SWITCH_HOURLY_SCHEMA_VERSION)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })?;

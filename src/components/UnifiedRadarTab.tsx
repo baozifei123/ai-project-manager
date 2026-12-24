@@ -10,6 +10,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  Filter,
   Flame,
   FolderKanban,
   GitBranch,
@@ -21,7 +22,6 @@ import {
   PinOff,
   Play,
   RefreshCw,
-  Search,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -55,7 +55,11 @@ import {
   sessionBookmarkKey,
 } from "../lib/bookmarks";
 import { normalizeWinPathKey } from "../lib/stealthUtils";
-import { engineShortTag } from "../lib/aiEngine";
+import {
+  ENGINE_DOT_CLASS,
+  ENGINE_NEUTRAL_PILL_CLASS,
+  engineShortTag,
+} from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
   classifyT3ContextStatus,
@@ -83,6 +87,7 @@ import type {
 import { BookmarkEditorModal } from "./BookmarkEditorModal";
 import type { ConfirmState } from "./ConfirmModal";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
+import { InlineSelectPopover } from "./InlineSelectPopover";
 import type { SessionProgressTarget } from "./SessionToProgressModal";
 import { StaleArchivePreviewModal } from "./StaleArchivePreviewModal";
 import { T3ThreadPreviewDrawer } from "./t3code/T3ThreadPreviewDrawer";
@@ -92,12 +97,12 @@ const HEARTBEAT_MS = 60_000;
 const STATUS_BADGE: Record<RadarSessionStatus, { label: string; cls: string; pulse?: boolean }> = {
   blocked: {
     label: "待介入",
-    cls: "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/35",
+    cls: "bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] border-[var(--tone-danger-border)]",
     pulse: true,
   },
   running: {
     label: "运行中",
-    cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35",
+    cls: "bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] border-[var(--tone-ok-border)]",
     pulse: true,
   },
   live: {
@@ -106,7 +111,7 @@ const STATUS_BADGE: Record<RadarSessionStatus, { label: string; cls: string; pul
   },
   idle: {
     label: "空闲",
-    cls: "bg-zinc-500/10 text-[var(--text-muted)] border-[var(--border-hairline)]",
+    cls: "bg-[var(--surface-subtle)] text-[var(--text-muted)] border-[var(--border-hairline)]",
   },
   hidden: {
     label: "已归档",
@@ -737,29 +742,25 @@ export function UnifiedRadarTab({
     const bookmark = findSessionBookmark(bookmarkIndex, s);
 
     const saved = sessionArchived(s);
-    const enginePillCls =
-      s.engine === "t3"
-        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-        : s.engine === "codex"
-        ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-        : s.engine === "agy"
-        ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300"
-        : "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300";
     return (
       <div
         key={s.id}
-        className={`pm-card group rounded-xl border transition ${
-          selected.has(s.id)
-            ? "border-[var(--accent-border)] bg-[var(--accent-soft)]/35"
-            : s.status === "blocked"
-            ? "border-rose-500/35 hover:border-rose-500/55"
+        className={`group transition-colors ${
+          s.status === "blocked"
+            ? "border-l-2 border-l-rose-500"
             : s.status === "running"
-            ? "border-emerald-500/30 hover:border-emerald-500/50"
-            : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+            ? "border-l-2 border-l-emerald-500"
+            : ""
+        } ${
+          selected.has(s.id)
+            ? "bg-[var(--row-selected)]"
+            : s.status === "blocked"
+            ? "bg-[var(--tone-danger-soft)]/45 hover:bg-[var(--row-hover)]"
+            : "bg-[var(--surface-panel)] hover:bg-[var(--row-hover)]"
         }`}
       >
         <div
-          className={`flex items-start gap-3 px-3.5 py-2.5 sm:items-center ${
+          className={`flex items-start gap-3 px-4 py-[var(--row-py)] sm:items-center ${
             saved ? "opacity-75 hover:opacity-100" : ""
           }`}
         >
@@ -781,14 +782,15 @@ export function UnifiedRadarTab({
             />
           )}
           <span
-            className={`inline-flex w-11 shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${enginePillCls}`}
+            className={`inline-flex w-16 shrink-0 items-center justify-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${ENGINE_NEUTRAL_PILL_CLASS}`}
           >
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ENGINE_DOT_CLASS[s.engine]}`} />
             {engineShortTag(s.engine)}
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] leading-none font-semibold ${badge.cls}`}
               >
                 {badge.pulse && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
                 {s.status === "blocked" && <Flame className="h-2.5 w-2.5" />}
@@ -796,8 +798,8 @@ export function UnifiedRadarTab({
               </span>
 
               {s.isPinned && (
-                <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-                  <Pin className="h-2.5 w-2.5" />
+                <span className="inline-flex items-center gap-0.5 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-secondary)]">
+                  <Pin className="h-2.5 w-2.5 text-[var(--text-muted)]" />
                   置顶
                 </span>
               )}
@@ -810,14 +812,14 @@ export function UnifiedRadarTab({
                       onInspectProject(s.projectId);
                     }
                   }}
-                  className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:text-[var(--accent)]"
+                  className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-primary)] transition hover:text-[var(--accent)]"
                 >
                   {s.projectName}
                 </button>
               )}
 
               {s.branch && (
-                <span className="inline-flex items-center gap-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                   <GitBranch className="h-3 w-3" />
                   {s.branch}
                 </span>
@@ -850,14 +852,14 @@ export function UnifiedRadarTab({
                               ? `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""} · 已达预警线，点击直跳 T3 查看`
                               : `当前上下文 ${usedLabel}${maxLabel !== "—" ? ` / ${maxLabel}` : ""}`
                       }
-                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold transition ${
+                      className={`rounded-md border px-1.5 py-0.5 font-mono text-[11px] leading-none font-semibold transition ${
                         ctxStatus === "active_critical"
-                          ? "bg-rose-500/18 text-rose-700 ring-1 ring-rose-500/35 hover:bg-rose-500/30 dark:text-rose-300"
+                          ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] hover:brightness-95"
                           : ctxStatus === "active_warn"
-                            ? "bg-amber-500/18 text-amber-800 ring-1 ring-amber-500/35 hover:bg-amber-500/30 dark:text-amber-300"
+                            ? "border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)] hover:brightness-95"
                             : ctxStatus === "zombie_bloated"
-                              ? "bg-violet-500/18 text-violet-700 ring-1 ring-violet-500/35 hover:bg-violet-500/30 dark:text-violet-300"
-                              : "bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              ? "border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              : "border-transparent bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       {usedLabel}
@@ -867,12 +869,12 @@ export function UnifiedRadarTab({
                 })()}
 
               {s.engine === "codex" && s.codexTokensUsed != null && s.codexTokensUsed > 0 && (
-                <span className="rounded-full bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                   {formatTokenCount(s.codexTokensUsed)} tok
                 </span>
               )}
 
-              <span className="ml-auto font-mono text-[10.5px] text-[var(--text-muted)]">
+              <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]">
                 {s.updatedTs ? formatRelativeTime(s.updatedTs) : ""}
               </span>
             </div>
@@ -899,7 +901,7 @@ export function UnifiedRadarTab({
                       setView("favorites");
                       setFavTagFilter(tag);
                     }}
-                    className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.25 text-[10px] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                    className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                   >
                     #{tag}
                   </button>
@@ -911,7 +913,7 @@ export function UnifiedRadarTab({
                     title="点击编辑收藏备注与标签"
                     className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:text-[var(--accent)]"
                   >
-                    <StickyNote className="h-3 w-3 shrink-0 text-amber-500" />
+                    <StickyNote className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                     <span className="truncate">{bookmark.note}</span>
                   </button>
                 )}
@@ -948,9 +950,9 @@ export function UnifiedRadarTab({
             <button
               type="button"
               onClick={() => void handleWakeSession(s)}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition ${
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition ${
                 saved
-                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  ? "border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] hover:brightness-95"
                   : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft-hover)]"
               }`}
             >
@@ -968,10 +970,10 @@ export function UnifiedRadarTab({
                   ? "取消归档（恢复到活跃列表）"
                   : "归档会话（不删对话记录）"
               }
-              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium transition disabled:opacity-45 ${
+              className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition disabled:opacity-45 ${
                 saved
-                  ? "border-emerald-500/30 bg-[var(--surface-base)] text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-300"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300"
+                  ? "border-[var(--tone-ok-border)] bg-[var(--surface-base)] text-[var(--tone-ok)] hover:bg-[var(--tone-ok-soft)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--tone-warn-border)] hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)]"
               }`}
             >
               {saved ? (
@@ -1216,11 +1218,11 @@ export function UnifiedRadarTab({
   return (
     <div className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
       {/* Crisp 2-Row Header matching OverviewPage visual language */}
-      <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-2">
-        {/* Row 1: Title & summary on left; Search + Actions on right */}
+      <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
+        {/* Row 1: Title & summary on left; Filter + Actions on right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="flex items-center gap-1.5 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="flex items-center gap-1.5 text-[18px] leading-6 font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               <Layers className="h-4 w-4 text-[var(--accent)]" />
               <span>会话</span>
             </h1>
@@ -1234,7 +1236,7 @@ export function UnifiedRadarTab({
               {attentionCount > 0 && (
                 <>
                   <span className="opacity-45">·</span>
-                  <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 font-medium text-[var(--tone-ok)]">
                     <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
                     {attentionCount} 进行中
                   </span>
@@ -1260,15 +1262,15 @@ export function UnifiedRadarTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative w-60 sm:w-72">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <div className="relative">
+              <Filter className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 data-search-input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={body.onKeyDown}
-                className="h-7 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                placeholder="搜四引擎会话（含已归档）..."
+                className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-[width,border-color] duration-150 focus:w-64 focus:border-[var(--accent)] focus:outline-none sm:w-56"
+                placeholder="筛选当前会话（含已归档）…"
               />
               {query && (
                 <button
@@ -1287,7 +1289,7 @@ export function UnifiedRadarTab({
               disabled={busy}
               title={`预览并归档超过 ${days} 天未活跃的非运行中空闲会话（全部引擎）`}
               onClick={() => setStalePreviewOpen(true)}
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-amber-500/40 hover:bg-amber-500/8 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--tone-warn-border)] hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)] disabled:opacity-50"
             >
               <Archive className="h-3.5 w-3.5" />
               <span>归档超期 ({days}天)</span>
@@ -1297,7 +1299,7 @@ export function UnifiedRadarTab({
               type="button"
               onClick={onMaintenance}
               title="引擎工具：Worktree 清理、外部会话迁移、Claude 回收站与全文索引重建"
-              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>引擎工具</span>
@@ -1308,7 +1310,7 @@ export function UnifiedRadarTab({
         {/* Row 2: 4-State Tabs + Engine Chips + Project Select + Grouping */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11.5px] font-medium">
+            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs font-medium">
               {(
                 [
                   ["all", "全部", allCount],
@@ -1328,9 +1330,7 @@ export function UnifiedRadarTab({
                     onClick={() => setView(v)}
                     className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 transition ${
                       active
-                        ? v === "favorites"
-                          ? "bg-[var(--surface-panel)] text-amber-600 shadow-2xs dark:text-amber-300"
-                          : "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                        ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -1342,7 +1342,7 @@ export function UnifiedRadarTab({
                       />
                     )}
                     <span>{label}</span>
-                    <span className="font-mono text-[10px] opacity-65">
+                    <span className="font-mono text-[11px] opacity-65">
                       {cnt}
                     </span>
                   </button>
@@ -1359,12 +1359,17 @@ export function UnifiedRadarTab({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setEngineFilter(e)}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                       active
                         ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
+                    {e !== "all" && (
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[e]}`}
+                      />
+                    )}
                     {e === "all"
                       ? "全部引擎"
                       : e === "claude"
@@ -1377,11 +1382,11 @@ export function UnifiedRadarTab({
               })}
             </div>
 
-            <select
-              aria-label="按项目筛选会话"
+            <InlineSelectPopover<string>
+              ariaLabel="按项目筛选会话"
+              title="按项目筛选会话"
               value={project ? normalizeWinPathKey(project.projectPath) : "all"}
-              onChange={(e) => {
-                const val = e.target.value;
+              onChange={(val) => {
                 if (val === "all") {
                   setProject(null);
                   return;
@@ -1395,19 +1400,23 @@ export function UnifiedRadarTab({
                   });
                 }
               }}
-              className={`h-6 max-w-[170px] rounded-lg border px-2 text-[11px] font-medium transition focus:border-[var(--accent)] focus:outline-none ${
+              align="left"
+              menuWidth={224}
+              maxHeight={288}
+              showChevron
+              options={[
+                { value: "all", label: `全部项目 (${projectFilterOptions.length})` },
+                ...projectFilterOptions.map((opt) => ({
+                  value: opt.key,
+                  label: `${opt.projectName} (${opt.count})`,
+                })),
+              ]}
+              triggerClassName={`group/select inline-flex h-6 max-w-[180px] cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition focus:border-[var(--accent)] focus:outline-none ${
                 project
                   ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
-            >
-              <option value="all">全部项目 ({projectFilterOptions.length})</option>
-              {projectFilterOptions.map((opt) => (
-                <option key={opt.key} value={opt.key}>
-                  {opt.projectName} ({opt.count})
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -1517,7 +1526,7 @@ export function UnifiedRadarTab({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-3 pb-24">
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-[var(--space-page-x)] py-[var(--space-page-y)] pb-24">
         {search.searching || loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1539,7 +1548,7 @@ export function UnifiedRadarTab({
               </p>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="pm-card divide-y divide-[var(--border-hairline)]/70 overflow-hidden rounded-xl border border-[var(--border-hairline)]">
               {filteredBookmarks.map((bm) => {
                 const liveItem =
                   sessionByBookmarkKey.get(bm.entityKey) ??
@@ -1550,37 +1559,32 @@ export function UnifiedRadarTab({
                   return renderRow(liveItem);
                 }
                 const eng = (bm.engine || "claude") as AiEngine;
-                const enginePillCls =
-                  eng === "t3"
-                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                    : eng === "codex"
-                    ? "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                    : eng === "agy"
-                    ? "border-cyan-500/25 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300"
-                    : "border-violet-500/25 bg-violet-500/10 text-violet-700 dark:text-violet-300";
                 return (
                   <div
                     key={bm.id}
                     data-testid={`offline-bookmark-${bm.entityKey}`}
-                    className="pm-card rounded-xl border border-dashed border-[var(--border-strong)] px-3.5 py-2.5"
+                    className="bg-[var(--surface-panel)] px-4 py-[var(--row-py)] transition-colors hover:bg-[var(--row-hover)]"
                   >
                     <div className="flex items-start gap-3 sm:items-center">
                       <span
-                        className={`inline-flex w-11 shrink-0 items-center justify-center rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${enginePillCls}`}
+                        className={`inline-flex w-16 shrink-0 items-center justify-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${ENGINE_NEUTRAL_PILL_CLASS}`}
                       >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${ENGINE_DOT_CLASS[eng]}`}
+                        />
                         {engineShortTag(eng)}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center rounded-md border border-zinc-500/25 bg-zinc-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                          <span className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-muted)]">
                             原会话已离线
                           </span>
                           {bm.projectName && (
-                            <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                            <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-secondary)]">
                               {bm.projectName}
                             </span>
                           )}
-                          <span className="ml-auto font-mono text-[10.5px] text-[var(--text-muted)]">
+                          <span className="ml-auto font-mono text-[11px] text-[var(--text-muted)]">
                             收藏于 {bm.createdAt.slice(0, 10)}
                           </span>
                         </div>
@@ -1599,7 +1603,7 @@ export function UnifiedRadarTab({
                                 key={tag}
                                 type="button"
                                 onClick={() => setFavTagFilter(tag)}
-                                className="inline-flex items-center gap-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.25 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                                className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
                               >
                                 #{tag}
                               </button>
@@ -1610,7 +1614,7 @@ export function UnifiedRadarTab({
                                 onClick={() => setEditingBookmark(bm)}
                                 className="inline-flex max-w-full items-center gap-1 truncate rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)]"
                               >
-                                <StickyNote className="h-3 w-3 shrink-0 text-amber-500" />
+                                <StickyNote className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                                 <span className="truncate">{bm.note}</span>
                               </button>
                             )}
@@ -1634,7 +1638,7 @@ export function UnifiedRadarTab({
                             );
                           }}
                           title="复制标题、备注与摘要快照"
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                         >
                           <Copy className="h-3 w-3" />
                           复制快照
@@ -1673,20 +1677,27 @@ export function UnifiedRadarTab({
           )
         ) : (
           <>
-            {groups.map((g) => (
-              <section key={g.id} className="mb-4 space-y-2">
-                {grouped && (
-                  <div className="flex items-center gap-2 rounded-lg bg-[var(--surface-subtle)]/70 px-3 py-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                    <FolderKanban className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <span>{g.title}</span>
-                    <span className="font-mono text-[10.5px] font-normal text-[var(--text-muted)]">
-                      {g.items.length}
-                    </span>
+            <div className="space-y-3">
+              {groups.map((g) => (
+                <section
+                  key={g.id}
+                  className="pm-card overflow-hidden rounded-xl border border-[var(--border-hairline)]"
+                >
+                  {grouped && (
+                    <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-subtle)]/70 px-4 py-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                      <FolderKanban className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>{g.title}</span>
+                      <span className="font-mono text-[11px] font-normal text-[var(--text-muted)]">
+                        {g.items.length}
+                      </span>
+                    </div>
+                  )}
+                  <div className="divide-y divide-[var(--border-hairline)]/70">
+                    {g.items.map((s) => renderRow(byId.get(s.id)!))}
                   </div>
-                )}
-                {g.items.map((s) => renderRow(byId.get(s.id)!))}
-              </section>
-            ))}
+                </section>
+              ))}
+            </div>
             {filtered.length > limit && (
               <div className="pt-2 text-center">
                 <button

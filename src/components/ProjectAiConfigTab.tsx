@@ -30,6 +30,7 @@ import {
   setCachedClaudeProfile,
 } from "../lib/aiConfigCache";
 import { formatEstTokens } from "../lib/aiConfigUtils";
+import { StackedBar } from "./charts";
 import type {
   AiEngine,
   BehaviorLayerSnapshot,
@@ -1477,6 +1478,13 @@ export function ProjectAiConfigTab({
               >
                 收起
               </button>
+            </div>
+            <div className="mb-2">
+              <StackedBar label="常驻上下文 Token 占比" data={[
+                { key: "mcp", label: "MCP", value: contextBudget.mcpTokens },
+                { key: "skills", label: "Skills", value: contextBudget.skillsTokens },
+                { key: "plugins", label: "插件", value: contextBudget.pluginsTokens },
+              ]} />
             </div>
             {topItems.length === 0 ? (
               <p className="text-[11px] text-[var(--text-muted)]">

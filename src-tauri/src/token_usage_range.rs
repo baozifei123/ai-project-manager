@@ -58,14 +58,10 @@ pub(crate) fn norm_path_lower(p: &str) -> String {
         .to_lowercase()
 }
 
-pub(crate) fn match_managed_project<'a>(
-    cwd: Option<&str>,
+fn match_managed_project_direct<'a>(
+    cwd_norm: &str,
     sorted_projects: &'a [(String, &'a ProjectRecord)],
 ) -> Option<&'a ProjectRecord> {
-    let cwd_norm = norm_path_lower(cwd?);
-    if cwd_norm.is_empty() {
-        return None;
-    }
     for (proj_norm, proj) in sorted_projects {
         if cwd_norm == *proj_norm {
             return Some(proj);
@@ -74,6 +70,114 @@ pub(crate) fn match_managed_project<'a>(
             && cwd_norm.as_bytes().get(proj_norm.len()) == Some(&b'\\')
         {
             return Some(proj);
+        }
+    }
+    None
+}
+
+/// Extracts `<project_folder>` from a T3 Code worktree path like
+/// `C:\Users\alice\.t3\worktrees\<project_folder>\<branch-slug>[...]`.
+fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str> {
+    const MARKER: &str = "\\.t3\\worktrees\\";
+    let idx = cwd_norm.find(MARKER)?;
+    let rest = &cwd_norm[idx + MARKER.len()..];
+    let folder = rest.split('\\').next().unwrap_or("").trim();
+    if folder.is_empty() {
+        None
+    } else {
+        Some(folder)
+    }
+}
+
+/// If `cwd` lies inside an on-disk Git linked worktree (`.git` file pointing to
+/// `<main_repo>/.git/worktrees/<name>`), resolves the parent repository root path.
+fn resolve_git_worktree_main_repo(cwd: &str) -> Option<String> {
+    let mut cur = Path::new(cwd);
+    for _ in 0..=2 {
+        let dot_git = cur.join(".git");
+        if dot_git.is_file() {
+            let content = fs::read_to_string(&dot_git).ok()?;
+            let gitdir = content
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+                .trim();
+            if gitdir.is_empty() {
+                return None;
+            }
+            let gd_path = {
+                let p = PathBuf::from(gitdir);
+                if p.is_absolute() {
+                    p
+                } else {
+                    cur.join(p)
+                }
+            };
+            let worktrees_dir = gd_path.parent()?;
+            if !worktrees_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("worktrees"))
+            {
+                return None;
+            }
+            let dot_git_dir = worktrees_dir.parent()?;
+            let repo_root = dot_git_dir.parent()?;
+            return Some(repo_root.to_string_lossy().to_string());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+pub(crate) fn match_managed_project<'a>(
+    cwd: Option<&str>,
+    sorted_projects: &'a [(String, &'a ProjectRecord)],
+) -> Option<&'a ProjectRecord> {
+    let raw_cwd = cwd?;
+    let cwd_norm = norm_path_lower(raw_cwd);
+    if cwd_norm.is_empty() {
+        return None;
+    }
+    if let Some(proj) = match_managed_project_direct(&cwd_norm, sorted_projects) {
+        return Some(proj);
+    }
+
+    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) back to their
+    // managed main project so worktree sessions do not leak into "未归属".
+    if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_norm) {
+        let mut folder_matches: Vec<&'a ProjectRecord> = sorted_projects
+            .iter()
+            .filter(|(_, p)| p.folder_name.to_lowercase() == wt_folder)
+            .map(|(_, p)| *p)
+            .collect();
+        if folder_matches.len() == 1 {
+            return folder_matches.pop();
+        }
+        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
+            let main_norm = norm_path_lower(&main_repo);
+            if let Some(proj) = match_managed_project_direct(&main_norm, sorted_projects) {
+                return Some(proj);
+            }
+        }
+        let mut display_matches: Vec<&'a ProjectRecord> = sorted_projects
+            .iter()
+            .filter(|(_, p)| {
+                p.display_name
+                    .as_deref()
+                    .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
+            })
+            .map(|(_, p)| *p)
+            .collect();
+        if display_matches.len() == 1 {
+            return display_matches.pop();
+        }
+    } else if cwd_norm.contains("\\worktrees\\") {
+        // Support custom `T3CODE_HOME` worktrees whose root directory is not named `.t3`.
+        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
+            let main_norm = norm_path_lower(&main_repo);
+            if let Some(proj) = match_managed_project_direct(&main_norm, sorted_projects) {
+                return Some(proj);
+            }
         }
     }
     None

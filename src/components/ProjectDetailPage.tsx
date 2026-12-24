@@ -28,6 +28,7 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Tag,
   Terminal,
   Trash2,
@@ -148,6 +149,8 @@ export function ProjectDetailPage({
   onStealthChanged,
   onOpenInSessionsCenter,
   onOpenAiAssets,
+  isStarred = false,
+  onToggleStar,
   onBack,
   onProjectUpdated,
   onStageChanged,
@@ -174,6 +177,8 @@ export function ProjectDetailPage({
     engine?: AiEngine
   ) => void;
   onOpenAiAssets?: () => void;
+  isStarred?: boolean;
+  onToggleStar?: (project: ProjectDetail["view"]) => Promise<void> | void;
   onBack: () => void;
   onProjectUpdated: () => void;
   onStageChanged?: (updated: ProjectDetail["view"], prevStage: LifecycleStage) => void;
@@ -1330,6 +1335,30 @@ export function ProjectDetailPage({
                 >
                   <ArchiveRestore className="h-3.5 w-3.5" />
                   <span>恢复项目</span>
+                </button>
+              )}
+              {onToggleStar && (
+                <button
+                  type="button"
+                  data-testid="project-detail-star-btn"
+                  onClick={() => void onToggleStar(view)}
+                  title={
+                    isStarred
+                      ? "取消收藏"
+                      : "收藏项目（不置顶、跨归档保留）"
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                    isStarred
+                      ? "border-amber-500/45 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+                      : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-amber-600 dark:hover:text-amber-300"
+                  }`}
+                >
+                  <Star
+                    className={`h-3 w-3 ${
+                      isStarred ? "fill-amber-500 text-amber-500" : ""
+                    }`}
+                  />
+                  <span>{isStarred ? "已收藏" : "收藏"}</span>
                 </button>
               )}
               {/* Compact Properties Popover */}

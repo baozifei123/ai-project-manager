@@ -1,4 +1,10 @@
-import type { AiEngine, BookmarkRecord, UpsertBookmarkInput } from "../types";
+import {
+  projectTitle,
+  type AiEngine,
+  type BookmarkRecord,
+  type ProjectView,
+  type UpsertBookmarkInput,
+} from "../types";
 import { cwdMatchesProject, normalizeWinPathKey } from "./stealthUtils";
 import type { UnifiedRadarSession } from "./unifiedRadar";
 
@@ -26,6 +32,40 @@ export function buildBookmarkIndex(
     }
   }
   return map;
+}
+
+export function buildProjectBookmarkIndex(
+  bookmarks: BookmarkRecord[]
+): Set<string> {
+  const set = new Set<string>();
+  for (const bm of bookmarks) {
+    if (bm.entityKind !== "project") continue;
+    const key = bm.entityKey.trim();
+    if (key) set.add(key);
+  }
+  return set;
+}
+
+export function buildProjectBookmarkInput(
+  project: Pick<
+    ProjectView,
+    "id" | "displayName" | "folderName" | "path" | "currentFocus" | "updatedAt"
+  >
+): UpsertBookmarkInput {
+  const title = projectTitle(project);
+  const subtitle = project.currentFocus?.trim() || null;
+  return {
+    entityKind: "project",
+    entityKey: project.id,
+    engine: null,
+    rawId: project.id,
+    titleSnapshot: title,
+    subtitleSnapshot: subtitle,
+    projectId: project.id,
+    projectName: title,
+    projectPath: project.path,
+    sourceUpdatedAt: project.updatedAt || null,
+  };
 }
 
 export function findSessionBookmark(

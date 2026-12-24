@@ -4,8 +4,9 @@ import { projectTitle, STAGE_META, type Priority, PRIORITY_META, PRIORITY_ORDER,
 import { getProjectStealthStats } from "../../lib/stealthUtils";
 import { matchProjectAlertStatus } from "../../lib/unifiedRadar";
 import { preventDoubleClickSelection } from "../../lib/clickVsDoubleClick";
-import { GripVertical, Pin, AlertTriangle, Check, Plus, Play, Code2, Terminal, ArchiveRestore, Archive, MoreHorizontal } from "lucide-react";
+import { GripVertical, Pin, Star, AlertTriangle, Check, Plus, Play, Code2, Terminal, ArchiveRestore, Archive, MoreHorizontal } from "lucide-react";
 import { isArchived } from "../../lib/archive";
+import { ENGINE_DOT_CLASS, ENGINE_NEUTRAL_PILL_CLASS } from "../../lib/aiEngine";
 import { summarizeProjectHealthAlert, tagChipClass, describeProjectActivity, describeProjectTemperature } from "../../lib/overviewUtils";
 import { api } from "../../api";
 import { lookupT3ActivityForProject } from "../../lib/sessionLinkage";
@@ -26,14 +27,14 @@ const STAGE_SELECT_OPTIONS = STAGE_ORDER.map((s) => ({
 }));
 
 export const OverviewProjectRow = memo(function OverviewProjectRow({
-  p, checked, inspected, dragOver, menuOpen,
+  p, isStarred = false, checked, inspected, dragOver, menuOpen,
   stealthOverview, draggingProjectId, crossEngineAlerts, canManualReorder,
   rowGesture, setDraggingProjectId, setDragOverProjectId, handleProjectDrop,
   openProjectMenu, batchMode, toggleOne, sortKey,
   visibleCols, claudeEnabled, onStealthChanged, onToast, onOpenProjectInSessions,
   t3Enabled, t3ActivityMap, groupBy, setTagFilter, tagFilter,
   onQuickChangePriority, onQuickChangeStage, onCompleteNextChange, onOpenProject,
-  onBatchDone, onQuickCaptureForProject,
+  onBatchDone, onQuickCaptureForProject, onToggleStar,
   onContinueProject, onOpenEditor, onOpenTerminal, archiveBusy,
   handleArchiveAction,
 }: OverviewRowProps) {
@@ -99,7 +100,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
         e.preventDefault();
         openProjectMenu(p, e.clientX, e.clientY);
       }}
-      className={`group cursor-pointer transition hover:bg-[var(--surface-subtle)]/55 ${
+      className={`group cursor-pointer transition-colors ${
         alertStatus === "blocked"
           ? "border-l-2 border-l-rose-500"
           : alertStatus === "redline"
@@ -108,20 +109,16 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
           ? "border-l-2 border-l-emerald-500"
           : ""
       } ${
-        checked
-          ? "bg-[var(--accent-soft)]"
-          : inspected
-          ? "bg-[var(--accent-soft)]/70 ring-1 ring-inset ring-[var(--accent-border)]"
-          : ""
-      } ${isDragging ? "opacity-45" : ""} ${
-        isDragOver
-          ? "bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent-border)]"
-          : ""
+        checked || inspected || isDragOver
+          ? "bg-[var(--row-selected)]"
+          : "bg-[var(--surface-panel)] hover:bg-[var(--row-hover)]"
+      } ${inspected || isDragOver ? "ring-1 ring-inset ring-[var(--accent-border)]" : ""} ${
+        isDragging ? "opacity-45" : ""
       }`}
     >
       {batchMode && (
         <td
-          className="py-2.5 pr-1 pl-2.5 text-center"
+          className="py-[var(--row-py)] pr-1 pl-2.5 text-center"
           onClick={(e) => e.stopPropagation()}
         >
           <input
@@ -135,7 +132,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
       )}
 
       {/* Project cell */}
-      <td className="relative overflow-hidden py-2 pr-2 pl-4">
+      <td className="relative overflow-hidden py-[var(--row-py)] pr-2 pl-4">
         {canManualReorder && (
           <span
             data-testid={`overview-drag-${p.id}`}
@@ -164,9 +161,9 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
           {p.isPinned && (
             <span
               title="已置顶（右键可取消置顶）"
-              className="inline-flex shrink-0 text-amber-500"
+              className="inline-flex shrink-0 text-[var(--text-muted)]"
             >
-              <Pin className="h-3 w-3 fill-amber-500" />
+              <Pin className="h-3 w-3 fill-current opacity-80" />
             </span>
           )}
           <span
@@ -179,15 +176,41 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
           >
             {title}
           </span>
+          {(isStarred || onToggleStar) && (
+            <button
+              type="button"
+              data-testid={`overview-row-star-${p.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleStar?.(p);
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              title={
+                isStarred
+                  ? "已收藏（点击取消收藏）"
+                  : "收藏项目（不置顶、跨归档保留）"
+              }
+              aria-label={isStarred ? `取消收藏 ${title}` : `收藏 ${title}`}
+              className={`inline-flex shrink-0 items-center justify-center rounded-md p-0.5 transition ${
+                isStarred
+                  ? "text-amber-500 opacity-100 hover:bg-amber-500/12"
+                  : "text-[var(--text-muted)] opacity-0 group-hover:opacity-75 hover:!text-amber-500 hover:!opacity-100 focus-visible:opacity-100"
+              }`}
+            >
+              <Star
+                className={`h-3 w-3 ${isStarred ? "fill-amber-500" : ""}`}
+              />
+            </button>
+          )}
           {isArchived(p) && (
-            <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+            <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-muted)]">
               已归档
             </span>
           )}
           {p.isMissing && (
             <span
               title="目录不可访问，点击进入重定位"
-              className="shrink-0 text-rose-500"
+              className="shrink-0 text-[var(--tone-danger)]"
             >
               <AlertTriangle className="h-3.5 w-3.5" />
             </span>
@@ -209,7 +232,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     focusAlert.severity === "error"
                       ? "bg-rose-500"
-                      : "bg-amber-400/90"
+                      : "bg-amber-500/85"
                   }`}
                 />
               );
@@ -260,9 +283,15 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                   ? `Agent 工作中：${stealthStats.workingLiveCount} 个运行中 / 共 ${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
                   : `Agent 对话中：${stealthStats.liveCount} 个在线会话（点击直达会话中心筛选此项目）`
               }
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10px] leading-4 font-medium transition hover:border-[var(--border-strong)] ${ENGINE_NEUTRAL_PILL_CLASS}`}
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  stealthStats.workingLiveCount > 0
+                    ? "bg-emerald-500"
+                    : ENGINE_DOT_CLASS.claude
+                }`}
+              />
               {stealthStats.liveCount}
             </button>
           )}
@@ -282,13 +311,13 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                     ? `T3 Code：${t3Act.runningThreads} 条运行中 / 共 ${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
                     : `T3 Code：${t3Act.activeThreads} 条活跃线程（点击直达会话中心筛选此项目）`
                 }
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-1.5 py-0 font-mono text-[9.5px] leading-4 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10px] leading-4 font-medium transition hover:border-[var(--border-strong)] ${ENGINE_NEUTRAL_PILL_CLASS}`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
                     t3Act.runningThreads > 0
-                      ? "bg-[var(--accent)]"
-                      : "bg-[var(--accent)]/60"
+                      ? "bg-emerald-500"
+                      : ENGINE_DOT_CLASS.t3
                   }`}
                 />
                 T3·{t3Act.activeThreads}
@@ -298,12 +327,12 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
         </div>
         {((groupBy !== "custom" && p.groupName) ||
           p.tags.length > 0) && (
-          <div className="mt-0.5 flex flex-nowrap items-center gap-1 overflow-hidden">
+          <div className="mt-1 flex flex-nowrap items-center gap-1 overflow-hidden">
             {groupBy !== "custom" && p.groupName && (
               <span
                 data-testid={`project-group-badge-${p.id}`}
                 title={`自定义分组：${p.groupName}（右键可调整分组）`}
-                className="max-w-[84px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-[15px] text-[var(--text-muted)]"
+                className="max-w-[92px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[11px] leading-4 text-[var(--text-muted)]"
               >
                 {p.groupName}
               </span>
@@ -320,10 +349,10 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                   );
                 }}
                 title={`点击按标签 #${t} 筛选`}
-                className={`max-w-[76px] shrink-0 truncate rounded-full border px-1.5 py-0 text-[9.5px] leading-[15px] font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
+                className={`max-w-[84px] shrink-0 truncate rounded-md border px-1.5 py-0 text-[11px] leading-4 font-medium transition hover:border-[var(--border-strong)] ${
                   tagFilter === t
-                    ? "ring-1 ring-[var(--accent)]"
-                    : ""
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : tagChipClass(t)
                 }`}
               >
                 #{t}
@@ -335,7 +364,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
                   .slice(2)
                   .map((t) => `#${t}`)
                   .join(" ")}
-                className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]"
+                className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]"
               >
                 +{p.tags.length - 2}
               </span>
@@ -575,96 +604,105 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
         </td>
       )}
 
-      {/* Sticky Compact Quick Actions + More Menu */}
+      {/* Sticky Compact Quick Actions + More Menu (always-visible low-noise Play + More; seamless opaque bg) */}
       <td
-        className="sticky right-0 z-10 border-l border-[var(--border-hairline)]/45 whitespace-nowrap bg-[var(--surface-panel)] py-2.5 pr-2 pl-1.5 text-right transition-colors group-hover:bg-[var(--surface-subtle)]"
+        className={`pm-sticky-actions-edge sticky right-0 z-10 whitespace-nowrap py-[var(--row-py)] pr-2 pl-1.5 text-right transition-colors ${
+          checked || inspected || isDragOver
+            ? "bg-[var(--row-selected)]"
+            : "bg-[var(--surface-panel)] group-hover:bg-[var(--row-hover)]"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div
           data-row-action-menu
-          className={`inline-flex items-center justify-end gap-0.5 transition-opacity duration-150 ${
-            inspected || menuOpen
-              ? "opacity-100"
-              : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
-          }`}
+          className="inline-flex items-center justify-end gap-0.5"
         >
           {!p.isMissing && (
             <>
+              <div
+                className={`inline-flex items-center gap-0.5 transition-opacity duration-150 ${
+                  inspected || menuOpen
+                    ? "opacity-100"
+                    : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenEditor(p.path)}
+                  title="打开编辑器"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--accent)]"
+                >
+                  <Code2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenTerminal(p.path)}
+                  title="打开终端"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                </button>
+                {isArchived(p) ? (
+                  <button
+                    type="button"
+                    data-testid={`quick-restore-project-${p.id}`}
+                    disabled={archiveBusy}
+                    onClick={() =>
+                      void handleArchiveAction([p], false)
+                    }
+                    title="取消归档（还原上次随项目归档的会话）"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--tone-ok)] transition hover:brightness-95 disabled:opacity-50"
+                  >
+                    <ArchiveRestore className="h-3 w-3" />
+                    恢复
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid={`quick-archive-project-${p.id}`}
+                    disabled={archiveBusy || stealthStats.isProtected}
+                    onClick={() =>
+                      void handleArchiveAction([p], true)
+                    }
+                    title={
+                      stealthStats.isProtected
+                        ? "项目已受保护，请先取消保护后再归档"
+                        : "一键归档项目并连带归档四引擎非运行中会话（可撤销）"
+                    }
+                    className="shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)] disabled:opacity-50"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
               {onContinueProject && (
                 <button
                   type="button"
                   data-testid={`quick-continue-claude-${p.id}`}
                   onClick={() => onContinueProject(p)}
                   title="一键按默认引擎续聊（右键可切换其他引擎）"
-                  className={`shrink-0 rounded-md p-1 transition hover:bg-emerald-500/12 hover:text-emerald-600 dark:hover:text-emerald-400 ${
-                    menuOpen
-                      ? "text-emerald-600 opacity-100"
-                      : "text-[var(--text-muted)] opacity-55 group-hover:opacity-100"
+                  className={`shrink-0 rounded-md p-1 transition hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] ${
+                    inspected || menuOpen
+                      ? "text-[var(--accent)] opacity-100"
+                      : "text-[var(--text-muted)] opacity-45 group-hover:opacity-100 focus-visible:opacity-100"
                   }`}
                 >
                   <Play className="h-3.5 w-3.5" />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => onOpenEditor(p.path)}
-                title="打开编辑器"
-                className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--accent)] ${
-                  menuOpen
-                    ? "opacity-100"
-                    : "opacity-50 group-hover:opacity-100"
-                }`}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenTerminal(p.path)}
-                title="打开终端"
-                className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)] ${
-                  menuOpen
-                    ? "opacity-100"
-                    : "opacity-50 group-hover:opacity-100"
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5" />
-              </button>
             </>
           )}
-          {isArchived(p) ? (
+          {p.isMissing && isArchived(p) && (
             <button
               type="button"
               data-testid={`quick-restore-project-${p.id}`}
               disabled={archiveBusy}
-              onClick={() =>
-                void handleArchiveAction([p], false)
-              }
-              title="取消归档（还原上次随项目归档的会话）"
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 transition hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
+              onClick={() => void handleArchiveAction([p], false)}
+              title="取消归档"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--tone-ok)] transition hover:brightness-95 disabled:opacity-50"
             >
               <ArchiveRestore className="h-3 w-3" />
               恢复
-            </button>
-          ) : (
-            <button
-              type="button"
-              data-testid={`quick-archive-project-${p.id}`}
-              disabled={archiveBusy || stealthStats.isProtected}
-              onClick={() =>
-                void handleArchiveAction([p], true)
-              }
-              title={
-                stealthStats.isProtected
-                  ? "项目已受保护，请先取消保护后再归档"
-                  : "一键归档项目并连带归档四引擎非运行中会话（可撤销）"
-              }
-              className={`shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-amber-500/12 hover:text-amber-600 disabled:opacity-50 dark:hover:text-amber-300 ${
-                menuOpen
-                  ? "opacity-100"
-                  : "opacity-55 group-hover:opacity-100"
-              }`}
-            >
-              <Archive className="h-3.5 w-3.5" />
             </button>
           )}
           <button
@@ -676,9 +714,9 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
             }}
             title="更多操作"
             className={`shrink-0 rounded-md p-1 transition ${
-              menuOpen || isStealthHiddenOnly
+              menuOpen || isStealthHiddenOnly || inspected
                 ? "bg-[var(--surface-subtle)] text-[var(--text-primary)] opacity-100"
-                : "text-[var(--text-muted)] opacity-60 group-hover:opacity-100 hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+                : "text-[var(--text-muted)] opacity-45 group-hover:opacity-100 hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] focus-visible:opacity-100"
             }`}
           >
             <MoreHorizontal className="h-3.5 w-3.5" />

@@ -352,16 +352,27 @@ pub fn relocate_project(
 }
 
 #[tauri::command]
-pub fn delete_project(db: State<'_, Database>, project_id: String) -> Result<(), String> {
-    db.delete_project(&project_id)
+pub fn delete_project(
+    app: AppHandle,
+    db: State<'_, Database>,
+    project_id: String,
+) -> Result<(), String> {
+    db.delete_project(&project_id)?;
+    let _ = app.emit("bookmarks-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
 pub fn remove_project_from_manager(
+    app: AppHandle,
     db: State<'_, Database>,
     project_id: String,
 ) -> Result<bool, String> {
-    db.remove_project_from_manager(&project_id)
+    let removed = db.remove_project_from_manager(&project_id)?;
+    if removed {
+        let _ = app.emit("bookmarks-changed", ());
+    }
+    Ok(removed)
 }
 
 // --- Scan roots & ignored directories ---

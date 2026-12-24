@@ -24,6 +24,7 @@ import {
   Send,
   Settings,
   Sparkles,
+  Star,
   Terminal,
   X,
   Zap,
@@ -36,6 +37,7 @@ import {
   launchEngineWithPrompt,
   resolveEffectiveEngine,
 } from "../lib/aiEngine";
+import { buildProjectBookmarkInput } from "../lib/bookmarks";
 import {
   detectCommandInputMode,
   parseDirectPromptInput,
@@ -71,6 +73,7 @@ interface PaletteItem {
   badge?: string;
   dotClass?: string;
   pinned?: boolean;
+  starred?: boolean;
   project?: ProjectView;
   projectId?: string;
   projectPath?: string;
@@ -160,6 +163,8 @@ export interface CommandPaletteProps {
     stage: LifecycleStage
   ) => Promise<void> | void;
   onTogglePin?: (project: ProjectView) => Promise<void> | void;
+  starredProjectIds?: Set<string>;
+  onToggleStar?: (project: ProjectView) => Promise<void> | void;
   onSelectTab: (tab: NavTab) => void;
   onRefreshAll: () => void;
   onAddManualProject: () => void;
@@ -204,6 +209,8 @@ export function CommandPalette({
   onQuickAddChange,
   onQuickChangeStage,
   onTogglePin,
+  starredProjectIds,
+  onToggleStar,
   onSelectTab,
   onRefreshAll,
   onAddManualProject,
@@ -714,6 +721,31 @@ export function CommandPalette({
             }
           },
         },
+        {
+          id: "drill:toggle-star",
+          kind: "project_action",
+          title: starredProjectIds?.has(p.id) ? "取消收藏该项目" : "收藏该项目",
+          subtitle: starredProjectIds?.has(p.id)
+            ? "当前已收藏（不干扰置顶排序）"
+            : "轻量星标留存，跨归档可检索，不改变置顶顺序",
+          onSelect: () => {
+            const wasStarred = Boolean(starredProjectIds?.has(p.id));
+            onClose();
+            if (onToggleStar) {
+              void onToggleStar(p);
+            } else if (wasStarred) {
+              api
+                .removeBookmark("project", p.id)
+                .then(() => onToast?.(`已取消收藏「${title}」`, "success"))
+                .catch((err) => onToast?.(String(err), "error"));
+            } else {
+              api
+                .upsertBookmark(buildProjectBookmarkInput(p))
+                .then(() => onToast?.(`已收藏「${title}」`, "success"))
+                .catch((err) => onToast?.(String(err), "error"));
+            }
+          },
+        },
         ...(["active", "standby", "inbox", "archived"] as LifecycleStage[])
           .filter((st) => st !== p.stage)
           .map((st) => ({
@@ -775,6 +807,11 @@ export function CommandPalette({
               if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
               const pr = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
               if (pr !== 0) return pr;
+              if (q && starredProjectIds) {
+                const aStar = starredProjectIds.has(a.id);
+                const bStar = starredProjectIds.has(b.id);
+                if (aStar !== bStar) return aStar ? -1 : 1;
+              }
               return (
                 effectiveLastActiveTs(b, stealthOverview, t3ActivityMap) -
                 effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
@@ -782,6 +819,7 @@ export function CommandPalette({
             })
             .filter((p) => {
               if (!q) return !isArchived(p);
+              const starred = Boolean(starredProjectIds?.has(p.id));
               const hay = [
                 p.displayName ?? "",
                 p.folderName,
@@ -790,6 +828,7 @@ export function CommandPalette({
                 p.currentFocus,
                 p.nextChange?.title ?? "",
                 p.tags.join(" "),
+                starred ? "收藏 已收藏 star starred fav favorite" : "",
               ]
                 .join(" ")
                 .toLowerCase();
@@ -799,6 +838,7 @@ export function CommandPalette({
             .map((p) => {
               const pending = p.openChangeCount + p.inProgressChangeCount;
               const subtitleCore = p.nextChange?.title || p.currentFocus || p.path;
+              const starred = Boolean(starredProjectIds?.has(p.id));
               return {
                 id: `proj:${p.id}`,
                 kind: "project",
@@ -810,6 +850,7 @@ export function CommandPalette({
                   pending > 0 ? `${pending} 待改` : STAGE_META[p.stage].shortLabel,
                 dotClass: STAGE_META[p.stage].dotClass,
                 pinned: p.isPinned,
+                starred,
                 project: p,
                 projectId: p.id,
                 projectPath: p.isMissing ? undefined : p.path,
@@ -1166,6 +1207,8 @@ export function CommandPalette({
     onOpenTerminal,
     onOpenExplorer,
     onTogglePin,
+    starredProjectIds,
+    onToggleStar,
     onQuickChangeStage,
     onOpenT3Thread, t3HomeOverride,
     onSelectTab,
@@ -1325,6 +1368,7 @@ export function CommandPalette({
     if (id === "drill:terminal") return <Terminal className="h-3.5 w-3.5 text-amber-500" />;
     if (id === "drill:explorer") return <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />;
     if (id === "drill:toggle-pin") return <Pin className="h-3.5 w-3.5 text-amber-500" />;
+    if (id === "drill:toggle-star") return <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />;
     if (id.startsWith("drill:")) return <ChevronRight className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:capture") return <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />;
     if (id === "act:smart-hide") return <Sparkles className="h-3.5 w-3.5 text-violet-500" />;
@@ -1903,6 +1947,9 @@ export function CommandPalette({
                         <span className="truncate text-xs font-medium">
                           {item.title}
                         </span>
+                        {item.starred && (
+                          <Star className="h-3 w-3 shrink-0 fill-amber-500 text-amber-500" />
+                        )}
                         {stateBadge && (
                           <span
                             className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-medium ${stateBadge.cls}`}

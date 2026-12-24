@@ -1,3 +1,4 @@
+import { StackedBar } from "../charts";
 import {
   Award,
   Calendar,
@@ -633,6 +634,14 @@ export function ShowcaseView({
           </button>
         </div>
       </section>
+
+      {!!summary?.totalIncluded && (
+        <StackedBar label="成果形态占比" activeKey={category}
+          data={SHOWCASE_CATEGORIES.map(c => ({
+            key: c.id, label: c.label, value: summary.byCategory[c.id] ?? 0,
+          }))}
+          onSelect={key => setCategory(key === category ? "all" : key)} />
+      )}
 
       {/* Flagship Hero Strip */}
       {flagshipInfo.items.length > 0 &&

@@ -59,7 +59,7 @@ export const COL_LIMITS: Record<
   focus: { defaultWidth: 214, min: 90, max: 520, flex: true },
   active: { defaultWidth: 66, min: 54, max: 130 },
   changes: { defaultWidth: 48, min: 40, max: 96 },
-  actions: { defaultWidth: 120, min: 116, max: 160 },
+  actions: { defaultWidth: 96, min: 88, max: 144 },
 };
 
 export const FOCUS_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {
@@ -535,21 +535,12 @@ export function isProjectDormant(
   return Number.isFinite(createdSec) && createdSec <= cutoff;
 }
 
-const TAG_CHIP_PALETTE = [
-  "bg-sky-500/12 text-sky-700 border-sky-500/25 dark:text-sky-300",
-  "bg-emerald-500/12 text-emerald-700 border-emerald-500/25 dark:text-emerald-300",
-  "bg-violet-500/12 text-violet-700 border-violet-500/25 dark:text-violet-300",
-  "bg-amber-500/12 text-amber-700 border-amber-500/25 dark:text-amber-300",
-  "bg-rose-500/12 text-rose-700 border-rose-500/25 dark:text-rose-300",
-  "bg-indigo-500/12 text-indigo-700 border-indigo-500/25 dark:text-indigo-300",
-] as const;
+/** Restrained neutral tag chip style (avoids rainbow badge clutter across themes) */
+const NEUTRAL_TAG_CHIP_CLASS =
+  "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]";
 
-export function tagChipClass(tag: string): string {
-  let hash = 0;
-  for (let i = 0; i < tag.length; i++) {
-    hash = (hash * 31 + tag.charCodeAt(i)) >>> 0;
-  }
-  return TAG_CHIP_PALETTE[hash % TAG_CHIP_PALETTE.length];
+export function tagChipClass(_tag: string): string {
+  return NEUTRAL_TAG_CHIP_CLASS;
 }
 
 export interface OverviewSavedView {
@@ -559,6 +550,7 @@ export interface OverviewSavedView {
   search?: string;
   stageFilter?: LifecycleStage | "all";
   includeArchived?: boolean;
+  starredOnly?: boolean;
   healthFilter?: HealthFilter | null;
   attentionOnly?: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
@@ -609,8 +601,21 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     builtin: true,
     stageFilter: "all",
     includeArchived: false,
+    starredOnly: false,
     healthFilter: null,
     attentionOnly: true,
+    agentFilter: null,
+    tagFilter: null,
+  },
+  {
+    id: "builtin:starred",
+    name: "收藏",
+    builtin: true,
+    stageFilter: "all",
+    includeArchived: true,
+    starredOnly: true,
+    healthFilter: null,
+    attentionOnly: false,
     agentFilter: null,
     tagFilter: null,
   },
@@ -620,6 +625,7 @@ export const BUILTIN_OVERVIEW_VIEWS: OverviewSavedView[] = [
     builtin: true,
     stageFilter: "all",
     includeArchived: true,
+    starredOnly: false,
     healthFilter: null,
     attentionOnly: false,
     agentFilter: null,
@@ -631,6 +637,7 @@ export interface OverviewFilterSnapshot {
   search: string;
   stageFilter: LifecycleStage | "all";
   includeArchived?: boolean;
+  starredOnly?: boolean;
   healthFilter: HealthFilter | null;
   attentionOnly: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
@@ -650,6 +657,9 @@ export function matchesSavedView(
     return false;
   }
   if (Boolean(view.includeArchived) !== Boolean(cur.includeArchived)) {
+    return false;
+  }
+  if (Boolean(view.starredOnly) !== Boolean(cur.starredOnly)) {
     return false;
   }
   if (

@@ -33,11 +33,20 @@ struct HourlyFileCheckpoint {
 #[allow(clippy::type_complexity)]
 static JOB_STATE_CWD_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Vec<(String, String)>)>>> =
     OnceLock::new();
+#[allow(clippy::type_complexity)]
+static AGY_CONV_CWD_CACHE: OnceLock<
+    Mutex<HashMap<PathBuf, ((u128, u64, u128, u64), Vec<(String, String, String)>)>>,
+> = OnceLock::new();
 static HOURLY_JSONL_CACHE: OnceLock<Mutex<HashMap<PathBuf, HourlyFileCheckpoint>>> =
     OnceLock::new();
 
 pub(crate) fn clear_in_memory_series_caches() {
     if let Some(m) = JOB_STATE_CWD_CACHE.get() {
+        if let Ok(mut g) = m.lock() {
+            g.clear();
+        }
+    }
+    if let Some(m) = AGY_CONV_CWD_CACHE.get() {
         if let Ok(mut g) = m.lock() {
             g.clear();
         }
@@ -119,7 +128,170 @@ fn matches_app_filter(app_bucket: &str, filter: &str) -> bool {
     filter == "all" || filter == app_bucket
 }
 
-fn build_session_cwd_map(db: &Database, claude_root: &Path) -> HashMap<String, String> {
+fn sqlite_file_stamp(path: &Path) -> (u128, u64, u128, u64) {
+    let meta_of = |p: &Path| -> (u128, u64) {
+        fs::metadata(p)
+            .ok()
+            .map(|m| {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                (mtime, m.len())
+            })
+            .unwrap_or((0, 0))
+    };
+    let (m1, l1) = meta_of(path);
+    let mut wal_os = path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let (m2, l2) = meta_of(Path::new(&wal_os));
+    (m1, l1, m2, l2)
+}
+
+fn read_agy_conv_db_cached(db_path: &Path) -> Vec<(String, String, String)> {
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let stamp = sqlite_file_stamp(db_path);
+    let cache = AGY_CONV_CWD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_stamp, entries)) = guard.get(db_path) {
+            if *cached_stamp == stamp {
+                return entries.clone();
+            }
+        }
+    }
+
+    let Ok(conn) = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = conn.busy_timeout(StdDuration::from_millis(500));
+
+    let has_parent = cc_switch_table_has_column(&conn, "conversation_summaries", "parent_conversation_id");
+    let sql = if has_parent {
+        "SELECT conversation_id, COALESCE(workspace_uris, ''), COALESCE(parent_conversation_id, '')
+         FROM conversation_summaries"
+    } else {
+        "SELECT conversation_id, COALESCE(workspace_uris, ''), ''
+         FROM conversation_summaries"
+    };
+    let mut entries = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(sql) {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(row)) = rows.next() {
+                let cid: String = row.get(0).unwrap_or_default();
+                let cid = cid.trim();
+                if cid.is_empty() {
+                    continue;
+                }
+                let ws_raw: String = row.get(1).unwrap_or_default();
+                let parent: String = row.get(2).unwrap_or_default();
+                let ws = crate::antigravity::parse_workspace_uris(&ws_raw)
+                    .into_iter()
+                    .find(|p| !p.trim().is_empty())
+                    .unwrap_or_default();
+                let parent_trimmed = parent.trim();
+                if !ws.is_empty() || !parent_trimmed.is_empty() {
+                    entries.push((cid.to_string(), ws, parent_trimmed.to_string()));
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(db_path.to_path_buf(), (stamp, entries.clone()));
+    }
+    entries
+}
+
+fn collect_agy_session_cwds(
+    home_dir: Option<&Path>,
+    t3_home: Option<&Path>,
+    out: &mut HashMap<String, String>,
+) {
+    let mut conv_dbs: Vec<PathBuf> = Vec::new();
+    if let Some(t3) = t3_home {
+        let agy_root = t3.join("userdata").join("providers").join("antigravity");
+        if let Ok(entries) = fs::read_dir(&agy_root) {
+            for entry in entries.flatten() {
+                let base = entry.path();
+                if !base.is_dir() {
+                    continue;
+                }
+                let acp_db = base.join("antigravity-acp").join("conversation_summaries.db");
+                if acp_db.is_file() {
+                    conv_dbs.push(acp_db);
+                }
+                let direct_db = base.join("conversation_summaries.db");
+                if direct_db.is_file() {
+                    conv_dbs.push(direct_db);
+                }
+            }
+        }
+    }
+    if let Some(home) = home_dir {
+        let desktop_db = crate::antigravity::agy_desktop_conv_db_path_at(home);
+        if desktop_db.is_file() {
+            conv_dbs.push(desktop_db);
+        }
+        let cli_db = crate::antigravity::agy_cli_conv_db_path_at(home);
+        if cli_db.is_file() {
+            conv_dbs.push(cli_db);
+        }
+    }
+
+    let mut direct_ws: HashMap<String, String> = HashMap::new();
+    let mut parent_map: HashMap<String, String> = HashMap::new();
+    for db_path in conv_dbs {
+        for (cid, ws, parent) in read_agy_conv_db_cached(&db_path) {
+            if !ws.is_empty() {
+                direct_ws.entry(cid.clone()).or_insert(ws);
+            }
+            if !parent.is_empty() {
+                parent_map.entry(cid).or_insert(parent);
+            }
+        }
+    }
+
+    for (cid, ws) in &direct_ws {
+        out.entry(cid.clone()).or_insert_with(|| ws.clone());
+    }
+    // Resolve subagent conversations along `parent_conversation_id` so child sessions
+    // inherit their parent conversation's workspace path.
+    for cid in parent_map.keys() {
+        if direct_ws.contains_key(cid) {
+            continue;
+        }
+        let mut cur = parent_map.get(cid).map(String::as_str);
+        let mut hops = 0u8;
+        while let Some(pid) = cur {
+            if hops >= 16 || pid == cid.as_str() {
+                break;
+            }
+            if let Some(ws) = direct_ws.get(pid) {
+                out.entry(cid.clone()).or_insert_with(|| ws.clone());
+                break;
+            }
+            cur = parent_map.get(pid).map(String::as_str);
+            hops += 1;
+        }
+    }
+}
+
+fn build_session_cwd_map(
+    db: &Database,
+    claude_root: &Path,
+    home_dir: Option<&Path>,
+    t3_home: Option<&Path>,
+) -> HashMap<String, String> {
     let projects_dir = claude_root.join("projects");
     if projects_dir.is_dir() {
         let _ = crate::telemetry::sync_claude_files_at(db, &projects_dir, false);
@@ -132,6 +304,14 @@ fn build_session_cwd_map(db: &Database, claude_root: &Path) -> HashMap<String, S
             }
         }
     }
+    if let Ok(agy_sessions) = crate::telemetry::query_agy_sessions(db) {
+        for s in agy_sessions {
+            if let Some(cwd) = s.cwd.filter(|c| !c.trim().is_empty()) {
+                map.entry(s.id).or_insert(cwd);
+            }
+        }
+    }
+    collect_agy_session_cwds(home_dir, t3_home, &mut map);
     let job_cache = JOB_STATE_CWD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
     for sub in ["jobs", "jobs-stealth"] {
@@ -253,14 +433,29 @@ fn cc_switch_table_has_column(conn: &Connection, table: &str, column: &str) -> b
     rows.any(|r| r.is_ok_and(|c| c.eq_ignore_ascii_case(column)))
 }
 
+#[derive(Debug, Clone, Default)]
+struct CcSwitchAgyCutoff {
+    /// Earliest unix timestamp of any Antigravity request in `cc-switch.db`.
+    min_ts: Option<i64>,
+    /// Earliest local date (`YYYY-MM-DD`) of any Antigravity row in `cc-switch.db`
+    /// (`proxy_request_logs` or `usage_daily_rollups`).
+    min_date: Option<String>,
+}
+
+struct SeriesLookupRoots<'a> {
+    claude_root: &'a Path,
+    home_dir: Option<&'a Path>,
+    t3_home: Option<&'a Path>,
+}
+
 fn query_cc_switch_series(
     db: &Database,
     cc_switch_db: &Path,
-    claude_root: &Path,
+    roots: &SeriesLookupRoots<'_>,
     query: &TokenUsageSeriesQuery,
     now: DateTime<Local>,
     started: Instant,
-) -> Result<TokenUsageSeriesOverview, String> {
+) -> Result<(TokenUsageSeriesOverview, CcSwitchAgyCutoff), String> {
     let conn = open_cc_switch_readonly(cc_switch_db)?;
     let app_filter = query
         .app_filter
@@ -269,7 +464,7 @@ fn query_cc_switch_series(
         .trim()
         .to_ascii_lowercase();
     let app_filter = match app_filter.as_str() {
-        "claude" | "codex" | "workbuddy" | "other" => app_filter,
+        "claude" | "codex" | "antigravity" | "workbuddy" | "other" => app_filter,
         _ => "all".to_string(),
     };
 
@@ -279,7 +474,7 @@ fn query_cc_switch_series(
         .map(|p| (norm_path_lower(&p.path), p))
         .collect();
     sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
-    let session_cwds = build_session_cwd_map(db, claude_root);
+    let session_cwds = build_session_cwd_map(db, roots.claude_root, roots.home_dir, roots.t3_home);
 
     let today = now.date_naive();
     let preset = query.preset.as_str();
@@ -299,6 +494,38 @@ fn query_cc_switch_series(
         })
         .unwrap_or(None)
         .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+
+    // Determine earliest Antigravity coverage in `cc-switch.db` so `merge_t3_agy_turns_into_series`
+    // only backfills strictly earlier history and never double-counts cc-switch Antigravity logs.
+    let proxy_agy_min_ts: Option<i64> = conn
+        .query_row(
+            "SELECT MIN(created_at) FROM proxy_request_logs
+             WHERE LOWER(TRIM(app_type)) IN ('antigravity', 'agy')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    let rollup_agy_min_date: Option<String> = conn
+        .query_row(
+            "SELECT MIN(date) FROM usage_daily_rollups
+             WHERE LOWER(TRIM(app_type)) IN ('antigravity', 'agy')",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .unwrap_or(None);
+    let proxy_agy_min_date = proxy_agy_min_ts
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .map(|dt| dt.format("%Y-%m-%d").to_string());
+    let agy_cutoff_min_date = match (proxy_agy_min_date, rollup_agy_min_date) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let agy_cutoff = CcSwitchAgyCutoff {
+        min_ts: proxy_agy_min_ts,
+        min_date: agy_cutoff_min_date,
+    };
 
     let mut available_apps_set: BTreeSet<String> = BTreeSet::new();
     let mut coverage = TokenRangeCoverage {
@@ -378,7 +605,7 @@ fn query_cc_switch_series(
         let has_cost = cc_switch_table_has_column(&conn, "proxy_request_logs", "total_cost_usd");
         let sql = if has_cost {
             "SELECT created_at, app_type, session_id, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, COALESCE(total_cost_usd, 0.0)
+                    cache_creation_tokens, cache_read_tokens, CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
              FROM proxy_request_logs
              WHERE created_at >= ?1 AND created_at <= ?2
                AND ((input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
@@ -406,7 +633,12 @@ fn query_cc_switch_series(
             let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
             let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
             let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
-            let cost_usd = row.get::<_, f64>(7).unwrap_or(0.0).max(0.0);
+            let raw_cost = row.get::<_, f64>(7).unwrap_or(0.0);
+            let cost_usd = if raw_cost.is_finite() {
+                raw_cost.max(0.0)
+            } else {
+                0.0
+            };
 
             let app_bucket = normalize_app_bucket(&raw_app);
             available_apps_set.insert(app_bucket.to_string());
@@ -427,11 +659,12 @@ fn query_cc_switch_series(
             };
 
             let cwd = sid.as_deref().and_then(|s| session_cwds.get(s)).map(|s| s.as_str());
-            let matched = if app_bucket == "claude" || app_bucket == "codex" {
-                match_managed_project(cwd, &sorted_projects)
-            } else {
-                None
-            };
+            let matched =
+                if app_bucket == "claude" || app_bucket == "codex" || app_bucket == "antigravity" {
+                    match_managed_project(cwd, &sorted_projects)
+                } else {
+                    None
+                };
             let (project_id, project_name) = match matched {
                 Some(p) => (Some(p.id.clone()), project_display(p)),
                 None if app_bucket == "claude" => (None, UNASSIGNED_LABEL.to_string()),
@@ -462,22 +695,25 @@ fn query_cc_switch_series(
         }
 
         coverage.elapsed_ms = started.elapsed().as_millis() as u64;
-        return Ok(TokenUsageSeriesOverview {
-            preset: preset.to_string(),
-            granularity: "hour".to_string(),
-            active_source: "cc_switch".to_string(),
-            cc_switch_available: true,
-            app_filter,
-            available_apps: available_apps_set.into_iter().collect(),
-            buckets,
-            start_label,
-            end_label,
-            previous_start_label: prev_start_label,
-            previous_end_label: prev_end_label,
-            rows: cur_agg.into_values().collect(),
-            previous_rows: prev_agg.into_values().collect(),
-            coverage,
-        });
+        return Ok((
+            TokenUsageSeriesOverview {
+                preset: preset.to_string(),
+                granularity: "hour".to_string(),
+                active_source: "cc_switch".to_string(),
+                cc_switch_available: true,
+                app_filter,
+                available_apps: available_apps_set.into_iter().collect(),
+                buckets,
+                start_label,
+                end_label,
+                previous_start_label: prev_start_label,
+                previous_end_label: prev_end_label,
+                rows: cur_agg.into_values().collect(),
+                previous_rows: prev_agg.into_values().collect(),
+                coverage,
+            },
+            agy_cutoff,
+        ));
     }
 
     // Daily granularity: 14d | 30d | all | custom
@@ -562,11 +798,12 @@ fn query_cc_switch_series(
             } else {
                 session_cwds.get(&r.session_id).map(|s| s.as_str())
             };
-            let matched = if app_bucket == "claude" || app_bucket == "codex" {
-                match_managed_project(cwd, &sorted_projects)
-            } else {
-                None
-            };
+            let matched =
+                if app_bucket == "claude" || app_bucket == "codex" || app_bucket == "antigravity" {
+                    match_managed_project(cwd, &sorted_projects)
+                } else {
+                    None
+                };
             let (project_id, project_name) = match matched {
                 Some(p) => (Some(p.id.clone()), project_display(p)),
                 None if app_bucket == "claude" => (None, UNASSIGNED_LABEL.to_string()),
@@ -606,7 +843,7 @@ fn query_cc_switch_series(
             cc_switch_table_has_column(&conn, "usage_daily_rollups", "total_cost_usd");
         let rollup_sql = if has_rollup_cost {
             "SELECT date, app_type, request_count, input_tokens, output_tokens,
-                    cache_creation_tokens, cache_read_tokens, COALESCE(total_cost_usd, 0.0)
+                    cache_creation_tokens, cache_read_tokens, CAST(COALESCE(total_cost_usd, 0.0) AS REAL)
              FROM usage_daily_rollups
              WHERE date >= ?1 AND date <= ?2 AND date < ?3"
         } else {
@@ -627,7 +864,12 @@ fn query_cc_switch_series(
                     let output = row.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
                     let cc = row.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
                     let cr = row.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
-                    let cost_usd = row.get::<_, f64>(7).unwrap_or(0.0).max(0.0);
+                    let raw_cost = row.get::<_, f64>(7).unwrap_or(0.0);
+                    let cost_usd = if raw_cost.is_finite() {
+                        raw_cost.max(0.0)
+                    } else {
+                        0.0
+                    };
 
                     let app_bucket = normalize_app_bucket(&raw_app);
                     available_apps_set.insert(app_bucket.to_string());
@@ -672,22 +914,25 @@ fn query_cc_switch_series(
     }
 
     coverage.elapsed_ms = started.elapsed().as_millis() as u64;
-    Ok(TokenUsageSeriesOverview {
-        preset: preset.to_string(),
-        granularity: "day".to_string(),
-        active_source: "cc_switch".to_string(),
-        cc_switch_available: true,
-        app_filter,
-        available_apps: available_apps_set.into_iter().collect(),
-        buckets: enumerate_date_buckets(start_date, end_date),
-        start_label: start_str,
-        end_label: end_str,
-        previous_start_label: prev_bounds.as_ref().map(|(ps, _)| ps.clone()),
-        previous_end_label: prev_bounds.as_ref().map(|(_, pe)| pe.clone()),
-        rows: cur_agg.into_values().collect(),
-        previous_rows: prev_agg.into_values().collect(),
-        coverage,
-    })
+    Ok((
+        TokenUsageSeriesOverview {
+            preset: preset.to_string(),
+            granularity: "day".to_string(),
+            active_source: "cc_switch".to_string(),
+            cc_switch_available: true,
+            app_filter,
+            available_apps: available_apps_set.into_iter().collect(),
+            buckets: enumerate_date_buckets(start_date, end_date),
+            start_label: start_str,
+            end_label: end_str,
+            previous_start_label: prev_bounds.as_ref().map(|(ps, _)| ps.clone()),
+            previous_end_label: prev_bounds.as_ref().map(|(_, pe)| pe.clone()),
+            rows: cur_agg.into_values().collect(),
+            previous_rows: prev_agg.into_values().collect(),
+            coverage,
+        },
+        agy_cutoff,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1125,12 +1370,13 @@ fn query_jsonl_daily_series(
 }
 
 /// Merges indexed T3 Antigravity per-turn tokens (`telemetry_t3_agy_turns`) into any
-/// `TokenUsageSeriesOverview` (both `cc_switch` & `claude_jsonl`, hourly & daily, current & previous).
-/// Antigravity does not route through `cc-switch`, so this merge is 100% disjoint (zero double-counting).
+/// `TokenUsageSeriesOverview` (`claude_jsonl` fallback, or strictly earlier dates/timestamps
+/// before `cc-switch.db` began recording Antigravity logs so there is zero double-counting).
 fn merge_t3_agy_turns_into_series(
     db: &Database,
     query: &TokenUsageSeriesQuery,
     overview: &mut TokenUsageSeriesOverview,
+    cc_switch_agy_cutoff: Option<&CcSwitchAgyCutoff>,
     now: DateTime<Local>,
 ) {
     let app_filter = query
@@ -1145,6 +1391,33 @@ fn merge_t3_agy_turns_into_series(
         Ok(t) if !t.is_empty() => t,
         _ => return,
     };
+
+    let is_hourly = overview.granularity == "hour";
+    let eligible_turns: Vec<_> = turns
+        .into_iter()
+        .filter(|t| {
+            let Some(cutoff) = cc_switch_agy_cutoff else {
+                return true;
+            };
+            if is_hourly {
+                cutoff
+                    .min_ts
+                    .is_none_or(|min_ts| t.completed_ts < min_ts)
+            } else {
+                match cutoff.min_date.as_deref() {
+                    Some(min_date) => Local
+                        .timestamp_opt(t.completed_ts, 0)
+                        .single()
+                        .is_some_and(|dt| dt.format("%Y-%m-%d").to_string().as_str() < min_date),
+                    None => true,
+                }
+            }
+        })
+        .collect();
+
+    if eligible_turns.is_empty() {
+        return;
+    }
 
     if !overview.available_apps.iter().any(|a| a == "antigravity") {
         overview.available_apps.push("antigravity".to_string());
@@ -1169,7 +1442,6 @@ fn merge_t3_agy_turns_into_series(
         .collect();
     sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
 
-    let is_hourly = overview.granularity == "hour";
     let (hourly_cur_start, hourly_cur_end, hourly_prev_start, hourly_prev_end) = if is_hourly {
         if query.preset == "today" {
             let today = now.date_naive();
@@ -1191,9 +1463,9 @@ fn merge_t3_agy_turns_into_series(
         (0, 0, 0, 0)
     };
 
-    // For `all` daily preset, if Antigravity turns exist earlier than overview.start_label, extend the timeline
+    // For `all` daily preset, if eligible Antigravity turns exist earlier than overview.start_label, extend the timeline
     if !is_hourly && query.preset == "all" {
-        if let Some(earliest_agy_date) = turns
+        if let Some(earliest_agy_date) = eligible_turns
             .iter()
             .filter_map(|t| Local.timestamp_opt(t.completed_ts, 0).single())
             .map(|dt| dt.date_naive())
@@ -1221,7 +1493,7 @@ fn merge_t3_agy_turns_into_series(
     let mut cur_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
     let mut prev_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
 
-    for t in turns {
+    for t in eligible_turns {
         let Some(dt) = Local.timestamp_opt(t.completed_ts, 0).single() else {
             continue;
         };
@@ -1280,10 +1552,12 @@ fn merge_t3_agy_turns_into_series(
     overview.previous_rows.extend(prev_agg.into_values());
 }
 
-pub fn get_token_usage_series_at(
+pub fn get_token_usage_series_at_with_roots(
     db: &Database,
     claude_root: &Path,
     cc_switch_db: &Path,
+    home_dir: Option<&Path>,
+    t3_home: Option<&Path>,
     query: TokenUsageSeriesQuery,
     now: DateTime<Local>,
 ) -> Result<TokenUsageSeriesOverview, String> {
@@ -1296,11 +1570,18 @@ pub fn get_token_usage_series_at(
         _ => cc_switch_available,
     };
 
-    let mut overview = if use_cc_switch {
-        query_cc_switch_series(db, cc_switch_db, claude_root, &query, now, started)?
+    let (mut overview, agy_cutoff) = if use_cc_switch {
+        let roots = SeriesLookupRoots {
+            claude_root,
+            home_dir,
+            t3_home,
+        };
+        let (ov, cutoff) =
+            query_cc_switch_series(db, cc_switch_db, &roots, &query, now, started)?;
+        (ov, Some(cutoff))
     } else {
         let projects_dir = claude_root.join("projects");
-        if query.preset == "today" || query.preset == "24h" {
+        let ov = if query.preset == "today" || query.preset == "24h" {
             query_jsonl_hourly_series(
                 db,
                 &projects_dir,
@@ -1311,11 +1592,22 @@ pub fn get_token_usage_series_at(
             )?
         } else {
             query_jsonl_daily_series(db, &projects_dir, &query, cc_switch_available, now)?
-        }
+        };
+        (ov, None)
     };
 
-    merge_t3_agy_turns_into_series(db, &query, &mut overview, now);
+    merge_t3_agy_turns_into_series(db, &query, &mut overview, agy_cutoff.as_ref(), now);
     Ok(overview)
+}
+
+pub fn get_token_usage_series_at(
+    db: &Database,
+    claude_root: &Path,
+    cc_switch_db: &Path,
+    query: TokenUsageSeriesQuery,
+    now: DateTime<Local>,
+) -> Result<TokenUsageSeriesOverview, String> {
+    get_token_usage_series_at_with_roots(db, claude_root, cc_switch_db, None, None, query, now)
 }
 
 pub fn get_token_usage_series(
@@ -1325,9 +1617,23 @@ pub fn get_token_usage_series(
     let home = dirs::home_dir().ok_or("无法定位用户主目录")?;
     let claude_root = home.join(".claude");
     let cc_switch_db = home.join(".cc-switch").join("cc-switch.db");
+    let eff_t3_override: Option<String> = db
+        .get_settings()
+        .ok()
+        .map(|s| s.t3code_home_path.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let t3_home = crate::t3code::resolve_t3_home(eff_t3_override.as_deref());
     // Ensure T3 Antigravity turns are up to date (O(Δ), ~0.05ms when desktop watcher is clean)
-    let _ = crate::telemetry::sync_t3_threads_light(db, None, false);
-    get_token_usage_series_at(db, &claude_root, &cc_switch_db, query, Local::now())
+    let _ = crate::telemetry::sync_t3_threads_light(db, eff_t3_override.as_deref(), false);
+    get_token_usage_series_at_with_roots(
+        db,
+        &claude_root,
+        &cc_switch_db,
+        Some(&home),
+        Some(&t3_home),
+        query,
+        Local::now(),
+    )
 }
 
 #[cfg(test)]
@@ -1476,5 +1782,260 @@ mod tests {
         assert_eq!(res_fallback.active_source, "claude_jsonl");
         assert!(!res_fallback.cc_switch_available);
         assert_eq!(res_fallback.buckets.len(), 24);
+    }
+
+    #[test]
+    fn agy_cc_switch_attributes_projects_folds_worktrees_casts_text_cost_and_dedups_t3_turns() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+
+        let proj_alpha_dir = temp.path().join("alpha-app");
+        let proj_beta_dir = temp.path().join("beta-app");
+        fs::create_dir_all(&proj_alpha_dir).unwrap();
+        fs::create_dir_all(&proj_beta_dir).unwrap();
+        let proj_alpha = db
+            .upsert_discovered_project(&proj_alpha_dir.to_string_lossy(), true)
+            .unwrap();
+        let proj_beta = db
+            .upsert_discovered_project(&proj_beta_dir.to_string_lossy(), true)
+            .unwrap();
+
+        let claude_root = temp.path().join("claude");
+        let fake_home = temp.path().join("home");
+        let fake_t3 = fake_home.join(".t3");
+        let acp_dir = fake_t3
+            .join("userdata")
+            .join("providers")
+            .join("antigravity")
+            .join("inst-hash")
+            .join("antigravity-acp");
+        fs::create_dir_all(&acp_dir).unwrap();
+
+        // Build mock T3 AGY conversation_summaries.db with:
+        // - parent-conv -> proj_alpha
+        // - child-subagent (empty workspace_uris, parent = parent-conv) -> inherits proj_alpha
+        // - wt-conv -> ~/.t3/worktrees/beta-app/feat-x -> folds into proj_beta
+        let conv_db_path = acp_dir.join("conversation_summaries.db");
+        let conv_conn = Connection::open(&conv_db_path).unwrap();
+        let alpha_uri = url::Url::from_directory_path(&proj_alpha_dir)
+            .unwrap()
+            .to_string();
+        let wt_beta_path = fake_t3.join("worktrees").join("beta-app").join("feat-x");
+        fs::create_dir_all(&wt_beta_path).unwrap();
+        let wt_beta_uri = url::Url::from_directory_path(&wt_beta_path)
+            .unwrap()
+            .to_string();
+        conv_conn
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    workspace_uris TEXT,
+                    parent_conversation_id TEXT
+                );",
+            )
+            .unwrap();
+        conv_conn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, ?2, '')",
+                rusqlite::params!["parent-conv", serde_json::json!([alpha_uri]).to_string()],
+            )
+            .unwrap();
+        conv_conn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, '', ?2)",
+                rusqlite::params!["child-subagent", "parent-conv"],
+            )
+            .unwrap();
+        conv_conn
+            .execute(
+                "INSERT INTO conversation_summaries VALUES (?1, ?2, '')",
+                rusqlite::params!["wt-conv", serde_json::json!([wt_beta_uri]).to_string()],
+            )
+            .unwrap();
+        drop(conv_conn);
+
+        // Build mock cc-switch.db where total_cost_usd is TEXT (matching real cc-switch.db schema!)
+        let cc_db_path = temp.path().join("cc-switch.db");
+        let cc = Connection::open(&cc_db_path).unwrap();
+        cc.execute_batch(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                status_code INTEGER NOT NULL DEFAULT 200,
+                session_id TEXT,
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE usage_daily_rollups (
+                date TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0'
+             );",
+        )
+        .unwrap();
+
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 12, 0, 0).unwrap();
+        let dec20_ts = Local.with_ymd_and_hms(2026, 12, 20, 10, 0, 0).unwrap().timestamp();
+        let dec24_ts = Local.with_ymd_and_hms(2026, 12, 24, 11, 0, 0).unwrap().timestamp();
+        let dec18_ts = Local.with_ymd_and_hms(2026, 12, 18, 9, 0, 0).unwrap().timestamp();
+
+        // cc-switch has agy logs starting 2026-12-20 (TEXT total_cost_usd!)
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('a1','agy',1000,200,0,8000,'1.25',200,'parent-conv',?1)",
+            rusqlite::params![dec20_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('a2','agy',500,100,0,4000,'0.75',200,'child-subagent',?1)",
+            rusqlite::params![dec24_ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('a3','agy',300,50,0,2000,'0.50',200,'wt-conv',?1)",
+            rusqlite::params![dec24_ts],
+        )
+        .unwrap();
+        // Rollup with TEXT total_cost_usd on an earlier date
+        cc.execute(
+            "INSERT INTO usage_daily_rollups VALUES ('2026-12-10','claude',5,1000,200,0,3000,'2.345')",
+            [],
+        )
+        .unwrap();
+        drop(cc);
+
+        // Insert two telemetry_t3_agy_turns:
+        // - turn-early on 2026-12-18 (strictly before cc-switch agy min date 2026-12-20 -> MUST be kept)
+        // - turn-dup on 2026-12-24 (covered by cc-switch -> MUST be skipped to prevent double-counting!)
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO telemetry_t3_agy_turns
+                 (turn_id, thread_id, workspace_root, completed_at, completed_ts,
+                  input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens)
+                 VALUES (?1,'th1',?2,'2026-12-18T01:00:00Z',?3,700,100,0,2000)",
+                rusqlite::params!["turn-early", &proj_alpha.path, dec18_ts],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO telemetry_t3_agy_turns
+                 (turn_id, thread_id, workspace_root, completed_at, completed_ts,
+                  input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens)
+                 VALUES (?1,'th2',?2,'2026-12-24T03:00:00Z',?3,99999,9999,0,888888)",
+                rusqlite::params!["turn-dup", &proj_alpha.path, dec24_ts],
+            )
+            .map_err(|e| e.to_string())?;
+            // Simulate stale pre-upgrade telemetry_cc_switch_hourly row (cost_usd=0.0, no hourly_ver)
+            conn.execute(
+                "INSERT INTO telemetry_cc_switch_hourly
+                 (hour_bucket, date, app_type, session_id, input_tokens, output_tokens,
+                  cache_creation_tokens, cache_read_tokens, cost_usd, req_count)
+                 VALUES ('2026-12-20 10:00','2026-12-20','antigravity','parent-conv',1000,200,0,8000,0.0,1)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('cc_switch_last_rowid', '3')",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        // 1. Daily 30d query with app_filter = "all"
+        let res_30d = get_token_usage_series_at_with_roots(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            Some(&fake_home),
+            Some(&fake_t3),
+            TokenUsageSeriesQuery {
+                preset: "30d".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+
+        // Auto-backfill must have restored real TEXT costs (not 0.0!)
+        let alpha_agy_rows: Vec<_> = res_30d
+            .rows
+            .iter()
+            .filter(|r| r.project_id.as_deref() == Some(proj_alpha.id.as_str()) && r.app_type == "antigravity")
+            .collect();
+        // Should contain:
+        // - 2026-12-18 (from t3_agy_turns backfill: 2800 tokens, cost 0.0)
+        // - 2026-12-20 (from cc-switch parent-conv: 9200 tokens, cost 1.25)
+        // - 2026-12-24 (from cc-switch child-subagent ONLY: 4600 tokens, cost 0.75 — NO 998886 dup!)
+        assert_eq!(alpha_agy_rows.len(), 3);
+        let alpha_dec24 = alpha_agy_rows.iter().find(|r| r.bucket == "2026-12-24").unwrap();
+        assert_eq!(alpha_dec24.usage.total_tokens(), 4600);
+        assert!((alpha_dec24.usage.cost_usd - 0.75).abs() < 1e-6);
+        let alpha_dec20 = alpha_agy_rows.iter().find(|r| r.bucket == "2026-12-20").unwrap();
+        assert_eq!(alpha_dec20.usage.total_tokens(), 9200);
+        assert!((alpha_dec20.usage.cost_usd - 1.25).abs() < 1e-6);
+        let alpha_dec18 = alpha_agy_rows.iter().find(|r| r.bucket == "2026-12-18").unwrap();
+        assert_eq!(alpha_dec18.usage.total_tokens(), 2800);
+
+        // Worktree session folded into proj_beta with real cost 0.50
+        let beta_row = res_30d
+            .rows
+            .iter()
+            .find(|r| r.project_id.as_deref() == Some(proj_beta.id.as_str()))
+            .expect("worktree agy session should fold into proj_beta");
+        assert_eq!(beta_row.usage.total_tokens(), 2350);
+        assert!((beta_row.usage.cost_usd - 0.50).abs() < 1e-6);
+
+        // Zero unassigned Antigravity rows
+        assert!(
+            !res_30d
+                .rows
+                .iter()
+                .any(|r| r.app_type == "antigravity" && r.project_id.is_none()),
+            "all agy rows should be attributed"
+        );
+
+        // Rollup TEXT total_cost_usd parsed accurately
+        let rollup_row = res_30d
+            .rows
+            .iter()
+            .find(|r| r.is_rollup && r.bucket == "2026-12-10")
+            .unwrap();
+        assert!((rollup_row.usage.cost_usd - 2.345).abs() < 1e-6);
+
+        // 2. Hourly today query with app_filter = "antigravity"
+        let res_today = get_token_usage_series_at_with_roots(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            Some(&fake_home),
+            Some(&fake_t3),
+            TokenUsageSeriesQuery {
+                preset: "today".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("antigravity".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(res_today.app_filter, "antigravity");
+        assert!(res_today.rows.iter().all(|r| r.app_type == "antigravity"));
+        let today_total: u64 = res_today.rows.iter().map(|r| r.usage.total_tokens()).sum();
+        let today_cost: f64 = res_today.rows.iter().map(|r| r.usage.cost_usd).sum();
+        assert_eq!(today_total, 4600 + 2350); // Zero double-counting with turn-dup!
+        assert!((today_cost - 1.25).abs() < 1e-6);
     }
 }

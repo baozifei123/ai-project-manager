@@ -357,7 +357,49 @@ describe("saved views, attention, dormancy & tags", () => {
     const everythingView = BUILTIN_OVERVIEW_VIEWS.find(
       (v) => v.id === "builtin:everything"
     )!;
+    const starredView = BUILTIN_OVERVIEW_VIEWS.find(
+      (v) => v.id === "builtin:starred"
+    )!;
     expect(everythingView.name).toBe("全部");
+    expect(starredView.name).toBe("收藏");
+    expect(starredView.starredOnly).toBe(true);
+    expect(starredView.includeArchived).toBe(true);
+    expect(
+      matchesSavedView(
+        {
+          search: "",
+          stageFilter: "all",
+          includeArchived: true,
+          starredOnly: true,
+          healthFilter: null,
+          attentionOnly: false,
+          agentFilter: null,
+          tagFilter: null,
+          groupBy: "none",
+          sortKey: "active",
+          viewMode: "table",
+        },
+        starredView
+      )
+    ).toBe(true);
+    expect(
+      matchesSavedView(
+        {
+          search: "",
+          stageFilter: "all",
+          includeArchived: true,
+          starredOnly: true,
+          healthFilter: null,
+          attentionOnly: false,
+          agentFilter: null,
+          tagFilter: null,
+          groupBy: "none",
+          sortKey: "active",
+          viewMode: "table",
+        },
+        everythingView
+      )
+    ).toBe(false);
     expect(
       matchesSavedView(
         {

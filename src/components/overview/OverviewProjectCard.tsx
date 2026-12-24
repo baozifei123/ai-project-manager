@@ -4,8 +4,9 @@ import { projectTitle, type Priority, PRIORITY_META, PRIORITY_ORDER, PROJECT_KIN
 import { getProjectStealthStats } from "../../lib/stealthUtils";
 import { matchProjectAlertStatus } from "../../lib/unifiedRadar";
 import { preventDoubleClickSelection } from "../../lib/clickVsDoubleClick";
-import { GripVertical, ShieldCheck, EyeOff, AlertTriangle, Check, Code2, Terminal, ArchiveRestore, Archive, Trash2 } from "lucide-react";
+import { GripVertical, ShieldCheck, Star, EyeOff, AlertTriangle, Check, Code2, Terminal, ArchiveRestore, Archive, Trash2 } from "lucide-react";
 import { isArchived } from "../../lib/archive";
+import { ENGINE_DOT_CLASS, ENGINE_NEUTRAL_PILL_CLASS } from "../../lib/aiEngine";
 import { StageBadge, HealthIconStrip, DeliveryCompactIndicator } from "../HealthBadges";
 import { lookupT3ActivityForProject } from "../../lib/sessionLinkage";
 import { tagChipClass, describeProjectActivity, describeProjectTemperature } from "../../lib/overviewUtils";
@@ -19,13 +20,13 @@ const CARD_PRIORITY_OPTIONS = PRIORITY_ORDER.map((pr) => ({
 }));
 
 export const OverviewProjectCard = memo(function OverviewProjectCard({
-  p, checked, inspected, dragOver, stealthOverview,
+  p, isStarred = false, checked, inspected, dragOver, stealthOverview,
   draggingProjectId, crossEngineAlerts, canManualReorder, rowGesture, setDraggingProjectId,
   setDragOverProjectId, handleProjectDrop, openProjectMenu, batchMode, toggleOne,
   sortKey, onQuickChangePriority, groupBy, t3Enabled, t3ActivityMap,
   setTagFilter, tagFilter, claudeEnabled, onCompleteNextChange,
   onOpenProject, onBatchDone, onToast, onOpenEditor, onOpenTerminal,
-  archiveBusy, handleArchiveAction, onRemoveProject,
+  archiveBusy, handleArchiveAction, onRemoveProject, onToggleStar,
 }: OverviewProjectProps) {
   const title = projectTitle(p);
   const pending =
@@ -86,7 +87,7 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
         e.preventDefault();
         openProjectMenu(p, e.clientX, e.clientY);
       }}
-      className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-4 ${
+      className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-[var(--space-card-p)] ${
         alertStatus === "blocked"
           ? "border-l-2 border-l-rose-500"
           : alertStatus === "redline"
@@ -96,9 +97,9 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
           : ""
       } ${
         checked
-          ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+          ? "border-[var(--accent)] bg-[var(--row-selected)]"
           : inspected
-          ? "border-[var(--accent)] bg-[var(--accent-soft)]/55 ring-1 ring-[var(--accent-border)]"
+          ? "border-[var(--accent)] bg-[var(--row-selected)] ring-1 ring-[var(--accent-border)]"
           : isDragOver
           ? "border-[var(--accent)] ring-1 ring-[var(--accent-border)]"
           : "border-[var(--border-hairline)]"
@@ -145,8 +146,34 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
             >
               {title}
             </h3>
+            {(isStarred || onToggleStar) && (
+              <button
+                type="button"
+                data-testid={`overview-card-star-${p.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleStar?.(p);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title={
+                  isStarred
+                    ? "已收藏（点击取消收藏）"
+                    : "收藏项目（不置顶、跨归档保留）"
+                }
+                aria-label={isStarred ? `取消收藏 ${title}` : `收藏 ${title}`}
+                className={`inline-flex shrink-0 items-center justify-center rounded p-0.5 transition ${
+                  isStarred
+                    ? "text-amber-500 opacity-100 hover:bg-amber-500/12"
+                    : "text-[var(--text-muted)] opacity-0 group-hover:opacity-75 hover:!text-amber-500 hover:!opacity-100 focus-visible:opacity-100"
+                }`}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${isStarred ? "fill-amber-500" : ""}`}
+                />
+              </button>
+            )}
             {isArchived(p) && (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+              <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-muted)]">
                 已归档
               </span>
             )}
@@ -164,29 +191,39 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
             onChange={(next) => onQuickChangePriority(p.id, next)}
             align="left"
             menuWidth={96}
-            triggerClassName={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0 text-[10px] leading-4 font-semibold transition hover:brightness-95 focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
+            triggerClassName={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0 text-[11px] leading-4 font-semibold transition hover:brightness-95 focus:outline-none ${PRIORITY_META[p.priority].badgeClass}`}
           />
           {stealthStats.isProtected && (
             <span
               title="受保护项目（防自动清理与归档）"
-              className="inline-flex shrink-0 text-violet-500"
+              className="inline-flex shrink-0 text-[var(--text-muted)]"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
             </span>
           )}
           {p.groupName && groupBy !== "custom" && (
-            <span className="max-w-[120px] shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[10px] leading-4 text-[var(--text-muted)]">
+            <span className="max-w-[120px] shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0 text-[11px] leading-4 text-[var(--text-muted)]">
               {p.groupName}
             </span>
           )}
           {stealthStats.hidden.length > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-violet-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-violet-700 dark:text-violet-300">
-              <EyeOff className="h-2.5 w-2.5" />
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10px] leading-4 font-medium ${ENGINE_NEUTRAL_PILL_CLASS}`}
+            >
+              <EyeOff className="h-2.5 w-2.5 opacity-75" />
               {stealthStats.hidden.length}
             </span>
           ) : stealthStats.liveCount > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-emerald-700 dark:text-emerald-300">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10px] leading-4 font-medium ${ENGINE_NEUTRAL_PILL_CLASS}`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  stealthStats.workingLiveCount > 0
+                    ? "bg-emerald-500"
+                    : ENGINE_DOT_CLASS.claude
+                }`}
+              />
               {stealthStats.liveCount}
             </span>
           ) : null}
@@ -196,9 +233,15 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
             return (
               <span
                 title={`T3 Code：${t3Act.activeThreads} 条活跃线程`}
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-cyan-500/12 px-1.5 py-0 font-mono text-[10px] leading-4 font-medium text-cyan-700 dark:text-cyan-300"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[10px] leading-4 font-medium ${ENGINE_NEUTRAL_PILL_CLASS}`}
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-cyan-500" />
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    t3Act.runningThreads > 0
+                      ? "bg-emerald-500"
+                      : ENGINE_DOT_CLASS.t3
+                  }`}
+                />
                 T3·{t3Act.activeThreads}
               </span>
             );
@@ -219,10 +262,10 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
                   );
                 }}
                 title={`点击按标签 #${t} 筛选`}
-                className={`rounded-full border px-1.5 py-0 text-[10px] leading-4 font-medium transition hover:brightness-95 ${tagChipClass(t)} ${
+                className={`rounded-md border px-1.5 py-0 text-[11px] leading-4 font-medium transition hover:border-[var(--border-strong)] ${
                   tagFilter === t
-                    ? "ring-1 ring-[var(--accent)]"
-                    : ""
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                    : tagChipClass(t)
                 }`}
               >
                 #{t}

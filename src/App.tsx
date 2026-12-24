@@ -7,6 +7,10 @@ import {
   type SessionView,
 } from "./lib/archive";
 import { getProjectStealthStats } from "./lib/stealthUtils";
+import {
+  buildProjectBookmarkIndex,
+  buildProjectBookmarkInput,
+} from "./lib/bookmarks";
 import { listen } from "@tauri-apps/api/event";
 import { X } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -186,6 +190,11 @@ export function App() {
   const [sessionsInitialSearch, setSessionsInitialSearch] =
     useState<string | null>(null);
   const [sessionBookmarks, setSessionBookmarks] = useState<BookmarkRecord[]>([]);
+  const [projectBookmarks, setProjectBookmarks] = useState<BookmarkRecord[]>([]);
+  const starredProjectIds = useMemo(
+    () => buildProjectBookmarkIndex(projectBookmarks),
+    [projectBookmarks]
+  );
   const [detailInitialTab, setDetailInitialTab] = useState<DetailTab | null>(null);
   const [detailInitialTabNonce, setDetailInitialTabNonce] = useState(0);
   const [assetsAutoCheckNonce, setAssetsAutoCheckNonce] = useState(0);
@@ -264,32 +273,33 @@ export function App() {
   const [bladeWidth, setBladeWidth] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem("ai-pm-blade-width-v1") ?? "0");
-      if (Number.isFinite(saved) && saved >= 320 && saved <= 640) {
+      if (Number.isFinite(saved) && saved >= 340 && saved <= 520) {
         return Math.round(saved);
       }
     } catch {}
-    return 410;
+    return 380;
   });
   const [resizingBlade, setResizingBlade] = useState(false);
 
-  const refreshSessionBookmarks = useCallback(async () => {
+  const refreshBookmarks = useCallback(async () => {
     try {
-      const list = await api.listBookmarks("session");
-      setSessionBookmarks(list);
+      const list = await api.listBookmarks();
+      setSessionBookmarks(list.filter((bm) => bm.entityKind === "session"));
+      setProjectBookmarks(list.filter((bm) => bm.entityKind === "project"));
     } catch {
       // Non-fatal
     }
   }, []);
 
   useEffect(() => {
-    void refreshSessionBookmarks();
+    void refreshBookmarks();
     const unlisten = listen("bookmarks-changed", () => {
-      void refreshSessionBookmarks();
+      void refreshBookmarks();
     }).catch(() => undefined);
     return () => {
       void unlisten.then((stop) => stop?.());
     };
-  }, [refreshSessionBookmarks]);
+  }, [refreshBookmarks]);
 
   const handleOpenFavoritesTab = useCallback(() => {
     setSelectedProjectId(null);
@@ -323,7 +333,7 @@ export function App() {
       let latestW = startW;
 
       const onMove = (ev: MouseEvent) => {
-        latestW = Math.min(640, Math.max(320, Math.round(startW - (ev.clientX - startX))));
+        latestW = Math.min(520, Math.max(340, Math.round(startW - (ev.clientX - startX))));
         setBladeWidth(latestW);
       };
       const onUp = () => {
@@ -1492,6 +1502,100 @@ export function App() {
     }
   };
 
+  const handleToggleStar = async (p: ProjectView) => {
+    const wasStarred = starredProjectIds.has(p.id);
+    const nextStarred = !wasStarred;
+    const prevSnapshot = projectBookmarks;
+    const nowIso = new Date().toISOString();
+    const title = projectTitle(p);
+
+    setProjectBookmarks((prev) =>
+      nextStarred
+        ? [
+            {
+              id: `optimistic:${p.id}`,
+              entityKind: "project",
+              entityKey: p.id,
+              engine: null,
+              rawId: p.id,
+              titleSnapshot: title,
+              subtitleSnapshot: p.currentFocus?.trim() || null,
+              projectId: p.id,
+              projectName: title,
+              projectPath: p.path,
+              sourceUpdatedAt: p.updatedAt || null,
+              note: null,
+              tags: [],
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...prev.filter((bm) => bm.entityKey !== p.id),
+          ]
+        : prev.filter((bm) => bm.entityKey !== p.id)
+    );
+
+    try {
+      if (nextStarred) {
+        const saved = await api.upsertBookmark(buildProjectBookmarkInput(p));
+        setProjectBookmarks((prev) => [
+          saved,
+          ...prev.filter((bm) => bm.entityKey !== p.id),
+        ]);
+      } else {
+        await api.removeBookmark("project", p.id);
+      }
+      pushToast(
+        nextStarred ? `已收藏「${title}」` : `已取消收藏「${title}」`,
+        "success",
+        {
+          label: "撤销",
+          onClick: async () => {
+            try {
+              if (nextStarred) {
+                await api.removeBookmark("project", p.id);
+              } else {
+                await api.upsertBookmark(buildProjectBookmarkInput(p));
+              }
+              await refreshBookmarks();
+            } catch (err) {
+              pushToast(`撤销失败: ${String(err)}`, "error");
+            }
+          },
+        }
+      );
+    } catch (err) {
+      setProjectBookmarks(prevSnapshot);
+      pushToast(`切换收藏失败: ${String(err)}`, "error");
+    }
+  };
+
+  const handleBatchSetStar = async (targets: ProjectView[], starred: boolean) => {
+    if (targets.length === 0) return;
+    const results = await Promise.allSettled(
+      targets.map((p) =>
+        starred
+          ? api.upsertBookmark(buildProjectBookmarkInput(p))
+          : api.removeBookmark("project", p.id)
+      )
+    );
+    const succeeded = results.filter((r) => r.status === "fulfilled").length;
+    const failed = results.length - succeeded;
+    await refreshBookmarks();
+    if (failed > 0) {
+      pushToast(
+        `${starred ? "收藏" : "取消收藏"}完成 ${succeeded} 个，失败 ${failed} 个`,
+        "error"
+      );
+    } else {
+      pushToast(
+        starred
+          ? `已收藏 ${succeeded} 个项目`
+          : `已取消收藏 ${succeeded} 个项目`,
+        "success"
+      );
+    }
+  };
+
   const handleCompleteNextChange = async (p: ProjectView) => {
     const next = p.nextChange;
     if (!next) return;
@@ -2012,6 +2116,8 @@ export function App() {
                   handleOpenProjectInSessions(proj, engine)
                 }
                 onOpenAiAssets={() => handleSelectTab("assets")}
+                isStarred={starredProjectIds.has(selectedProjectId)}
+                onToggleStar={handleToggleStar}
                 onBack={() => {
                   setSelectedProjectId(null);
                   setDetailInitialTab(null);
@@ -2063,6 +2169,9 @@ export function App() {
                     onQuickChangePriority={handleQuickChangePriority}
                     onQuickChangeGroup={handleQuickChangeGroup}
                     onTogglePin={handleTogglePin}
+                    starredProjectIds={starredProjectIds}
+                    onToggleStar={handleToggleStar}
+                    onBatchSetStar={handleBatchSetStar}
                     onToggleProtectProject={handleToggleProtectProject}
                     onToggleHideProject={handleToggleHideProject}
                     onCompleteNextChange={handleCompleteNextChange}
@@ -2109,27 +2218,27 @@ export function App() {
                   if (!inspected) return null;
                   return (
                     <>
-                      {/* Narrow screen backdrop */}
+                      {/* Narrow/medium screen backdrop (< 1280px) */}
                       <div
-                        className="fixed inset-0 z-20 bg-black/35 backdrop-blur-[1px] lg:hidden"
+                        className="fixed inset-0 z-20 bg-black/25 backdrop-blur-[1px] xl:hidden"
                         onClick={() => setInspectedProjectId(null)}
                       />
                       <div
-                        className="pm-blade-in fixed inset-y-0 right-0 z-30 flex w-[min(92vw,410px)] shadow-2xl lg:static lg:z-auto lg:shrink-0 lg:shadow-none"
+                        className="pm-blade-in fixed inset-y-0 right-0 z-30 flex w-[min(92vw,380px)] shadow-2xl xl:static xl:z-auto xl:shrink-0 xl:shadow-none"
                         style={{ width: undefined }}
                       >
-                        {/* Left-edge drag resizer (desktop lg+) */}
+                        {/* Left-edge drag resizer (wide desktop xl+) */}
                         <div
                           data-testid="mission-blade-resizer"
                           onMouseDown={startBladeResize}
                           onDoubleClick={() => {
-                            setBladeWidth(410);
+                            setBladeWidth(380);
                             try {
-                              window.localStorage.setItem("ai-pm-blade-width-v1", "410");
+                              window.localStorage.setItem("ai-pm-blade-width-v1", "380");
                             } catch {}
                           }}
                           title="拖动调整项目速览宽度（双击恢复默认）"
-                          className="group/blade hidden w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-transparent transition hover:bg-[var(--accent-soft)] lg:flex"
+                          className="group/blade hidden w-1.5 shrink-0 cursor-col-resize items-center justify-center bg-transparent transition hover:bg-[var(--accent-soft)] xl:flex"
                         >
                           <div
                             className={`h-8 w-0.5 rounded-full transition ${
@@ -2140,7 +2249,7 @@ export function App() {
                           />
                         </div>
                         <div
-                          className="min-w-0 flex-1 lg:w-[var(--blade-w)]"
+                          className="min-w-0 flex-1 xl:w-[var(--blade-w)]"
                           style={
                             {
                               "--blade-w": `${bladeWidth}px`,
@@ -2170,6 +2279,8 @@ export function App() {
                           }
                           onQuickChangeStage={handleQuickChangeStage}
                           onTogglePin={handleTogglePin}
+                          isStarred={starredProjectIds.has(inspected.id)}
+                          onToggleStar={handleToggleStar}
                           onRecordSessionProgress={setSessionProgressTarget}
                           onStartRelay={setRelayTarget}
                           onProjectMutated={(id) => {
@@ -2214,7 +2325,7 @@ export function App() {
                 initialSearchQuery={sessionsInitialSearch}
                 onClearInitialSearchQuery={() => setSessionsInitialSearch(null)}
                 bookmarks={sessionBookmarks}
-                onBookmarksChanged={() => void refreshSessionBookmarks()}
+                onBookmarksChanged={() => void refreshBookmarks()}
                 onSettingsSaved={(s) => setSettings(s)}
                 onReloadStealth={loadStealthOverview}
                 onRecordSessionProgress={setSessionProgressTarget}
@@ -2464,6 +2575,8 @@ export function App() {
               setSelectedProjectId(null);
             }}
             bookmarks={sessionBookmarks}
+            starredProjectIds={starredProjectIds}
+            onToggleStar={handleToggleStar}
             onOpenBookmarkedSession={handleOpenBookmarkedSession}
             onOpenFavorites={handleOpenFavoritesTab}
             t3HomeOverride={settings.t3codeHomePath?.trim() || null}

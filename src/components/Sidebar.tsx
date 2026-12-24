@@ -12,7 +12,7 @@ import {
   Star,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { engineShortTag } from "../lib/aiEngine";
+import { ENGINE_DOT_CLASS, engineShortTag } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
   matchProjectAlertStatus,
@@ -212,7 +212,7 @@ export function Sidebar({
         combinedAssetsAlertCount > 0 ? combinedAssetsAlertCount : undefined,
       badgeTone:
         combinedAssetsAlertCount > 0
-          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold"
+          ? "border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)] font-semibold"
           : undefined,
       tooltip:
         assetTooltipParts.length > 0
@@ -289,7 +289,7 @@ export function Sidebar({
         onClick={() => onSelectTab(item.id)}
         title={item.tooltip}
         aria-current={active ? "page" : undefined}
-        className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition ${
+        className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition ${
           active
             ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-2xs"
             : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
@@ -344,7 +344,7 @@ export function Sidebar({
           {/* Group 1: Core Flow */}
           <div data-testid="sidebar-group-core">
             {!collapsed && (
-              <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
                 日常
               </div>
             )}
@@ -363,7 +363,7 @@ export function Sidebar({
             }
           >
             {!collapsed && (
-              <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
                 统计与扩展
               </div>
             )}
@@ -382,10 +382,10 @@ export function Sidebar({
                 type="button"
                 data-testid="sidebar-pinned-toggle"
                 onClick={() => setPinsCollapsed((v) => !v)}
-                className="mb-1 flex w-full items-center justify-between px-2 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+                className="mb-1 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
               >
                 <span className="inline-flex items-center gap-1">
-                  <Pin className="h-2.5 w-2.5 text-amber-500" />
+                  <Pin className="h-3 w-3 text-[var(--text-muted)]" />
                   置顶项目
                 </span>
                 {pinsCollapsed ? (
@@ -427,7 +427,7 @@ export function Sidebar({
                         title={`${title}${
                           p.nextChange ? `\n下一步：${p.nextChange.title}` : ""
                         }`}
-                        className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
+                        className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                           isActive
                             ? "bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
                             : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
@@ -443,7 +443,7 @@ export function Sidebar({
                           <span
                             className={`shrink-0 font-mono text-[10px] ${
                               p.highPriorityCount > 0
-                                ? "font-semibold text-rose-500 dark:text-rose-400"
+                                ? "font-semibold text-[var(--tone-danger)]"
                                 : "text-[var(--text-muted)]"
                             }`}
                           >
@@ -471,11 +471,11 @@ export function Sidebar({
                     type="button"
                     data-testid="sidebar-favorites-toggle"
                     onClick={() => setFavsCollapsed((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
                   >
-                    <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                    <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
                     <span>收藏会话</span>
-                    <span className="font-mono text-[9.5px] opacity-75">
+                    <span className="font-mono text-[10px] opacity-75">
                       {bookmarkedSessions.length}
                     </span>
                     {favsCollapsed ? (
@@ -488,7 +488,7 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={onOpenFavorites}
-                      className="text-[10px] font-medium text-[var(--accent)] hover:underline"
+                      className="text-[11px] font-medium text-[var(--accent)] hover:underline"
                     >
                       全部
                     </button>
@@ -508,9 +508,12 @@ export function Sidebar({
                           title={`${bm.titleSnapshot}${
                             bm.note ? `\n备注：${bm.note}` : ""
                           }${bm.projectName ? `\n项目：${bm.projectName}` : ""}`}
-                          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)]/80 hover:text-[var(--text-primary)]"
                         >
-                          <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0 font-mono text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0 font-mono text-[10px] font-medium text-[var(--text-secondary)]">
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[eng]}`}
+                            />
                             {engineShortTag(eng)}
                           </span>
                           <span className="min-w-0 flex-1 truncate">

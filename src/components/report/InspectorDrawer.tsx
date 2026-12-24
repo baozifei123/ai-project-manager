@@ -1,3 +1,4 @@
+import { RadarChart } from "../charts";
 import {
   Archive,
   ArrowUpRight,
@@ -557,6 +558,15 @@ export function InspectorDrawer({
 
         {/* Scrollable Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4 text-xs">
+          <section aria-label="项目五维能力">
+            <RadarChart axes={[
+              { label: "价值", score: p.value.score },
+              { label: "ROI", score: p.roi.score },
+              { label: "健康", score: p.health.score },
+              { label: "潜力", score: p.potential.score },
+              { label: "稳健", score: 100 - p.risk.score, hint: "100 减去风险分" },
+            ]} />
+          </section>
           {/* 1. Quick Review Decision Bar (Anti-Amnesia Closure) */}
           <div className="space-y-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)]/50 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

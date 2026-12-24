@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { BookmarkRecord } from "../types";
 import {
   buildBookmarkIndex,
+  buildProjectBookmarkIndex,
+  buildProjectBookmarkInput,
   buildSessionBookmarkInput,
   collectBookmarkTags,
   filterSessionBookmarks,
@@ -94,5 +96,42 @@ describe("bookmarks helpers", () => {
       { tag: "复盘范例", count: 1 },
       { tag: "架构方案", count: 1 },
     ]);
+  });
+
+  it("builds project bookmark index and snapshot input independently of sessions", () => {
+    const list = [
+      makeBookmark({ id: "bm-sess", entityKind: "session", entityKey: "t3:thr-1" }),
+      makeBookmark({
+        id: "bm-proj-1",
+        entityKind: "project",
+        entityKey: "proj-uuid-1",
+        engine: null,
+        rawId: "proj-uuid-1",
+        titleSnapshot: "参考脚手架",
+      }),
+    ];
+    const projectIndex = buildProjectBookmarkIndex(list);
+    expect([...projectIndex]).toEqual(["proj-uuid-1"]);
+
+    const input = buildProjectBookmarkInput({
+      id: "proj-uuid-2",
+      displayName: "精选工具箱",
+      folderName: "toolbox",
+      path: "E:\\code\\toolbox",
+      currentFocus: "  长期参考模板  ",
+      updatedAt: "2026-12-24T08:00:00Z",
+    });
+    expect(input).toEqual({
+      entityKind: "project",
+      entityKey: "proj-uuid-2",
+      engine: null,
+      rawId: "proj-uuid-2",
+      titleSnapshot: "精选工具箱",
+      subtitleSnapshot: "长期参考模板",
+      projectId: "proj-uuid-2",
+      projectName: "精选工具箱",
+      projectPath: "E:\\code\\toolbox",
+      sourceUpdatedAt: "2026-12-24T08:00:00Z",
+    });
   });
 });

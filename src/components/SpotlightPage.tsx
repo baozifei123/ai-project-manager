@@ -1,10 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { isArchived } from "../lib/archive";
 import { getEnabledEngines } from "../lib/aiEngine";
+import {
+  buildProjectBookmarkIndex,
+  buildProjectBookmarkInput,
+} from "../lib/bookmarks";
 import { applyDocumentTheme } from "../lib/themeSync";
-import type { AppSettings, ProjectView } from "../types";
+import type { AppSettings, BookmarkRecord, ProjectView } from "../types";
 import { CommandPalette } from "./CommandPalette";
 
 const DEFAULT_SPOTLIGHT_SETTINGS: AppSettings = {
@@ -23,6 +27,11 @@ const DEFAULT_SPOTLIGHT_SETTINGS: AppSettings = {
 
 export function SpotlightPage() {
   const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [projectBookmarks, setProjectBookmarks] = useState<BookmarkRecord[]>([]);
+  const starredProjectIds = useMemo(
+    () => buildProjectBookmarkIndex(projectBookmarks),
+    [projectBookmarks]
+  );
   const [settings, setSettings] = useState<AppSettings>(
     DEFAULT_SPOTLIGHT_SETTINGS
   );
@@ -45,15 +54,19 @@ export function SpotlightPage() {
   useEffect(() => applyDocumentTheme(settings), [settings.theme, settings.visualPreset]);
 
   const refreshWarmSnapshot = useCallback(async () => {
-    const [projRes, setRes] = await Promise.allSettled([
+    const [projRes, setRes, bmRes] = await Promise.allSettled([
       api.listProjectsFast(),
       api.getSettings(),
+      api.listBookmarks("project"),
     ]);
     if (projRes.status === "fulfilled") {
       setProjects(projRes.value);
     }
     if (setRes.status === "fulfilled") {
       setSettings(setRes.value);
+    }
+    if (bmRes.status === "fulfilled") {
+      setProjectBookmarks(bmRes.value);
     }
   }, []);
 
@@ -66,6 +79,7 @@ export function SpotlightPage() {
     let disposed = false;
     let unlistenOpened: (() => void) | null = null;
     let unlistenSettings: (() => void) | null = null;
+    let unlistenBookmarks: (() => void) | null = null;
 
     listen<{ initialQuery?: string }>("spotlight-opened", (ev) => {
       const q =
@@ -74,11 +88,17 @@ export function SpotlightPage() {
           : "";
       setInitialQuery(q);
       setFocusNonce((n) => n + 1);
-      // Quietly refresh cached projects in background without blocking 0ms first frame
+      // Quietly refresh cached projects & bookmarks in background without blocking 0ms first frame
       api
         .listProjectsFast()
         .then((rows) => {
           if (!disposed) setProjects(rows);
+        })
+        .catch(() => {});
+      api
+        .listBookmarks("project")
+        .then((rows) => {
+          if (!disposed) setProjectBookmarks(rows);
         })
         .catch(() => {});
     }).then((fn) => {
@@ -98,10 +118,23 @@ export function SpotlightPage() {
       else unlistenSettings = fn;
     });
 
+    listen("bookmarks-changed", () => {
+      api
+        .listBookmarks("project")
+        .then((rows) => {
+          if (!disposed) setProjectBookmarks(rows);
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenBookmarks = fn;
+    });
+
     return () => {
       disposed = true;
       if (unlistenOpened) unlistenOpened();
       if (unlistenSettings) unlistenSettings();
+      if (unlistenBookmarks) unlistenBookmarks();
     };
   }, []);
 
@@ -168,6 +201,15 @@ export function SpotlightPage() {
         onTogglePin={async (p) => {
           await api.updateProject({ id: p.id, isPinned: !p.isPinned });
           api.listProjectsFast().then(setProjects).catch(() => {});
+        }}
+        starredProjectIds={starredProjectIds}
+        onToggleStar={async (p) => {
+          if (starredProjectIds.has(p.id)) {
+            await api.removeBookmark("project", p.id);
+          } else {
+            await api.upsertBookmark(buildProjectBookmarkInput(p));
+          }
+          api.listBookmarks("project").then(setProjectBookmarks).catch(() => {});
         }}
         onSelectTab={(tab) =>
           dispatchMainAction({ type: "select_tab", tab })

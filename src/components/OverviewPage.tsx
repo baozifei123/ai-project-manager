@@ -1,6 +1,7 @@
 import { OverviewProjectRow } from "./overview/OverviewProjectRow";
 import { OverviewProjectCard } from "./overview/OverviewProjectCard";
 import { useItemHandler } from "./overview/overviewProjectProps";
+import { InlineSelectPopover } from "./InlineSelectPopover";
 import { isArchived, runArchive, staleDays } from "../lib/archive";
 import { effectiveLastActiveTs } from "../lib/overviewUtils";
 import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
@@ -29,11 +30,11 @@ import {
   Pin,
   Play,
   Plus,
-  Search,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Table as TableIcon,
   Tag,
   Terminal,
@@ -226,6 +227,8 @@ const OVERVIEW_UI_KEY = "ai-pm-overview-ui-v1";
 interface OverviewUiSnapshot {
   search: string;
   stageFilter: LifecycleStage | "all";
+  includeArchived?: boolean;
+  starredOnly?: boolean;
   healthFilter: HealthFilter | null;
   attentionOnly?: boolean;
   temperatureFilter?: ProjectTemperatureTier | null;
@@ -303,6 +306,9 @@ export interface OverviewPageProps {
   onQuickChangePriority: (id: string, priority: Priority) => void;
   onQuickChangeGroup: (id: string, groupName: string | null) => void;
   onTogglePin: (p: ProjectView) => void;
+  starredProjectIds?: Set<string>;
+  onToggleStar?: (p: ProjectView) => void;
+  onBatchSetStar?: (targets: ProjectView[], starred: boolean) => Promise<void> | void;
   onToggleProtectProject?: (p: ProjectView) => void;
   onToggleHideProject?: (p: ProjectView) => void;
   onCompleteNextChange?: (p: ProjectView) => void;
@@ -344,15 +350,15 @@ function OverviewSearchInput() {
   const { search, setSearch, searchBody } = useContext(OverviewSearchContext)!;
   return (
     <div className="relative">
-      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+      <Filter className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
       <input
         type="text"
         data-search-input
         value={search}
         onKeyDown={searchBody.onKeyDown}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="搜索项目与会话，含已归档"
-        className="h-7 w-48 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition focus:w-60 focus:border-[var(--accent)] focus:outline-none xl:w-56"
+        placeholder="筛选当前列表…"
+        className="h-7 w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-[width,border-color] duration-150 focus:w-56 focus:border-[var(--accent)] focus:outline-none"
       />
       {search && (
         <button
@@ -411,6 +417,9 @@ const OverviewContent = memo(function OverviewContent({
   onQuickChangePriority,
   onQuickChangeGroup,
   onTogglePin,
+  starredProjectIds,
+  onToggleStar,
+  onBatchSetStar,
   onToggleProtectProject,
   onToggleHideProject,
   onCompleteNextChange,
@@ -569,7 +578,12 @@ const OverviewContent = memo(function OverviewContent({
     () => new Set()
   );
   const [archiveBusy, setArchiveBusy] = useState(false);
-  const [showArchivedInMain, setShowArchivedInMain] = useState(false);
+  const [showArchivedInMain, setShowArchivedInMain] = useState<boolean>(
+    Boolean(initialUi.includeArchived)
+  );
+  const [starredOnly, setStarredOnly] = useState<boolean>(
+    Boolean(initialUi.starredOnly)
+  );
   const effectiveStaleDays = staleArchiveDays ?? staleDays();
   const [healthFilter, setHealthFilter] = useState<HealthFilter | null>(
     initialUi.healthFilter ?? null
@@ -650,6 +664,8 @@ const OverviewContent = memo(function OverviewContent({
       const snapshot: OverviewUiSnapshot = {
         search,
         stageFilter,
+        includeArchived: showArchivedInMain,
+        starredOnly,
         healthFilter,
         attentionOnly,
         temperatureFilter,
@@ -674,6 +690,8 @@ const OverviewContent = memo(function OverviewContent({
   }, [
     search,
     stageFilter,
+    showArchivedInMain,
+    starredOnly,
     healthFilter,
     attentionOnly,
     temperatureFilter,
@@ -964,15 +982,19 @@ const OverviewContent = memo(function OverviewContent({
       "builtin:needs_attention": main.filter((p) =>
         hasAnyHealthAttention(p)
       ).length,
+      "builtin:starred": projects.filter(
+        (p) => Boolean(starredProjectIds?.has(p.id)) && !p.isHidden
+      ).length,
       "builtin:everything": projects.length,
     } as Record<string, number>;
-  }, [projects, stealthOverview, t3ActivityMap]);
+  }, [projects, stealthOverview, t3ActivityMap, starredProjectIds]);
 
   const currentViewSnapshot = useMemo(
     () => ({
       search,
       stageFilter,
       includeArchived: showArchivedInMain,
+      starredOnly,
       healthFilter,
       attentionOnly,
       temperatureFilter,
@@ -986,6 +1008,7 @@ const OverviewContent = memo(function OverviewContent({
       search,
       stageFilter,
       showArchivedInMain,
+      starredOnly,
       healthFilter,
       attentionOnly,
       temperatureFilter,
@@ -1001,6 +1024,7 @@ const OverviewContent = memo(function OverviewContent({
     setSearch(v.search ?? "");
     setStageFilter(v.stageFilter ?? "all");
     setShowArchivedInMain(Boolean(v.includeArchived));
+    setStarredOnly(Boolean(v.starredOnly));
     setHealthFilter(v.healthFilter ?? null);
     setAttentionOnly(Boolean(v.attentionOnly));
     setTemperatureFilter(v.temperatureFilter ?? null);
@@ -1022,6 +1046,7 @@ const OverviewContent = memo(function OverviewContent({
       search: search.trim(),
       stageFilter,
       includeArchived: showArchivedInMain,
+      starredOnly,
       healthFilter,
       attentionOnly,
       temperatureFilter,
@@ -1061,7 +1086,12 @@ const OverviewContent = memo(function OverviewContent({
     const q = search.trim().toLowerCase();
     const nowSec = Math.floor(Date.now() / 1000);
     const list = projects.filter((p) => {
-      if (!showArchivedInMain && isArchived(p)) return false;
+      if (starredOnly) {
+        if (!starredProjectIds?.has(p.id)) return false;
+        if (!q && p.isHidden) return false;
+      } else if (!showArchivedInMain && isArchived(p)) {
+        return false;
+      }
       if (!q && stageFilter !== "all" && p.stage !== stageFilter) return false;
       if (healthFilter && !matchesHealthFilter(p, healthFilter)) {
         return false;
@@ -1117,6 +1147,8 @@ const OverviewContent = memo(function OverviewContent({
     search,
     stageFilter,
     showArchivedInMain,
+    starredOnly,
+    starredProjectIds,
     healthFilter,
     attentionOnly,
     temperatureFilter,
@@ -1672,6 +1704,7 @@ const OverviewContent = memo(function OverviewContent({
   const itemProps = {
     stealthOverview, crossEngineAlerts, t3ActivityMap, onOpenProject, onQuickChangePriority,
     onCompleteNextChange, onBatchDone, onToast, onOpenEditor, onOpenTerminal, onRemoveProject,
+    onToggleStar,
     canManualReorder, draggingProjectId, rowGesture, setDraggingProjectId, setDragOverProjectId,
     openProjectMenu, batchMode, sortKey, groupBy, tagFilter, setTagFilter,
     claudeEnabled, t3Enabled, archiveBusy, handleArchiveAction,
@@ -1687,11 +1720,11 @@ const OverviewContent = memo(function OverviewContent({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {/* Clean 2-Row Linear/Notion-Style Header */}
-      <div className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-5 py-1.5">
+      <div className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         {/* Row 1: Title + Calm Counter on Left; Search + Import + New on Right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="text-[18px] leading-6 font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               项目
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -1719,7 +1752,7 @@ const OverviewContent = memo(function OverviewContent({
                     <strong
                       className={`font-mono ${
                         summaryStats.highChanges > 0
-                          ? "text-rose-500"
+                          ? "text-[var(--tone-danger)]"
                           : "text-[var(--accent)]"
                       }`}
                     >
@@ -1735,12 +1768,12 @@ const OverviewContent = memo(function OverviewContent({
           <div className="flex items-center gap-1.5">
             {maintenancePlans.length > 0 && (
               <button type="button" data-testid="overview-batch-remediation"
-                className="h-7 rounded-lg bg-[var(--accent-soft)] px-2 text-[11.5px] font-medium text-[var(--accent)] hover:brightness-95"
+                className="h-7 rounded-lg bg-[var(--accent-soft)] px-2.5 text-xs font-medium text-[var(--accent)] hover:brightness-95"
                 onClick={() => setBatchPlans(maintenancePlans)}>
                 一键批量整改 ({maintenancePlans.length})
               </button>
             )}
-            {/* Search */}
+            {/* List Filter */}
             <OverviewSearchInput />
 
             {/* Fallback manual import (auto-discovery handles everyday projects) */}
@@ -1758,7 +1791,7 @@ const OverviewContent = memo(function OverviewContent({
             <button
               type="button"
               onClick={onNewProject}
-              className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-3 text-xs font-medium shadow-xs"
+              className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium shadow-xs"
             >
               <Plus className="h-3.5 w-3.5" />
               新建
@@ -1777,6 +1810,7 @@ const OverviewContent = memo(function OverviewContent({
               const active = matchesSavedView(currentViewSnapshot, v);
               const count = builtinViewCounts[v.id];
               const isLive = v.id === "builtin:live_agents";
+              const isStarView = v.id === "builtin:starred";
               return (
                 <button
                   key={v.id}
@@ -1788,11 +1822,13 @@ const OverviewContent = memo(function OverviewContent({
                       ? "展示全部项目（包含已归档项目）"
                       : v.id === "builtin:all"
                       ? "展示当前未归档的活跃项目"
+                      : v.id === "builtin:starred"
+                      ? "展示已收藏项目（自动包含已归档项目，不干扰置顶顺序）"
                       : v.id === "builtin:needs_attention"
                       ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
                       : undefined
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs font-medium transition ${
                     active
                       ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -1807,9 +1843,18 @@ const OverviewContent = memo(function OverviewContent({
                       }`}
                     />
                   )}
+                  {isStarView && (
+                    <Star
+                      className={`h-3 w-3 ${
+                        active || (count ?? 0) > 0
+                          ? "fill-amber-500 text-amber-500"
+                          : "text-[var(--text-muted)]/70"
+                      }`}
+                    />
+                  )}
                   <span>{v.name}</span>
                   {typeof count === "number" && (
-                    <span className="font-mono text-[10.5px] opacity-60">
+                    <span className="font-mono text-[11px] opacity-60">
                       {count}
                     </span>
                   )}
@@ -1822,7 +1867,7 @@ const OverviewContent = memo(function OverviewContent({
               return (
                 <div
                   key={v.id}
-                  className={`inline-flex items-center rounded-md border text-[11.5px] font-medium transition ${
+                  className={`inline-flex items-center rounded-lg border text-xs font-medium transition ${
                     active
                       ? "pm-pill-active"
                       : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
@@ -1841,7 +1886,7 @@ const OverviewContent = memo(function OverviewContent({
                     data-testid={`delete-saved-view-${v.id}`}
                     onClick={() => handleDeleteCustomView(v.id, v.name)}
                     title={`删除视图「${v.name}」`}
-                    className="rounded-r-md py-0.5 pr-1.5 pl-0.5 text-[var(--text-muted)] opacity-55 transition hover:text-rose-500 hover:opacity-100"
+                    className="rounded-r-lg py-0.5 pr-1.5 pl-0.5 text-[var(--text-muted)] opacity-55 transition hover:text-rose-500 hover:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -1977,10 +2022,11 @@ const OverviewContent = memo(function OverviewContent({
               </button>
             </div>
 
-            {/* 2. Consolidated Filter Popover (Stage + Tags + Agent State + Health/Delivery) */}
+            {/* 2. Consolidated Filter Popover (Stage + Starred + Tags + Agent State + Health/Delivery) */}
             {(() => {
               const filterCount =
                 (stageFilter !== "all" ? 1 : 0) +
+                (starredOnly ? 1 : 0) +
                 (tagFilter ? 1 : 0) +
                 (healthFilter ? 1 : 0) +
                 (temperatureFilter ? 1 : 0) +
@@ -1994,7 +2040,7 @@ const OverviewContent = memo(function OverviewContent({
                       setDisplayOpen(false);
                       setFilterOpen((v) => !v);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                       filterCount > 0
                         ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2060,6 +2106,39 @@ const OverviewContent = memo(function OverviewContent({
                             );
                           })}
                         </div>
+                      </div>
+
+                      {/* Section 1.5: Starred */}
+                      <div className="border-t border-[var(--border-hairline)] pt-2.5">
+                        <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                          收藏星标
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="filter-starred-only"
+                          onClick={() => {
+                            const next = !starredOnly;
+                            setStarredOnly(next);
+                            if (next) setShowArchivedInMain(true);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                            starredOnly
+                              ? "border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                          }`}
+                        >
+                          <Star
+                            className={`h-3 w-3 ${
+                              starredOnly
+                                ? "fill-amber-500 text-amber-500"
+                                : "text-amber-500/80"
+                            }`}
+                          />
+                          <span>仅看已收藏（含已归档）</span>
+                          <span className="font-mono text-[10px] opacity-65">
+                            {builtinViewCounts["builtin:starred"] ?? 0}
+                          </span>
+                        </button>
                       </div>
 
                       {/* Section 2: Project Tags */}
@@ -2276,7 +2355,7 @@ const OverviewContent = memo(function OverviewContent({
                       setDisplayOpen((v) => !v);
                     }}
                     title="排序、分组、列显示设置"
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                       displayCustomized
                         ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2296,54 +2375,54 @@ const OverviewContent = memo(function OverviewContent({
                     >
                       {/* Sort */}
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                           <ArrowUpDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                           排序方式
                         </span>
-                        <select
-                          data-testid="overview-sort-select"
+                        <InlineSelectPopover<SortKey>
+                          testId="overview-sort-select"
+                          ariaLabel="排序方式"
                           value={sortKey}
-                          onChange={(e) =>
-                            setSortKey(e.target.value as SortKey)
-                          }
-                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                        >
-                          <option value="active">最近活跃</option>
-                          <option value="manual">手动排序</option>
-                          <option value="priority">优先级优先</option>
-                          <option value="changes">待改数</option>
-                          <option value="updated">最近更新</option>
-                          <option value="name">名称 A-Z</option>
-                        </select>
+                          onChange={(next) => setSortKey(next)}
+                          align="right"
+                          menuWidth={136}
+                          showChevron
+                          options={[
+                            { value: "active", label: "最近活跃" },
+                            { value: "manual", label: "手动排序" },
+                            { value: "priority", label: "优先级优先" },
+                            { value: "changes", label: "待改数" },
+                            { value: "updated", label: "最近更新" },
+                            { value: "name", label: "名称 A-Z" },
+                          ]}
+                          triggerClassName="group/select inline-flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none"
+                        />
                       </div>
 
                       {/* Group By */}
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                           <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                           分组方式
                         </span>
-                        <select
-                          data-testid="overview-group-select"
+                        <InlineSelectPopover<GroupByMode>
+                          testId="overview-group-select"
+                          ariaLabel="分组方式"
                           value={groupBy}
-                          onChange={(e) =>
-                            setGroupBy(e.target.value as GroupByMode)
-                          }
-                          className="cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-                        >
-                          {GROUP_BY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                          onChange={(next) => setGroupBy(next)}
+                          align="right"
+                          menuWidth={136}
+                          showChevron
+                          options={GROUP_BY_OPTIONS}
+                          triggerClassName="group/select inline-flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] focus:border-[var(--accent)] focus:outline-none"
+                        />
                       </div>
 
                       {/* Table Columns (Table mode only) */}
                       {viewMode === "table" && (
                         <div className="border-t border-[var(--border-hairline)] pt-2.5">
                           <div className="mb-1.5 flex items-center justify-between">
-                            <span className="text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                            <span className="text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                               显示列
                             </span>
                             {hasCustomColWidths && (
@@ -2394,13 +2473,13 @@ const OverviewContent = memo(function OverviewContent({
                               onOpenStaleArchive();
                             }}
                             title={`预览并归档超过 ${effectiveStaleDays} 天未活跃且非置顶/非受保护的项目与非运行中会话`}
-                            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-amber-500/10 hover:text-amber-700 disabled:opacity-50 dark:hover:text-amber-300"
+                            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)] disabled:opacity-50"
                           >
                             <span className="inline-flex items-center gap-1.5 font-medium">
-                              <Archive className="h-3.5 w-3.5 text-amber-500" />
+                              <Archive className="h-3.5 w-3.5 text-[var(--tone-warn)]" />
                               归档超期项目与会话
                             </span>
-                            <span className="font-mono text-[10.5px] opacity-70">
+                            <span className="font-mono text-[11px] opacity-70">
                               &gt;{effectiveStaleDays}天
                             </span>
                           </button>
@@ -2419,7 +2498,7 @@ const OverviewContent = memo(function OverviewContent({
               data-testid="overview-batch-toggle"
               onClick={toggleBatchMode}
               title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                 batchMode
                   ? "pm-pill-active"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2435,6 +2514,13 @@ const OverviewContent = memo(function OverviewContent({
         {(healthFilter ||
           tagFilter ||
           temperatureFilter ||
+          (starredOnly &&
+            (stageFilter !== "all" ||
+              Boolean(healthFilter) ||
+              Boolean(tagFilter) ||
+              Boolean(temperatureFilter) ||
+              Boolean(agentFilter) ||
+              attentionOnly)) ||
           (stageFilter !== "all" && stageFilter !== "active") ||
           (agentFilter && agentFilter !== "live")) && (
           <div
@@ -2442,6 +2528,21 @@ const OverviewContent = memo(function OverviewContent({
             className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-hairline)]/60 pt-2 text-[11px]"
           >
             <span className="text-[var(--text-muted)]">已筛选</span>
+            {starredOnly && (
+              <button
+                type="button"
+                data-testid="overview-starred-filter-clear"
+                onClick={() => {
+                  setStarredOnly(false);
+                  setShowArchivedInMain(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <Star className="h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                <span>仅看收藏</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            )}
             {stageFilter !== "all" && stageFilter !== "active" && (
               <button
                 type="button"
@@ -2508,6 +2609,7 @@ const OverviewContent = memo(function OverviewContent({
               onClick={() => {
                 setStageFilter("all");
                 setShowArchivedInMain(false);
+                setStarredOnly(false);
                 setHealthFilter(null);
                 setAttentionOnly(false);
                 setTemperatureFilter(null);
@@ -2534,8 +2636,8 @@ const OverviewContent = memo(function OverviewContent({
         onScroll={viewMode === "table" && filtered.length > 0 ? undefined : handleContentScroll}
         className={
           viewMode === "table" && filtered.length > 0
-            ? "flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-2.5"
-            : "min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-2.5"
+            ? "flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-[var(--space-page-x)] py-[var(--space-page-y)]"
+            : "min-h-0 flex-1 overflow-y-auto overscroll-contain px-[var(--space-page-x)] py-[var(--space-page-y)]"
         }
       >
         {filtered.length === 0 ? (
@@ -2546,10 +2648,18 @@ const OverviewContent = memo(function OverviewContent({
           ) : (
             <div className="flex h-60 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-hairline)] text-center">
               <p className="text-sm font-medium text-[var(--text-secondary)]">
-                当前筛选条件下没有匹配的项目
+                {starredOnly && !search.trim()
+                  ? "暂无已收藏的项目"
+                  : "当前筛选条件下没有匹配的项目"}
               </p>
+              {starredOnly && !search.trim() && (
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  鼠标悬停任意项目点击 ☆ 即可收藏，不干扰置顶排序且跨归档保留
+                </p>
+              )}
               {(healthFilter ||
                 attentionOnly ||
+                starredOnly ||
                 agentFilter ||
                 tagFilter ||
                 search ||
@@ -2558,6 +2668,8 @@ const OverviewContent = memo(function OverviewContent({
                   onClick={() => {
                     setSearch("");
                     setStageFilter("all");
+                    setShowArchivedInMain(false);
+                    setStarredOnly(false);
                     setHealthFilter(null);
                     setAttentionOnly(false);
                     setAgentFilter(null);
@@ -2565,7 +2677,7 @@ const OverviewContent = memo(function OverviewContent({
                   }}
                   className="mt-2 text-xs font-medium text-[var(--accent)] hover:underline"
                 >
-                  重置筛选
+                  {starredOnly ? "返回活跃项目" : "重置筛选"}
                 </button>
               )}
             </div>
@@ -2573,7 +2685,7 @@ const OverviewContent = memo(function OverviewContent({
         ) : viewMode === "table" ? (
           <div
             data-testid="overview-table-card"
-            className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]"
+            className="pm-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)]"
           >
             {/* Truly Fixed Header Row: sits physically above the scrollable body so rows can never peek behind/above it */}
             <div
@@ -2799,6 +2911,7 @@ const OverviewContent = memo(function OverviewContent({
                       {!collapsed &&
                         bucket.items.map((p) => (
                           <OverviewProjectRow key={p.id} p={p} {...itemProps}
+                            isStarred={Boolean(starredProjectIds?.has(p.id))}
                             checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
                             dragOver={dragOverProjectId === p.id}
                             {...rowProps} menuOpen={projectMenu?.project.id === p.id}
@@ -2858,6 +2971,7 @@ const OverviewContent = memo(function OverviewContent({
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
                       {bucket.items.map((p) => (
                         <OverviewProjectCard key={p.id} p={p} {...itemProps}
+                          isStarred={Boolean(starredProjectIds?.has(p.id))}
                           checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
                           dragOver={dragOverProjectId === p.id}
                         />
@@ -2914,11 +3028,11 @@ const OverviewContent = memo(function OverviewContent({
                         <span className="truncate text-[13px] font-medium text-[var(--text-secondary)] group-hover:text-[var(--accent)]">
                           {projectTitle(p)}
                         </span>
-                        <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0 text-[9.5px] leading-4 font-medium text-amber-700 dark:text-amber-300">
+                        <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--text-muted)]">
                           已归档
                         </span>
                         {p.groupName && (
-                          <span className="shrink-0 truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0 text-[9.5px] leading-4 text-[var(--text-muted)]">
+                          <span className="shrink-0 truncate rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--text-muted)]">
                             {p.groupName}
                           </span>
                         )}
@@ -3239,6 +3353,44 @@ const OverviewContent = memo(function OverviewContent({
                 </button>
                 {batchPicker === "more" && (
                   <div className="pm-popover absolute right-0 bottom-full z-40 mb-1.5 w-44 rounded-xl p-1 shadow-xl">
+                    {onBatchSetStar &&
+                      selectedList.some((p) => !starredProjectIds?.has(p.id)) && (
+                        <button
+                          type="button"
+                          data-testid="overview-batch-star-btn"
+                          onClick={async () => {
+                            setBatchPicker(null);
+                            const targets = selectedList.filter(
+                              (p) => !starredProjectIds?.has(p.id)
+                            );
+                            await onBatchSetStar(targets, true);
+                            setSelectedIds(new Set());
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                        >
+                          <Star className="h-3.5 w-3.5 fill-amber-500 text-amber-500" />
+                          批量收藏
+                        </button>
+                      )}
+                    {onBatchSetStar &&
+                      selectedList.some((p) => starredProjectIds?.has(p.id)) && (
+                        <button
+                          type="button"
+                          data-testid="overview-batch-unstar-btn"
+                          onClick={async () => {
+                            setBatchPicker(null);
+                            const targets = selectedList.filter((p) =>
+                              starredProjectIds?.has(p.id)
+                            );
+                            await onBatchSetStar(targets, false);
+                            setSelectedIds(new Set());
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+                        >
+                          <Star className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                          批量取消收藏
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={async () => {
@@ -3619,6 +3771,21 @@ const OverviewContent = memo(function OverviewContent({
             shortcut: "P",
             onSelect: () => onTogglePin(p),
           });
+          if (onToggleStar) {
+            const starred = Boolean(starredProjectIds?.has(p.id));
+            items.push({
+              type: "item",
+              label: starred ? "取消收藏" : "收藏项目",
+              icon: (
+                <Star
+                  className={`h-3.5 w-3.5 text-amber-500 ${
+                    starred ? "fill-amber-500" : ""
+                  }`}
+                />
+              ),
+              onSelect: () => onToggleStar(p),
+            });
+          }
 
           if (canManualReorder && !isArchived(p)) {
             const sameTier = filtered.filter((item) => item.isPinned === p.isPinned);

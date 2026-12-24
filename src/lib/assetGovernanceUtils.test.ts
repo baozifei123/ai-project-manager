@@ -7,6 +7,7 @@ import {
   filterAndSortSkills,
   formatDiskBytes,
   groupByCategory,
+  governanceDistribution,
 } from "./assetGovernanceUtils";
 
 function makeSkill(partial: Partial<GovernedSkillItem>): GovernedSkillItem {
@@ -72,6 +73,40 @@ function makeMcp(partial: Partial<GovernedMcpItem>): GovernedMcpItem {
 }
 
 describe("assetGovernanceUtils", () => {
+  it("keeps chart buckets disjoint and aligned with their drill-down filters", () => {
+    const skills = [
+      makeSkill({ agyGhostLoaded: true }),
+      makeSkill({ liveEnabled: { claude: false, codex: false, agy: false, gemini: false } }),
+      makeSkill({}),
+      makeSkill({ signals: [], usage: null }),
+      makeSkill({ signals: [], usage: makeMcp({}).usage }),
+    ];
+    const opts = { category: "all", query: "", sort: "tokens_desc" } as const;
+    const { health, consumers } = governanceDistribution(skills);
+    expect(consumers).toHaveLength(4);
+    for (const { key, value } of health) {
+      expect(value).toBe(1);
+      expect(filterAndSortSkills(skills, { ...opts, status: key })).toHaveLength(value);
+    }
+    expect(filterAndSortSkills(skills, { ...opts, status: "zero_usage" })).toHaveLength(3);
+    expect(filterAndSortSkills(skills, { ...opts, status: "active" })).toHaveLength(4);
+  });
+
+  it("limits the resident ranking to the five largest enabled consumers", () => {
+    const mcps = [40, 10, 50, 20, 60, 30].map(estimatedTokens => makeMcp({ estimatedTokens }));
+    mcps.push(makeMcp({ estimatedTokens: 900, liveEnabled: {
+      claude: false, codex: false, agy: false, gemini: false,
+    } }));
+    const { consumers, health } = governanceDistribution(mcps);
+    expect(consumers.map(item => item.estimatedTokens)).toEqual([60, 50, 40, 30, 20]);
+    for (const { key, value } of health) {
+      if (key === "agy_ghost") expect(value).toBe(0);
+      else expect(filterAndSortMcps(mcps, {
+        category: "all", query: "", sort: "tokens_desc", status: key,
+      })).toHaveLength(value);
+    }
+  });
+
   it("filters AGY ghost skills and computes batch release savings accurately", () => {
     const s1 = makeSkill({
       dirName: "ghost",

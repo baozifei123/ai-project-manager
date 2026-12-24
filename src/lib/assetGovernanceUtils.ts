@@ -4,6 +4,7 @@ import type {
   SkillAutoCategory,
 } from "../types";
 import { SKILL_CATEGORY_ORDER } from "./aiConfigUtils";
+import { STATUS_COLORS } from "./chartUtils";
 
 export type GovernanceViewMode = "grouped" | "flat";
 export type GovernanceSortKey =
@@ -15,18 +16,17 @@ export type GovernanceSortKey =
   | "name_asc";
 
 export type SkillGovStatusFilter =
+  | AssetHealth
   | "all"
   | "active"
-  | "all_disabled"
   | "zero_usage"
-  | "agy_ghost"
   | "missing_dep"
   | "large_disk";
 
 export type McpGovStatusFilter =
+  | Exclude<AssetHealth, "agy_ghost">
   | "all"
   | "active"
-  | "all_disabled"
   | "zero_usage"
   | "duplicate"
   | "drift";
@@ -102,6 +102,37 @@ function anyEngineEnabled(flags: {
   return flags.claude || flags.codex || flags.agy || flags.gemini;
 }
 
+export const HEALTH_LABELS = {
+  used: "活跃使用", unused: "启用未调用", agy_ghost: "AGY 幽灵",
+  all_disabled: "已禁用", unknown: "待扫描",
+};
+type AssetHealth = keyof typeof HEALTH_LABELS;
+type Asset = GovernedSkillItem | GovernedMcpItem;
+
+// The original "active" and "zero_usage" filters overlap. Each chart bucket
+// must count an asset only once, including before the first history scan.
+export function assetHealth(item: Asset): AssetHealth {
+  if (!anyEngineEnabled(item.liveEnabled)) return "all_disabled";
+  if ("agyGhostLoaded" in item && item.agyGhostLoaded) return "agy_ghost";
+  if (item.signals.includes("zero_usage")) return "unused";
+  return item.usage?.invokeCount ? "used" : "unknown";
+}
+
+export function governanceDistribution(items: readonly Asset[]) {
+  const counts = new Map<AssetHealth, number>();
+  for (const item of items) {
+    const status = assetHealth(item);
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const health = (Object.keys(HEALTH_LABELS) as AssetHealth[]).map(key => ({
+    key, label: HEALTH_LABELS[key], color: STATUS_COLORS[key], value: counts.get(key) ?? 0,
+  }));
+  const consumers = items.filter(item => anyEngineEnabled(item.liveEnabled) && item.estimatedTokens > 0)
+    .sort((a, b) => b.estimatedTokens - a.estimatedTokens)
+    .slice(0, 5);
+  return { health, consumers };
+}
+
 function parseTs(iso: string | null | undefined): number {
   if (!iso) return 0;
   const ms = Date.parse(iso);
@@ -124,6 +155,11 @@ export function filterAndSortSkills(
     }
     const active = anyEngineEnabled(s.liveEnabled);
     switch (opts.status) {
+      case "used":
+      case "unused":
+      case "unknown":
+        if (assetHealth(s) !== opts.status) return false;
+        break;
       case "active":
         if (!active) return false;
         break;
@@ -194,6 +230,11 @@ export function filterAndSortMcps(
     }
     const active = anyEngineEnabled(m.liveEnabled);
     switch (opts.status) {
+      case "used":
+      case "unused":
+      case "unknown":
+        if (assetHealth(m) !== opts.status) return false;
+        break;
       case "active":
         if (!active) return false;
         break;

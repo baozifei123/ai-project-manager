@@ -1,8 +1,26 @@
 export function BrandLogo({
   className = "h-7 w-7",
+  adaptive = false,
 }: {
   className?: string;
+  /** When true, renders transparent theme-matched glyph in light mode and dark badge in dark mode */
+  adaptive?: boolean;
 }) {
+  if (adaptive) {
+    return (
+      <>
+        <BrandGlyph
+          themed
+          className={`${className} dark:hidden`}
+        />
+        <BrandLogoBadge className={`${className} hidden dark:block`} />
+      </>
+    );
+  }
+  return <BrandLogoBadge className={className} />;
+}
+
+function BrandLogoBadge({ className = "h-7 w-7" }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 512 512"
@@ -23,17 +41,6 @@ export function BrandLogo({
           <stop offset="55%" stopColor="#0B1120" />
           <stop offset="100%" stopColor="#050811" />
         </linearGradient>
-        <radialGradient
-          id="pmOrbitGlow"
-          cx="0"
-          cy="0"
-          r="1"
-          gradientUnits="userSpaceOnUse"
-          gradientTransform="translate(348 162) rotate(90) scale(152 152)"
-        >
-          <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.36" />
-          <stop offset="100%" stopColor="#F59E0B" stopOpacity="0" />
-        </radialGradient>
         <linearGradient
           id="pmOrbitRing"
           x1="124"
@@ -46,22 +53,9 @@ export function BrandLogo({
           <stop offset="65%" stopColor="#94A3B8" />
           <stop offset="100%" stopColor="#475569" />
         </linearGradient>
-        <linearGradient
-          id="pmOrbitBeacon"
-          x1="316"
-          y1="126"
-          x2="378"
-          y2="192"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0%" stopColor="#FEF08A" />
-          <stop offset="52%" stopColor="#F59E0B" />
-          <stop offset="100%" stopColor="#D97706" />
-        </linearGradient>
       </defs>
 
       <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmOrbitBg)" />
-      <rect x="12" y="12" width="488" height="488" rx="116" fill="url(#pmOrbitGlow)" />
       <rect
         x="15"
         y="15"
@@ -79,16 +73,18 @@ export function BrandLogo({
         strokeLinecap="round"
       />
       <path d="M256 200 L312 256 L256 312 L200 256 Z" fill="#F8FAFC" />
-      <circle cx="348" cy="162" r="34" fill="url(#pmOrbitBeacon)" />
+      <circle cx="348" cy="162" r="34" fill="var(--accent, #F59E0B)" />
     </svg>
   );
 }
 
-/** Frameless emblem glyph (no square icon box) for sleek floating dock widgets */
+/** Frameless emblem glyph (no square icon box) for light titlebar & floating dock widgets */
 export function BrandGlyph({
   className = "h-5 w-5",
+  themed = false,
 }: {
   className?: string;
+  themed?: boolean;
 }) {
   return (
     <svg
@@ -99,12 +95,20 @@ export function BrandGlyph({
     >
       <path
         d="M 14.8 4.4 A 8 8 0 1 0 19.6 9.2"
-        stroke="#F8FAFC"
+        stroke={themed ? "var(--text-primary)" : "#F8FAFC"}
         strokeWidth="2.1"
         strokeLinecap="round"
       />
-      <path d="M12 8.7 L15.3 12 L12 15.3 L8.7 12 Z" fill="#E2E8F0" />
-      <circle cx="17.6" cy="6.4" r="2.1" fill="#F59E0B" />
+      <path
+        d="M12 8.7 L15.3 12 L12 15.3 L8.7 12 Z"
+        fill={themed ? "var(--text-secondary)" : "#E2E8F0"}
+      />
+      <circle
+        cx="17.6"
+        cy="6.4"
+        r="2.2"
+        fill={themed ? "var(--accent)" : "#F59E0B"}
+      />
     </svg>
   );
 }

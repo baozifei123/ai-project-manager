@@ -6,7 +6,9 @@ use crate::help::module_help;
 use ai_project_manager_lib::agent_stealth;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::discovery;
-use ai_project_manager_lib::models::{path_key, ChangeStatus, LifecycleStage, UpdateProjectInput};
+use ai_project_manager_lib::models::{
+    path_key, ChangeStatus, LifecycleStage, UpdateProjectInput, UpsertBookmarkInput,
+};
 use ai_project_manager_lib::t3code;
 use serde_json::json;
 use std::collections::HashSet;
@@ -31,6 +33,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
         "list" | "ls" => {
             let projects = db.list_projects()?;
             let counts = db.project_counts()?;
+            let starred_ids = db.list_starred_project_ids().unwrap_or_default();
             let stage_filters: HashSet<String> = args
                 .csv("stage")
                 .into_iter()
@@ -40,11 +43,20 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             let priority_filter = args.get("priority").map(|s| s.to_lowercase());
             let query_filter = args.get("query").map(|s| s.to_lowercase());
             let include_hidden = args.has("hidden") || args.has("all");
+            let starred_only = args.has("starred");
 
             let mut items = Vec::new();
             let mut lines = Vec::new();
             for p in projects {
-                if !include_hidden && !stage_filters.contains("archived") && p.is_archived() {
+                let is_starred = starred_ids.contains(&p.id);
+                if starred_only {
+                    if !is_starred {
+                        continue;
+                    }
+                    if !include_hidden && p.is_hidden {
+                        continue;
+                    }
+                } else if !include_hidden && !stage_filters.contains("archived") && p.is_archived() {
                     continue;
                 }
                 if !stage_filters.is_empty() && !stage_filters.contains(p.stage.as_str()) {
@@ -72,9 +84,10 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 let c = counts.get(&p.id).cloned().unwrap_or_default();
                 let label = project_label(&p);
                 lines.push(format!(
-                    "[{}] {}{}{} | 待改 {} (进行中 {}) | {}",
+                    "[{}] {}{}{}{} | 待改 {} (进行中 {}) | {}",
                     p.stage.as_str(),
-                    if p.is_pinned { "★ " } else { "" },
+                    if p.is_pinned { "[置顶] " } else { "" },
+                    if is_starred { "★ " } else { "" },
                     label,
                     if p.is_archived() { " [已收纳]" } else { "" },
                     c.open_changes + c.in_progress_changes,
@@ -90,6 +103,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     "priority": p.priority.as_str(),
                     "groupName": p.group_name,
                     "isPinned": p.is_pinned,
+                    "isStarred": is_starred,
                     "isHidden": p.is_hidden,
                     "currentFocus": p.current_focus,
                     "openChanges": c.open_changes,
@@ -167,6 +181,10 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 })
                 .unwrap_or(0);
 
+            let is_starred = db
+                .list_starred_project_ids()
+                .unwrap_or_default()
+                .contains(&p.id);
             let label = project_label(p);
             let val = json!({
                 "ok": true,
@@ -179,6 +197,7 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     "priority": p.priority.as_str(),
                     "groupName": p.group_name,
                     "isPinned": p.is_pinned,
+                    "isStarred": is_starred,
                     "isHidden": p.is_hidden,
                     "currentFocus": p.current_focus,
                     "tags": p.tags,
@@ -226,6 +245,13 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
             } else {
                 None
             };
+            let is_starred = if args.has("star") {
+                Some(true)
+            } else if args.has("unstar") {
+                Some(false)
+            } else {
+                None
+            };
             let is_hidden = if args.has("hide") {
                 Some(true)
             } else if args.has("unhide") {
@@ -234,23 +260,28 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 None
             };
 
-            if stage.is_none()
-                && priority.is_none()
-                && group_name.is_none()
-                && display_name.is_none()
-                && current_focus.is_none()
-                && is_pinned.is_none()
-                && is_hidden.is_none()
-            {
+            let has_project_field_change = stage.is_some()
+                || priority.is_some()
+                || group_name.is_some()
+                || display_name.is_some()
+                || current_focus.is_some()
+                || is_pinned.is_some()
+                || is_hidden.is_some();
+
+            if !has_project_field_change && is_starred.is_none() {
                 return Err(
-                    "请至少指定一项更新参数（--stage / --priority / --group / --name / --focus / --pin / --unpin / --hide / --unhide）"
+                    "请至少指定一项更新参数（--stage / --priority / --group / --name / --focus / --pin / --unpin / --star / --unstar / --hide / --unhide）"
                         .to_string(),
                 );
             }
 
             let was_hidden = p.is_archived();
             if args.has("dry-run") {
-                print_output(as_json,&json!({"ok":true,"dryRun":true,"projectId":p.id}), &format!("[预演] 将更新项目「{}」",project_label(p)));
+                print_output(
+                    as_json,
+                    &json!({"ok":true,"dryRun":true,"projectId":p.id,"isStarred":is_starred}),
+                    &format!("[预演] 将更新项目「{}」", project_label(p)),
+                );
                 return Ok(());
             }
             let visibility = is_hidden.or_else(||stage.as_ref().map(|s|s == &LifecycleStage::Archived));
@@ -273,26 +304,63 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     }
                 }
             }
-            let updated = db.update_project(UpdateProjectInput {
-                id: p.id.clone(),
-                display_name,
-                stage: stage.clone(),
-                project_kind: None,
-                priority,
-                group_name,
-                current_focus,
-                tags: None,
-                is_pinned,
-                is_hidden,
-                skip_github_check: None,
-                skip_version_check: None,
-                skip_review_check: None,
-                custom_commands: None,
-                preferred_ai_engine: None,
-            })?;
+            let updated = if has_project_field_change {
+                db.update_project(UpdateProjectInput {
+                    id: p.id.clone(),
+                    display_name,
+                    stage: stage.clone(),
+                    project_kind: None,
+                    priority,
+                    group_name,
+                    current_focus,
+                    tags: None,
+                    is_pinned,
+                    is_hidden,
+                    skip_github_check: None,
+                    skip_version_check: None,
+                    skip_review_check: None,
+                    custom_commands: None,
+                    preferred_ai_engine: None,
+                })?
+            } else {
+                p.clone()
+            };
+
+            let label = project_label(&updated);
+            if let Some(star_val) = is_starred {
+                if star_val {
+                    db.upsert_bookmark(UpsertBookmarkInput {
+                        entity_kind: "project".to_string(),
+                        entity_key: updated.id.clone(),
+                        engine: Some(None),
+                        raw_id: Some(Some(updated.id.clone())),
+                        title_snapshot: Some(label.clone()),
+                        subtitle_snapshot: if updated.current_focus.trim().is_empty() {
+                            None
+                        } else {
+                            Some(Some(updated.current_focus.clone()))
+                        },
+                        project_id: Some(Some(updated.id.clone())),
+                        project_name: Some(Some(label.clone())),
+                        project_path: Some(Some(updated.path.clone())),
+                        source_updated_at: Some(Some(updated.updated_at.clone())),
+                        note: None,
+                        tags: None,
+                    })?;
+                } else {
+                    db.remove_bookmark("project", &updated.id)?;
+                }
+            }
+            let final_starred = match is_starred {
+                Some(v) => v,
+                None => db
+                    .list_starred_project_ids()
+                    .unwrap_or_default()
+                    .contains(&updated.id),
+            };
 
             let mut sync_report = None;
-            if args.has("sync") {
+            if args.has("sync") && has_project_field_change {
                 let refreshed = db.list_projects()?;
                 let t3_home = resolve_t3_home(db, args.get("t3-home"));
                 let restore_claude = updated.stage == LifecycleStage::Active
@@ -309,7 +377,6 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                 )?);
             }
 
-            let label = project_label(&updated);
             let val = json!({
                 "ok": true,
                 "project": {
@@ -319,25 +386,33 @@ pub fn handle_project(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool
                     "priority": updated.priority.as_str(),
                     "groupName": updated.group_name,
                     "isPinned": updated.is_pinned,
+                    "isStarred": final_starred,
                     "isHidden": updated.is_hidden,
                     "currentFocus": updated.current_focus,
                 },
                 "syncReport": sync_report,
                 "archiveReport": archive_report,
             });
+            let star_suffix = match is_starred {
+                Some(true) => " · ★ 已收藏",
+                Some(false) => " · 已取消收藏",
+                None => "",
+            };
             let human = match &sync_report {
                 Some(sr) => format!(
-                    "已更新项目「{}」（阶段: {} · 优先级: {}）\n{}",
+                    "已更新项目「{}」（阶段: {} · 优先级: {}{}）\n{}",
                     label,
                     updated.stage.as_str(),
                     updated.priority.as_str(),
+                    star_suffix,
                     sr.message
                 ),
                 None => format!(
-                    "已更新项目「{}」（阶段: {} · 优先级: {}）",
+                    "已更新项目「{}」（阶段: {} · 优先级: {}{}）",
                     label,
                     updated.stage.as_str(),
-                    updated.priority.as_str()
+                    updated.priority.as_str(),
+                    star_suffix
                 ),
             };
             print_output(as_json, &val, &human);

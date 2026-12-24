@@ -1,3 +1,4 @@
+import { ScatterPlot } from "../charts";
 import {
   ArrowRight,
   CheckCircle2,
@@ -327,6 +328,7 @@ export function RankingsView({
     effectiveWallSessionMode === "bloat" ? wallBloatSessions : wallBurnSessions;
 
   // Full single-board datasets
+  const [showScatter, setShowScatter] = useState<boolean | null>(null);
   const projectRows = useMemo(() => {
     if (!snapshot) return [];
     return filterAndSortProjects(snapshot.projects, {
@@ -347,6 +349,7 @@ export function RankingsView({
     search,
   ]);
 
+  const scatterExpanded = showScatter ?? projectRows.length >= 3;
   const groupRows = useMemo(() => {
     if (!snapshot) return [];
     return buildGroupRankings(snapshot.projects, {
@@ -1439,6 +1442,26 @@ export function RankingsView({
       ) : (
         /* Full Single-Board Table */
         <section className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+          {target === "projects" && projectRows.length > 0 && (
+            <div className="border-b border-[var(--border-hairline)]">
+              <button type="button" aria-expanded={scatterExpanded}
+                onClick={() => setShowScatter(!scatterExpanded)}
+                className="flex w-full items-center gap-2 px-5 py-3 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]">
+                <ChevronDown className={`size-3.5 transition-transform ${scatterExpanded ? "" : "-rotate-90"}`} />
+                投入 × 产出
+                <span className="font-normal text-[var(--text-muted)]">{projectRows.length} 个项目</span>
+              </button>
+              {scatterExpanded && (
+                <div className="px-5 pb-4">
+                  <ScatterPlot points={projectRows.map(p => ({
+                    key: p.projectId, label: p.projectName, group: p.groupName || "未分组",
+                    tokens: p.periodTokens, sessions: p.sessionCountInRange,
+                    score: p.value.score, commits: p.periodCommits, project: p,
+                  }))} onSelect={point => openProjectInspector(point.project, projectLens)} />
+                </div>
+              )}
+            </div>
+          )}
           {target === "projects" ? (
             projectRows.length === 0 ? (
               <div className="px-5 py-14 text-center text-xs text-[var(--text-muted)]">
