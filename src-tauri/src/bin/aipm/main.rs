@@ -21,6 +21,18 @@ use common::{resolve_db_path, ParsedArgs, VERSION};
 use help::{module_help, root_help};
 use serde_json::json;
 
+/// Top-level modules handled directly without a required subcommand.
+#[cfg(test)]
+pub(crate) const DIRECT_MODULES: &[&str] = &[
+    "archive", "sync", "restore", "search", "doctor", "digest", "report",
+];
+
+/// Top-level modules that dispatch to a required subcommand.
+#[cfg(test)]
+pub(crate) const SUBCOMMAND_MODULES: &[&str] = &[
+    "project", "todo", "log", "stats", "stealth", "t3", "cli", "ai", "backup", "batch", "fav",
+];
+
 fn run() -> Result<(), (String, bool)> {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let global_json = raw_args.iter().any(|a| a == "--json");

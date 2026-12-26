@@ -1382,6 +1382,15 @@ mod tests {
             active_subagent_title: None,
             waiting_task_count: 0,
             waiting_task_title: None,
+            parent_thread_id: None,
+            subagent_origin: None,
+            subagent_role: None,
+            subagent_status: None,
+            run_started_at: None,
+            run_completed_at: None,
+            needs_attention: false,
+            attention_reason: None,
+            latest_summary: None,
         });
         let rows: Vec<_> = t3_rows(&ov).collect();
         assert_eq!(rows.len(), 1);
@@ -1534,6 +1543,15 @@ mod tests {
             active_subagent_title: None,
             waiting_task_count: 0,
             waiting_task_title: None,
+            parent_thread_id: None,
+            subagent_origin: None,
+            subagent_role: None,
+            subagent_status: None,
+            run_started_at: None,
+            run_completed_at: None,
+            needs_attention: false,
+            attention_reason: None,
+            latest_summary: None,
         });
 
         let (shells, mapped) = collect_t3_shells_to_sync(

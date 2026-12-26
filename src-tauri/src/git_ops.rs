@@ -1,7 +1,7 @@
 use crate::actions::run_git_push;
 use crate::db::Database;
 use crate::models::{
-    path_key, GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
+    GitChangedFile, GitCommitItem, GitMergeResult, GitStashItem, GitWorkflowSnapshot,
     GithubRepoVisibilityInfo, LifecycleStage, PeriodDailyBucket, PeriodNewProjectSummary,
     PeriodReport, PeriodReportProjectItem,
 };
@@ -655,77 +655,6 @@ fn ts_to_local_date(ts: i64) -> Option<String> {
         .map(|dt| dt.format("%Y-%m-%d").to_string())
 }
 
-fn match_project_id_by_key(
-    key: &str,
-    by_key: &HashMap<String, String>,
-    keys_desc: &[(String, String)],
-) -> Option<String> {
-    if let Some(id) = by_key.get(key) {
-        return Some(id.clone());
-    }
-    for (pk, id) in keys_desc {
-        if key.len() > pk.len()
-            && key.starts_with(pk)
-            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
-        {
-            return Some(id.clone());
-        }
-    }
-    None
-}
-
-fn match_project_id_by_cwd(
-    cwd: Option<&str>,
-    by_key: &HashMap<String, String>,
-    keys_desc: &[(String, String)],
-) -> Option<String> {
-    let raw = cwd?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let key = path_key(raw);
-    if let Some(id) = match_project_id_by_key(&key, by_key, keys_desc) {
-        return Some(id);
-    }
-
-    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) and linked git
-    // worktrees back to their managed main project.
-    let norm_bs = key.replace('/', "\\");
-    if let Some(wt_folder) =
-        crate::token_usage_range::extract_t3_worktree_project_folder(&norm_bs)
-    {
-        let mut folder_matches: Vec<&str> = keys_desc
-            .iter()
-            .filter(|(pk, _)| {
-                pk.trim_end_matches(['\\', '/'])
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .is_some_and(|seg| seg.eq_ignore_ascii_case(wt_folder) || seg == wt_folder)
-            })
-            .map(|(_, id)| id.as_str())
-            .collect();
-        folder_matches.sort_unstable();
-        folder_matches.dedup();
-        if folder_matches.len() == 1 {
-            return Some(folder_matches[0].to_string());
-        }
-        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
-            let main_key = path_key(&main_repo);
-            if let Some(id) = match_project_id_by_key(&main_key, by_key, keys_desc) {
-                return Some(id);
-            }
-        }
-    } else if norm_bs.contains("\\worktrees\\") {
-        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
-            let main_key = path_key(&main_repo);
-            if let Some(id) = match_project_id_by_key(&main_key, by_key, keys_desc) {
-                return Some(id);
-            }
-        }
-    }
-    None
-}
-
 fn is_noisy_briefing_commit(subject: &str) -> bool {
     let body = subject
         .split_once(' ')
@@ -1160,13 +1089,9 @@ pub(crate) fn generate_period_report_range_from_telemetry(
 
     let projects = db.list_projects()?;
 
-    let mut id_by_key: HashMap<String, String> = HashMap::with_capacity(projects.len());
+    let project_matcher = crate::token_usage_range::ProjectCwdMatcher::from_items(&projects, |p| p);
     let mut name_by_id: HashMap<String, String> = HashMap::with_capacity(projects.len());
-    let mut keys_desc: Vec<(String, String)> = Vec::with_capacity(projects.len());
     for p in &projects {
-        let pk = path_key(&p.path);
-        id_by_key.insert(pk.clone(), p.id.clone());
-        keys_desc.push((pk, p.id.clone()));
         let label = p
             .display_name
             .as_deref()
@@ -1176,7 +1101,6 @@ pub(crate) fn generate_period_report_range_from_telemetry(
             .to_string();
         name_by_id.insert(p.id.clone(), label);
     }
-    keys_desc.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
     // Daily bucket map: date -> (commits, added, deleted, sessions, tokens, project_names)
     #[allow(clippy::type_complexity)]
@@ -1207,7 +1131,7 @@ pub(crate) fn generate_period_report_range_from_telemetry(
                 .or_insert_with(|| (0, 0, 0, 0, 0, HashSet::new()));
             d_entry.4 = d_entry.4.saturating_add(t_total);
             let cwd_opt = if cwd.trim().is_empty() { None } else { Some(cwd.as_str()) };
-            if let Some(pid) = match_project_id_by_cwd(cwd_opt, &id_by_key, &keys_desc) {
+            if let Some(pid) = project_matcher.match_cwd(cwd_opt).map(|p| p.id.clone()) {
                 let entry = project_tokens.entry(pid.clone()).or_insert((0, 0, 0));
                 entry.0 = entry.0.saturating_add(t_total);
                 entry.1 = entry.1.saturating_add(t_billed);
@@ -1239,7 +1163,7 @@ pub(crate) fn generate_period_report_range_from_telemetry(
         0, // Uncapped: prevents >500 session truncation in all-time / 30d reports
     ) {
         for s in claude_rows {
-            if let Some(pid) = match_project_id_by_cwd(s.cwd.as_deref(), &id_by_key, &keys_desc) {
+            if let Some(pid) = project_matcher.match_cwd(s.cwd.as_deref()).map(|p| p.id.clone()) {
                 let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
                 e.0 += 1;
                 e.5 = e.5.saturating_add(s.messages);
@@ -1268,7 +1192,7 @@ pub(crate) fn generate_period_report_range_from_telemetry(
                 continue;
             }
             total_codex_tokens = total_codex_tokens.saturating_add(cx.tokens_used);
-            let pid = match_project_id_by_cwd(cx.cwd.as_deref(), &id_by_key, &keys_desc);
+            let pid = project_matcher.match_cwd(cx.cwd.as_deref()).map(|p| p.id.clone());
             if let Some(ref pid) = pid {
                 let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
                 e.1 += 1;
@@ -1298,7 +1222,7 @@ pub(crate) fn generate_period_report_range_from_telemetry(
             if th.item_count == 0 && th.context_used_tokens.unwrap_or(0) == 0 {
                 continue;
             }
-            let pid = match_project_id_by_cwd(Some(&th.workspace_root), &id_by_key, &keys_desc);
+            let pid = project_matcher.match_cwd(Some(&th.workspace_root)).map(|p| p.id.clone());
             if let Some(ref pid) = pid {
                 let e = proj_sessions.entry(pid.clone()).or_insert((0, 0, 0, 0, 0, 0));
                 e.2 += 1;
@@ -1326,10 +1250,10 @@ pub(crate) fn generate_period_report_range_from_telemetry(
             if !is_all_time && (ts < min_sec || ts >= max_sec_excl) {
                 continue;
             }
-            let mut pid = match_project_id_by_cwd(agy.cwd.as_deref(), &id_by_key, &keys_desc);
+            let mut pid = project_matcher.match_cwd(agy.cwd.as_deref()).map(|p| p.id.clone());
             if pid.is_none() {
                 for ws in &agy.workspaces {
-                    if let Some(m) = match_project_id_by_cwd(Some(ws), &id_by_key, &keys_desc) {
+                    if let Some(m) = project_matcher.match_cwd(Some(ws)).map(|p| p.id.clone()) {
                         pid = Some(m);
                         break;
                     }
@@ -1370,7 +1294,7 @@ pub(crate) fn generate_period_report_range_from_telemetry(
             } else {
                 Some(turn.workspace_root.as_str())
             };
-            let pid = match_project_id_by_cwd(ws_opt, &id_by_key, &keys_desc);
+            let pid = project_matcher.match_cwd(ws_opt).map(|p| p.id.clone());
             if let Some(ref pid) = pid {
                 let e = proj_agy_tokens.entry(pid.clone()).or_insert(0);
                 *e = e.saturating_add(tok);

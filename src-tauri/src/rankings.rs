@@ -17,7 +17,7 @@ use crate::models::{
 };
 use crate::scanner;
 use crate::t3code::{self, T3Overview};
-use crate::token_usage_range::{self, TokenSessionRank};
+use crate::token_usage_range::{self, ProjectCwdMatcher, TokenSessionRank};
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -345,85 +345,6 @@ fn parse_rfc3339_ts(raw: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn match_project_by_key<'a>(
-    key: &str,
-    by_key: &'a HashMap<String, &'a ProjectView>,
-    keys_desc: &[(String, String)],
-) -> Option<&'a ProjectView> {
-    if let Some(pv) = by_key.get(key) {
-        return Some(*pv);
-    }
-    for (pk, _) in keys_desc {
-        if key.len() > pk.len()
-            && key.starts_with(pk)
-            && matches!(key.as_bytes().get(pk.len()), Some(b'\\') | Some(b'/'))
-        {
-            if let Some(pv) = by_key.get(pk) {
-                return Some(*pv);
-            }
-        }
-    }
-    None
-}
-
-fn match_project_by_cwd<'a>(
-    cwd: Option<&str>,
-    by_key: &'a HashMap<String, &'a ProjectView>,
-    keys_desc: &[(String, String)], // (path_key, project_id) sorted by key len DESC
-) -> Option<&'a ProjectView> {
-    let raw = cwd?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let key = path_key(raw);
-    if let Some(pv) = match_project_by_key(&key, by_key, keys_desc) {
-        return Some(pv);
-    }
-
-    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) and linked git
-    // worktrees back to their managed main project so rankings stay consistent with token_usage_series.
-    let norm_bs = key.replace('/', "\\");
-    if let Some(wt_folder) =
-        crate::token_usage_range::extract_t3_worktree_project_folder(&norm_bs)
-    {
-        let mut folder_matches: Vec<&'a ProjectView> = by_key
-            .values()
-            .copied()
-            .filter(|pv| pv.project.folder_name.to_lowercase() == wt_folder)
-            .collect();
-        if folder_matches.len() == 1 {
-            return folder_matches.pop();
-        }
-        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
-            let main_key = path_key(&main_repo);
-            if let Some(pv) = match_project_by_key(&main_key, by_key, keys_desc) {
-                return Some(pv);
-            }
-        }
-        let mut display_matches: Vec<&'a ProjectView> = by_key
-            .values()
-            .copied()
-            .filter(|pv| {
-                pv.project
-                    .display_name
-                    .as_deref()
-                    .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
-            })
-            .collect();
-        if display_matches.len() == 1 {
-            return display_matches.pop();
-        }
-    } else if norm_bs.contains("\\worktrees\\") {
-        if let Some(main_repo) = crate::token_usage_range::resolve_git_worktree_main_repo(raw) {
-            let main_key = path_key(&main_repo);
-            if let Some(pv) = match_project_by_key(&main_key, by_key, keys_desc) {
-                return Some(pv);
-            }
-        }
-    }
-    None
-}
-
 fn project_display_name(pv: &ProjectView) -> String {
     pv.project
         .display_name
@@ -484,20 +405,13 @@ pub fn compute_rankings_snapshot(
     // Lean period metrics directly from indexed SQL (replaces redundant full PeriodReport build
     // + duplicate 4-engine queries, cutting `rank_all` from ~83ms down to ~20-25ms!)
     let period_report = {
-        let mut by_key_lean: HashMap<String, &ProjectView> = HashMap::with_capacity(views.len());
-        let mut keys_lean: Vec<(String, String)> = Vec::with_capacity(views.len());
-        for pv in &views {
-            let pk = path_key(&pv.project.path);
-            by_key_lean.insert(pk.clone(), pv);
-            keys_lean.push((pk, pv.project.id.clone()));
-        }
-        keys_lean.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        let project_matcher = ProjectCwdMatcher::from_items(&views, |pv| &pv.project);
 
         let mut proj_tok: HashMap<String, (u64, u64, u64)> = HashMap::new();
         let query_start = if is_all_time { "2020-01-01" } else { start_date.as_str() };
         if let Ok(daily_rows) = crate::telemetry::query_claude_daily_rows(db, query_start, &end_date) {
             for (_d, cwd, usage) in daily_rows {
-                if let Some(mp) = match_project_by_cwd(Some(&cwd), &by_key_lean, &keys_lean) {
+                if let Some(mp) = project_matcher.match_cwd(Some(&cwd)) {
                     let e = proj_tok.entry(mp.project.id.clone()).or_insert((0, 0, 0));
                     e.0 = e.0.saturating_add(usage.total_tokens());
                     e.1 = e.1.saturating_add(usage.billed_tokens());
@@ -659,6 +573,15 @@ pub fn compute_rankings_snapshot(
                 active_provider_thread_id: t.active_provider_thread_id,
                 context_used_tokens: t.context_used_tokens,
                 context_max_tokens: t.context_max_tokens,
+                parent_thread_id: None,
+                subagent_origin: None,
+                subagent_role: None,
+                subagent_status: None,
+                run_started_at: None,
+                run_completed_at: None,
+                needs_attention: false,
+                attention_reason: None,
+                latest_summary: None,
             })
             .collect();
         Some(T3Overview {
@@ -709,14 +632,7 @@ pub fn compute_rankings_snapshot(
         let span_secs = (span_days as i64).saturating_mul(86_400);
         let p_max = min_sec.saturating_sub(1);
         let p_min = min_sec.saturating_sub(span_secs);
-        let mut by_key_tmp: HashMap<String, &ProjectView> = HashMap::with_capacity(views.len());
-        let mut keys_tmp: Vec<(String, String)> = Vec::with_capacity(views.len());
-        for pv in &views {
-            let pk = path_key(&pv.project.path);
-            by_key_tmp.insert(pk.clone(), pv);
-            keys_tmp.push((pk, pv.project.id.clone()));
-        }
-        keys_tmp.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        let project_matcher = ProjectCwdMatcher::from_items(&views, |pv| &pv.project);
         if let Ok(cur_start) = NaiveDate::parse_from_str(&start_date, "%Y-%m-%d") {
             let prev_end = cur_start - Duration::days(1);
             let prev_start = prev_end - Duration::days(i64::from(span_days).saturating_sub(1));
@@ -724,7 +640,7 @@ pub fn compute_rankings_snapshot(
             let pe_str = prev_end.format("%Y-%m-%d").to_string();
             if let Ok(prev_rows) = crate::telemetry::query_claude_daily_rows(db, &ps_str, &pe_str) {
                 for (_d, cwd, usage) in prev_rows {
-                    if let Some(mp) = match_project_by_cwd(Some(&cwd), &by_key_tmp, &keys_tmp) {
+                    if let Some(mp) = project_matcher.match_cwd(Some(&cwd)) {
                         let e = prev_claude_by_project.entry(mp.project.id.clone()).or_insert(0);
                         *e = e.saturating_add(usage.total_tokens());
                     }
@@ -740,7 +656,7 @@ pub fn compute_rankings_snapshot(
                 } else {
                     Some(t.workspace_root.as_str())
                 };
-                if let Some(mp) = match_project_by_cwd(ws_opt, &by_key_tmp, &keys_tmp) {
+                if let Some(mp) = project_matcher.match_cwd(ws_opt) {
                     let e = prev_agy_by_project.entry(mp.project.id.clone()).or_insert(0);
                     *e = e.saturating_add(t.total_tokens());
                 }
@@ -2664,16 +2580,10 @@ fn score_project_risk(
 
 fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
     let mut by_id: HashMap<String, &ProjectView> = HashMap::with_capacity(input.views.len());
-    let mut by_key: HashMap<String, &ProjectView> = HashMap::with_capacity(input.views.len());
-    let mut keys_desc: Vec<(String, String)> = Vec::with_capacity(input.views.len());
-
     for pv in input.views {
         by_id.insert(pv.project.id.clone(), pv);
-        let pk = path_key(&pv.project.path);
-        by_key.insert(pk.clone(), pv);
-        keys_desc.push((pk, pv.project.id.clone()));
     }
-    keys_desc.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(input.views, |pv| &pv.project);
 
     let mut proj_agg: HashMap<String, ProjectSessionAgg> = HashMap::new();
     let mut prev_codex_by_project: HashMap<String, u64> = HashMap::new();
@@ -2739,7 +2649,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
             .project_id
             .as_deref()
             .and_then(|id| by_id.get(id).copied())
-            .or_else(|| match_project_by_cwd(c.project_path.as_deref(), &by_key, &keys_desc));
+            .or_else(|| project_matcher.match_cwd(c.project_path.as_deref()));
         let pid = matched.map(|p| p.project.id.clone()).or_else(|| c.project_id.clone());
         let pname = matched
             .map(project_display_name)
@@ -2827,7 +2737,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
     // 2. Codex sessions (INCLUDES archived!)
     for cx in input.codex_sessions {
         let ts = cx.updated_ts.unwrap_or(0);
-        let matched = match_project_by_cwd(cx.cwd.as_deref(), &by_key, &keys_desc);
+        let matched = project_matcher.match_cwd(cx.cwd.as_deref());
         // Capture previous period Codex tokens for MoM/WoW delta before filtering current window
         if !input.is_all_time && ts >= input.prev_min_sec && ts <= input.prev_max_sec && cx.tokens_used > 0 {
             if let Some(mp) = matched {
@@ -2940,7 +2850,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
         } else {
             Some(t.workspace_root.as_str())
         };
-        if let Some(mp) = match_project_by_cwd(ws_opt, &by_key, &keys_desc) {
+        if let Some(mp) = project_matcher.match_cwd(ws_opt) {
             let agg = proj_agg.entry(mp.project.id.clone()).or_default();
             agg.agy_tokens = agg.agy_tokens.saturating_add(tot);
             agg.agy_billed = agg.agy_billed.saturating_add(billed);
@@ -2969,7 +2879,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
             if used == 0 && items == 0 && agy_turn_stats.is_none() {
                 continue;
             }
-            let matched = match_project_by_cwd(Some(&th.workspace_root), &by_key, &keys_desc);
+            let matched = project_matcher.match_cwd(Some(&th.workspace_root));
             let pid = matched.map(|p| p.project.id.clone());
             let pname = matched
                 .map(project_display_name)
@@ -3083,10 +2993,10 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
         if !input.is_all_time && (ts == 0 || ts < input.min_sec || ts > input.max_sec) {
             continue;
         }
-        let mut matched = match_project_by_cwd(agy.cwd.as_deref(), &by_key, &keys_desc);
+        let mut matched = project_matcher.match_cwd(agy.cwd.as_deref());
         if matched.is_none() {
             for ws in &agy.workspaces {
-                if let Some(m) = match_project_by_cwd(Some(ws), &by_key, &keys_desc) {
+                if let Some(m) = project_matcher.match_cwd(Some(ws)) {
                     matched = Some(m);
                     break;
                 }

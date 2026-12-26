@@ -79,6 +79,7 @@ import type {
   T3BatchActionReport,
   T3BatchStartThreadsRequest,
   T3CliStatus,
+  T3DispatchState,
   T3ExportMarkdownReport,
   T3ExportMarkdownRequest,
   T3FloatingBallSnapshot,
@@ -1286,6 +1287,20 @@ export const api = {
   floatingBallOpenSessionProgress: (payload: Record<string, unknown>) =>
     invoke<void>("floating_ball_open_session_progress", { payload }),
   getFloatingBallShowT3: () => invoke<boolean>("get_floating_ball_show_t3"),
+  openT3DispatchWindow: (focusThreadId?: string | null) =>
+    invoke<void>("open_t3_dispatch_window", {
+      focusThreadId: focusThreadId ?? null,
+    }),
+  hideT3DispatchWindow: () => invoke<void>("hide_t3_dispatch_window"),
+  setT3DispatchAlwaysOnTop: (alwaysOnTop: boolean) =>
+    invoke<boolean>("set_t3_dispatch_always_on_top", { alwaysOnTop }),
+  getT3DispatchAlwaysOnTop: () =>
+    invoke<boolean>("get_t3_dispatch_always_on_top"),
+  consumeT3DispatchPendingFocus: () =>
+    invoke<string | null>("consume_t3_dispatch_pending_focus"),
+  getT3DispatchState: () => invoke<T3DispatchState>("get_t3_dispatch_state"),
+  saveT3DispatchState: (state: T3DispatchState) =>
+    invoke<T3DispatchState>("save_t3_dispatch_state", { state }),
   listT3ProjectActivityMap: (homeOverride?: string | null) =>
     invoke<Record<string, T3ProjectActivitySummary>>(
       "list_t3_project_activity_map",

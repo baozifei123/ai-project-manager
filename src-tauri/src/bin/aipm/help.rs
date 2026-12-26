@@ -1,3 +1,11 @@
+/// Authoritative list of all top-level `aipm` CLI modules.
+/// Enforced by unit tests against `main.rs`, `root_help()`, `module_help()`, and `SKILL.md`.
+#[cfg(test)]
+pub const TOP_LEVEL_MODULES: &[&str] = &[
+    "project", "todo", "log", "stats", "search", "ai", "doctor", "cli", "archive", "fav", "backup",
+    "report", "digest", "batch", "sync", "restore", "stealth", "t3",
+];
+
 pub fn root_help() -> &'static str {
     r#"aipm - AI 项目管理器命令行控制面
 
@@ -162,7 +170,7 @@ pub fn module_help(module: &str) -> &'static str {
 项目和会话可重复指定或用逗号分隔。引擎为 t3、claude、agy、codex。
 默认归档，--restore 取消归档。--stale-days 按天归档超期会话，可用 --project 限定范围。
 aipm archive --stale-days 30 --sessions-only --dry-run
-aipm archive --session t3:abc,codex:def --restore"#
+aipm archive --session t3:abc,codex:def --restore --dry-run"#
         }
         "backup" => {
             r#"aipm backup - 本地配置与项目数据 JSON 备份/还原
@@ -266,5 +274,262 @@ aipm archive --session t3:abc,codex:def --restore"#
   - 收藏纯本地存储在 SQLite 中，不污染外部引擎置顶状态，跨归档常驻（项目亦可用 aipm project update --star|--unstar）。"#
         }
         _ => root_help(),
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::{DIRECT_MODULES, SUBCOMMAND_MODULES};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    /// High-risk commands that MUST be covered under the `--dry-run` safety guardrail in `SKILL.md`.
+    const DRY_RUN_GUARDED_COMMANDS: &[&str] = &[
+        "aipm sync --all",
+        "aipm archive",
+        "aipm batch run",
+        "aipm backup import",
+        "aipm backup restore-snapshot",
+        "aipm doctor --clean-legacy-mcp",
+        "aipm project remove",
+        "aipm todo delete",
+        "aipm stealth clean-tmp",
+        "aipm t3 worktrees clean",
+        "aipm t3 thread-action",
+    ];
+
+    /// Newer subcommands & flags that previously drifted out of `SKILL.md`.
+    const REQUIRED_SKILL_SUBCOMMANDS: &[&str] = &[
+        "aipm project residues",
+        "aipm stats showcase",
+        "aipm ai check-updates",
+        "aipm ai assets-audit",
+        "aipm doctor --mcp-health",
+        "aipm doctor --probe-mcp",
+        "aipm doctor --repair-codex-paths",
+        "aipm backup snapshots",
+        "aipm backup restore-snapshot",
+        "aipm batch run",
+        "aipm fav list",
+        "aipm fav add",
+        "aipm fav remove",
+        "aipm archive",
+        "aipm digest",
+    ];
+
+    #[test]
+    fn cli_dispatch_and_help_are_in_sync() {
+        let mut dispatch_set: HashSet<&str> = HashSet::new();
+        for &m in DIRECT_MODULES.iter().chain(SUBCOMMAND_MODULES.iter()) {
+            assert!(
+                dispatch_set.insert(m),
+                "duplicate module `{m}` between DIRECT_MODULES and SUBCOMMAND_MODULES"
+            );
+        }
+
+        let mut canonical_set: HashSet<&str> = HashSet::new();
+        for &m in TOP_LEVEL_MODULES {
+            assert!(
+                canonical_set.insert(m),
+                "duplicate module `{m}` in TOP_LEVEL_MODULES"
+            );
+        }
+
+        assert_eq!(
+            dispatch_set, canonical_set,
+            "main.rs dispatch modules drifted from help::TOP_LEVEL_MODULES"
+        );
+
+        // Also scan `main.rs` `match module {` directly so adding a new arm without updating
+        // `DIRECT_MODULES`/`SUBCOMMAND_MODULES` is caught immediately.
+        let main_src = include_str!("main.rs");
+        let match_section = main_src
+            .split("let result = match module {")
+            .nth(1)
+            .and_then(|s| s.split("other =>").next())
+            .expect("main.rs must contain `let result = match module { ... other =>`");
+        let mut parsed_arms: HashSet<&str> = HashSet::new();
+        for line in match_section.lines() {
+            let trimmed = line.trim();
+            if let Some((lhs, _)) = trimmed.split_once("=>") {
+                for part in lhs.split('|') {
+                    let tok = part.trim();
+                    if tok.starts_with('"') && tok.ends_with('"') && tok.len() >= 2 {
+                        parsed_arms.insert(&tok[1..tok.len() - 1]);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            parsed_arms, canonical_set,
+            "actual `match module` arms in main.rs drifted from help::TOP_LEVEL_MODULES"
+        );
+
+        let root = root_help();
+        // Parse every module listed in the `模块总览:` block of `root_help()`
+        let mut help_listed: HashSet<&str> = HashSet::new();
+        let mut in_overview = false;
+        for line in root.lines() {
+            if line.trim() == "模块总览:" {
+                in_overview = true;
+                continue;
+            }
+            if in_overview {
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(name) = line.split_whitespace().next() {
+                    help_listed.insert(name);
+                }
+            }
+        }
+        assert_eq!(
+            help_listed, canonical_set,
+            "root_help() 模块总览 drifted from TOP_LEVEL_MODULES"
+        );
+
+        for &m in TOP_LEVEL_MODULES {
+            let mh = module_help(m);
+            assert_ne!(
+                mh, root,
+                "module_help({m:?}) fell back to root_help() instead of dedicated help"
+            );
+            assert!(
+                mh.starts_with(&format!("aipm {m}")),
+                "module_help({m:?}) must start with `aipm {m}`, got: {:?}",
+                mh.lines().next()
+            );
+        }
+
+        // Every concrete `aipm archive ...` example line in module_help("archive") must include `--dry-run`.
+        for line in module_help("archive").lines().skip(1) {
+            let trimmed = line.trim();
+            if trimmed.starts_with("aipm archive ") && !trimmed.contains("[--") {
+                assert!(
+                    trimmed.contains("--dry-run"),
+                    "help.rs archive example line must include `--dry-run`: {trimmed}"
+                );
+            }
+        }
+    }
+
+    fn resolve_skill_md_path() -> Option<PathBuf> {
+        if let Ok(explicit) = std::env::var("AIPM_SKILL_PATH") {
+            let p = PathBuf::from(explicit.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let default_path = dirs::home_dir()?
+            .join(".cc-switch")
+            .join("skills")
+            .join("aipm")
+            .join("SKILL.md");
+        default_path.is_file().then_some(default_path)
+    }
+
+    #[test]
+    fn skill_md_covers_all_cli_modules_and_safety_guardrails() {
+        let Some(skill_path) = resolve_skill_md_path() else {
+            // Clean CI / headless machines without ~/.cc-switch installed skip external file check.
+            return;
+        };
+        let content = std::fs::read_to_string(&skill_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", skill_path.display()));
+
+        for &m in TOP_LEVEL_MODULES {
+            let needle = format!("aipm {m}");
+            assert!(
+                content.contains(&needle),
+                "SKILL.md ({}) is missing top-level CLI module `{needle}`",
+                skill_path.display()
+            );
+        }
+
+        for &sub in REQUIRED_SKILL_SUBCOMMANDS {
+            assert!(
+                content.contains(sub),
+                "SKILL.md ({}) is missing required subcommand/flag documentation `{sub}`",
+                skill_path.display()
+            );
+        }
+
+        // 1. Verify the `--dry-run` safety guardrail section explicitly lists EVERY high-risk command.
+        let guardrail_section = content
+            .split("先 `--dry-run` 预演")
+            .nth(1)
+            .and_then(|s| s.split("## 高频命令速查").next())
+            .unwrap_or_else(|| {
+                panic!(
+                    "SKILL.md ({}) must contain a `先 --dry-run 预演` guardrail section",
+                    skill_path.display()
+                )
+            });
+        for &guarded in DRY_RUN_GUARDED_COMMANDS {
+            assert!(
+                guardrail_section.contains(guarded),
+                "SKILL.md ({}) guardrail section is missing high-risk command `{guarded}`",
+                skill_path.display()
+            );
+        }
+
+        // 2. Parse every command example line inside fenced code blocks and assert line-by-line
+        //    that EVERY high-risk command example carries `--dry-run` on that exact line.
+        let high_risk_prefixes: &[&str] = &[
+            "aipm sync --all",
+            "aipm archive",
+            "aipm batch run",
+            "aipm backup import",
+            "aipm backup restore-snapshot",
+            "aipm doctor --clean-legacy-mcp",
+            "aipm doctor --probe-mcp",
+            "aipm doctor --repair-codex-paths",
+            "aipm doctor --rebuild-telemetry",
+            "aipm stats telemetry --rebuild",
+            "aipm project remove",
+            "aipm todo delete",
+            "aipm stealth clean-tmp",
+            "aipm t3 worktrees clean",
+            "aipm t3 thread-action",
+            "aipm t3 project-action",
+        ];
+
+        let mut in_code_fence = false;
+        let mut code_lines: Vec<(usize, &str)> = Vec::new();
+        for (idx, raw_line) in content.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if trimmed.starts_with("```") {
+                in_code_fence = !in_code_fence;
+                continue;
+            }
+            if in_code_fence && trimmed.starts_with("aipm ") {
+                code_lines.push((idx + 1, trimmed));
+            }
+        }
+
+        for &(line_no, cmd_line) in &code_lines {
+            for &prefix in high_risk_prefixes {
+                if cmd_line.starts_with(prefix) {
+                    assert!(
+                        cmd_line.contains("--dry-run"),
+                        "SKILL.md:{} high-risk example `{}` must include `--dry-run` on the same line",
+                        line_no,
+                        cmd_line
+                    );
+                }
+            }
+        }
+
+        // Ensure every guarded command has at least one concrete `--dry-run` example in code blocks.
+        for &guarded in DRY_RUN_GUARDED_COMMANDS {
+            assert!(
+                code_lines
+                    .iter()
+                    .any(|(_, l)| l.starts_with(guarded) && l.contains("--dry-run")),
+                "SKILL.md ({}) has no concrete `--dry-run` code example for high-risk command `{guarded}`",
+                skill_path.display()
+            );
+        }
     }
 }

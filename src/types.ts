@@ -1905,6 +1905,43 @@ export interface T3ThreadEntry {
   activeProviderThreadId?: string | null;
   contextUsedTokens?: number | null;
   contextMaxTokens?: number | null;
+  parentThreadId?: string | null;
+  subagentOrigin?: string | null;
+  subagentRole?: string | null;
+  subagentStatus?: string | null;
+  runStartedAt?: string | null;
+  runCompletedAt?: string | null;
+  needsAttention?: boolean;
+  attentionReason?: string | null;
+  latestSummary?: string | null;
+}
+
+export interface T3DispatchGroup {
+  id: string;
+  name: string;
+  threadIds: string[];
+  note?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface T3LaunchPreset {
+  id: string;
+  name: string;
+  projectId?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  worktreeBase?: string | null;
+  branchPrefix?: string | null;
+  titlePrefix?: string | null;
+  prompt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface T3DispatchState {
+  groups: T3DispatchGroup[];
+  presets: T3LaunchPreset[];
 }
 
 export interface T3Overview {
@@ -1959,6 +1996,8 @@ export interface T3BatchActionReport {
 export type T3ThreadBatchAction =
   | "archive"
   | "unarchive"
+  | "settle"
+  | "unsettle"
   | "pin"
   | "unpin"
   | "rename_prefix"

@@ -257,6 +257,198 @@ pub fn hide_spotlight_window(app: &tauri::AppHandle) {
     }
 }
 
+const T3_DISPATCH_WIN_W: f64 = 920.0;
+const T3_DISPATCH_WIN_H: f64 = 620.0;
+const T3_DISPATCH_MIN_W: f64 = 680.0;
+const T3_DISPATCH_MIN_H: f64 = 460.0;
+const T3_DISPATCH_GEOM_KEY: &str = "t3_dispatch_window_geometry";
+
+static T3_DISPATCH_ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(false);
+static T3_DISPATCH_PENDING_FOCUS: Mutex<Option<String>> = Mutex::new(None);
+static T3_DISPATCH_LAST_GEOM_SAVE_MS: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+
+fn save_t3_dispatch_geometry_throttled(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    if !win.is_visible().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let prev = T3_DISPATCH_LAST_GEOM_SAVE_MS.load(Ordering::Relaxed);
+    if now_ms - prev < 350 {
+        return;
+    }
+    T3_DISPATCH_LAST_GEOM_SAVE_MS.store(now_ms, Ordering::Relaxed);
+    let Ok(size) = win.outer_size() else { return };
+    let Ok(pos) = win.outer_position() else { return };
+    if size.width < 520 || size.height < 360 {
+        return;
+    }
+    if let Some(db) = app.try_state::<Database>() {
+        let geom = WindowGeometry {
+            width: size.width,
+            height: size.height,
+            x: pos.x,
+            y: pos.y,
+            maximized: win.is_maximized().unwrap_or(false),
+        };
+        if let Ok(json) = serde_json::to_string(&geom) {
+            let _ = db.set_setting(T3_DISPATCH_GEOM_KEY, &json);
+        }
+    }
+}
+
+fn restore_or_position_t3_dispatch_window(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    let saved_geom = app
+        .try_state::<Database>()
+        .and_then(|db| db.get_setting(T3_DISPATCH_GEOM_KEY).ok().flatten())
+        .and_then(|raw| serde_json::from_str::<WindowGeometry>(&raw).ok());
+
+    let monitors = win.available_monitors().unwrap_or_default();
+    if let Some(geom) = saved_geom {
+        let valid_size = geom.width >= 560 && geom.height >= 400 && geom.width <= 4096 && geom.height <= 2600;
+        let on_any_monitor = monitors.iter().any(|m| {
+            let p = m.position();
+            let s = m.size();
+            let right = p.x.saturating_add(s.width as i32);
+            let bottom = p.y.saturating_add(s.height as i32);
+            geom.x < right - 80
+                && geom.x.saturating_add(geom.width as i32) > p.x + 80
+                && geom.y < bottom - 80
+                && geom.y.saturating_add(geom.height as i32) > p.y + 40
+        });
+        if valid_size && (on_any_monitor || monitors.is_empty()) {
+            let _ = win.set_size(PhysicalSize::new(geom.width, geom.height));
+            let _ = win.set_position(PhysicalPosition::new(geom.x, geom.y));
+            if geom.maximized {
+                let _ = win.maximize();
+            }
+            return;
+        }
+    }
+
+    let cursor = app.cursor_position().ok();
+    let chosen = cursor
+        .and_then(|cp| {
+            monitors.iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                let x = cp.x as i32;
+                let y = cp.y as i32;
+                x >= p.x
+                    && x < p.x.saturating_add(s.width as i32)
+                    && y >= p.y
+                    && y < p.y.saturating_add(s.height as i32)
+            })
+        })
+        .cloned()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .or_else(|| monitors.into_iter().next());
+
+    if let Some(mon) = chosen {
+        let mpos = mon.position();
+        let msize = mon.size();
+        let scale = mon.scale_factor().max(0.5);
+        let w = (T3_DISPATCH_WIN_W * scale).round() as u32;
+        let h = (T3_DISPATCH_WIN_H * scale).round() as u32;
+        let _ = win.set_size(PhysicalSize::new(w, h));
+        let x = mpos.x + ((msize.width as i32 - w as i32) / 2).max(0);
+        let y = mpos.y + ((msize.height as i32 - h as i32) / 2).max(0);
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+pub fn ensure_t3_dispatch_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("t3-dispatch") {
+        return Some(existing);
+    }
+    let pinned = T3_DISPATCH_ALWAYS_ON_TOP.load(Ordering::Relaxed);
+    let win = WebviewWindowBuilder::new(
+        app,
+        "t3-dispatch",
+        WebviewUrl::App("index.html?window=t3-dispatch".into()),
+    )
+    .title("T3 会话调度面板")
+    .decorations(false)
+    .resizable(true)
+    .maximizable(true)
+    .minimizable(true)
+    .always_on_top(pinned)
+    .visible(false)
+    .inner_size(T3_DISPATCH_WIN_W, T3_DISPATCH_WIN_H)
+    .min_inner_size(T3_DISPATCH_MIN_W, T3_DISPATCH_MIN_H)
+    .build()
+    .ok()?;
+
+    restore_or_position_t3_dispatch_window(app, &win);
+
+    let app_handle = app.clone();
+    let win_handle = win.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            save_t3_dispatch_geometry_throttled(&app_handle, &win_handle);
+            let _ = win_handle.hide();
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            save_t3_dispatch_geometry_throttled(&app_handle, &win_handle);
+        }
+        _ => {}
+    });
+
+    Some(win)
+}
+
+pub fn open_t3_dispatch_window(app: &tauri::AppHandle, focus_thread_id: Option<String>) {
+    let cleaned_focus = focus_thread_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Ok(mut guard) = T3_DISPATCH_PENDING_FOCUS.lock() {
+        *guard = cleaned_focus.clone();
+    }
+    let Some(win) = ensure_t3_dispatch_window(app) else {
+        show_and_focus_main(app);
+        return;
+    };
+    if win.is_minimized().unwrap_or(false) {
+        let _ = win.unminimize();
+    }
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = app.emit(
+        "t3-dispatch-opened",
+        serde_json::json!({
+            "focusThreadId": cleaned_focus,
+        }),
+    );
+}
+
+pub fn hide_t3_dispatch_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("t3-dispatch") {
+        save_t3_dispatch_geometry_throttled(app, &win);
+        let _ = win.hide();
+    }
+}
+
+pub fn set_t3_dispatch_always_on_top(app: &tauri::AppHandle, always_on_top: bool) -> bool {
+    T3_DISPATCH_ALWAYS_ON_TOP.store(always_on_top, Ordering::Relaxed);
+    if let Some(win) = app.get_webview_window("t3-dispatch") {
+        let _ = win.set_always_on_top(always_on_top);
+    }
+    let _ = app.emit("t3-dispatch-pin-changed", always_on_top);
+    always_on_top
+}
+
+pub fn get_t3_dispatch_always_on_top() -> bool {
+    T3_DISPATCH_ALWAYS_ON_TOP.load(Ordering::Relaxed)
+}
+
+pub fn consume_t3_dispatch_pending_focus() -> Option<String> {
+    T3_DISPATCH_PENDING_FOCUS
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+}
+
 pub fn focus_main_for_spotlight_action(app: &tauri::AppHandle, payload: serde_json::Value) {
     hide_spotlight_window(app);
     show_and_focus_main(app);
@@ -2347,6 +2539,13 @@ pub fn run() {
             commands::floating_ball_open_t3_thread_preview,
             commands::floating_ball_open_session_progress,
             commands::get_floating_ball_show_t3,
+            commands::open_t3_dispatch_window,
+            commands::hide_t3_dispatch_window,
+            commands::set_t3_dispatch_always_on_top,
+            commands::get_t3_dispatch_always_on_top,
+            commands::consume_t3_dispatch_pending_focus,
+            commands::get_t3_dispatch_state,
+            commands::save_t3_dispatch_state,
             commands::list_t3_project_activity_map,
             commands::list_unmanaged_t3_projects,
             commands::adopt_t3_projects_as_active,

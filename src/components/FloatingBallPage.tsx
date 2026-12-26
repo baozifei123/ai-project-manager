@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowUpRight,
+  Bot,
   Check,
   CheckCheck,
   ChevronDown,
@@ -11,6 +12,7 @@ import {
   Eye,
   FileCheck2,
   Loader2,
+  Network,
   Search,
   X,
 } from "lucide-react";
@@ -1491,6 +1493,19 @@ export function FloatingBallPage() {
             </div>
 
             <div className="flex shrink-0 items-center gap-0.5">
+              {showT3 && (
+                <button
+                  type="button"
+                  data-testid="floating-ball-t3-dispatch-btn"
+                  onClick={() => api.openT3DispatchWindow(null).catch(() => {})}
+                  title="一键打开 T3 会话调度面板（实时监控主从会话、子智能体并直接喊话/急停/编组）"
+                  aria-label="打开 T3 会话调度面板"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--fb-text-muted)] transition hover:bg-[var(--fb-row-hover)] hover:text-sky-400 active:scale-95 focus:outline-none"
+                >
+                  <Network className="h-3.5 w-3.5" />
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="floating-ball-spotlight-btn"
@@ -1672,6 +1687,29 @@ export function FloatingBallPage() {
                               {s.name || s.id}
                             </span>
                             {/* Compact 1-line: zero status words — only numeric exceptions */}
+                            {s.engine === "t3" && (s.activeSubagentCount ?? 0) > 0 && (
+                              <span
+                                role="button"
+                                tabIndex={0}
+                                data-testid={`floating-ball-subagent-${s.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  api.openT3DispatchWindow(s.id).catch(() => {});
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    api.openT3DispatchWindow(s.id).catch(() => {});
+                                  }
+                                }}
+                                title={`有 ${s.activeSubagentCount} 个活跃子智能体，点击在 T3 调度面板中展开子树`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sky-500/18 px-1 py-0 font-mono text-[9px] text-sky-500 transition hover:bg-sky-500/30 dark:text-sky-300"
+                              >
+                                <Bot className="h-2.5 w-2.5" />
+                                {s.activeSubagentCount}
+                              </span>
+                            )}
                             {!twoLineMode &&
                               rowUi.kind === "rate_limited" &&
                               resetInfo && (
@@ -1732,6 +1770,20 @@ export function FloatingBallPage() {
 
                         {/* Hover-Only Action Overlay (blends seamlessly into smoked glass) */}
                         <div className="pointer-events-none absolute inset-y-0.5 right-0.5 flex items-center gap-0.5 rounded-md bg-[var(--fb-overlay-bg)] pr-0.5 pl-1.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                          {s.engine === "t3" && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                api.openT3DispatchWindow(s.id).catch(() => {});
+                              }}
+                              title="在 T3 调度面板中定位此会话与子智能体树"
+                              aria-label="在调度面板中打开"
+                              className="flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--fb-text-muted)] transition hover:bg-[var(--fb-row-hover)] hover:text-sky-400"
+                            >
+                              <Network className="h-3 w-3" />
+                            </button>
+                          )}
                           {!["working", "waiting", "running", "in_progress"].includes(s.state) && !(s.isLive && s.state === "blocked") && (
                             <button type="button" disabled={archiving}
                               className="rounded px-1 text-[10px] text-[var(--fb-text-muted)] hover:text-[var(--accent)] disabled:opacity-50"

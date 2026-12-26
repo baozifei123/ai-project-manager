@@ -1,8 +1,8 @@
 use crate::db::Database;
 use crate::models::ProjectRecord;
-use crate::token_usage_range::{match_managed_project, norm_path_lower, DailyTokenBucket};
 use crate::token_usage_range::{
-    collect_files, get_token_usage_range_at, has_bytes, TokenRangeCoverage,
+    collect_files, get_token_usage_range_at, has_bytes, DailyTokenBucket, ProjectCwdMatcher,
+    TokenRangeCoverage,
 };
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
@@ -35,7 +35,7 @@ static JOB_STATE_CWD_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, Vec<(Str
     OnceLock::new();
 #[allow(clippy::type_complexity)]
 static AGY_CONV_CWD_CACHE: OnceLock<
-    Mutex<HashMap<PathBuf, ((u128, u64, u128, u64), Vec<(String, String, String)>)>>,
+    Mutex<HashMap<PathBuf, ((u128, u64, u128, u64), Vec<(String, Vec<String>, String)>)>>,
 > = OnceLock::new();
 static HOURLY_JSONL_CACHE: OnceLock<Mutex<HashMap<PathBuf, HourlyFileCheckpoint>>> =
     OnceLock::new();
@@ -184,7 +184,7 @@ fn sqlite_file_stamp(path: &Path) -> (u128, u64, u128, u64) {
     (m1, l1, m2, l2)
 }
 
-fn read_agy_conv_db_cached(db_path: &Path) -> Vec<(String, String, String)> {
+fn read_agy_conv_db_cached(db_path: &Path) -> Vec<(String, Vec<String>, String)> {
     if !db_path.is_file() {
         return Vec::new();
     }
@@ -225,13 +225,13 @@ fn read_agy_conv_db_cached(db_path: &Path) -> Vec<(String, String, String)> {
                 }
                 let ws_raw: String = row.get(1).unwrap_or_default();
                 let parent: String = row.get(2).unwrap_or_default();
-                let ws = crate::antigravity::parse_workspace_uris(&ws_raw)
+                let ws_list: Vec<String> = crate::antigravity::parse_workspace_uris(&ws_raw)
                     .into_iter()
-                    .find(|p| !p.trim().is_empty())
-                    .unwrap_or_default();
+                    .filter(|p| !p.trim().is_empty())
+                    .collect();
                 let parent_trimmed = parent.trim();
-                if !ws.is_empty() || !parent_trimmed.is_empty() {
-                    entries.push((cid.to_string(), ws, parent_trimmed.to_string()));
+                if !ws_list.is_empty() || !parent_trimmed.is_empty() {
+                    entries.push((cid.to_string(), ws_list, parent_trimmed.to_string()));
                 }
             }
         }
@@ -246,10 +246,35 @@ fn read_agy_conv_db_cached(db_path: &Path) -> Vec<(String, String, String)> {
     entries
 }
 
+fn push_session_cwd(map: &mut HashMap<String, Vec<String>>, sid: String, cwd: String) {
+    let trimmed = cwd.trim();
+    if sid.is_empty() || trimmed.is_empty() {
+        return;
+    }
+    let list = map.entry(sid).or_default();
+    if !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_string());
+    }
+}
+
+fn match_project_for_session<'a>(
+    sid: Option<&str>,
+    session_cwds: &HashMap<String, Vec<String>>,
+    matcher: &ProjectCwdMatcher<'a, ProjectRecord>,
+) -> Option<&'a ProjectRecord> {
+    let cwds = sid.and_then(|s| session_cwds.get(s))?;
+    for cwd in cwds {
+        if let Some(proj) = matcher.match_cwd(Some(cwd.as_str())) {
+            return Some(proj);
+        }
+    }
+    None
+}
+
 fn collect_agy_session_cwds(
     home_dir: Option<&Path>,
     t3_home: Option<&Path>,
-    out: &mut HashMap<String, String>,
+    out: &mut HashMap<String, Vec<String>>,
 ) {
     let mut conv_dbs: Vec<PathBuf> = Vec::new();
     if let Some(t3) = t3_home {
@@ -282,12 +307,12 @@ fn collect_agy_session_cwds(
         }
     }
 
-    let mut direct_ws: HashMap<String, String> = HashMap::new();
+    let mut direct_ws: HashMap<String, Vec<String>> = HashMap::new();
     let mut parent_map: HashMap<String, String> = HashMap::new();
     for db_path in conv_dbs {
-        for (cid, ws, parent) in read_agy_conv_db_cached(&db_path) {
-            if !ws.is_empty() {
-                direct_ws.entry(cid.clone()).or_insert(ws);
+        for (cid, ws_list, parent) in read_agy_conv_db_cached(&db_path) {
+            for ws in ws_list {
+                push_session_cwd(&mut direct_ws, cid.clone(), ws);
             }
             if !parent.is_empty() {
                 parent_map.entry(cid).or_insert(parent);
@@ -295,11 +320,13 @@ fn collect_agy_session_cwds(
         }
     }
 
-    for (cid, ws) in &direct_ws {
-        out.entry(cid.clone()).or_insert_with(|| ws.clone());
+    for (cid, ws_list) in &direct_ws {
+        for ws in ws_list {
+            push_session_cwd(out, cid.clone(), ws.clone());
+        }
     }
     // Resolve subagent conversations along `parent_conversation_id` so child sessions
-    // inherit their parent conversation's workspace path.
+    // inherit their parent conversation's workspace paths.
     for cid in parent_map.keys() {
         if direct_ws.contains_key(cid) {
             continue;
@@ -310,8 +337,10 @@ fn collect_agy_session_cwds(
             if hops >= 16 || pid == cid.as_str() {
                 break;
             }
-            if let Some(ws) = direct_ws.get(pid) {
-                out.entry(cid.clone()).or_insert_with(|| ws.clone());
+            if let Some(ws_list) = direct_ws.get(pid) {
+                for ws in ws_list {
+                    push_session_cwd(out, cid.clone(), ws.clone());
+                }
                 break;
             }
             cur = parent_map.get(pid).map(String::as_str);
@@ -325,27 +354,44 @@ fn build_session_cwd_map(
     claude_root: &Path,
     home_dir: Option<&Path>,
     t3_home: Option<&Path>,
-) -> HashMap<String, String> {
+) -> HashMap<String, Vec<String>> {
     let projects_dir = claude_root.join("projects");
     if projects_dir.is_dir() {
         let _ = crate::telemetry::sync_claude_files_at(db, &projects_dir, false);
     }
-    let mut map = crate::telemetry::query_claude_session_cwd_map(db).unwrap_or_default();
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(claude_cwds) = crate::telemetry::query_claude_session_cwd_map(db) {
+        for (sid, cwd) in claude_cwds {
+            push_session_cwd(&mut map, sid, cwd);
+        }
+    }
     if let Ok(codex_sessions) = crate::telemetry::query_codex_sessions(db, true) {
         for s in codex_sessions {
             if let Some(cwd) = s.cwd.filter(|c| !c.trim().is_empty()) {
-                map.entry(s.id).or_insert(cwd);
+                push_session_cwd(&mut map, s.id, cwd);
             }
         }
     }
     if let Ok(agy_sessions) = crate::telemetry::query_agy_sessions(db) {
         for s in agy_sessions {
             if let Some(cwd) = s.cwd.filter(|c| !c.trim().is_empty()) {
-                map.entry(s.id).or_insert(cwd);
+                push_session_cwd(&mut map, s.id.clone(), cwd);
+            }
+            for ws in s.workspaces {
+                if !ws.trim().is_empty() {
+                    push_session_cwd(&mut map, s.id.clone(), ws);
+                }
             }
         }
     }
     collect_agy_session_cwds(home_dir, t3_home, &mut map);
+    // Backfill session IDs launched inside T3 Code (`native_claude_uuid` / `active_provider_thread_id`
+    // / `thread_id`) from indexed `telemetry_t3_threads` so rotated or T3-hosted sessions still attribute.
+    if let Ok(t3_cwds) = crate::telemetry::query_t3_session_cwd_map(db) {
+        for (sid, ws) in t3_cwds {
+            push_session_cwd(&mut map, sid, ws);
+        }
+    }
     let job_cache = JOB_STATE_CWD_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
     for sub in ["jobs", "jobs-stealth"] {
@@ -370,7 +416,7 @@ fn build_session_cwd_map(
                 if let Some((cm, cl, pairs)) = guard.get(&state_path) {
                     if *cm == mtime_ns && *cl == len {
                         for (sid, cwd) in pairs {
-                            map.entry(sid.clone()).or_insert_with(|| cwd.clone());
+                            push_session_cwd(&mut map, sid.clone(), cwd.clone());
                         }
                         continue;
                     }
@@ -398,7 +444,7 @@ fn build_session_cwd_map(
                         .filter(|s| !s.is_empty())
                     {
                         pairs.push((sid.to_string(), cwd.to_string()));
-                        map.entry(sid.to_string()).or_insert_with(|| cwd.to_string());
+                        push_session_cwd(&mut map, sid.to_string(), cwd.to_string());
                     }
                 }
             }
@@ -503,11 +549,7 @@ fn query_cc_switch_series(
     };
 
     let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
-        .iter()
-        .map(|p| (norm_path_lower(&p.path), p))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
     let session_cwds = build_session_cwd_map(db, roots.claude_root, roots.home_dir, roots.t3_home);
 
     let today = now.date_naive();
@@ -733,10 +775,9 @@ fn query_cc_switch_series(
                 cost_usd,
             };
 
-            let cwd = sid.as_deref().and_then(|s| session_cwds.get(s)).map(|s| s.as_str());
             let matched =
                 if app_bucket == "claude" || app_bucket == "codex" || app_bucket == "antigravity" {
-                    match_managed_project(cwd, &sorted_projects)
+                    match_project_for_session(sid.as_deref(), &session_cwds, &project_matcher)
                 } else {
                     None
                 };
@@ -868,14 +909,14 @@ fn query_cc_switch_series(
             } else {
                 continue;
             };
-            let cwd = if r.session_id.is_empty() {
+            let sid_opt = if r.session_id.is_empty() {
                 None
             } else {
-                session_cwds.get(&r.session_id).map(|s| s.as_str())
+                Some(r.session_id.as_str())
             };
             let matched =
                 if app_bucket == "claude" || app_bucket == "codex" || app_bucket == "antigravity" {
-                    match_managed_project(cwd, &sorted_projects)
+                    match_project_for_session(sid_opt, &session_cwds, &project_matcher)
                 } else {
                     None
                 };
@@ -1123,11 +1164,7 @@ fn query_jsonl_hourly_series(
     coverage.discovered_files = files.len().min(u32::MAX as usize) as u32;
 
     let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
-        .iter()
-        .map(|p| (norm_path_lower(&p.path), p))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
 
     let mut cur_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
     let mut prev_agg: BTreeMap<(String, String), TokenSeriesRow> = BTreeMap::new();
@@ -1305,7 +1342,7 @@ fn query_jsonl_hourly_series(
             };
             let bucket = format_hour_bucket(&dt);
             let cwd = cwd_opt.or_else(|| first_cwd.clone());
-            let matched = match_managed_project(cwd.as_deref(), &sorted_projects);
+            let matched = project_matcher.match_cwd(cwd.as_deref());
             let project_id = matched.map(|p| p.id.clone());
             let project_name = matched
                 .map(project_display)
@@ -1524,11 +1561,7 @@ fn merge_t3_agy_turns_into_series(
     }
 
     let projects = db.list_projects().unwrap_or_default();
-    let mut sorted_projects: Vec<(String, &ProjectRecord)> = projects
-        .iter()
-        .map(|p| (norm_path_lower(&p.path), p))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
 
     let (hourly_cur_start, hourly_cur_end, hourly_prev_start, hourly_prev_end) = if is_hourly {
         if query.preset == "today" {
@@ -1618,7 +1651,7 @@ fn merge_t3_agy_turns_into_series(
         } else {
             Some(t.workspace_root.as_str())
         };
-        let matched = match_managed_project(ws_opt, &sorted_projects);
+        let matched = project_matcher.match_cwd(ws_opt);
         let (project_id, project_name) = match matched {
             Some(p) => (Some(p.id.clone()), project_display(p)),
             None => (None, "Antigravity（未归属）".to_string()),
@@ -2278,6 +2311,139 @@ mod tests {
         assert!(
             res_24h.rows.iter().all(|r| r.bucket != "2026-12-23 10:00"),
             "row prior to start_hour belongs to previous_rows, not current rows"
+        );
+    }
+
+    #[test]
+    fn cc_switch_attributes_t3_threads_non_standard_worktrees_and_multi_workspace_agy() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+
+        let proj_t3_dir = temp.path().join("repos").join("t3-hosted");
+        let proj_agy_dir = temp.path().join("repos").join("agy-multi");
+        let unmanaged_dir = temp.path().join("other").join("scratch");
+        let sibling_wt = temp.path().join("wt-flat").join("t3-hosted-branch");
+        fs::create_dir_all(
+            proj_t3_dir
+                .join(".git")
+                .join("worktrees")
+                .join("t3-hosted-branch"),
+        )
+        .unwrap();
+        fs::create_dir_all(&proj_agy_dir).unwrap();
+        fs::create_dir_all(&unmanaged_dir).unwrap();
+        fs::create_dir_all(&sibling_wt).unwrap();
+        fs::write(
+            sibling_wt.join(".git"),
+            "gitdir: ../../repos/t3-hosted/.git/worktrees/t3-hosted-branch\n",
+        )
+        .unwrap();
+
+        let proj_t3 = db
+            .upsert_discovered_project(&proj_t3_dir.to_string_lossy(), true)
+            .unwrap();
+        let proj_agy = db
+            .upsert_discovered_project(&proj_agy_dir.to_string_lossy(), true)
+            .unwrap();
+
+        // Populate telemetry_t3_threads (mapping native_claude_uuid & active_provider_thread_id
+        // to the non-\worktrees\ linked git worktree) and telemetry_agy_sessions (multi-workspace).
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO telemetry_t3_threads (
+                    thread_id, project_id, project_title, workspace_root, title, provider,
+                    latest_run_status, updated_at, updated_ts, active_provider_thread_id, native_claude_uuid
+                 ) VALUES (?1,'p1','t3-hosted',?2,'T3 Hosted','codex','idle','2026-12-24T10:00:00Z',100,?3,?4)",
+                rusqlite::params![
+                    "t3-th-1",
+                    sibling_wt.to_string_lossy().to_string(),
+                    "pt-codex-99",
+                    "native-claude-88"
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let ws_json = serde_json::json!([
+                unmanaged_dir.to_string_lossy().to_string(),
+                proj_agy_dir.to_string_lossy().to_string()
+            ])
+            .to_string();
+            conn.execute(
+                "INSERT INTO telemetry_agy_sessions (
+                    session_id, short_id, name, preview, cwd, workspaces_json,
+                    state, step_count, updated_ts, source_app
+                 ) VALUES ('agy-multi-1','agy-mult','Multi','',?1,?2,'idle',3,100,'cli')",
+                rusqlite::params![unmanaged_dir.to_string_lossy().to_string(), ws_json],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let claude_root = temp.path().join("claude");
+        let cc_db_path = temp.path().join("cc-switch.db");
+        let cc = create_mock_cc_switch_db(&cc_db_path);
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 12, 0, 0).unwrap();
+        let ts = Local
+            .with_ymd_and_hms(2026, 12, 24, 11, 0, 0)
+            .unwrap()
+            .timestamp();
+
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r-t3-claude','claude',1000,200,0,0,200,'native-claude-88',?1)",
+            rusqlite::params![ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r-t3-codex','codex',500,100,0,0,200,'pt-codex-99',?1)",
+            rusqlite::params![ts],
+        )
+        .unwrap();
+        cc.execute(
+            "INSERT INTO proxy_request_logs VALUES ('r-agy-multi','agy',700,300,0,0,200,'agy-multi-1',?1)",
+            rusqlite::params![ts],
+        )
+        .unwrap();
+        drop(cc);
+
+        let res = get_token_usage_series_at(
+            &db,
+            &claude_root,
+            &cc_db_path,
+            TokenUsageSeriesQuery {
+                preset: "today".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("all".to_string()),
+            },
+            now,
+        )
+        .unwrap();
+
+        assert!(
+            res.rows.iter().any(|r| {
+                r.project_id.as_deref() == Some(proj_t3.id.as_str())
+                    && r.app_type == "claude"
+                    && r.usage.total_tokens() == 1200
+            }),
+            "T3 native_claude_uuid on non-\\worktrees\\ git worktree must attribute to main project"
+        );
+        assert!(
+            res.rows.iter().any(|r| {
+                r.project_id.as_deref() == Some(proj_t3.id.as_str())
+                    && r.app_type == "codex"
+                    && r.usage.total_tokens() == 600
+            }),
+            "T3 active_provider_thread_id on non-\\worktrees\\ git worktree must attribute to main project"
+        );
+        assert!(
+            res.rows.iter().any(|r| {
+                r.project_id.as_deref() == Some(proj_agy.id.as_str())
+                    && r.app_type == "antigravity"
+                    && r.usage.total_tokens() == 1000
+            }),
+            "AGY multi-workspace session whose 2nd workspace is managed must attribute to managed project"
         );
     }
 }

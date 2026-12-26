@@ -3575,6 +3575,58 @@ pub fn get_floating_ball_show_t3(app: AppHandle) -> bool {
     crate::current_floating_ball_show_t3(&app)
 }
 
+const T3_DISPATCH_STATE_KEY: &str = "t3_dispatch_state_v1";
+
+#[tauri::command]
+pub fn open_t3_dispatch_window(app: AppHandle, focus_thread_id: Option<String>) {
+    crate::open_t3_dispatch_window(&app, focus_thread_id);
+}
+
+#[tauri::command]
+pub fn hide_t3_dispatch_window(app: AppHandle) {
+    crate::hide_t3_dispatch_window(&app);
+}
+
+#[tauri::command]
+pub fn set_t3_dispatch_always_on_top(app: AppHandle, always_on_top: bool) -> bool {
+    crate::set_t3_dispatch_always_on_top(&app, always_on_top)
+}
+
+#[tauri::command]
+pub fn get_t3_dispatch_always_on_top() -> bool {
+    crate::get_t3_dispatch_always_on_top()
+}
+
+#[tauri::command]
+pub fn consume_t3_dispatch_pending_focus() -> Option<String> {
+    crate::consume_t3_dispatch_pending_focus()
+}
+
+#[tauri::command]
+pub fn get_t3_dispatch_state(
+    db: State<'_, Database>,
+) -> Result<crate::t3code::T3DispatchState, String> {
+    let raw = db.get_setting(T3_DISPATCH_STATE_KEY)?;
+    match raw {
+        Some(text) if !text.trim().is_empty() => {
+            Ok(serde_json::from_str::<crate::t3code::T3DispatchState>(&text).unwrap_or_default())
+        }
+        _ => Ok(crate::t3code::T3DispatchState::default()),
+    }
+}
+
+#[tauri::command]
+pub fn save_t3_dispatch_state(
+    app: AppHandle,
+    db: State<'_, Database>,
+    state: crate::t3code::T3DispatchState,
+) -> Result<crate::t3code::T3DispatchState, String> {
+    let json = serde_json::to_string(&state).map_err(|e| format!("序列化调度状态失败: {e}"))?;
+    db.set_setting(T3_DISPATCH_STATE_KEY, &json)?;
+    let _ = app.emit("t3-dispatch-state-changed", &state);
+    Ok(state)
+}
+
 #[tauri::command]
 pub async fn list_t3_project_activity_map(
     db: State<'_, Database>,

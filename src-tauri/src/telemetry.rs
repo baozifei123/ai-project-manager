@@ -2953,7 +2953,12 @@ pub fn sync_t3_threads_light(
         ))
     })?;
     let home_changed = prev_home.as_deref() != Some(home_key.as_str());
-    if !force_full && !home_changed && prev_fp.as_deref() == Some(fp.as_str()) {
+    let native_uuid_migrated = prev_aux_wm.split('|').any(|part| part == "nu:2");
+    if !force_full
+        && !home_changed
+        && native_uuid_migrated
+        && prev_fp.as_deref() == Some(fp.as_str())
+    {
         SYNCED_T3_ONCE.store(true, Ordering::Release);
         return Ok(false);
     }
@@ -3055,6 +3060,7 @@ pub fn sync_t3_threads_light(
         live_agy_turns_count = tc;
         aux_parts.push(format!("t:{tc}:{tm}"));
     }
+    aux_parts.push("nu:2".to_string());
     let live_aux_wm = aux_parts.join("|");
 
     let (cached_count, cached_max_updated, cached_agy_turns_count, cached_agy_max_completed) =
@@ -3384,7 +3390,9 @@ pub fn sync_t3_threads_light(
         let is_claude = provider == "claudeAgent"
             || provider == "claude"
             || tid.starts_with("import:claudeAgent:");
-        let native_claude_uuid = if ctx_used.is_none() && is_claude {
+        // Always persist `native_claude_uuid` for Claude threads even when `contextUsage.usedTokens`
+        // is already present, so `cc-switch.db` session_id -> workspace_root backfill still resolves.
+        let native_claude_uuid = if is_claude {
             tid.strip_prefix("import:claudeAgent:")
                 .map(|s| s.to_ascii_lowercase())
                 .or_else(|| {
@@ -3824,6 +3832,57 @@ pub fn query_t3_agy_turns(
                 .map_err(|e| e.to_string())?;
             for r in iter.flatten() {
                 out.push(r);
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Pure read-only mapping from T3 session identifiers (`native_claude_uuid`,
+/// `active_provider_thread_id`, `thread_id`) to `workspace_root` from `telemetry_t3_threads`.
+pub fn query_t3_session_cwd_map(db: &Database) -> Result<HashMap<String, String>, String> {
+    db.with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT thread_id, active_provider_thread_id, native_claude_uuid, workspace_root
+                 FROM telemetry_t3_threads
+                 WHERE workspace_root != ''
+                 ORDER BY updated_ts DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = HashMap::new();
+        for (tid, active_pt, native_id, ws) in rows.flatten() {
+            let ws = ws.trim();
+            if ws.is_empty() {
+                continue;
+            }
+            if let Some(nid) = native_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.entry(nid.to_string()).or_insert_with(|| ws.to_string());
+            }
+            if let Some(pt) = active_pt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.entry(pt.to_string()).or_insert_with(|| ws.to_string());
+            }
+            let tid = tid.trim();
+            if !tid.is_empty() {
+                out.entry(tid.to_string()).or_insert_with(|| ws.to_string());
             }
         }
         Ok(out)
@@ -4999,5 +5058,147 @@ mod tests {
         assert_eq!(t.output_tokens, 5_000);
         assert_eq!(t.total_tokens(), 105_000, "total must equal raw_in + output (zero double-count)");
         assert_eq!(t.billed_tokens(), 25_000, "billed = non_cached_in + output + cache_creation");
+    }
+
+    #[test]
+    fn t3_sync_persists_native_claude_uuid_with_context_usage_for_cc_switch_backfill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("app.db")).unwrap();
+        let proj_dir = tmp.path().join("repos").join("claude-hosted");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let proj = db
+            .upsert_discovered_project(&proj_dir.to_string_lossy(), true)
+            .unwrap();
+
+        let t3_home = tmp.path().join("t3_home");
+        let userdata = t3_home.join("userdata");
+        fs::create_dir_all(&userdata).unwrap();
+        let state_db = userdata.join("statev2.sqlite");
+        {
+            let conn = Connection::open(&state_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE projection_projects (
+                    project_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    workspace_root TEXT NOT NULL,
+                    deleted_at TEXT
+                );
+                CREATE TABLE orchestration_v2_projection_threads (
+                    thread_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    default_provider TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archived_at TEXT,
+                    deleted_at TEXT,
+                    payload_json TEXT
+                );
+                CREATE TABLE orchestration_v2_projection_provider_threads (
+                    provider_thread_id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL,
+                    updated_at TEXT,
+                    payload_json TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO projection_projects VALUES ('p1', 'ClaudeHosted', ?1, NULL)",
+                params![proj.path.as_str()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_threads VALUES (
+                    'th-live-1', 'p1', 'Live Claude Thread', 'claudeAgent',
+                    '2026-12-24T10:00:00Z', NULL, NULL,
+                    '{\"activeProviderThreadId\":\"pt-claude-1\",\"modelSelection\":{\"provider\":\"claudeAgent\",\"model\":\"claude-sonnet-4\"}}'
+                )",
+                [],
+            )
+            .unwrap();
+            // Thread ALREADY has contextUsage.usedTokens populated alongside nativeThreadRef.nativeId
+            conn.execute(
+                "INSERT INTO orchestration_v2_projection_provider_threads VALUES (
+                    'pt-claude-1', 'th-live-1', '2026-12-24T10:00:00Z',
+                    '{\"contextUsage\":{\"usedTokens\":42000,\"maxTokens\":200000},\"nativeThreadRef\":{\"nativeId\":\"uuid-claude-live-123\"}}'
+                )",
+                [],
+            )
+            .unwrap();
+        }
+
+        // Run real sync_t3_threads_light (no manual DB insert!)
+        let t3_home_str = t3_home.to_string_lossy().to_string();
+        let updated = sync_t3_threads_light(&db, Some(&t3_home_str), true)
+            .expect("sync_t3_threads_light should succeed");
+        assert!(updated);
+
+        let t3_map = query_t3_session_cwd_map(&db).expect("query_t3_session_cwd_map");
+        assert_eq!(
+            t3_map.get("uuid-claude-live-123").map(String::as_str),
+            Some(proj.path.as_str()),
+            "native_claude_uuid must be stored even when contextUsage.usedTokens is already populated"
+        );
+
+        // End-to-end verification against cc-switch.db attribution via token_usage_series
+        let cc_db_path = tmp.path().join("cc-switch.db");
+        {
+            let cc = Connection::open(&cc_db_path).unwrap();
+            cc.execute_batch(
+                "CREATE TABLE proxy_request_logs (
+                    request_id TEXT PRIMARY KEY,
+                    app_type TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    status_code INTEGER NOT NULL DEFAULT 200,
+                    session_id TEXT,
+                    created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE usage_daily_rollups (
+                    date TEXT NOT NULL,
+                    app_type TEXT NOT NULL,
+                    request_count INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0
+                 );",
+            )
+            .unwrap();
+            let req_ts = Local
+                .with_ymd_and_hms(2026, 12, 24, 11, 0, 0)
+                .unwrap()
+                .timestamp();
+            cc.execute(
+                "INSERT INTO proxy_request_logs VALUES ('r1','claude',1500,500,0,0,200,'uuid-claude-live-123',?1)",
+                params![req_ts],
+            )
+            .unwrap();
+        }
+
+        let now = Local.with_ymd_and_hms(2026, 12, 24, 12, 0, 0).unwrap();
+        let series = crate::token_usage_series::get_token_usage_series_at(
+            &db,
+            &tmp.path().join("empty-claude-root"),
+            &cc_db_path,
+            crate::token_usage_series::TokenUsageSeriesQuery {
+                preset: "today".to_string(),
+                start_date: None,
+                end_date: None,
+                source: Some("cc_switch".to_string()),
+                app_filter: Some("claude".to_string()),
+            },
+            now,
+        )
+        .expect("get_token_usage_series_at should succeed");
+
+        assert!(
+            series.rows.iter().any(|r| {
+                r.project_id.as_deref() == Some(proj.id.as_str())
+                    && r.usage.total_tokens() == 2000
+            }),
+            "cc-switch request with native_claude_uuid from live T3 thread must attribute to managed project"
+        );
     }
 }

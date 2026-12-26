@@ -53,27 +53,20 @@ impl DailyTokenBucket {
 }
 
 pub(crate) fn norm_path_lower(p: &str) -> String {
-    p.trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    crate::models::path_key(p)
 }
 
-fn match_managed_project_direct<'a>(
-    cwd_norm: &str,
-    sorted_projects: &'a [(String, &'a ProjectRecord)],
-) -> Option<&'a ProjectRecord> {
-    for (proj_norm, proj) in sorted_projects {
-        if cwd_norm == *proj_norm {
-            return Some(proj);
-        }
-        if cwd_norm.starts_with(proj_norm)
-            && cwd_norm.as_bytes().get(proj_norm.len()) == Some(&b'\\')
-        {
-            return Some(proj);
-        }
+fn path_has_prefix_segment(path_key: &str, prefix_key: &str) -> bool {
+    if path_key == prefix_key {
+        return true;
     }
-    None
+    if path_key.len() > prefix_key.len() && path_key.starts_with(prefix_key) {
+        if prefix_key.ends_with('\\') {
+            return true;
+        }
+        return matches!(path_key.as_bytes().get(prefix_key.len()), Some(b'\\') | Some(b'/'));
+    }
+    false
 }
 
 /// Extracts `<project_folder>` from a T3 Code worktree path like
@@ -91,7 +84,7 @@ pub(crate) fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str>
 }
 
 const WORKTREE_MAIN_REPO_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
-const WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES: usize = 512;
+const WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES: usize = 1024;
 
 type WorktreeMainRepoCacheMap = HashMap<String, (Instant, Option<String>)>;
 
@@ -102,9 +95,10 @@ fn worktree_main_repo_cache() -> &'static Mutex<WorktreeMainRepoCacheMap> {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_git_worktree_main_repo_cache() {
+pub(crate) fn evict_git_worktree_main_repo_cache_entry(cwd: &str) {
+    let key = norm_path_lower(cwd);
     if let Ok(mut cache) = worktree_main_repo_cache().lock() {
-        cache.clear();
+        cache.remove(&key);
     }
 }
 
@@ -151,10 +145,12 @@ fn normalize_path_lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// Parses a linked worktree `.git` file directly inside `worktree_dir` and returns the
-/// lexically-normalized parent repository root path (requires `<repo>/.git/worktrees/<name>`).
-/// Uncached: suitable for live disk inspection such as worktree cleanup scans.
-pub(crate) fn parse_git_worktree_main_repo_dir(worktree_dir: &Path) -> Option<PathBuf> {
+/// Parses a linked worktree `.git` file directly inside `worktree_dir` and returns
+/// `(lexically_normalized_gitdir, lexically_normalized_main_repo_root)` when it matches
+/// `<repo>/.git/worktrees/<name>`.
+pub(crate) fn parse_git_worktree_gitdir_and_main_repo(
+    worktree_dir: &Path,
+) -> Option<(PathBuf, PathBuf)> {
     let dot_git = worktree_dir.join(".git");
     if !dot_git.is_file() {
         return None;
@@ -192,16 +188,23 @@ pub(crate) fn parse_git_worktree_main_repo_dir(worktree_dir: &Path) -> Option<Pa
     {
         return None;
     }
-    let repo_root = dot_git_dir.parent()?;
+    let repo_root = dot_git_dir.parent()?.to_path_buf();
     if repo_root.as_os_str().is_empty() {
         return None;
     }
-    Some(repo_root.to_path_buf())
+    Some((gd_path, repo_root))
+}
+
+/// Parses a linked worktree `.git` file directly inside `worktree_dir` and returns the
+/// lexically-normalized parent repository root path (requires `<repo>/.git/worktrees/<name>`).
+/// Uncached: suitable for live disk inspection such as worktree cleanup scans.
+pub(crate) fn parse_git_worktree_main_repo_dir(worktree_dir: &Path) -> Option<PathBuf> {
+    parse_git_worktree_gitdir_and_main_repo(worktree_dir).map(|(_, repo_root)| repo_root)
 }
 
 fn resolve_git_worktree_main_repo_uncached(cwd: &str) -> Option<String> {
     let mut cur = Path::new(cwd);
-    for _ in 0..=6 {
+    loop {
         let dot_git = cur.join(".git");
         if dot_git.is_file() {
             return parse_git_worktree_main_repo_dir(cur)
@@ -210,9 +213,11 @@ fn resolve_git_worktree_main_repo_uncached(cwd: &str) -> Option<String> {
         if dot_git.is_dir() {
             return None;
         }
-        cur = cur.parent()?;
+        cur = match cur.parent() {
+            Some(parent) if parent != cur => parent,
+            _ => return None,
+        };
     }
-    None
 }
 
 /// If `cwd` lies inside an on-disk Git linked worktree (`.git` file pointing to
@@ -252,58 +257,130 @@ pub(crate) fn resolve_git_worktree_main_repo(cwd: &str) -> Option<String> {
     resolved
 }
 
+/// Single authoritative cross-engine project attribution matcher shared by
+/// `token_usage_range`, `token_usage_series`, `rankings`, and `git_ops`.
+///
+/// Attribution order:
+/// 1. Exact match on `models::path_key` (0 disk I/O).
+/// 2. Live on-disk linked Git worktree `.git` pointer via cached `resolve_git_worktree_main_repo`
+///    (runs BEFORE parent-directory prefix matching so a managed parent folder like `E:\` or
+///    `E:\sandbox` cannot hijack a linked worktree belonging to another repository, and BEFORE
+///    folder-name guessing so an unmanaged repo sharing a folder name cannot steal attribution).
+/// 3. Longest parent-directory prefix match on `models::path_key`.
+/// 4. Fallback for historical/deleted `.t3\worktrees\<folder>\...` paths whose `.git` file is gone:
+///    unique `folder_name` match, then unique `display_name` match.
+pub(crate) struct ProjectCwdMatcher<'a, T> {
+    by_key: HashMap<String, &'a T>,
+    entries_desc: Vec<(String, &'a ProjectRecord, &'a T)>,
+}
+
+impl<'a, T> ProjectCwdMatcher<'a, T> {
+    pub(crate) fn from_items<I, F>(items: I, project_of: F) -> Self
+    where
+        I: IntoIterator<Item = &'a T>,
+        F: Fn(&'a T) -> &'a ProjectRecord,
+    {
+        let mut by_key = HashMap::new();
+        let mut entries_desc = Vec::new();
+        for item in items {
+            let proj = project_of(item);
+            let pk = crate::models::path_key(&proj.path);
+            if pk.is_empty() {
+                continue;
+            }
+            by_key.insert(pk.clone(), item);
+            entries_desc.push((pk, proj, item));
+        }
+        entries_desc.sort_by_key(|e| std::cmp::Reverse(e.0.len()));
+        Self {
+            by_key,
+            entries_desc,
+        }
+    }
+
+    fn match_exact(&self, cwd_key: &str) -> Option<&'a T> {
+        self.by_key.get(cwd_key).copied()
+    }
+
+    fn match_prefix(&self, cwd_key: &str) -> Option<&'a T> {
+        for (pk, _, item) in &self.entries_desc {
+            if path_has_prefix_segment(cwd_key, pk) {
+                return Some(*item);
+            }
+        }
+        None
+    }
+
+    fn match_direct(&self, cwd_key: &str) -> Option<&'a T> {
+        self.match_exact(cwd_key)
+            .or_else(|| self.match_prefix(cwd_key))
+    }
+
+    pub(crate) fn match_cwd(&self, cwd: Option<&str>) -> Option<&'a T> {
+        let raw_cwd = cwd?.trim();
+        if raw_cwd.is_empty() {
+            return None;
+        }
+        let cwd_key = crate::models::path_key(raw_cwd);
+        if cwd_key.is_empty() {
+            return None;
+        }
+
+        // 1. Exact managed project root match
+        if let Some(hit) = self.match_exact(&cwd_key) {
+            return Some(hit);
+        }
+
+        // 2. Live on-disk Git linked worktree `.git` pointer (any directory layout, cached 5s)
+        //    Runs BEFORE parent prefix match so managed parent folders (e.g. `E:\sandbox`)
+        //    do not hijack linked worktrees pointing to another repo.
+        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
+            let main_key = crate::models::path_key(&main_repo);
+            return self.match_direct(&main_key);
+        }
+
+        // 3. Normal parent-directory longest-prefix match
+        if let Some(hit) = self.match_prefix(&cwd_key) {
+            return Some(hit);
+        }
+
+        // 4. Fallback for historical/deleted T3 worktrees whose `.git` file no longer exists on disk
+        if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key) {
+            let mut folder_matches: Vec<&'a T> = self
+                .entries_desc
+                .iter()
+                .filter(|(_, p, _)| p.folder_name.to_lowercase() == wt_folder)
+                .map(|(_, _, item)| *item)
+                .collect();
+            if folder_matches.len() == 1 {
+                return folder_matches.pop();
+            }
+            let mut display_matches: Vec<&'a T> = self
+                .entries_desc
+                .iter()
+                .filter(|(_, p, _)| {
+                    p.display_name
+                        .as_deref()
+                        .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
+                })
+                .map(|(_, _, item)| *item)
+                .collect();
+            if display_matches.len() == 1 {
+                return display_matches.pop();
+            }
+        }
+
+        None
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn match_managed_project<'a>(
     cwd: Option<&str>,
     sorted_projects: &'a [(String, &'a ProjectRecord)],
 ) -> Option<&'a ProjectRecord> {
-    let raw_cwd = cwd?;
-    let cwd_norm = norm_path_lower(raw_cwd);
-    if cwd_norm.is_empty() {
-        return None;
-    }
-    if let Some(proj) = match_managed_project_direct(&cwd_norm, sorted_projects) {
-        return Some(proj);
-    }
-
-    // Fold T3 Code worktrees (`.../.t3/worktrees/<project_folder>/<branch>`) back to their
-    // managed main project so worktree sessions do not leak into "未归属".
-    if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_norm) {
-        let mut folder_matches: Vec<&'a ProjectRecord> = sorted_projects
-            .iter()
-            .filter(|(_, p)| p.folder_name.to_lowercase() == wt_folder)
-            .map(|(_, p)| *p)
-            .collect();
-        if folder_matches.len() == 1 {
-            return folder_matches.pop();
-        }
-        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
-            let main_norm = norm_path_lower(&main_repo);
-            if let Some(proj) = match_managed_project_direct(&main_norm, sorted_projects) {
-                return Some(proj);
-            }
-        }
-        let mut display_matches: Vec<&'a ProjectRecord> = sorted_projects
-            .iter()
-            .filter(|(_, p)| {
-                p.display_name
-                    .as_deref()
-                    .is_some_and(|d| d.trim().to_lowercase() == wt_folder)
-            })
-            .map(|(_, p)| *p)
-            .collect();
-        if display_matches.len() == 1 {
-            return display_matches.pop();
-        }
-    } else if cwd_norm.contains("\\worktrees\\") {
-        // Support custom `T3CODE_HOME` worktrees whose root directory is not named `.t3`.
-        if let Some(main_repo) = resolve_git_worktree_main_repo(raw_cwd) {
-            let main_norm = norm_path_lower(&main_repo);
-            if let Some(proj) = match_managed_project_direct(&main_norm, sorted_projects) {
-                return Some(proj);
-            }
-        }
-    }
-    None
+    let matcher = ProjectCwdMatcher::from_items(sorted_projects.iter().map(|(_, p)| *p), |p| p);
+    matcher.match_cwd(cwd)
 }
 
 const CACHE_FORMAT: &str = "range-v1";
@@ -437,15 +514,11 @@ pub fn get_token_usage_range_at(
     let daily_rows = crate::telemetry::query_claude_daily_rows(db, &earliest, &latest)?;
 
     let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<_> = projects
-        .iter()
-        .map(|project| (norm_path_lower(&project.path), project))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
 
     let mut aggregated: BTreeMap<(String, String), TokenRangeRow> = BTreeMap::new();
     for (date, cwd, usage) in daily_rows {
-        let project = match_managed_project(Some(&cwd), &sorted_projects);
+        let project = project_matcher.match_cwd(Some(&cwd));
         let project_id = project.map(|project| project.id.clone());
         let project_name = project
             .map(|project| {
@@ -757,16 +830,12 @@ pub(crate) fn load_claude_sessions_from_telemetry(
         crate::telemetry::query_claude_session_ranks(db, start_date, end_date, effective_limit)?;
 
     let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<_> = projects
-        .iter()
-        .map(|project| (norm_path_lower(&project.path), project))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
 
     let sessions = raw_rows
         .into_iter()
         .map(|c| {
-            let project = match_managed_project(c.cwd.as_deref(), &sorted_projects);
+            let project = project_matcher.match_cwd(c.cwd.as_deref());
             let project_id = project.map(|p| p.id.clone());
             let project_name = project
                 .map(|p| {
@@ -861,16 +930,12 @@ pub fn get_token_session_leaderboard_range_at(
         )?;
 
     let projects = db.list_projects()?;
-    let mut sorted_projects: Vec<_> = projects
-        .iter()
-        .map(|project| (norm_path_lower(&project.path), project))
-        .collect();
-    sorted_projects.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+    let project_matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
 
     let sessions = raw_rows
         .into_iter()
         .map(|c| {
-            let project = match_managed_project(c.cwd.as_deref(), &sorted_projects);
+            let project = project_matcher.match_cwd(c.cwd.as_deref());
             let project_id = project.map(|p| p.id.clone());
             let project_name = project
                 .map(|p| {
@@ -1164,7 +1229,6 @@ mod tests {
 
     #[test]
     fn resolves_relative_gitdir_with_parent_segments_and_matches_main_project() {
-        clear_git_worktree_main_repo_cache();
         let temp = tempdir().unwrap();
         let db = Database::open(&temp.path().join("db.sqlite")).unwrap();
 
@@ -1205,7 +1269,6 @@ mod tests {
 
     #[test]
     fn rejects_non_dot_git_and_submodule_gitdir_and_caches_results() {
-        clear_git_worktree_main_repo_cache();
         let temp = tempdir().unwrap();
 
         // 1. Non-.git directory containing "worktrees" must be rejected
@@ -1252,8 +1315,8 @@ mod tests {
         let alt_slash = format!("{}/", live_str.replace('\\', "/"));
         assert_eq!(resolve_git_worktree_main_repo(&alt_slash), first);
 
-        // After clearing cache, disk absence is observed and negative result is cached
-        clear_git_worktree_main_repo_cache();
+        // After evicting only this test's entry, disk absence is observed and negative result is cached
+        evict_git_worktree_main_repo_cache_entry(&live_str);
         assert_eq!(resolve_git_worktree_main_repo(&live_str), None);
         fs::write(
             &dot_git,
@@ -1267,5 +1330,118 @@ mod tests {
                 .map(|p| norm_path_lower(&p.to_string_lossy())),
             Some(norm_path_lower(&repo_root.to_string_lossy()))
         );
+    }
+
+    #[test]
+    fn attributes_arbitrary_linked_git_worktree_and_prevents_same_folder_stealing() {
+        let temp = tempdir().unwrap();
+        let db = Database::open(&temp.path().join("db.sqlite")).unwrap();
+
+        // 1. Ordinary `git worktree add` outside any `\worktrees\` directory must attribute to main repo
+        let managed_repo = temp.path().join("code").join("alpha");
+        let sibling_wt = temp.path().join("wt-external").join("alpha-feat-x");
+        fs::create_dir_all(managed_repo.join(".git").join("worktrees").join("alpha-feat-x")).unwrap();
+        fs::create_dir_all(&sibling_wt).unwrap();
+        fs::write(
+            sibling_wt.join(".git"),
+            "gitdir: ../../code/alpha/.git/worktrees/alpha-feat-x\n",
+        )
+        .unwrap();
+
+        let project = db
+            .upsert_discovered_project(&managed_repo.to_string_lossy(), true)
+            .unwrap();
+        let projects = [project];
+        let matcher = ProjectCwdMatcher::from_items(&projects, |p| p);
+
+        // Deeply nested directory (> 8 levels below worktree root) must still resolve main repo
+        let deep_nested = sibling_wt
+            .join("a")
+            .join("b")
+            .join("c")
+            .join("d")
+            .join("e")
+            .join("f")
+            .join("g")
+            .join("h")
+            .join("i");
+        fs::create_dir_all(&deep_nested).unwrap();
+        let hit = matcher
+            .match_cwd(Some(&deep_nested.to_string_lossy()))
+            .expect("deeply nested linked git worktree outside \\worktrees\\ must resolve to managed main repo");
+        assert_eq!(hit.id, projects[0].id);
+
+        // 2. Managed parent folder (e.g. `sandbox`) must NOT hijack a linked worktree under it
+        //    that points to a different managed project (`alpha`)!
+        let managed_parent = temp.path().join("managed-sandbox");
+        let nested_wt = managed_parent.join("work-alpha");
+        let nested_wt_sub = nested_wt.join("packages").join("core");
+        fs::create_dir_all(managed_repo.join(".git").join("worktrees").join("work-alpha")).unwrap();
+        fs::create_dir_all(&nested_wt_sub).unwrap();
+        fs::write(
+            nested_wt.join(".git"),
+            "gitdir: ../../code/alpha/.git/worktrees/work-alpha\n",
+        )
+        .unwrap();
+        let parent_project = db
+            .upsert_discovered_project(&managed_parent.to_string_lossy(), true)
+            .unwrap();
+        let two_projects = [projects[0].clone(), parent_project.clone()];
+        let two_matcher = ProjectCwdMatcher::from_items(&two_projects, |p| p);
+        let nested_hit = two_matcher
+            .match_cwd(Some(&nested_wt_sub.to_string_lossy()))
+            .expect("linked worktree inside a managed parent dir must resolve to its real main repo");
+        assert_eq!(
+            nested_hit.id, projects[0].id,
+            "managed parent folder must not hijack linked worktree belonging to another repo"
+        );
+        // Meanwhile, a regular non-worktree subdir inside `managed-sandbox` still matches parent
+        let normal_sub = managed_parent.join("notes").join("drafts");
+        fs::create_dir_all(&normal_sub).unwrap();
+        let parent_hit = two_matcher
+            .match_cwd(Some(&normal_sub.to_string_lossy()))
+            .expect("normal subdirectory under managed parent should still match parent");
+        assert_eq!(parent_hit.id, parent_project.id);
+
+        // 3. Live `.t3/worktrees/alpha/other` whose `.git` actually points to an UNMANAGED repo
+        //    must NOT be mis-attributed by folder_name to the managed `alpha` project!
+        let unmanaged_repo = temp.path().join("sandbox").join("alpha");
+        let misleading_t3_wt = temp
+            .path()
+            .join(".t3")
+            .join("worktrees")
+            .join("alpha")
+            .join("unmanaged-branch");
+        fs::create_dir_all(
+            unmanaged_repo
+                .join(".git")
+                .join("worktrees")
+                .join("unmanaged-branch"),
+        )
+        .unwrap();
+        fs::create_dir_all(&misleading_t3_wt).unwrap();
+        fs::write(
+            misleading_t3_wt.join(".git"),
+            "gitdir: ../../../../sandbox/alpha/.git/worktrees/unmanaged-branch\n",
+        )
+        .unwrap();
+        assert!(
+            matcher
+                .match_cwd(Some(&misleading_t3_wt.to_string_lossy()))
+                .is_none(),
+            "live .git pointing to unmanaged repo must not falsely attribute via folder_name"
+        );
+
+        // 4. Historical/deleted `.t3/worktrees/alpha/gone-branch` (no `.git` on disk) still falls back cleanly
+        let deleted_t3_wt = temp
+            .path()
+            .join(".t3")
+            .join("worktrees")
+            .join("alpha")
+            .join("gone-branch");
+        let hist_hit = matcher
+            .match_cwd(Some(&deleted_t3_wt.to_string_lossy()))
+            .expect("deleted historical .t3 worktree should fall back to unique folder_name");
+        assert_eq!(hist_hit.id, projects[0].id);
     }
 }
