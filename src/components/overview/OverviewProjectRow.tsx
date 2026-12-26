@@ -396,7 +396,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
       {/* Stage */}
       {visibleCols.stage && (
         <td
-          className="overflow-hidden px-1.5 py-2.5"
+          className="overflow-hidden px-1 py-2.5"
           onClick={(e) => e.stopPropagation()}
         >
           <InlineSelectPopover<LifecycleStage>
@@ -408,7 +408,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
             align="left"
             menuWidth={112}
             showChevron
-            triggerClassName="group/select inline-flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] focus:outline-none"
+            triggerClassName="group/select inline-flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] focus:outline-none"
           />
         </td>
       )}
@@ -558,22 +558,15 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
               title={tooltip}
               className={`inline-flex max-w-full items-center gap-1.5 font-mono text-[11px] ${
                 activity.liveState !== "idle"
-                  ? "font-medium text-emerald-600 dark:text-emerald-400"
+                  ? "font-medium text-[var(--tone-ok)]"
+                  : temp.tier === "hot"
+                  ? "text-[var(--text-secondary)]"
                   : "text-[var(--text-muted)]"
               }`}
             >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  activity.liveState !== "idle"
-                    ? "animate-pulse bg-emerald-500"
-                    : ""
-                }`}
-                style={
-                  activity.liveState === "idle"
-                    ? { backgroundColor: temp.dotColor }
-                    : undefined
-                }
-              />
+              {activity.liveState !== "idle" && (
+                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+              )}
               <span className="truncate">
                 {hasActivity ? activity.label : "未动过"}
               </span>
@@ -589,7 +582,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
             <span
               className={`inline-flex rounded-full px-1.5 py-0.5 font-mono text-[11px] font-medium ${
                 p.highPriorityCount > 0
-                  ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
+                  ? "bg-[var(--tone-danger-soft)] text-[var(--tone-danger)]"
                   : "bg-[var(--accent-soft)] text-[var(--accent)]"
               }`}
               title={`待处理 ${p.openChangeCount} · 进行中 ${p.inProgressChangeCount} · 高优 ${p.highPriorityCount}`}
@@ -606,7 +599,7 @@ export const OverviewProjectRow = memo(function OverviewProjectRow({
 
       {/* Sticky Compact Quick Actions + More Menu (always-visible low-noise Play + More; seamless opaque bg) */}
       <td
-        className={`pm-sticky-actions-edge sticky right-0 z-10 whitespace-nowrap py-[var(--row-py)] pr-2 pl-1.5 text-right transition-colors ${
+        className={`pm-sticky-actions-edge sticky right-0 z-10 whitespace-nowrap border-l border-[var(--border-hairline)]/60 py-[var(--row-py)] pr-2 pl-1.5 text-right transition-colors ${
           checked || inspected || isDragOver
             ? "bg-[var(--row-selected)]"
             : "bg-[var(--surface-panel)] group-hover:bg-[var(--row-hover)]"

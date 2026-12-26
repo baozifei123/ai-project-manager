@@ -684,13 +684,13 @@ export function ProjectMissionBlade({
         </div>
       </div>
 
-      {/* 4-Cell Click-Through Health Strip (drills directly into ProjectDetailPage tabs) */}
-      <div className="grid grid-cols-4 divide-x divide-[var(--border-hairline)] border-b border-[var(--border-hairline)]">
+      {/* 2x2 Click-Through Health Matrix (wide enough to prevent branch/status clipping at 340-380px) */}
+      <div className="grid grid-cols-2 border-b border-[var(--border-hairline)] [&>button]:border-[var(--border-hairline)] [&>button:nth-child(-n+2)]:border-b [&>button:nth-child(odd)]:border-r">
         <button
           type="button"
           onClick={() => onOpenFullDetail(project.id, "git_workflow")}
           title="点击直达详情 · Git 与交付"
-          className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
+          className="px-3 py-1.5 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
             GIT
@@ -716,7 +716,7 @@ export function ProjectMissionBlade({
           type="button"
           onClick={() => onOpenFullDetail(project.id, "overview")}
           title="点击直达详情 · 交付状态"
-          className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
+          className="px-3 py-1.5 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
             REMOTE
@@ -750,7 +750,7 @@ export function ProjectMissionBlade({
           type="button"
           onClick={() => onOpenFullDetail(project.id, "ai_profile")}
           title="点击直达详情 · AI 配置"
-          className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
+          className="px-3 py-1.5 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="text-[11px] text-[var(--text-muted)]">
             AI 配置
@@ -788,7 +788,7 @@ export function ProjectMissionBlade({
           type="button"
           onClick={() => onOpenFullDetail(project.id, "docs_memory")}
           title="点击直达详情 · 文档与记忆"
-          className="px-2.5 py-2 text-left transition hover:bg-[var(--surface-subtle)]/60"
+          className="px-3 py-1.5 text-left transition hover:bg-[var(--surface-subtle)]/60"
         >
           <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">
             GRAPH

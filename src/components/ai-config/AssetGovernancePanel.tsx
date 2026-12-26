@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArchiveRestore,
   Ban,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, copyTextToClipboard } from "../../api";
+import { InlineSelectPopover } from "../InlineSelectPopover";
 import { DonutChart, StackedBar } from "../charts";
 import {
   SKILL_CATEGORY_META,
@@ -98,7 +100,7 @@ export function AssetGovernancePanel({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [showTrash, setShowTrash] = useState(false);
-  const [showCharts, setShowCharts] = useState(true);
+  const [showCharts, setShowCharts] = useState(false);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   // Inline category / custom tags editor modal state
@@ -382,8 +384,8 @@ export function AssetGovernancePanel({
               onClick={() => void handleEngineToggle(id, eng.key, !on)}
               className={`inline-flex h-6 min-w-6 items-center justify-center rounded-md border px-1.5 font-mono text-[10px] font-semibold transition disabled:opacity-50 ${
                 on
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
-                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]/60 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  ? "border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] hover:brightness-95"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
               }`}
             >
               {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : eng.short}
@@ -409,7 +411,7 @@ export function AssetGovernancePanel({
     return (
       <div
         key={s.dirName}
-        className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs transition sm:flex-row sm:items-center sm:justify-between ${
+        className={`group flex flex-col gap-2 px-3.5 py-2 text-xs transition sm:flex-row sm:items-center sm:justify-between ${
           selected
             ? "bg-[var(--accent-soft)]/50"
             : "hover:bg-[var(--surface-subtle)]/40"
@@ -429,7 +431,7 @@ export function AssetGovernancePanel({
                 {s.name}
               </span>
               {s.dirName !== s.name && (
-                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
                   ({s.dirName})
                 </span>
               )}
@@ -445,16 +447,14 @@ export function AssetGovernancePanel({
                   })
                 }
                 title="点击修改用途分类或自定义标签"
-                className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium transition hover:opacity-80 ${catMeta.badge}`}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-none font-medium transition hover:border-[var(--border-strong)] ${catMeta.badge}`}
               >
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${catMeta.dot}`} />
                 {catMeta.label}
                 {s.categoryOverridden && <span className="opacity-70">·手</span>}
               </button>
-              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                {s.repo ?? "本地/自研"}
-              </span>
               {isOutdated && (
-                <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                <span className="rounded border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--tone-warn)]">
                   上游有更新
                 </span>
               )}
@@ -469,20 +469,18 @@ export function AssetGovernancePanel({
                         ? s.missingDeps.join("；")
                         : m.hint
                     }
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${m.cls}`}
+                    className={`rounded px-1.5 py-0.5 text-[11px] leading-none ${m.cls}`}
                   >
                     {m.label}
                   </span>
                 );
               })}
-              {s.customTags.map((t) => (
-                <span
-                  key={t}
-                  className="rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                >
-                  #{t}
-                </span>
-              ))}
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {s.repo ?? "本地/自研"}
+                {s.customTags.length > 0
+                  ? ` · ${s.customTags.map((t) => `#${t}`).join(" ")}`
+                  : ""}
+              </span>
             </div>
             {s.description && (
               <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-muted)]">
@@ -494,7 +492,7 @@ export function AssetGovernancePanel({
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 pl-6 sm:pl-0">
           {/* Usage metrics */}
-          <div className="min-w-[105px] text-right font-mono text-[10.5px]">
+          <div className="min-w-[105px] text-right font-mono text-[11px]">
             {snapshot?.lastUsageScanAt ? (
               <>
                 <div
@@ -511,7 +509,7 @@ export function AssetGovernancePanel({
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[11px] text-[var(--text-muted)]">
                   {s.usage?.lastUsedAt
                     ? `最近 ${formatLastUsed(s.usage.lastUsedAt)}`
                     : s.usage?.sessionCount
@@ -520,23 +518,23 @@ export function AssetGovernancePanel({
                 </div>
               </>
             ) : (
-              <span className="text-[10px] text-[var(--text-muted)]">待扫描频次</span>
+              <span className="text-[11px] text-[var(--text-muted)]">待扫描频次</span>
             )}
           </div>
 
           {/* Token tax & disk */}
-          <div className="min-w-[76px] text-right font-mono text-[10.5px] text-[var(--text-muted)]">
+          <div className="min-w-[76px] text-right font-mono text-[11px] text-[var(--text-muted)]">
             <div title="估算常驻系统提示词上下文占用">
               {formatEstTokens(s.estimatedTokens)}
             </div>
-            <div className="text-[10px]">{formatDiskBytes(s.diskBytes)}</div>
+            <div>{formatDiskBytes(s.diskBytes)}</div>
           </div>
 
           {/* Per-engine live toggles */}
           {renderEnginePills(s.dirName, s.liveEnabled, true)}
 
-          {/* Row actions */}
-          <div className="inline-flex items-center gap-1">
+          {/* Row actions (borderless ghost icons to reduce box clutter) */}
+          <div className="inline-flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100 focus-within:opacity-100">
             <button
               type="button"
               disabled={busyKey !== null}
@@ -550,7 +548,7 @@ export function AssetGovernancePanel({
                   tagsInput: s.customTags.join(", "),
                 })
               }
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Tag className="h-3.5 w-3.5" />
             </button>
@@ -559,7 +557,7 @@ export function AssetGovernancePanel({
               disabled={busyKey !== null || !anyLive}
               title={anyLive ? "一键全引擎禁用（含 AGY exclude）" : "已全引擎禁用"}
               onClick={() => void handleDisableAll([s.dirName])}
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-amber-500/50 hover:text-amber-600 disabled:opacity-35 dark:hover:text-amber-300"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)] disabled:opacity-35"
             >
               <Ban className="h-3.5 w-3.5" />
             </button>
@@ -568,7 +566,7 @@ export function AssetGovernancePanel({
               disabled={busyKey !== null}
               title="移入可恢复回收舱"
               onClick={() => requestTrash([s.dirName], `Skill「${s.name}」`)}
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-rose-500/50 hover:text-rose-600 disabled:opacity-40 dark:hover:text-rose-300"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -591,7 +589,7 @@ export function AssetGovernancePanel({
     return (
       <div
         key={m.name}
-        className={`flex flex-col gap-2 px-3.5 py-2.5 text-xs transition sm:flex-row sm:items-center sm:justify-between ${
+        className={`group flex flex-col gap-2 px-3.5 py-2 text-xs transition sm:flex-row sm:items-center sm:justify-between ${
           selected
             ? "bg-[var(--accent-soft)]/50"
             : "hover:bg-[var(--surface-subtle)]/40"
@@ -622,16 +620,14 @@ export function AssetGovernancePanel({
                   })
                 }
                 title="点击修改用途分类或自定义标签"
-                className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium transition hover:opacity-80 ${catMeta.badge}`}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-none font-medium transition hover:border-[var(--border-strong)] ${catMeta.badge}`}
               >
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${catMeta.dot}`} />
                 {catMeta.label}
                 {m.categoryOverridden && <span className="opacity-70">·手</span>}
               </button>
-              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                {m.transport || m.sourceKind}
-              </span>
               {upd?.status === "outdated" && (
-                <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                <span className="rounded border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] px-1.5 py-0.5 font-mono text-[11px] leading-none font-semibold text-[var(--tone-warn)]">
                   {upd.currentVersion ?? "-"} → {upd.latestVersion ?? "-"}
                 </span>
               )}
@@ -646,7 +642,7 @@ export function AssetGovernancePanel({
                         ? `疑似与 ${m.possibleDuplicateOf} 重复`
                         : sm.hint
                     }
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] ${sm.cls}`}
+                    className={`rounded px-1.5 py-0.5 text-[11px] leading-none ${sm.cls}`}
                   >
                     {sig === "possible_duplicate" && m.possibleDuplicateOf
                       ? `疑似重复: ${m.possibleDuplicateOf}`
@@ -654,16 +650,14 @@ export function AssetGovernancePanel({
                   </span>
                 );
               })}
-              {m.customTags.map((t) => (
-                <span
-                  key={t}
-                  className="rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                >
-                  #{t}
-                </span>
-              ))}
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {m.transport || m.sourceKind}
+                {m.customTags.length > 0
+                  ? ` · ${m.customTags.map((t) => `#${t}`).join(" ")}`
+                  : ""}
+              </span>
             </div>
-            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+            <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
               {m.description ? `${m.description} · ` : ""}
               {m.targetSummary}
             </div>
@@ -672,7 +666,7 @@ export function AssetGovernancePanel({
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 pl-6 sm:pl-0">
           {/* Strict tool_use usage */}
-          <div className="min-w-[100px] text-right font-mono text-[10.5px]">
+          <div className="min-w-[100px] text-right font-mono text-[11px]">
             {snapshot?.lastUsageScanAt ? (
               <>
                 <div
@@ -684,20 +678,20 @@ export function AssetGovernancePanel({
                 >
                   执行 {m.usage?.invokeCount ?? 0} 次
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-[11px] text-[var(--text-muted)]">
                   {m.usage?.lastUsedAt
                     ? `最近 ${formatLastUsed(m.usage.lastUsedAt)}`
                     : "无 tool_use 记录"}
                 </div>
               </>
             ) : (
-              <span className="text-[10px] text-[var(--text-muted)]">待扫描频次</span>
+              <span className="text-[11px] text-[var(--text-muted)]">待扫描频次</span>
             )}
           </div>
 
           {/* Token tax */}
           <div
-            className="min-w-[64px] text-right font-mono text-[10.5px] text-[var(--text-muted)]"
+            className="min-w-[64px] text-right font-mono text-[11px] text-[var(--text-muted)]"
             title="估算开启时注入系统提示词的工具定义上下文开销"
           >
             {formatEstTokens(m.estimatedTokens)}
@@ -706,8 +700,8 @@ export function AssetGovernancePanel({
           {/* Engine toggles */}
           {renderEnginePills(m.name, m.liveEnabled, false)}
 
-          {/* Row actions */}
-          <div className="inline-flex items-center gap-1">
+          {/* Row actions (borderless ghost icons) */}
+          <div className="inline-flex items-center gap-0.5 opacity-60 transition group-hover:opacity-100 focus-within:opacity-100">
             {upd?.upgradeCommand && (
               <button
                 type="button"
@@ -719,7 +713,7 @@ export function AssetGovernancePanel({
                     )
                     .catch((e) => onToast(String(e), "error"))
                 }
-                className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <Copy className="h-3.5 w-3.5" />
               </button>
@@ -733,7 +727,7 @@ export function AssetGovernancePanel({
                     .openUrlInBrowser(upd.releaseUrl!)
                     .catch((e) => onToast(String(e), "error"))
                 }
-                className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
               </button>
@@ -751,7 +745,7 @@ export function AssetGovernancePanel({
                   tagsInput: m.customTags.join(", "),
                 })
               }
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
               <Tag className="h-3.5 w-3.5" />
             </button>
@@ -760,7 +754,7 @@ export function AssetGovernancePanel({
               disabled={busyKey !== null || !anyLive}
               title={anyLive ? "一键全引擎禁用" : "已全引擎禁用"}
               onClick={() => void handleDisableAll([m.name])}
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-amber-500/50 hover:text-amber-600 disabled:opacity-35 dark:hover:text-amber-300"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--tone-warn-soft)] hover:text-[var(--tone-warn)] disabled:opacity-35"
             >
               <Ban className="h-3.5 w-3.5" />
             </button>
@@ -769,7 +763,7 @@ export function AssetGovernancePanel({
               disabled={busyKey !== null}
               title="移入可恢复回收舱"
               onClick={() => requestTrash([m.name], `MCP「${m.name}」`)}
-              className="rounded-md border border-[var(--border-hairline)] p-1 text-[var(--text-muted)] hover:border-rose-500/50 hover:text-rose-600 disabled:opacity-40 dark:hover:text-rose-300"
+              className="rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger)] disabled:opacity-40"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -782,130 +776,141 @@ export function AssetGovernancePanel({
   const totalVisible = kind === "skill" ? filteredSkills.length : filteredMcps.length;
 
   return (
-    <div className="space-y-3.5">
-      {/* Top Governance Health & Telemetry Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          {kind === "skill" && summary ? (
-            <>
-              <span>
-                活跃{" "}
-                <strong className="font-mono text-[var(--text-primary)]">
-                  {summary.skillsActive}/{summary.skillsTotal}
-                </strong>
-              </span>
-              <span>
-                全禁用{" "}
-                <strong className="font-mono text-[var(--text-secondary)]">
-                  {summary.skillsAllDisabled}
-                </strong>
-              </span>
-              <span>
-                常驻上下文税{" "}
-                <strong className="font-mono text-amber-600 dark:text-amber-300">
-                  {formatEstTokens(summary.skillsActiveTokens)}
-                </strong>
-              </span>
-              <span>
-                总磁盘{" "}
-                <strong className="font-mono text-[var(--text-secondary)]">
-                  {formatDiskBytes(summary.skillsTotalBytes)}
-                </strong>
-              </span>
-              {summary.skillsAgyGhost > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSkillStatus("agy_ghost")}
-                  className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-500/25 dark:text-rose-300"
-                >
-                  <Ghost className="h-3 w-3" />
-                  AGY 幽灵加载 {summary.skillsAgyGhost}
-                </button>
+    <div className="space-y-2.5">
+      {/* Unified Single-Row Governance Telemetry Strip + Collapsible Charts Drawer */}
+      <section className="rounded-[10px] border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+            {kind === "skill" && summary ? (
+              <>
+                <span className="text-[var(--text-secondary)]">
+                  活跃{" "}
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {summary.skillsActive}/{summary.skillsTotal}
+                  </strong>
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  全禁用{" "}
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {summary.skillsAllDisabled}
+                  </strong>
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  上下文税{" "}
+                  <strong className="font-mono text-[var(--tone-warn)]">
+                    {formatEstTokens(summary.skillsActiveTokens)}
+                  </strong>
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  磁盘{" "}
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {formatDiskBytes(summary.skillsTotalBytes)}
+                  </strong>
+                </span>
+                {summary.skillsAgyGhost > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSkillStatus("agy_ghost")}
+                    className="inline-flex items-center gap-1 rounded border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--tone-danger)] transition hover:brightness-95"
+                  >
+                    <Ghost className="h-3 w-3" />
+                    AGY 幽灵 {summary.skillsAgyGhost}
+                  </button>
+                )}
+                {snapshot?.lastUsageScanAt && (
+                  <button
+                    type="button"
+                    onClick={() => setSkillStatus("zero_usage")}
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--text-secondary)] transition hover:border-[var(--border-strong)]"
+                  >
+                    0 调用 {summary.skillsZeroUsage}
+                  </button>
+                )}
+              </>
+            ) : summary ? (
+              <>
+                <span className="text-[var(--text-secondary)]">
+                  活跃{" "}
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {summary.mcpsActive}/{summary.mcpsTotal}
+                  </strong>
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  休眠{" "}
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {summary.mcpsAllDisabled}
+                  </strong>
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  上下文税{" "}
+                  <strong className="font-mono text-[var(--tone-warn)]">
+                    {formatEstTokens(summary.mcpsActiveTokens)}
+                  </strong>
+                </span>
+                {snapshot?.lastUsageScanAt && (
+                  <button
+                    type="button"
+                    onClick={() => setMcpStatus("zero_usage")}
+                    className="rounded border border-[var(--border-hairline)] bg-[var(--surface-base)] px-1.5 py-0.5 text-[11px] leading-none text-[var(--text-secondary)] transition hover:border-[var(--border-strong)]"
+                  >
+                    0 调用 {summary.mcpsZeroUsage}
+                  </button>
+                )}
+              </>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="hidden text-[11px] text-[var(--text-muted)] xl:inline">
+              {snapshot?.lastUsageScanAt
+                ? `频次 ${formatLastUsed(snapshot.lastUsageScanAt)}`
+                : "未扫频次"}
+            </span>
+            <button
+              type="button"
+              aria-expanded={showCharts}
+              onClick={() => setShowCharts((v) => !v)}
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition ${
+                showCharts
+                  ? "pm-pill-active"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BarChart3 className="h-3 w-3" />
+              <span>分布图</span>
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${showCharts ? "rotate-180" : ""}`}
+              />
+            </button>
+            <button
+              type="button"
+              disabled={refreshingUsage}
+              onClick={() => void onRefreshUsage()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${refreshingUsage ? "animate-spin" : ""}`}
+              />
+              {refreshingUsage ? "扫描中..." : "刷新频次"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTrash(true)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <FolderArchive className="h-3 w-3" />
+              回收舱
+              {(summary?.trashCount ?? 0) > 0 && (
+                <span className="rounded-full bg-[var(--tone-danger-soft)] px-1.5 font-mono text-[10px] font-semibold text-[var(--tone-danger)]">
+                  {summary?.trashCount}
+                </span>
               )}
-              {snapshot?.lastUsageScanAt && (
-                <button
-                  type="button"
-                  onClick={() => setSkillStatus("zero_usage")}
-                  className="rounded-full bg-zinc-500/15 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-zinc-500/25"
-                >
-                  0 调用 {summary.skillsZeroUsage}
-                </button>
-              )}
-            </>
-          ) : summary ? (
-            <>
-              <span>
-                活跃{" "}
-                <strong className="font-mono text-[var(--text-primary)]">
-                  {summary.mcpsActive}/{summary.mcpsTotal}
-                </strong>
-              </span>
-              <span>
-                休眠/全禁用{" "}
-                <strong className="font-mono text-[var(--text-secondary)]">
-                  {summary.mcpsAllDisabled}
-                </strong>
-              </span>
-              <span>
-                常驻上下文税{" "}
-                <strong className="font-mono text-amber-600 dark:text-amber-300">
-                  {formatEstTokens(summary.mcpsActiveTokens)}
-                </strong>
-              </span>
-              {snapshot?.lastUsageScanAt && (
-                <button
-                  type="button"
-                  onClick={() => setMcpStatus("zero_usage")}
-                  className="rounded-full bg-zinc-500/15 px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-zinc-500/25"
-                >
-                  0 调用 {summary.mcpsZeroUsage}
-                </button>
-              )}
-            </>
-          ) : null}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-[var(--text-muted)]">
-            {snapshot?.lastUsageScanAt
-              ? `频次更新于 ${formatLastUsed(snapshot.lastUsageScanAt)}`
-              : "尚未扫描调用频次"}
-          </span>
-          <button
-            type="button"
-            disabled={refreshingUsage}
-            onClick={() => void onRefreshUsage()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] hover:opacity-90 disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3 w-3 ${refreshingUsage ? "animate-spin" : ""}`}
-            />
-            {refreshingUsage ? "扫描历史会话中..." : "刷新使用统计"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowTrash(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
-          >
-            <FolderArchive className="h-3 w-3" />
-            回收舱
-            {(summary?.trashCount ?? 0) > 0 && (
-              <span className="rounded-full bg-rose-500/15 px-1.5 font-mono text-[10px] text-rose-700 dark:text-rose-300">
-                {summary?.trashCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
-
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]">
-        <button type="button" aria-expanded={showCharts} onClick={() => setShowCharts(!showCharts)}
-          className="flex w-full items-center gap-2 px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)]">
-          <ChevronDown className={`size-3.5 transition-transform ${showCharts ? "" : "-rotate-90"}`} />
-          健康状态与常驻开销
-        </button>
         {showCharts && (
-          <div className="grid items-center gap-5 px-4 pt-1 pb-3 lg:grid-cols-2">
+          <div className="grid items-center gap-5 border-t border-[var(--border-hairline)] px-4 py-3 lg:grid-cols-2">
             <DonutChart label="健康状态分布" sublabel={kind === "skill" ? "Skills" : "MCP"}
               data={health} activeKey={status}
               onSelect={key => {
@@ -945,27 +950,28 @@ export function AssetGovernancePanel({
       {/* Consolidated Filter + Category + View Mode + Sort Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            aria-label="按用途分类筛选"
+          <InlineSelectPopover<SkillAutoCategory | "all">
+            ariaLabel="按用途分类筛选"
             value={categoryFilter}
-            onChange={(e) =>
-              setCategoryFilter(e.target.value as SkillAutoCategory | "all")
-            }
-            className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)]"
-          >
-            <option value="all">
-              全部分类 ({kind === "skill" ? skills.length : mcps.length})
-            </option>
-            {SKILL_CATEGORY_ORDER.map((cat) => {
-              const cnt = categoryCounts[cat] ?? 0;
-              if (cnt === 0) return null;
-              return (
-                <option key={cat} value={cat}>
-                  {SKILL_CATEGORY_META[cat].label} ({cnt})
-                </option>
-              );
-            })}
-          </select>
+            onChange={(next) => setCategoryFilter(next)}
+            align="left"
+            menuWidth={156}
+            showChevron
+            options={[
+              {
+                value: "all" as const,
+                label: `全部分类 (${kind === "skill" ? skills.length : mcps.length})`,
+              },
+              ...SKILL_CATEGORY_ORDER.filter((cat) => (categoryCounts[cat] ?? 0) > 0).map(
+                (cat) => ({
+                  value: cat,
+                  label: `${SKILL_CATEGORY_META[cat].label} (${categoryCounts[cat] ?? 0})`,
+                  dotClass: SKILL_CATEGORY_META[cat].dot,
+                })
+              ),
+            ]}
+            triggerClassName="group/select inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+          />
 
           {(status === "used" || status === "unused" || status === "unknown") && (
             <button type="button" className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)]"
@@ -989,10 +995,10 @@ export function AssetGovernancePanel({
                   key={k}
                   type="button"
                   onClick={() => setSkillStatus(k)}
-                  className={`rounded-md border px-2 py-0.5 text-[11px] transition ${
+                  className={`h-7 rounded-md border px-2 text-[11px] transition ${
                     skillStatus === k
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                      : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      ? "pm-pill-active font-medium"
+                      : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {label}
@@ -1012,10 +1018,10 @@ export function AssetGovernancePanel({
                   key={k}
                   type="button"
                   onClick={() => setMcpStatus(k)}
-                  className={`rounded-md border px-2 py-0.5 text-[11px] transition ${
+                  className={`h-7 rounded-md border px-2 text-[11px] transition ${
                     mcpStatus === k
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                      : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      ? "pm-pill-active font-medium"
+                      : "border-[var(--border-hairline)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {label}
@@ -1023,44 +1029,48 @@ export function AssetGovernancePanel({
               ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
             {totalVisible} 项
           </span>
           <button
             type="button"
             onClick={selectedIds.size === totalVisible && totalVisible > 0 ? clearSelection : selectAllFiltered}
-            className="rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
+            className="h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             {selectedIds.size === totalVisible && totalVisible > 0
               ? "取消全选"
               : "全选"}
           </button>
 
-          <select
-            aria-label="排序方式"
+          <InlineSelectPopover<GovernanceSortKey>
+            ariaLabel="排序方式"
             value={sortKey}
-            onChange={(e) => setSortKey(e.target.value as GovernanceSortKey)}
-            className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
-          >
-            <option value="invokes_desc">调用次数（高→低）</option>
-            <option value="invokes_asc">调用次数（低→高 · 揪冷门）</option>
-            <option value="last_used">最近使用时间</option>
-            <option value="tokens_desc">上下文 Token 税（高→低）</option>
-            {kind === "skill" && (
-              <option value="disk_desc">磁盘体积（大→小）</option>
-            )}
-            <option value="name_asc">名称 A-Z</option>
-          </select>
+            onChange={(next) => setSortKey(next)}
+            align="right"
+            menuWidth={184}
+            showChevron
+            options={[
+              { value: "invokes_desc", label: "调用次数（高→低）" },
+              { value: "invokes_asc", label: "调用次数（低→高 · 揪冷门）" },
+              { value: "last_used", label: "最近使用时间" },
+              { value: "tokens_desc", label: "上下文 Token 税（高→低）" },
+              ...(kind === "skill"
+                ? [{ value: "disk_desc" as const, label: "磁盘体积（大→小）" }]
+                : []),
+              { value: "name_asc", label: "名称 A-Z" },
+            ]}
+            triggerClassName="group/select inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+          />
 
-          <div className="inline-flex rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
+          <div className="inline-flex h-7 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
             <button
               type="button"
               onClick={() => setViewMode("grouped")}
               title="按用途分组折叠"
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] ${
+              className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition ${
                 viewMode === "grouped"
-                  ? "bg-[var(--accent-solid)] text-white"
+                  ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -1071,9 +1081,9 @@ export function AssetGovernancePanel({
               type="button"
               onClick={() => setViewMode("flat")}
               title="平铺排行榜"
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] ${
+              className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-medium transition ${
                 viewMode === "flat"
-                  ? "bg-[var(--accent-solid)] text-white"
+                  ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -1121,8 +1131,9 @@ export function AssetGovernancePanel({
                       <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     )}
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${meta.badge}`}
+                      className={`inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-semibold ${meta.badge}`}
                     >
+                      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dot}`} />
                       {meta.label}
                     </span>
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">

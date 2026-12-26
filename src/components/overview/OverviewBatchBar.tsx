@@ -83,7 +83,7 @@ export function OverviewBatchBar({
   return (
     <div
       data-testid="overview-batch-bar"
-      className="shrink-0 border-t border-[var(--accent-border)] bg-[var(--surface-panel)] px-6 py-2.5 shadow-lg"
+      className="shrink-0 border-t border-[var(--accent-border)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-2 shadow-lg"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
@@ -190,7 +190,7 @@ export function OverviewBatchBar({
             type="button"
             data-testid="overview-batch-mission-btn"
             onClick={onOpenBatchMission}
-            className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
           >
             <Terminal className="h-3.5 w-3.5" />
             批量派发

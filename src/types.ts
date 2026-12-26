@@ -1662,9 +1662,9 @@ export const STAGE_META: Record<
     shortLabel: "待整理",
     dotClass: "bg-slate-400",
     badgeClass:
-      "bg-slate-500/12 text-slate-600 dark:text-slate-300 border-slate-500/25",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
     selectClass:
-      "border-slate-400/35 bg-slate-500/10 text-slate-700 dark:text-slate-200",
+      "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)]",
     topBarClass: "bg-slate-400",
   },
   active: {
@@ -1672,29 +1672,29 @@ export const STAGE_META: Record<
     shortLabel: "进行中",
     dotClass: "bg-emerald-500",
     badgeClass:
-      "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+      "bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] border-[var(--tone-ok-border)]",
     selectClass:
-      "border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+      "border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] text-[var(--tone-ok)]",
     topBarClass: "bg-emerald-500",
   },
   standby: {
     label: "待命",
     shortLabel: "待命",
-    dotClass: "bg-sky-500",
+    dotClass: "bg-slate-400",
     badgeClass:
-      "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
     selectClass:
-      "border-sky-500/35 bg-sky-500/12 text-sky-700 dark:text-sky-300",
-    topBarClass: "bg-sky-500",
+      "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)]",
+    topBarClass: "bg-slate-400",
   },
   archived: {
     label: "已归档",
     shortLabel: "归档",
     dotClass: "bg-zinc-400",
     badgeClass:
-      "bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
+      "bg-[var(--surface-subtle)] text-[var(--text-muted)] border-[var(--border-hairline)]",
     selectClass:
-      "border-zinc-400/30 bg-zinc-500/10 text-zinc-500 dark:text-zinc-400",
+      "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]",
     topBarClass: "bg-zinc-400",
   },
 };
@@ -1706,12 +1706,12 @@ export const PROJECT_KIND_META: Record<
   dev: {
     label: "开发",
     badgeClass:
-      "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
   },
   general: {
     label: "普通",
     badgeClass:
-      "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
+      "bg-[var(--surface-subtle)] text-[var(--text-muted)] border-[var(--border-hairline)]",
   },
 };
 
@@ -1729,22 +1729,22 @@ export const KIND_META: Record<
   feature: {
     label: "功能",
     badgeClass:
-      "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/25",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
   },
   bug: {
     label: "修复",
     badgeClass:
-      "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25",
+      "bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] border-[var(--tone-danger-border)]",
   },
   polish: {
     label: "优化",
     badgeClass:
-      "bg-cyan-500/12 text-cyan-700 dark:text-cyan-300 border-cyan-500/25",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
   },
   chore: {
     label: "杂项",
     badgeClass:
-      "bg-zinc-500/12 text-zinc-700 dark:text-zinc-300 border-zinc-500/20",
+      "bg-[var(--surface-subtle)] text-[var(--text-muted)] border-[var(--border-hairline)]",
   },
 };
 
@@ -1755,19 +1755,19 @@ export const PRIORITY_META: Record<
   high: {
     label: "高",
     badgeClass:
-      "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+      "bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] border-[var(--tone-danger-border)]",
     dotClass: "bg-rose-500",
   },
   medium: {
     label: "中",
     badgeClass:
-      "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25",
-    dotClass: "bg-amber-500",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
+    dotClass: "bg-slate-400",
   },
   low: {
     label: "低",
     badgeClass:
-      "bg-zinc-500/10 text-zinc-600 dark:text-zinc-400 border-zinc-500/20",
+      "bg-[var(--surface-base)] text-[var(--text-muted)] border-[var(--border-hairline)]",
     dotClass: "bg-zinc-400",
   },
 };
@@ -1779,22 +1779,22 @@ export const STATUS_META: Record<
   open: {
     label: "待处理",
     badgeClass:
-      "bg-zinc-500/12 text-zinc-700 dark:text-zinc-300 border-zinc-500/25",
+      "bg-[var(--surface-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)]",
   },
   in_progress: {
     label: "进行中",
     badgeClass:
-      "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30",
+      "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent-border)]",
   },
   done: {
     label: "已完成",
     badgeClass:
-      "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+      "bg-[var(--tone-ok-soft)] text-[var(--tone-ok)] border-[var(--tone-ok-border)]",
   },
   dropped: {
     label: "已取消",
     badgeClass:
-      "bg-zinc-500/10 text-zinc-500 dark:text-zinc-500 border-zinc-500/20 line-through",
+      "bg-[var(--surface-base)] text-[var(--text-muted)] border-[var(--border-hairline)] line-through",
   },
 };
 

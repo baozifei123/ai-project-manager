@@ -383,6 +383,36 @@ export function App() {
       return false;
     }
   });
+  const [isMidDesktop, setIsMidDesktop] = useState(() =>
+    typeof window !== "undefined"
+      ? window.innerWidth >= 1280 && window.innerWidth < 1536
+      : false
+  );
+  const [bladeManualSidebarExpand, setBladeManualSidebarExpand] =
+    useState(false);
+
+  useEffect(() => {
+    const onResize = () => {
+      setIsMidDesktop(window.innerWidth >= 1280 && window.innerWidth < 1536);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const bladeDockedOpen =
+    activeTab === "overview" &&
+    !selectedProjectId &&
+    Boolean(inspectedProjectId);
+
+  useEffect(() => {
+    if (!bladeDockedOpen) {
+      setBladeManualSidebarExpand(false);
+    }
+  }, [bladeDockedOpen]);
+
+  const effectiveSidebarCollapsed =
+    sidebarCollapsed ||
+    (bladeDockedOpen && isMidDesktop && !bladeManualSidebarExpand);
 
   const lastScanTimeRef = useRef<number>(0);
   const scanningRef = useRef<boolean>(false);
@@ -1889,8 +1919,14 @@ export function App() {
       <TitleBar
         activeTab={activeTab}
         selectedProjectTitle={selectedProjectTitle}
-        sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+        sidebarCollapsed={effectiveSidebarCollapsed}
+        onToggleSidebar={() => {
+          if (bladeDockedOpen && isMidDesktop && !sidebarCollapsed) {
+            setBladeManualSidebarExpand((v) => !v);
+          } else {
+            setSidebarCollapsed((v) => !v);
+          }
+        }}
         canGoBack={canGoBack(navHistory)}
         canGoForward={canGoForward(navHistory)}
         onGoBack={handleNavBack}
@@ -1972,7 +2008,7 @@ export function App() {
             void refreshCliBadgeStats();
           }}
           onCancelScan={() => void cancelScanAll()}
-          collapsed={sidebarCollapsed}
+          collapsed={effectiveSidebarCollapsed}
         />
 
         <main className="pm-workspace-bg flex min-w-0 flex-1 flex-col overflow-hidden">

@@ -42,41 +42,52 @@ export function groupAndFilterMcps(
   return groups;
 }
 
+const NEUTRAL_SKILL_CAT_BADGE =
+  "border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]";
+
 export const SKILL_CATEGORY_META: Record<
   SkillAutoCategory,
-  { label: string; badge: string }
+  { label: string; badge: string; dot: string }
 > = {
   dev: {
     label: "开发工程",
-    badge: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-sky-500",
   },
   audit: {
     label: "审计财税",
-    badge: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-amber-500",
   },
   finance: {
     label: "金融投研",
-    badge: "bg-rose-500/12 text-rose-700 dark:text-rose-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-rose-500",
   },
   office: {
     label: "办公文档",
-    badge: "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-indigo-500",
   },
   media: {
     label: "视觉媒体",
-    badge: "bg-fuchsia-500/12 text-fuchsia-700 dark:text-fuchsia-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-fuchsia-500",
   },
   thinking: {
     label: "思维框架",
-    badge: "bg-violet-500/12 text-violet-700 dark:text-violet-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-violet-500",
   },
   notes: {
     label: "知识检索",
-    badge: "bg-teal-500/12 text-teal-700 dark:text-teal-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-teal-500",
   },
   other: {
     label: "其他",
-    badge: "bg-zinc-500/12 text-zinc-600 dark:text-zinc-300",
+    badge: NEUTRAL_SKILL_CAT_BADGE,
+    dot: "bg-zinc-400",
   },
 };
 

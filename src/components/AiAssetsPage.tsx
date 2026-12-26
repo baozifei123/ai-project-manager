@@ -376,214 +376,177 @@ export function AiAssetsPage({
       data-testid="ai-assets-page"
       className="flex h-full flex-col overflow-hidden"
     >
-      {/* Unified Sticky Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+      {/* Unified 2-Row Console Header */}
+      <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
+        {/* Row 1: Title + Status Badge on Left; Refresh Actions on Right */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               扩展与工具
             </h1>
             {radar && (
               <span
-                className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium ${
+                className={`rounded-full border px-2 py-0.5 font-mono text-[11px] leading-none font-medium ${
                   totalOutdated > 0
-                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                    ? "border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)]"
+                    : "border-[var(--tone-ok-border)] bg-[var(--tone-ok-soft)] text-[var(--tone-ok)]"
                 }`}
               >
                 {totalOutdated > 0 ? `${totalOutdated} 项待更新` : "全部最新"}
               </span>
             )}
+            {radar && (
+              <span className="hidden font-mono text-[11px] text-[var(--text-muted)] md:inline">
+                {formatRelativeTime(radar.checkedAt)}
+                {radar.fromCache ? "（缓存）" : `（${(radar.durationMs / 1000).toFixed(1)}s）`}
+              </span>
+            )}
           </div>
-          <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            整机全局 Claude 插件 · 跨引擎 MCP 矩阵 · CC-Switch 全局 Skills · 项目伴生 CLI 台账与按需更新雷达
-          </p>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={checking || busyKey !== null}
+              onClick={() => void handleUpdateMarketplace(null)}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              {busyKey === "mkt:all" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />
+              )}
+              刷新市场
+            </button>
+            <button
+              type="button"
+              data-testid="ai-assets-check-updates-btn"
+              disabled={checking || busyKey !== null}
+              onClick={() => void handleCheckUpdates(true)}
+              className="pm-btn-primary inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium shadow-xs disabled:opacity-50"
+            >
+              {checking ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {checking ? "检查中..." : "检查更新"}
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {radar && (
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-              {formatRelativeTime(radar.checkedAt)}
-              {radar.fromCache ? "（缓存）" : `（${(radar.durationMs / 1000).toFixed(1)}s）`}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={checking || busyKey !== null}
-            onClick={() => void handleUpdateMarketplace(null)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] disabled:opacity-50"
-          >
-            {busyKey === "mkt:all" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <GitBranch className="h-3.5 w-3.5 text-[var(--accent)]" />
-            )}
-            刷新全部市场
-          </button>
-          <button
-            type="button"
-            data-testid="ai-assets-check-updates-btn"
-            disabled={checking || busyKey !== null}
-            onClick={() => void handleCheckUpdates(true)}
-            className="pm-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium shadow-xs disabled:opacity-50"
-          >
-            {checking ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            {checking ? "检查中..." : "检查全部更新"}
-          </button>
-        </div>
-      </header>
-
-      {/* Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-6 py-5">
-          {/* 5 Compact KPI Cards acting as the SOLE view switcher (zero duplicate tab bar) */}
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {/* Row 2: Compact Single-Row Segmented View Switcher + Inline Search */}
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <div className="pm-no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {(
               [
                 {
                   key: "updates" as const,
-                  title: "待更新资产",
-                  icon: (
-                    <ArrowUpCircle
-                      className={`h-4 w-4 ${
-                        totalOutdated > 0 ? "text-amber-500" : "text-emerald-500"
-                      }`}
-                    />
-                  ),
-                  value: radar ? String(totalOutdated) : "—",
-                  sub: radar
+                  title: "待更新",
+                  icon: ArrowUpCircle,
+                  count: radar ? String(totalOutdated) : "—",
+                  alert: totalOutdated > 0,
+                  tooltip: radar
                     ? totalOutdated > 0
                       ? `插件 ${radar.pluginsOutdated} · MCP ${radar.mcpsOutdated} · Skill 仓 ${radar.skillsOutdated}`
                       : "可追踪项均为最新"
-                    : "点击右上角按需检测",
+                    : "点击右上角按需检测上游更新",
                 },
                 {
                   key: "plugins" as const,
-                  title: "Claude 插件与市场",
-                  icon: <Package className="h-4 w-4 text-[var(--accent)]" />,
-                  value: String(inventory?.plugins.length ?? 0),
-                  sub: `${inventory?.marketplaces.length ?? 0} 个 Git 市场源`,
+                  title: "Claude 插件",
+                  icon: Package,
+                  count: String(inventory?.plugins.length ?? 0),
+                  alert: false,
+                  tooltip: `${inventory?.marketplaces.length ?? 0} 个 Git 市场源`,
                 },
                 {
                   key: "mcps" as const,
-                  title: "全局 MCP 治理",
-                  icon: <Plug className="h-4 w-4 text-[var(--accent)]" />,
-                  value: String(
+                  title: "MCP 治理",
+                  icon: Plug,
+                  count: String(
                     governance?.summary.mcpsTotal ?? inventory?.mcps.length ?? 0
                   ),
-                  sub: governance
+                  alert: false,
+                  tooltip: governance
                     ? `活跃 ${governance.summary.mcpsActive} · 休眠 ${governance.summary.mcpsAllDisabled}`
                     : "跨 Claude / AGY / Codex",
                 },
                 {
                   key: "skills" as const,
-                  title: "全局 Skills 治理",
-                  icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
-                  value: String(
+                  title: "Skills 治理",
+                  icon: Sparkles,
+                  count: String(
                     governance?.summary.skillsTotal ?? inventory?.totalSkills ?? 0
                   ),
-                  sub: governance
+                  alert: (governance?.summary.skillsAgyGhost ?? 0) > 0,
+                  tooltip: governance
                     ? `活跃 ${governance.summary.skillsActive} · 禁用 ${governance.summary.skillsAllDisabled}`
                     : `上游 ${inventory?.repoBackedSkillsCount ?? 0} · 自研 ${inventory?.localOnlySkillsCount ?? 0}`,
                 },
                 {
                   key: "cli" as const,
                   title: "CLI 工具箱",
-                  icon: (
-                    <Terminal
-                      className={`h-4 w-4 ${
-                        cliAlertCount > 0 ? "text-amber-500" : "text-[var(--accent)]"
-                      }`}
-                    />
-                  ),
-                  value: String(cliBoundCount),
-                  sub:
+                  icon: Terminal,
+                  count: String(cliBoundCount),
+                  alert: cliAlertCount > 0,
+                  tooltip:
                     cliAlertCount > 0
                       ? `${cliAlertCount} 个伴生 CLI 需关注`
                       : "本机项目伴生 CLI 台账",
                 },
               ] as const
-            ).map((card) => {
-              const active = tab === card.key;
+            ).map((item) => {
+              const active = tab === item.key;
+              const Icon = item.icon;
               return (
                 <button
-                  key={card.key}
+                  key={item.key}
                   type="button"
-                  data-testid={`assets-tab-${card.key}`}
+                  data-testid={`assets-tab-${item.key}`}
                   aria-pressed={active}
-                  onClick={() => setTab(card.key)}
-                  className={`pm-card relative rounded-xl border p-3.5 text-left transition ${
+                  title={item.tooltip}
+                  onClick={() => setTab(item.key)}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition ${
                     active
-                      ? "border-[var(--accent)] ring-1 ring-[var(--accent-border)]"
-                      : "border-[var(--border-hairline)] hover:border-[var(--border-strong)]"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute right-4 bottom-0 left-4 h-[2px] rounded-full bg-[var(--accent)]"
-                    />
-                  )}
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                    <span className={active ? "font-medium text-[var(--text-primary)]" : ""}>
-                      {card.title}
-                    </span>
-                    {card.icon}
-                  </div>
-                  <div className="mt-1.5 flex items-baseline gap-2">
-                    <span className="font-mono text-2xl font-bold text-[var(--text-primary)]">
-                      {card.value}
-                    </span>
-                    <span className="truncate text-[11px] text-[var(--text-muted)]">
-                      {card.sub}
-                    </span>
-                  </div>
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      item.alert
+                        ? "text-[var(--tone-warn)]"
+                        : active
+                        ? "text-[var(--accent)]"
+                        : "opacity-75"
+                    }`}
+                  />
+                  <span>{item.title}</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      item.alert
+                        ? "font-semibold text-[var(--tone-warn)]"
+                        : active
+                        ? "text-[var(--accent)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </button>
               );
             })}
           </div>
 
-          {/* Slim Unified Toolbar (hidden when CLI Toolbox tab renders its own toolbar) */}
           {tab !== "cli" && (
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              {tab === "mcps" && (
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  按用途归类、统计真实 tool_use 调用频次与上下文税，支持多引擎启停与可恢复回收舱
-                </span>
-              )}
-
-              {tab === "skills" && (
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  按用途归类、统计历史调用频次与磁盘体积，支持同步 CC-Switch + AGY exclude 禁用与回收舱删除
-                </span>
-              )}
-
-              {tab === "updates" && radar && (
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  展示可更新的本地 MCP、Claude 插件与 CC-Switch 上游 Skill 仓库
-                </span>
-              )}
-
-              {tab === "plugins" && inventory && (
-                <span className="text-[11px] text-[var(--text-muted)]">
-                  共 {inventory.marketplaces.length} 个市场源 · {inventory.plugins.length} 个已安装插件
-                </span>
-              )}
-            </div>
-
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-52 shrink-0 sm:w-60">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 data-search-input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索插件 / MCP / Skill / 仓库... (/)"
-                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)]"
+                placeholder="筛选插件 / MCP / Skill… (/)"
+                className="h-7 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               {search && (
                 <button
@@ -596,8 +559,13 @@ export function AiAssetsPage({
                 </button>
               )}
             </div>
-          </div>
           )}
+        </div>
+      </header>
+
+      {/* Scrollable Body (Full-width aligned to global page spacing tokens) */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="flex w-full flex-col gap-3 px-[var(--space-page-x)] py-[var(--space-page-y)]">
 
           {tab === "cli" && settings && (
             <Suspense

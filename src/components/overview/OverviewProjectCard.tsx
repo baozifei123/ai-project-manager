@@ -393,22 +393,15 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
                 title={tooltip}
                 className={`inline-flex items-center gap-1.5 font-mono text-[11px] ${
                   activity.liveState !== "idle"
-                    ? "font-medium text-emerald-600 dark:text-emerald-400"
+                    ? "font-medium text-[var(--tone-ok)]"
+                    : temp.tier === "hot"
+                    ? "text-[var(--text-secondary)]"
                     : ""
                 }`}
               >
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    activity.liveState !== "idle"
-                      ? "animate-pulse bg-emerald-500"
-                      : ""
-                  }`}
-                  style={
-                    activity.liveState === "idle"
-                      ? { backgroundColor: temp.dotColor }
-                      : undefined
-                  }
-                />
+                {activity.liveState !== "idle" && (
+                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+                )}
                 {hasActivity ? activity.label : "未动过"}
               </span>
             );

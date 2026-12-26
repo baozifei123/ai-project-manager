@@ -1730,11 +1730,11 @@ export function AgentStealthPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Compact Header */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+      <div className="shrink-0 space-y-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         {/* Layer 1: Title + Inline Stats + Global Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               Agent 隐身
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">

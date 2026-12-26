@@ -740,16 +740,20 @@ export function ReportPage({
       className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--surface-base)]"
       data-testid="report-page"
     >
-      {/* Clean Single-Row Top Bar */}
-      <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
-        <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-3">
-          {/* Left: 4 Clearly Bounded Views */}
-          <div className="inline-flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
+      {/* Unified Single-Row Top Bar */}
+      <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Page Title + 4 Clearly Bounded Views */}
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+              复盘与统计
+            </h1>
+            <div className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs">
             <button
               type="button"
               data-testid="report-subtab-overview"
               onClick={() => setActiveTab("overview")}
-              className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+              className={`rounded px-3 py-1 font-medium transition ${
                 activeTab === "overview"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -761,7 +765,7 @@ export function ReportPage({
               type="button"
               data-testid="report-subtab-showcase"
               onClick={() => setActiveTab("showcase")}
-              className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+              className={`rounded px-3 py-1 font-medium transition ${
                 activeTab === "showcase"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -773,7 +777,7 @@ export function ReportPage({
               type="button"
               data-testid="report-subtab-rankings"
               onClick={() => setActiveTab("rankings")}
-              className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+              className={`rounded px-3 py-1 font-medium transition ${
                 activeTab === "rankings"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -785,7 +789,7 @@ export function ReportPage({
               type="button"
               data-testid="report-subtab-usage"
               onClick={() => setActiveTab("usage")}
-              className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+              className={`rounded px-3 py-1 font-medium transition ${
                 activeTab === "usage"
                   ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -793,6 +797,7 @@ export function ReportPage({
             >
               AI 用量
             </button>
+            </div>
           </div>
 
           {/* Right: Shared Time Range + Refresh + Primary Retro CTA */}
@@ -1028,7 +1033,7 @@ export function ReportPage({
                 setPendingRetroFlags([]);
                 setRetroModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[var(--accent-solid-hover)]"
+              className="pm-btn-primary inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium"
             >
               <FileText className="h-3.5 w-3.5" />
               生成复盘
@@ -1038,7 +1043,7 @@ export function ReportPage({
       </header>
 
       {/* Main Content */}
-      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5">
+      <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[var(--space-page-x)] py-[var(--space-page-y)]">
         {activeTab === "overview" ? (
           <OverviewView
             projects={projects}

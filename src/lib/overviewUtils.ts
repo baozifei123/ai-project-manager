@@ -51,15 +51,15 @@ export const COL_LIMITS: Record<
   ColKey,
   { defaultWidth: number; min: number; max: number; flex?: boolean }
 > = {
-  project: { defaultWidth: 204, min: 100, max: 520, flex: true },
+  project: { defaultWidth: 212, min: 168, max: 520, flex: true },
   priority: { defaultWidth: 68, min: 60, max: 96 },
-  stage: { defaultWidth: 88, min: 68, max: 140 },
-  health: { defaultWidth: 92, min: 72, max: 200 },
-  delivery: { defaultWidth: 88, min: 68, max: 220 },
-  focus: { defaultWidth: 214, min: 90, max: 520, flex: true },
-  active: { defaultWidth: 66, min: 54, max: 130 },
-  changes: { defaultWidth: 48, min: 40, max: 96 },
-  actions: { defaultWidth: 96, min: 88, max: 144 },
+  stage: { defaultWidth: 96, min: 88, max: 140 },
+  health: { defaultWidth: 126, min: 118, max: 200 },
+  delivery: { defaultWidth: 92, min: 76, max: 220 },
+  focus: { defaultWidth: 214, min: 150, max: 520, flex: true },
+  active: { defaultWidth: 72, min: 60, max: 130 },
+  changes: { defaultWidth: 48, min: 44, max: 96 },
+  actions: { defaultWidth: 116, min: 112, max: 148 },
 };
 
 export const FOCUS_VISIBLE_COLS: Record<ToggleableColKey, boolean> = {

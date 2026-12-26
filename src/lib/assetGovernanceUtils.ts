@@ -38,37 +38,37 @@ export const SIGNAL_META: Record<
   zero_usage: {
     label: "0 调用",
     hint: "最近一次历史会话扫描中未检测到真实调用记录",
-    cls: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-300",
+    cls: "border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]",
   },
   agy_ghost_loaded: {
     label: "AGY 幽灵加载",
     hint: "CC-Switch 已全禁用，但 AGY skills.json 未将其 exclude，仍在注入上下文",
-    cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium",
+    cls: "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger)] font-medium",
   },
   all_disabled: {
     label: "已全禁用",
     hint: "所有引擎均已停用（0 上下文占用）",
-    cls: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
+    cls: "border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]",
   },
   missing_dependency: {
     label: "依赖缺失",
     hint: "本机未检测到所需的 CLI 或环境变量",
-    cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    cls: "border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)]",
   },
   large_disk: {
     label: "大体积",
     hint: "目录磁盘占用超过 5 MB",
-    cls: "bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300",
+    cls: "border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
   possible_duplicate: {
     label: "疑似重复",
     hint: "存在高度相似命名的 MCP 条目",
-    cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    cls: "border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)]",
   },
   config_drift: {
     label: "配置漂移",
     hint: "CC-Switch 记录与各引擎实际配置文件状态不一致",
-    cls: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+    cls: "border border-[var(--tone-warn-border)] bg-[var(--tone-warn-soft)] text-[var(--tone-warn)]",
   },
 };
 

@@ -305,11 +305,11 @@ export function T3CodePage({
   return (
     <div className="flex h-full flex-col overflow-hidden" data-testid="t3code-page">
       {/* Top Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Layers className="h-4 w-4 text-[var(--accent)]" />
-            <h1 className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               T3 Code 批量管理中心
             </h1>
             {overview && (

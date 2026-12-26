@@ -305,27 +305,27 @@ export function TitleBar({
           data-testid="titlebar-command-pill"
           onClick={onOpenCommandPalette}
           title="打开命令面板与跨项目检索 (Ctrl+K)"
-          className="group flex h-7 w-full max-w-[340px] items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-transparent px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
+          className="group flex h-7 w-full max-w-[340px] items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-transparent px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-panel)] hover:text-[var(--text-primary)]"
         >
           <span className="flex min-w-0 items-center gap-1.5 truncate">
-            <Search className="h-3.5 w-3.5 shrink-0 opacity-65 transition group-hover:text-[var(--accent)] group-hover:opacity-100" />
-            <span className="shrink-0 font-medium text-[var(--text-secondary)]">
-              {tabLabel}
-            </span>
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition group-hover:text-[var(--accent)]" />
             {selectedProjectTitle ? (
               <>
+                <span className="shrink-0 font-medium text-[var(--text-secondary)]">
+                  {tabLabel}
+                </span>
                 <span className="text-[var(--text-muted)]/50">/</span>
                 <span className="truncate font-medium text-[var(--text-primary)]">
                   {selectedProjectTitle}
                 </span>
               </>
             ) : (
-              <span className="truncate text-[var(--text-muted)]/80">
-                · 跳转项目、会话或命令…
+              <span className="truncate text-[var(--text-muted)]">
+                搜索项目、会话或执行命令…
               </span>
             )}
           </span>
-          <kbd className="shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
+          <kbd className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--text-muted)]">
             Ctrl K
           </kbd>
         </button>
@@ -336,7 +336,7 @@ export function TitleBar({
           onClick={onOpenQuickCapture}
           title="全局快速记待改 (Ctrl+Shift+N)"
           aria-label="快速记待改"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-transparent text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-transparent text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>

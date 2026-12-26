@@ -352,7 +352,7 @@ export function Sidebar({
           {/* Group 1: Core Flow */}
           <div data-testid="sidebar-group-core">
             {!collapsed && (
-              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                 日常
               </div>
             )}
@@ -371,7 +371,7 @@ export function Sidebar({
             }
           >
             {!collapsed && (
-              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/80 uppercase">
+              <div className="mb-1 px-2.5 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
                 统计与扩展
               </div>
             )}
@@ -390,7 +390,7 @@ export function Sidebar({
                 type="button"
                 data-testid="sidebar-pinned-toggle"
                 onClick={() => setPinsCollapsed((v) => !v)}
-                className="mb-1 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+                className="mb-1 flex w-full items-center justify-between px-2 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase transition hover:text-[var(--text-primary)]"
               >
                 <span className="inline-flex items-center gap-1">
                   <Pin className="h-3 w-3 text-[var(--text-muted)]" />
@@ -479,7 +479,7 @@ export function Sidebar({
                     type="button"
                     data-testid="sidebar-favorites-toggle"
                     onClick={() => setFavsCollapsed((v) => !v)}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)]/85 uppercase transition hover:text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold tracking-wider text-[var(--text-muted)] uppercase transition hover:text-[var(--text-primary)]"
                   >
                     <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
                     <span>收藏会话</span>

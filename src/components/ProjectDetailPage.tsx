@@ -1208,32 +1208,20 @@ export function ProjectDetailPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Compact Single-Row Header */}
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-2.5">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               onClick={onBack}
-              className="rounded-lg border border-[var(--border-hairline)] p-1.5 text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-hairline)] text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
               title={`${backLabel} (Esc)`}
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
 
-            {onSwitchProject && allProjects.length > 1 && (
-              <select
-                data-testid="detail-project-switcher"
-                aria-label="同 Tab 跨项目速切"
-                title="保持当前 Tab 直接切换至其他项目"
-                value={projectId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  if (nextId && nextId !== projectId) {
-                    onSwitchProject(nextId, activeTab);
-                  }
-                }}
-                className="max-w-[160px] cursor-pointer truncate rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-              >
-                {[...allProjects]
+            {onSwitchProject && allProjects.length > 1 && (() => {
+              const switcherOptions = [
+                ...[...allProjects]
                   .filter((p) => !isArchived(p))
                   .sort((a, b) => {
                     if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
@@ -1242,28 +1230,34 @@ export function ProjectDetailPage({
                       effectiveLastActiveTs(a, stealthOverview, t3ActivityMap)
                     );
                   })
-                  .map((p) => (
-                    <option
-                      key={p.id}
-                      value={p.id}
-                      className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                    >
-                      {p.isPinned ? "[置顶] " : ""}
-                      {projectTitle(p)}
-                    </option>
-                  ))}
-                {!allProjects.some(
-                  (p) => p.id === projectId && !isArchived(p)
-                ) && (
-                  <option
-                    value={projectId}
-                    className="bg-[var(--surface-panel)] text-[var(--text-primary)]"
-                  >
-                    {title}
-                  </option>
-                )}
-              </select>
-            )}
+                  .map((p) => ({
+                    value: p.id,
+                    label: `${p.isPinned ? "[置顶] " : ""}${projectTitle(p)}`,
+                    dotClass: STAGE_META[p.stage].dotClass,
+                  })),
+                ...(!allProjects.some((p) => p.id === projectId && !isArchived(p))
+                  ? [{ value: projectId, label: title, dotClass: STAGE_META[view.stage].dotClass }]
+                  : []),
+              ];
+              return (
+                <InlineSelectPopover<string>
+                  testId="detail-project-switcher"
+                  ariaLabel="同 Tab 跨项目速切"
+                  title="保持当前 Tab 直接切换至其他项目"
+                  value={projectId}
+                  options={switcherOptions}
+                  onChange={(nextId) => {
+                    if (nextId && nextId !== projectId) {
+                      onSwitchProject(nextId, activeTab);
+                    }
+                  }}
+                  align="left"
+                  menuWidth={220}
+                  showChevron
+                  triggerClassName="group/select inline-flex h-7 max-w-[168px] cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              );
+            })()}
 
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               {editingName ? (
@@ -1288,7 +1282,7 @@ export function ProjectDetailPage({
                 </div>
               ) : (
                 <h1
-                  className="group flex max-w-[260px] cursor-pointer items-center gap-1.5 truncate text-[15px] font-semibold text-[var(--text-primary)] sm:max-w-[360px]"
+                  className="group flex max-w-[260px] cursor-pointer items-center gap-1.5 truncate text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] sm:max-w-[360px]"
                   onClick={() => setEditingName(true)}
                   title={`${title} · 点击修改别名`}
                 >

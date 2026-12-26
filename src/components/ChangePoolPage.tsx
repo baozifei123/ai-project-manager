@@ -50,6 +50,7 @@ import {
 } from "../types";
 import { ContextMenu, useContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import { ChangeStatusBadge } from "./HealthBadges";
+import { InlineSelectPopover } from "./InlineSelectPopover";
 
 export function ChangePoolPage({
   projects,
@@ -266,6 +267,9 @@ export function ChangePoolPage({
     if (!filterMenuOpen && !dispatchMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      if (target instanceof Element && target.closest('[role="listbox"]')) {
+        return;
+      }
       if (
         filterMenuOpen &&
         filterMenuRef.current &&
@@ -307,10 +311,10 @@ export function ChangePoolPage({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 py-3">
+      <div className="shrink-0 space-y-2 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               待办
             </h1>
             <span className="font-mono text-xs text-[var(--text-muted)]">
@@ -318,7 +322,7 @@ export function ChangePoolPage({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
@@ -327,7 +331,7 @@ export function ChangePoolPage({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="搜索待改项或项目..."
-                className="w-56 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] py-1.5 pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-7 w-56 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-7 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               {search && (
                 <button
@@ -349,7 +353,7 @@ export function ChangePoolPage({
                   setDispatchMenuOpen(false);
                   setFilterMenuOpen((v) => !v);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
                   filterMenuOpen || activeFilterCount > 0
                     ? "pm-pill-active"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -370,23 +374,27 @@ export function ChangePoolPage({
               </button>
 
               {filterMenuOpen && (
-                <div className="pm-popover absolute top-full right-0 z-40 mt-1.5 w-72 space-y-3 rounded-xl p-3.5 text-xs">
+                <div className="pm-popover absolute top-full right-0 z-40 mt-1.5 w-72 space-y-3 rounded-[10px] p-3.5 text-xs">
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
                       项目
                     </label>
-                    <select
+                    <InlineSelectPopover<string>
+                      ariaLabel="按项目筛选"
                       value={projectFilter}
-                      onChange={(e) => setProjectFilter(e.target.value)}
-                      className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                    >
-                      <option value="all">全部项目</option>
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {projectTitle(p)}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setProjectFilter}
+                      align="left"
+                      menuWidth={248}
+                      showChevron
+                      options={[
+                        { value: "all", label: "全部项目" },
+                        ...projects.map((p) => ({
+                          value: p.id,
+                          label: projectTitle(p),
+                        })),
+                      ]}
+                      triggerClassName="group/select flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -394,39 +402,44 @@ export function ChangePoolPage({
                       <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
                         优先级
                       </label>
-                      <select
+                      <InlineSelectPopover<Priority | "all">
+                        ariaLabel="按优先级筛选"
                         value={priorityFilter}
-                        onChange={(e) =>
-                          setPriorityFilter(e.target.value as Priority | "all")
-                        }
-                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                      >
-                        <option value="all">全部</option>
-                        {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
-                          <option key={p} value={p}>
-                            {PRIORITY_META[p].label}优先级
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setPriorityFilter}
+                        align="left"
+                        menuWidth={128}
+                        showChevron
+                        options={[
+                          { value: "all" as const, label: "全部" },
+                          ...(Object.keys(PRIORITY_META) as Priority[]).map((p) => ({
+                            value: p,
+                            label: `${PRIORITY_META[p].label}优先级`,
+                            dotClass: PRIORITY_META[p].dotClass,
+                          })),
+                        ]}
+                        triggerClassName="group/select flex h-7 w-full cursor-pointer items-center justify-between gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+                      />
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
                         类型
                       </label>
-                      <select
+                      <InlineSelectPopover<ChangeKind | "all">
+                        ariaLabel="按类型筛选"
                         value={kindFilter}
-                        onChange={(e) =>
-                          setKindFilter(e.target.value as ChangeKind | "all")
-                        }
-                        className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                      >
-                        <option value="all">全部</option>
-                        {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
-                          <option key={k} value={k}>
-                            {KIND_META[k].label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setKindFilter}
+                        align="right"
+                        menuWidth={124}
+                        showChevron
+                        options={[
+                          { value: "all" as const, label: "全部" },
+                          ...(Object.keys(KIND_META) as ChangeKind[]).map((k) => ({
+                            value: k,
+                            label: KIND_META[k].label,
+                          })),
+                        ]}
+                        triggerClassName="group/select flex h-7 w-full cursor-pointer items-center justify-between gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 text-xs text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
+                      />
                     </div>
                   </div>
 
@@ -467,7 +480,7 @@ export function ChangePoolPage({
                   setFilterMenuOpen(false);
                   setDispatchMenuOpen((v) => !v);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition ${
                   dispatchMenuOpen
                     ? "pm-pill-active"
                     : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -538,7 +551,7 @@ export function ChangePoolPage({
                   return !prev;
                 });
               }}
-              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`h-7 rounded-md border px-2.5 text-xs font-medium transition ${
                 batchMode
                   ? "pm-pill-active"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -551,7 +564,7 @@ export function ChangePoolPage({
               <button
                 type="button"
                 onClick={onQuickCapture}
-                className="pm-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition"
+                className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition"
               >
                 <Plus className="h-3.5 w-3.5" />
                 快速记录
@@ -562,7 +575,7 @@ export function ChangePoolPage({
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="flex-1 overflow-y-auto px-[var(--space-page-x)] py-[var(--space-page-y)]">
         {(batchMode || selectedItems.length > 0) && (
           <div
             data-testid="pool-batch-bar"
@@ -693,55 +706,56 @@ export function ChangePoolPage({
                       className="w-full rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <InlineSelectPopover<ChangeKind>
+                          ariaLabel="编辑待改项类型"
                           value={editDraft.kind}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              kind: e.target.value as ChangeKind,
-                            })
+                          onChange={(next) =>
+                            setEditDraft({ ...editDraft, kind: next })
                           }
-                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
-                        >
-                          {(Object.keys(KIND_META) as ChangeKind[]).map((k) => (
-                            <option key={k} value={k}>
-                              {KIND_META[k].label}
-                            </option>
-                          ))}
-                        </select>
-                        <select
+                          align="left"
+                          menuWidth={112}
+                          showChevron
+                          options={(Object.keys(KIND_META) as ChangeKind[]).map(
+                            (k) => ({ value: k, label: KIND_META[k].label })
+                          )}
+                          triggerClassName="group/select inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        />
+                        <InlineSelectPopover<Priority>
+                          ariaLabel="编辑待改项优先级"
                           value={editDraft.priority}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              priority: e.target.value as Priority,
-                            })
+                          onChange={(next) =>
+                            setEditDraft({ ...editDraft, priority: next })
                           }
-                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
-                        >
-                          {(Object.keys(PRIORITY_META) as Priority[]).map((p) => (
-                            <option key={p} value={p}>
-                              优先级：{PRIORITY_META[p].label}
-                            </option>
-                          ))}
-                        </select>
-                        <select
+                          align="left"
+                          menuWidth={128}
+                          showChevron
+                          options={(Object.keys(PRIORITY_META) as Priority[]).map(
+                            (p) => ({
+                              value: p,
+                              label: `优先级：${PRIORITY_META[p].label}`,
+                              dotClass: PRIORITY_META[p].dotClass,
+                            })
+                          )}
+                          triggerClassName="group/select inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        />
+                        <InlineSelectPopover<ChangeStatus>
+                          ariaLabel="编辑待改项状态"
                           value={editDraft.status}
-                          onChange={(e) =>
-                            setEditDraft({
-                              ...editDraft,
-                              status: e.target.value as ChangeStatus,
-                            })
+                          onChange={(next) =>
+                            setEditDraft({ ...editDraft, status: next })
                           }
-                          className="rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
-                        >
-                          {(Object.keys(STATUS_META) as ChangeStatus[]).map((st) => (
-                            <option key={st} value={st}>
-                              {STATUS_META[st].label}
-                            </option>
-                          ))}
-                        </select>
+                          align="left"
+                          menuWidth={112}
+                          showChevron
+                          options={(
+                            Object.keys(STATUS_META) as ChangeStatus[]
+                          ).map((st) => ({
+                            value: st,
+                            label: STATUS_META[st].label,
+                          }))}
+                          triggerClassName="group/select inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        />
                         <input
                           value={editDraft.tagsStr}
                           onChange={(e) =>
@@ -751,7 +765,7 @@ export function ChangePoolPage({
                             })
                           }
                           placeholder="标签，逗号分隔"
-                          className="w-32 rounded border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 py-1 text-xs"
+                          className="h-7 w-32 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
                         />
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -1052,7 +1066,7 @@ export function ChangePoolPage({
                             }
                           }}
                           title={`无黑窗静默后台执行（claude --bg${useBgWorktree ? " --worktree" : ""}），进度与审批将由悬浮球实时提醒`}
-                          className="inline-flex items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-1 text-[11px] font-medium text-violet-700 opacity-75 transition group-hover:opacity-100 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-300"
+                          className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-40"
                         >
                           {bgBusyId === item.id ? "派发中..." : "后台"}
                         </button>
@@ -1106,7 +1120,7 @@ export function ChangePoolPage({
                             }
                           }}
                           title="直接带上这条待改项启动 Claude 终端执行"
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 opacity-75 transition group-hover:opacity-100 hover:bg-emerald-500/20 dark:text-emerald-300"
+                          className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition group-hover:border-[var(--accent-border)] group-hover:bg-[var(--accent-soft)] group-hover:text-[var(--accent)] hover:brightness-95"
                         >
                           <Play className="h-3 w-3" />
                           执行

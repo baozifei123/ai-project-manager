@@ -354,7 +354,7 @@ function OverviewSearchInput() {
         onKeyDown={searchBody.onKeyDown}
         onChange={(e) => setSearch(e.target.value)}
         placeholder="筛选当前列表…"
-        className="h-7 w-44 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-[width,border-color] duration-150 focus:w-56 focus:border-[var(--accent)] focus:outline-none"
+        className="h-7 w-44 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] pr-6 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-[width,border-color] duration-150 focus:w-56 focus:border-[var(--accent)] focus:outline-none"
       />
       {search && (
         <button
@@ -840,10 +840,10 @@ const OverviewContent = memo(function OverviewContent({
   const tableMinWidthPx = useMemo(() => {
     return (
       (batchMode ? 32 : 0) +
-      activeTableCols.reduce(
-        (sum, [key]) => sum + (colOverrides[key] ?? COL_LIMITS[key].min),
-        0
-      )
+      activeTableCols.reduce((sum, [key]) => {
+        const spec = COL_LIMITS[key];
+        return sum + (colOverrides[key] ?? (spec.flex ? spec.min : spec.defaultWidth));
+      }, 0)
     );
   }, [activeTableCols, colOverrides, batchMode]);
 
@@ -1725,7 +1725,7 @@ const OverviewContent = memo(function OverviewContent({
         {/* Row 1: Title + Calm Counter on Left; Search + Import + New on Right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="text-[18px] leading-6 font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               项目
             </h1>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
@@ -1783,7 +1783,7 @@ const OverviewContent = memo(function OverviewContent({
               onClick={onAddManualProject}
               title="手动导入目录（兜底入口：四引擎近期会话与扫描根目录会自动发现）"
               aria-label="手动导入目录"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -1792,7 +1792,7 @@ const OverviewContent = memo(function OverviewContent({
             <button
               type="button"
               onClick={onNewProject}
-              className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium shadow-xs"
+              className="pm-btn-primary inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs font-medium shadow-xs"
             >
               <Plus className="h-3.5 w-3.5" />
               新建
@@ -1800,12 +1800,12 @@ const OverviewContent = memo(function OverviewContent({
           </div>
         </div>
 
-        {/* Row 2: Unified View Tabs (Left) + 4 Compact Tools (Right) */}
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-          {/* Left: Single Unified View Strip (Built-in + Custom Saved Views) */}
+        {/* Row 2: Single-Row Scrollable View Tabs (Left) + Fixed Compact Tools (Right) */}
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          {/* Left: Single Unified View Strip (Built-in + Custom Saved Views, never wraps to 3rd row) */}
           <div
             data-testid="overview-saved-views-bar"
-            className="flex flex-wrap items-center gap-1"
+            className="pm-no-scrollbar flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto"
           >
             {BUILTIN_OVERVIEW_VIEWS.map((v) => {
               const active = matchesSavedView(currentViewSnapshot, v);
@@ -1829,7 +1829,7 @@ const OverviewContent = memo(function OverviewContent({
                       ? "存在 AI Init 滞后、未提交改动、CodeGraph 滞后或待推送/待审查的项目"
                       : undefined
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs font-medium transition ${
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium transition ${
                     active
                       ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -1951,12 +1951,12 @@ const OverviewContent = memo(function OverviewContent({
           </div>
 
           {/* Right: Compact Controls — [Focus/Governance Preset] [View Switch] [Filter] [Display] [Batch] */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* 0. 1-Click Focus vs Governance Table Preset */}
             {viewMode === "table" && (
               <div
                 data-testid="overview-cols-preset-switch"
-                className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium"
+                className="flex h-7 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium"
               >
                 <button
                   type="button"
@@ -1966,7 +1966,7 @@ const OverviewContent = memo(function OverviewContent({
                     setColOverrides({});
                   }}
                   title="精简列表：5 列低噪视图（正常态零徽章，异常单点提醒）"
-                  className={`rounded-md px-2 py-0.5 transition ${
+                  className={`rounded px-2 py-0.5 transition ${
                     !governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1982,7 +1982,7 @@ const OverviewContent = memo(function OverviewContent({
                     setColOverrides({});
                   }}
                   title="完整列表：展开优先级、阶段、环境健康与交付全列"
-                  className={`rounded-md px-2 py-0.5 transition ${
+                  className={`rounded px-2 py-0.5 transition ${
                     governanceColsActive
                       ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1994,13 +1994,13 @@ const OverviewContent = memo(function OverviewContent({
             )}
 
             {/* 1. View Switch */}
-            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
+            <div className="flex h-7 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5">
               <button
                 type="button"
                 data-testid="view-mode-table"
                 onClick={() => setViewMode("table")}
                 title="表格视图"
-                className={`rounded-md p-1 transition ${
+                className={`rounded p-1 transition ${
                   viewMode === "table"
                     ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -2013,7 +2013,7 @@ const OverviewContent = memo(function OverviewContent({
                 data-testid="view-mode-card"
                 onClick={() => setViewMode("card")}
                 title="卡片视图"
-                className={`rounded-md p-1 transition ${
+                className={`rounded p-1 transition ${
                   viewMode === "card"
                     ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-xs"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -2041,7 +2041,7 @@ const OverviewContent = memo(function OverviewContent({
                       setDisplayOpen(false);
                       setFilterOpen((v) => !v);
                     }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition ${
                       filterCount > 0
                         ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2356,7 +2356,7 @@ const OverviewContent = memo(function OverviewContent({
                       setDisplayOpen((v) => !v);
                     }}
                     title="排序、分组、列显示设置"
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition ${
                       displayCustomized
                         ? "pm-pill-active"
                         : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2499,7 +2499,7 @@ const OverviewContent = memo(function OverviewContent({
               data-testid="overview-batch-toggle"
               onClick={toggleBatchMode}
               title={batchMode ? "退出批量选择（Esc）" : "进入批量选择模式"}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
+              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition ${
                 batchMode
                   ? "pm-pill-active"
                   : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
@@ -2990,7 +2990,7 @@ const OverviewContent = memo(function OverviewContent({
         <div
           className={
             viewMode === "table" && filtered.length > 0
-              ? "shrink-0 max-h-[38vh] space-y-2.5 overflow-y-auto overscroll-contain empty:hidden"
+              ? "shrink-0 max-h-[28vh] space-y-2 overflow-y-auto overscroll-contain empty:hidden"
               : "space-y-4 empty:hidden"
           }
         >

@@ -253,20 +253,20 @@ export function SettingsPage({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-6 pt-4 pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+      <div className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               设置
             </h1>
-            <p className="text-[11px] text-[var(--text-muted)]">
+            <p className="hidden text-[11px] text-[var(--text-muted)] md:inline">
               按场景分组管理活跃 AI 引擎、扫描规范、桌面体验与本地数据
             </p>
           </div>
 
           <div
             data-testid="settings-group-tabs"
-            className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-base)] p-1 text-xs"
+            className="inline-flex flex-wrap items-center gap-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs"
           >
             {(
               [
@@ -283,7 +283,7 @@ export function SettingsPage({
                   type="button"
                   data-testid={`settings-tab-${id}`}
                   onClick={() => setSettingsTab(id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
                     active
                       ? "bg-[var(--surface-panel)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-hairline)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -302,7 +302,7 @@ export function SettingsPage({
         </div>
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto p-6">
+      <div className="flex-1 space-y-5 overflow-y-auto px-[var(--space-page-x)] py-[var(--space-page-y)]">
         {/* TAB 1: AI Engines & MCP */}
         {settingsTab === "engines" && (
         <section
