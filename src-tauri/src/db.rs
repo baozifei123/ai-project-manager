@@ -235,6 +235,9 @@ impl Database {
             CREATE TABLE IF NOT EXISTS agy_archived_sessions (
                 session_id TEXT PRIMARY KEY, cwd TEXT, archived_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS orca_archived_sessions (
+                session_id TEXT PRIMARY KEY, worktree_path TEXT, archived_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -2734,6 +2737,7 @@ impl Database {
                         "agy" => "agy".to_string(),
                         "t3" => "t3".to_string(),
                         "codex" => "codex".to_string(),
+                        "orca" => "orca".to_string(),
                         _ => "claude".to_string(),
                     };
                 }
@@ -2785,12 +2789,27 @@ impl Database {
                         _ => String::new(),
                     };
                 }
+                "orca_cli_path" => {
+                    settings.orca_cli_path = v.trim().to_string();
+                }
+                "orca_default_agent" => {
+                    settings.orca_default_agent = v.trim().to_string();
+                }
+                "orca_default_surface" => {
+                    settings.orca_default_surface = match v.as_str() {
+                        "chat" | "terminal" => v,
+                        _ => String::new(),
+                    };
+                }
+                "floating_ball_show_orca" => {
+                    settings.floating_ball_show_orca = v != "false" && v != "0";
+                }
                 "enabled_ai_engines" => {
                     if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&v) {
                         let mut clean: Vec<String> = Vec::new();
                         for e in parsed {
                             let norm = e.trim().to_ascii_lowercase();
-                            if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
+                            if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex" | "orca")
                                 && !clean.contains(&norm)
                             {
                                 clean.push(norm);
@@ -2974,6 +2993,7 @@ impl Database {
                     "agy" => "agy".to_string(),
                     "t3" => "t3".to_string(),
                     "codex" => "codex".to_string(),
+                    "orca" => "orca".to_string(),
                     _ => "claude".to_string(),
                 },
             ),
@@ -3036,13 +3056,29 @@ impl Database {
                     _ => String::new(),
                 },
             ),
+            ("orca_cli_path", settings.orca_cli_path.trim().to_string()),
+            (
+                "orca_default_agent",
+                settings.orca_default_agent.trim().to_string(),
+            ),
+            (
+                "orca_default_surface",
+                match settings.orca_default_surface.as_str() {
+                    "chat" | "terminal" => settings.orca_default_surface.clone(),
+                    _ => String::new(),
+                },
+            ),
+            (
+                "floating_ball_show_orca",
+                settings.floating_ball_show_orca.to_string(),
+            ),
             (
                 "enabled_ai_engines",
                 {
                     let mut clean: Vec<String> = Vec::new();
                     for e in &settings.enabled_ai_engines {
                         let norm = e.trim().to_ascii_lowercase();
-                        if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex")
+                        if matches!(norm.as_str(), "claude" | "agy" | "t3" | "codex" | "orca")
                             && !clean.contains(&norm)
                         {
                             clean.push(norm);
@@ -3173,6 +3209,45 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO settings (key, value) VALUES ('codex_auto_enabled_done', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(changed)
+    }
+
+    /// One-time migration: if `orca` CLI is detected on this machine and we have not
+    /// already run this auto-enable check, append `"orca"` to `enabled_ai_engines`.
+    /// If the user later unchecks `"orca"` in Settings, it will never be re-enabled.
+    pub fn auto_enable_orca_once_if_detected(&self, orca_available: bool) -> Result<bool, String> {
+        if !orca_available {
+            return Ok(false);
+        }
+        let already_done: bool = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = 'orca_auto_enabled_done'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            == Some("1")
+        };
+        if already_done {
+            return Ok(false);
+        }
+        let mut s = self.get_settings()?;
+        let mut changed = false;
+        if !s.enabled_ai_engines.iter().any(|e| e == "orca") {
+            s.enabled_ai_engines.push("orca".to_string());
+            self.save_settings(&s)?;
+            changed = true;
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('orca_auto_enabled_done', '1')
              ON CONFLICT(key) DO UPDATE SET value = '1'",
             [],
         )

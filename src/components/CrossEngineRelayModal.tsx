@@ -107,6 +107,10 @@ export function CrossEngineRelayModal({
           );
           return ext.summary?.trim() || ext.suggestedFocus?.trim() || "";
         }
+        if (target.sourceEngine === "orca" && target.sourceSessionId) {
+          const ext = await api.extractOrcaSessionSummary(target.sourceSessionId);
+          return ext.summary?.trim() || ext.suggestedFocus?.trim() || "";
+        }
       } catch {
         // Fallback to preview text gracefully
       }

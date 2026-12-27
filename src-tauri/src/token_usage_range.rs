@@ -83,6 +83,18 @@ pub(crate) fn extract_t3_worktree_project_folder(cwd_norm: &str) -> Option<&str>
     }
 }
 
+pub(crate) fn extract_orca_worktree_project_folder(cwd_norm: &str) -> Option<&str> {
+    const MARKER: &str = "\\orca\\workspaces\\";
+    let idx = cwd_norm.find(MARKER)?;
+    let rest = &cwd_norm[idx + MARKER.len()..];
+    let folder = rest.split('\\').next().unwrap_or("").trim();
+    if folder.is_empty() {
+        None
+    } else {
+        Some(folder)
+    }
+}
+
 const WORKTREE_MAIN_REPO_CACHE_TTL: StdDuration = StdDuration::from_secs(5);
 const WORKTREE_MAIN_REPO_CACHE_MAX_ENTRIES: usize = 1024;
 
@@ -344,8 +356,10 @@ impl<'a, T> ProjectCwdMatcher<'a, T> {
             return Some(hit);
         }
 
-        // 4. Fallback for historical/deleted T3 worktrees whose `.git` file no longer exists on disk
-        if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key) {
+        // 4. Fallback for historical/deleted T3 or Orca worktrees whose `.git` file no longer exists on disk
+        if let Some(wt_folder) = extract_t3_worktree_project_folder(&cwd_key)
+            .or_else(|| extract_orca_worktree_project_folder(&cwd_key))
+        {
             let mut folder_matches: Vec<&'a T> = self
                 .entries_desc
                 .iter()

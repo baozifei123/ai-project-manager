@@ -1485,7 +1485,19 @@ pub struct AppSettings {
     /// Optional Codex CLI default `--ask-for-approval` (`""` | `"on-request"` | `"never"`).
     #[serde(default)]
     pub codex_default_approval: String,
-    /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex"]`; always non-empty).
+    /// Optional custom `orca` CLI executable path (empty = auto-detect ORCA_CLI_COMMAND / PATH / default install).
+    #[serde(default)]
+    pub orca_cli_path: String,
+    /// Optional Orca default `--agent` sub-agent ID (empty = follow Orca default).
+    #[serde(default)]
+    pub orca_default_agent: String,
+    /// Optional Orca default `--surface` (`""` | `"chat"` | `"terminal"`).
+    #[serde(default)]
+    pub orca_default_surface: String,
+    /// Whether the floating ball displays Orca sessions when Orca is enabled.
+    #[serde(default = "default_true")]
+    pub floating_ball_show_orca: bool,
+    /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex", "orca"]`; always non-empty).
     #[serde(default = "default_enabled_ai_engines")]
     pub enabled_ai_engines: Vec<String>,
     /// Auto-sync workbench project stage/hide/pin changes to T3 Code & Claude Agent Stealth.
@@ -1641,6 +1653,10 @@ impl Default for AppSettings {
             codex_default_model: String::new(),
             codex_default_sandbox: String::new(),
             codex_default_approval: String::new(),
+            orca_cli_path: String::new(),
+            orca_default_agent: String::new(),
+            orca_default_surface: String::new(),
+            floating_ball_show_orca: true,
             enabled_ai_engines: default_enabled_ai_engines(),
             auto_sync_stage_to_sessions: false,
             auto_discover_projects: true,

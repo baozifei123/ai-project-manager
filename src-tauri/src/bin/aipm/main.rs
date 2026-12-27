@@ -5,6 +5,7 @@ mod cmd_doctor;
 mod cmd_fav;
 mod cmd_log_stats;
 mod cmd_ops;
+mod cmd_orca;
 mod cmd_project;
 mod cmd_search;
 mod cmd_sync_stealth;
@@ -30,7 +31,7 @@ pub(crate) const DIRECT_MODULES: &[&str] = &[
 /// Top-level modules that dispatch to a required subcommand.
 #[cfg(test)]
 pub(crate) const SUBCOMMAND_MODULES: &[&str] = &[
-    "project", "todo", "log", "stats", "stealth", "t3", "cli", "ai", "backup", "batch", "fav",
+    "project", "todo", "log", "stats", "stealth", "t3", "orca", "cli", "ai", "backup", "batch", "fav",
 ];
 
 fn run() -> Result<(), (String, bool)> {
@@ -72,7 +73,7 @@ fn run() -> Result<(), (String, bool)> {
         "doctor" => cmd_doctor::handle_doctor(&db, &db_path, &parsed_all, as_json),
         "digest" => cmd_ops::handle_digest(&db, &parsed_all, as_json),
         "report" => cmd_ops::handle_report(&db, &parsed_all, as_json),
-        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "cli" | "ai" | "backup" | "batch" | "fav" => {
+        "project" | "todo" | "log" | "stats" | "stealth" | "t3" | "orca" | "cli" | "ai" | "backup" | "batch" | "fav" => {
             if rest.is_empty() {
                 println!("{}", module_help(module));
                 return Ok(());
@@ -90,6 +91,7 @@ fn run() -> Result<(), (String, bool)> {
                 "stats" => cmd_log_stats::handle_stats(&db, sub, &sub_args, as_json),
                 "stealth" => cmd_sync_stealth::handle_stealth(&db, sub, &sub_args, as_json),
                 "t3" => cmd_t3::handle_t3(&db, sub, &sub_args, as_json),
+                "orca" => cmd_orca::handle_orca(&db, sub, &sub_args, as_json),
                 "cli" => cmd_cli::handle_cli(&db, sub, &sub_args, as_json),
                 "ai" => cmd_ai::handle_ai(&db, sub, &sub_args, as_json),
                 "backup" => cmd_ops::handle_backup(&db, &db_path, sub, &sub_args, as_json),

@@ -218,6 +218,12 @@ export async function resumeSession(
     invalidateT3OverviewCache();
     notifyArchiveChanged(r);
   }
+  if (engine === "orca") {
+    return api.focusOrcaSession({
+      orcaSessionId: id,
+      worktreePath: cwd,
+    });
+  }
   if (engine === "t3") return api.focusT3AppWindow(home, cwd, id);
   if (engine === "agy") return api.openAgyResumeTerminal(cwd || "", id);
   if (engine === "codex") return api.openCodexResumeTerminal(cwd || "", id);

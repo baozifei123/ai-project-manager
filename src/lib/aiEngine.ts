@@ -6,10 +6,17 @@ export const ALL_AI_ENGINES: readonly AiEngine[] = [
   "agy",
   "t3",
   "codex",
+  "orca",
 ] as const;
 
 function isKnownAiEngine(v: unknown): v is AiEngine {
-  return v === "claude" || v === "agy" || v === "t3" || v === "codex";
+  return (
+    v === "claude" ||
+    v === "agy" ||
+    v === "t3" ||
+    v === "codex" ||
+    v === "orca"
+  );
 }
 
 export function getEnabledEngines(
@@ -38,6 +45,7 @@ export const ENGINE_DOT_CLASS: Record<AiEngine, string> = {
   t3: "bg-sky-500",
   codex: "bg-amber-500",
   agy: "bg-emerald-500",
+  orca: "bg-cyan-500",
 };
 
 export const ENGINE_UI_META: Record<
@@ -78,6 +86,13 @@ export const ENGINE_UI_META: Record<
     badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
     chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
   },
+  orca: {
+    label: "Orca",
+    shortLabel: "ORC",
+    dotClass: ENGINE_DOT_CLASS.orca,
+    badgeClass: ENGINE_NEUTRAL_PILL_CLASS,
+    chipClass: "bg-[var(--surface-subtle)] text-[var(--text-secondary)]",
+  },
 };
 
 export function resolveEffectiveEngine(
@@ -104,6 +119,7 @@ export function engineDisplayName(engine: AiEngine): string {
   if (engine === "agy") return "Antigravity";
   if (engine === "t3") return "T3 Code";
   if (engine === "codex") return "Codex";
+  if (engine === "orca") return "Orca";
   return "Claude Code";
 }
 
@@ -111,6 +127,7 @@ export function engineShortTag(engine: AiEngine): string {
   if (engine === "agy") return "AGY";
   if (engine === "t3") return "T3";
   if (engine === "codex") return "Codex";
+  if (engine === "orca") return "Orca";
   return "Claude";
 }
 
@@ -119,6 +136,10 @@ export async function launchEngineInit(
   projectPath: string,
   projectTitle?: string | null
 ): Promise<void> {
+  if (engine === "orca") {
+    await api.launchOrcaAgent({ projectPath, focus: true });
+    return;
+  }
   if (engine === "t3") {
     await api.openT3Project(projectPath, projectTitle);
     return;
@@ -139,6 +160,10 @@ export async function launchEngineContinue(
   projectPath: string,
   projectTitle?: string | null
 ): Promise<void> {
+  if (engine === "orca") {
+    await api.launchOrcaAgent({ projectPath, focus: true });
+    return;
+  }
   if (engine === "t3") {
     await api.openT3Project(projectPath, projectTitle);
     return;
@@ -161,6 +186,10 @@ export async function launchEngineWithPrompt(
   title?: string | null,
   worktreeBase?: string | null
 ): Promise<{ t3ThreadId?: string }> {
+  if (engine === "orca") {
+    await api.launchOrcaAgent({ projectPath, prompt, focus: true });
+    return {};
+  }
   if (engine === "t3") {
     const rep = await api.startT3Thread(projectPath, prompt, title, worktreeBase);
     return { t3ThreadId: rep.threadId };
@@ -185,6 +214,15 @@ export async function launchEngineBackground(
   name?: string | null,
   worktreeBase?: string | null
 ): Promise<string> {
+  if (engine === "orca") {
+    const rep = await api.launchOrcaAgent({
+      projectPath,
+      prompt,
+      focus: false,
+    });
+    const suffix = rep.orcaSessionId ? ` (${rep.orcaSessionId.slice(0, 8)})` : "";
+    return `Orca 会话已启动${suffix}`;
+  }
   if (engine === "t3") {
     const rep = await api.startT3Thread(
       projectPath,

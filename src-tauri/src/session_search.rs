@@ -668,7 +668,7 @@ pub fn sync_session_search_index_with_codex(
         .collect();
 
     let prune_stale = max_days.is_none();
-    let newly_indexed = to_upsert.len();
+    let mut newly_indexed = to_upsert.len();
 
     if newly_indexed == 0 && (!prune_stale || existing.keys().all(|k| seen_paths.contains(k))) {
         let total_indexed = existing.len();
@@ -733,6 +733,96 @@ pub fn sync_session_search_index_with_codex(
                 ],
             )
             .map_err(|e| e.to_string())?;
+        }
+
+        // Index Orca sessions persisted in ULTE `telemetry_orca_sessions`
+        let orca_rows = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT orca_session_id, title, repo_path, worktree_path, prompt,
+                            last_assistant_message, cached_excerpt, updated_ts, last_seen_ts,
+                            is_worktree_archived
+                     FROM telemetry_orca_sessions",
+                )
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            mapped.flatten().collect::<Vec<_>>()
+        };
+        for (oid, title, repo_path, wt_path, prompt, last_msg, excerpt, updated_ts, last_seen_ts, archived) in orca_rows {
+            let key = format!("orca:{oid}");
+            seen_paths.insert(key.clone());
+            let mut body_parts = Vec::new();
+            if !prompt.trim().is_empty() {
+                body_parts.push(prompt.trim());
+            }
+            if !last_msg.trim().is_empty() {
+                body_parts.push(last_msg.trim());
+            }
+            if !excerpt.trim().is_empty() {
+                body_parts.push(excerpt.trim());
+            }
+            let content = body_parts.join("\n");
+            let sig_size = content.len() as i64;
+            let sig_ts = updated_ts.max(last_seen_ts);
+            let sig_ns = sig_ts.saturating_mul(1_000_000_000).to_string();
+            if let Some((old_ns, old_size)) = existing.get(&key) {
+                if old_ns == &sig_ns && *old_size == sig_size {
+                    continue;
+                }
+            }
+            let short_id: String = oid.chars().take(8).collect();
+            let cwd = repo_path.or(wt_path);
+            tx.execute(
+                "INSERT INTO session_search_meta (
+                    jsonl_path, session_id, short_id, cwd, name, updated_ts, mtime_ns, file_size, engine, archived
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'orca', ?9)
+                 ON CONFLICT(jsonl_path) DO UPDATE SET
+                    session_id = excluded.session_id,
+                    short_id = excluded.short_id,
+                    cwd = excluded.cwd,
+                    name = excluded.name,
+                    updated_ts = excluded.updated_ts,
+                    mtime_ns = excluded.mtime_ns,
+                    file_size = excluded.file_size,
+                    engine = 'orca',
+                    archived = excluded.archived",
+                params![key, oid, short_id, cwd, title, sig_ts, sig_ns, sig_size, archived],
+            )
+            .map_err(|e| e.to_string())?;
+            let row_id: i64 = tx
+                .query_row(
+                    "SELECT rowid FROM session_search_meta WHERE jsonl_path = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "DELETE FROM session_search_fts WHERE rowid = ?1",
+                params![row_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO session_search_fts (rowid, name, cwd, content)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![row_id, title, cwd.as_deref().unwrap_or(""), content],
+            )
+            .map_err(|e| e.to_string())?;
+            newly_indexed += 1;
         }
         if prune_stale {
             for old_key in existing.keys() {
@@ -855,6 +945,7 @@ fn search_index(
     let sql_engine_only = match engine_filter.map(str::trim) {
         Some("claude" | "claude+agy") => Some("claude"),
         Some("codex") => Some("codex"),
+        Some("orca") => Some("orca"),
         _ => None,
     };
     let mut result = SessionSearchResponse {
@@ -926,7 +1017,7 @@ fn search_index(
         return Ok(result);
     }
 
-    let snapshot = if sql_engine_only == Some("codex") {
+    let snapshot = if matches!(sql_engine_only, Some("codex") | Some("orca")) {
         None
     } else if let Some(paths) = cli_paths {
         inspect_agent_stealth_state_at(paths)
@@ -950,7 +1041,7 @@ fn search_index(
                 engine,
                 archived,
             )| {
-                let card_state = if engine == "codex" {
+                let card_state = if engine == "codex" || engine == "orca" {
                     if archived != 0 {
                         "hidden".to_string()
                     } else {

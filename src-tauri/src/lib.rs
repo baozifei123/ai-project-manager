@@ -18,6 +18,7 @@ pub mod discovery;
 pub mod git_ops;
 pub mod mcp_health;
 pub mod models;
+pub mod orca;
 pub mod rankings;
 pub mod project_dirs;
 pub mod scanner;
@@ -1836,6 +1837,13 @@ pub fn run() {
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
             let _ = database.auto_enable_codex_once_if_detected(codex::is_codex_available());
+            let initial_settings_pre = database.get_settings().unwrap_or_default();
+            let orca_override = if initial_settings_pre.orca_cli_path.trim().is_empty() {
+                None
+            } else {
+                Some(initial_settings_pre.orca_cli_path.as_str())
+            };
+            let _ = database.auto_enable_orca_once_if_detected(orca::is_orca_cli_installed(orca_override));
             let initial_settings = database.get_settings().unwrap_or_default();
             actions::repair_autostart_if_enabled(initial_settings.silent_launch_at_login);
 
@@ -2365,6 +2373,16 @@ pub fn run() {
             commands::archive_codex_session_cmd,
             commands::apply_archive_action,
             commands::retry_pending_archives,
+            commands::get_orca_status,
+            commands::get_orca_overview,
+            commands::get_orca_floating_ball_snapshot,
+            commands::list_orca_installed_agents,
+            commands::read_orca_agent_messages,
+            commands::send_orca_agent_message,
+            commands::launch_orca_agent,
+            commands::focus_orca_session,
+            commands::search_orca_sessions,
+            commands::extract_orca_session_summary,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
             commands::trust_codex_directories,

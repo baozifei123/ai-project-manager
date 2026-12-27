@@ -68,15 +68,17 @@ static SYNCED_CLAUDE_ONCE: AtomicBool = AtomicBool::new(false);
 static SYNCED_T3_ONCE: AtomicBool = AtomicBool::new(false);
 static SYNCED_CODEX_ONCE: AtomicBool = AtomicBool::new(false);
 static SYNCED_AGY_ONCE: AtomicBool = AtomicBool::new(false);
+static SYNCED_ORCA_ONCE: AtomicBool = AtomicBool::new(false);
 static SYNCED_CC_SWITCH_ONCE: AtomicBool = AtomicBool::new(false);
 
 // Per-source internal locks (canonical acquisition order for full clear/rebuild:
-// GIT -> CLAUDE -> T3 -> CODEX -> AGY -> CC_SWITCH) to prevent concurrent `+=` double-counting.
+// GIT -> CLAUDE -> T3 -> CODEX -> AGY -> ORCA -> CC_SWITCH) to prevent concurrent `+=` double-counting.
 static LOCK_GIT: Mutex<()> = Mutex::new(());
 static LOCK_CLAUDE: Mutex<()> = Mutex::new(());
 static LOCK_T3: Mutex<()> = Mutex::new(());
 static LOCK_CODEX: Mutex<()> = Mutex::new(());
 static LOCK_AGY: Mutex<()> = Mutex::new(());
+static LOCK_ORCA: Mutex<()> = Mutex::new(());
 static LOCK_CC_SWITCH: Mutex<()> = Mutex::new(());
 
 fn watched_git_roots() -> &'static Mutex<HashSet<PathBuf>> {
@@ -158,6 +160,8 @@ pub struct TelemetryStatus {
     pub t3_threads_indexed: u64,
     pub codex_sessions_indexed: u64,
     pub agy_sessions_indexed: u64,
+    #[serde(default)]
+    pub orca_sessions_indexed: u64,
     pub cc_switch_hourly_rows: u64,
     pub estimated_bytes: u64,
 }
@@ -415,6 +419,36 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_tagy_updated_ts
             ON telemetry_agy_sessions(updated_ts DESC);
 
+        CREATE TABLE IF NOT EXISTS telemetry_orca_sessions (
+            orca_session_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            sub_agent TEXT NOT NULL,
+            repo_id TEXT,
+            repo_name TEXT,
+            repo_path TEXT,
+            worktree_id TEXT,
+            worktree_path TEXT,
+            worktree_name TEXT,
+            workspace_kind TEXT NOT NULL DEFAULT 'git',
+            branch TEXT,
+            is_main_worktree INTEGER NOT NULL DEFAULT 1,
+            is_worktree_archived INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL,
+            prompt TEXT NOT NULL DEFAULT '',
+            last_assistant_message TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL,
+            outcome TEXT,
+            unread INTEGER NOT NULL DEFAULT 0,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            updated_ts INTEGER NOT NULL DEFAULT 0,
+            last_seen_ts INTEGER NOT NULL DEFAULT 0,
+            cached_excerpt TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_torca_updated_ts
+            ON telemetry_orca_sessions(updated_ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_torca_repo_path
+            ON telemetry_orca_sessions(repo_path);
+
         CREATE TABLE IF NOT EXISTS telemetry_cc_switch_hourly (
             hour_bucket TEXT NOT NULL,
             date TEXT NOT NULL,
@@ -509,6 +543,7 @@ pub fn get_telemetry_status(db: &Database) -> Result<TelemetryStatus, String> {
         let t3_threads_indexed = count_of("telemetry_t3_threads");
         let codex_sessions_indexed = count_of("telemetry_codex_sessions");
         let agy_sessions_indexed = count_of("telemetry_agy_sessions");
+        let orca_sessions_indexed = count_of("telemetry_orca_sessions");
         let cc_switch_hourly_rows = count_of("telemetry_cc_switch_hourly");
 
         let git_bytes: i64 = conn
@@ -527,7 +562,7 @@ pub fn get_telemetry_status(db: &Database) -> Result<TelemetryStatus, String> {
             .unwrap_or(0);
         let agy_turns_rows = count_of("telemetry_t3_agy_turns");
         let daily_bytes = (claude_daily_rows as i64) * 96 + (agy_turns_rows as i64) * 120;
-        let sess_bytes = ((t3_threads_indexed + codex_sessions_indexed + agy_sessions_indexed) as i64) * 220;
+        let sess_bytes = ((t3_threads_indexed + codex_sessions_indexed + agy_sessions_indexed + orca_sessions_indexed) as i64) * 220;
         let cc_bytes = (cc_switch_hourly_rows as i64) * 110;
         let estimated_bytes = (git_bytes + claude_bytes + daily_bytes + sess_bytes + cc_bytes).max(0) as u64;
 
@@ -542,6 +577,7 @@ pub fn get_telemetry_status(db: &Database) -> Result<TelemetryStatus, String> {
             t3_threads_indexed,
             codex_sessions_indexed,
             agy_sessions_indexed,
+            orca_sessions_indexed,
             cc_switch_hourly_rows,
             estimated_bytes,
         })
@@ -556,6 +592,7 @@ pub fn clear_telemetry_tables(conn: &mut Connection) -> Result<u64, String> {
         "telemetry_t3_threads",
         "telemetry_codex_sessions",
         "telemetry_agy_sessions",
+        "telemetry_orca_sessions",
         "telemetry_cc_switch_hourly",
     ];
     let aux_tables = [
@@ -583,6 +620,7 @@ pub fn clear_telemetry_tables(conn: &mut Connection) -> Result<u64, String> {
     SYNCED_T3_ONCE.store(false, Ordering::Release);
     SYNCED_CODEX_ONCE.store(false, Ordering::Release);
     SYNCED_AGY_ONCE.store(false, Ordering::Release);
+    SYNCED_ORCA_ONCE.store(false, Ordering::Release);
     SYNCED_CC_SWITCH_ONCE.store(false, Ordering::Release);
     mark_all_sources_dirty();
     bump_telemetry_epoch();
@@ -597,6 +635,7 @@ pub fn clear_telemetry_locked(db: &Database) -> Result<u64, String> {
     let _g3 = LOCK_T3.lock().map_err(|e| format!("T3 遥测锁失败: {e}"))?;
     let _g4 = LOCK_CODEX.lock().map_err(|e| format!("Codex 遥测锁失败: {e}"))?;
     let _g5 = LOCK_AGY.lock().map_err(|e| format!("AGY 遥测锁失败: {e}"))?;
+    let _g5b = LOCK_ORCA.lock().map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
     let _g6 = LOCK_CC_SWITCH.lock().map_err(|e| format!("cc-switch 遥测锁失败: {e}"))?;
     crate::token_usage_series::clear_in_memory_series_caches();
     db.with_conn(clear_telemetry_tables)
@@ -4143,6 +4182,207 @@ pub fn query_agy_sessions(db: &Database) -> Result<Vec<AgySessionEntry>, String>
             out.push(r);
         }
         Ok(out)
+    })
+}
+
+/// Upsert an online snapshot of Orca sessions into ULTE `telemetry_orca_sessions`,
+/// preserving any previously cached `cached_excerpt` when incoming excerpt is empty.
+pub fn upsert_orca_sessions_snapshot(
+    db: &Database,
+    rows: &[crate::orca::TelemetryOrcaSessionRow],
+) -> Result<usize, String> {
+    let _lock = LOCK_ORCA
+        .lock()
+        .map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
+    let count = db.with_conn(|conn| {
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut upserted = 0usize;
+        for r in rows {
+            tx.execute(
+                "INSERT INTO telemetry_orca_sessions (
+                    orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
+                    worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                    is_main_worktree, is_worktree_archived, title, prompt,
+                    last_assistant_message, state, outcome, unread, is_pinned,
+                    updated_ts, last_seen_ts, cached_excerpt
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10, ?11,
+                    ?12, ?13, ?14, ?15,
+                    ?16, ?17, ?18, ?19, ?20,
+                    ?21, ?22, ?23
+                 )
+                 ON CONFLICT(orca_session_id) DO UPDATE SET
+                    kind = excluded.kind,
+                    sub_agent = excluded.sub_agent,
+                    repo_id = excluded.repo_id,
+                    repo_name = excluded.repo_name,
+                    repo_path = COALESCE(excluded.repo_path, telemetry_orca_sessions.repo_path),
+                    worktree_id = excluded.worktree_id,
+                    worktree_path = excluded.worktree_path,
+                    worktree_name = excluded.worktree_name,
+                    workspace_kind = excluded.workspace_kind,
+                    branch = excluded.branch,
+                    is_main_worktree = excluded.is_main_worktree,
+                    is_worktree_archived = excluded.is_worktree_archived,
+                    title = excluded.title,
+                    prompt = excluded.prompt,
+                    last_assistant_message = excluded.last_assistant_message,
+                    state = excluded.state,
+                    outcome = excluded.outcome,
+                    unread = excluded.unread,
+                    is_pinned = excluded.is_pinned,
+                    updated_ts = MAX(excluded.updated_ts, telemetry_orca_sessions.updated_ts),
+                    last_seen_ts = excluded.last_seen_ts,
+                    cached_excerpt = CASE
+                        WHEN excluded.cached_excerpt != '' THEN excluded.cached_excerpt
+                        ELSE telemetry_orca_sessions.cached_excerpt
+                    END",
+                params![
+                    r.orca_session_id,
+                    r.kind,
+                    r.sub_agent,
+                    r.repo_id,
+                    r.repo_name,
+                    r.repo_path,
+                    r.worktree_id,
+                    r.worktree_path,
+                    r.worktree_name,
+                    r.workspace_kind,
+                    r.branch,
+                    if r.is_main_worktree { 1 } else { 0 },
+                    if r.is_worktree_archived { 1 } else { 0 },
+                    r.title,
+                    r.prompt,
+                    r.last_assistant_message,
+                    r.state,
+                    r.outcome,
+                    if r.unread { 1 } else { 0 },
+                    if r.is_pinned { 1 } else { 0 },
+                    r.updated_ts,
+                    r.last_seen_ts,
+                    r.cached_excerpt,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            upserted += 1;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(upserted)
+    })?;
+    SYNCED_ORCA_ONCE.store(true, Ordering::Release);
+    if count > 0 {
+        bump_telemetry_epoch();
+    }
+    Ok(count)
+}
+
+pub fn update_orca_session_cached_excerpt(
+    db: &Database,
+    orca_session_id: &str,
+    excerpt: &str,
+) -> Result<(), String> {
+    let _lock = LOCK_ORCA
+        .lock()
+        .map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE telemetry_orca_sessions SET cached_excerpt = ?1 WHERE orca_session_id = ?2",
+            params![excerpt, orca_session_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+pub fn read_orca_cached_excerpts(db: &Database) -> Result<HashMap<String, String>, String> {
+    db.with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT orca_session_id, cached_excerpt FROM telemetry_orca_sessions WHERE cached_excerpt != ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows.flatten() {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    })
+}
+
+fn map_orca_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::orca::TelemetryOrcaSessionRow> {
+    Ok(crate::orca::TelemetryOrcaSessionRow {
+        orca_session_id: r.get(0)?,
+        kind: r.get(1)?,
+        sub_agent: r.get(2)?,
+        repo_id: r.get(3)?,
+        repo_name: r.get(4)?,
+        repo_path: r.get(5)?,
+        worktree_id: r.get(6)?,
+        worktree_path: r.get(7)?,
+        worktree_name: r.get(8)?,
+        workspace_kind: r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "git".into()),
+        branch: r.get(10)?,
+        is_main_worktree: r.get::<_, i64>(11).unwrap_or(1) != 0,
+        is_worktree_archived: r.get::<_, i64>(12).unwrap_or(0) != 0,
+        title: r.get(13)?,
+        prompt: r.get(14)?,
+        last_assistant_message: r.get(15)?,
+        state: r.get(16)?,
+        outcome: r.get(17)?,
+        unread: r.get::<_, i64>(18).unwrap_or(0) != 0,
+        is_pinned: r.get::<_, i64>(19).unwrap_or(0) != 0,
+        updated_ts: r.get(20)?,
+        last_seen_ts: r.get(21)?,
+        cached_excerpt: r.get(22)?,
+    })
+}
+
+pub fn read_orca_sessions_snapshot(
+    db: &Database,
+) -> Result<Vec<crate::orca::TelemetryOrcaSessionRow>, String> {
+    db.with_read_conn(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
+                        worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                        is_main_worktree, is_worktree_archived, title, prompt,
+                        last_assistant_message, state, outcome, unread, is_pinned,
+                        updated_ts, last_seen_ts, cached_excerpt
+                 FROM telemetry_orca_sessions
+                 ORDER BY updated_ts DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], map_orca_row)
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows.flatten() {
+            out.push(r);
+        }
+        Ok(out)
+    })
+}
+
+pub fn read_orca_session_by_id(
+    db: &Database,
+    orca_session_id: &str,
+) -> Result<Option<crate::orca::TelemetryOrcaSessionRow>, String> {
+    db.with_read_conn(|conn| {
+        conn.query_row(
+            "SELECT orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
+                    worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                    is_main_worktree, is_worktree_archived, title, prompt,
+                    last_assistant_message, state, outcome, unread, is_pinned,
+                    updated_ts, last_seen_ts, cached_excerpt
+             FROM telemetry_orca_sessions
+             WHERE orca_session_id = ?1",
+            [orca_session_id],
+            map_orca_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     })
 }
 

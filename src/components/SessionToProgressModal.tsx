@@ -33,7 +33,7 @@ export interface SessionProgressTarget {
   sessionName?: string | null;
   projectPath?: string | null;
   projectId?: string | null;
-  engine?: "claude" | "t3" | "agy" | "codex";
+  engine?: "claude" | "t3" | "agy" | "codex" | "orca";
   isRunning?: boolean;
 }
 
@@ -135,6 +135,8 @@ export function SessionToProgressModal({
 
     const extractPromise = target.t3ThreadId
       ? api.extractT3ThreadSummary(target.t3ThreadId, target.t3HomeOverride ?? null)
+      : target.engine === "orca" && target.sessionId
+      ? api.extractOrcaSessionSummary(target.sessionId)
       : target.engine === "codex" && target.sessionId
       ? api.extractCodexSessionSummary(
           target.sessionId,

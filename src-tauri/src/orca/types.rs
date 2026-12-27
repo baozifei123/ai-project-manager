@@ -1,0 +1,291 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaCliStatus {
+    pub available: bool,
+    pub online: bool,
+    pub resolved_path: Option<String>,
+    pub source: String, // "env" | "override" | "path" | "default_install" | "missing"
+    pub runtime_id: Option<String>,
+    pub app_running: bool,
+    pub graph_state: Option<String>,
+    pub error: Option<String>,
+    pub backoff_until_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaInstalledAgent {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaRepoEntry {
+    pub id: String,
+    pub path: String,
+    pub display_name: String,
+    pub kind: String, // "git" | "folder"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaWorktreeEntry {
+    pub worktree_id: String,
+    pub repo_id: String,
+    pub repo_name: String,
+    pub repo_path: Option<String>,
+    pub path: String,
+    pub display_name: String,
+    pub branch: Option<String>,
+    pub workspace_kind: String, // "git" | "folder"
+    pub is_main_worktree: bool,
+    pub is_archived: bool,
+    pub is_pinned: bool,
+    pub is_active: bool,
+    pub unread: bool,
+    pub workspace_status: Option<String>,
+    pub live_terminal_count: usize,
+    pub last_activity_ts: i64,
+    pub agent_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaAgentSession {
+    pub orca_session_id: String,
+    pub kind: String, // "chat" | "terminal"
+    pub sub_agent: String,
+    pub state: String, // "working" | "blocked" | "waiting" | "done"
+    pub outcome: Option<String>,
+    pub unread: bool,
+    pub is_pinned: bool,
+    pub is_archived: bool,
+    pub is_worktree_archived: bool,
+    pub is_local_archived: bool,
+    pub title: String,
+    pub prompt: String,
+    pub last_assistant_message: String,
+    pub worktree_id: String,
+    pub worktree_path: String,
+    pub worktree_name: String,
+    pub workspace_kind: String,
+    pub is_main_worktree: bool,
+    pub repo_id: String,
+    pub repo_name: String,
+    pub repo_path: Option<String>,
+    pub branch: Option<String>,
+    pub pane_key: Option<String>,
+    pub terminal_handle: Option<String>,
+    pub host_id: String,
+    pub updated_ts: i64,
+    pub last_seen_ts: i64,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub project_path: Option<String>,
+    pub cached_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaMainWorktreeFingerprint {
+    pub orca_session_id: String,
+    pub normalized_cwd: String,
+    pub sub_agent: String,
+    pub title: String,
+    pub prompt: String,
+    pub updated_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaOverview {
+    pub cli_available: bool,
+    pub resolved_cli_path: Option<String>,
+    pub online: bool,
+    pub from_cache: bool,
+    pub stale_since_ts: Option<i64>,
+    pub error: Option<String>,
+    pub repos: Vec<OrcaRepoEntry>,
+    pub worktrees: Vec<OrcaWorktreeEntry>,
+    pub sessions: Vec<OrcaAgentSession>,
+    /// Normalized paths of non-main (linked) Orca worktrees for L1 cross-engine deduplication.
+    pub linked_worktree_paths: Vec<String>,
+    /// Main-worktree session fingerprints for L2 conservative cross-engine deduplication.
+    pub main_worktree_fingerprints: Vec<OrcaMainWorktreeFingerprint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaFloatingBallSession {
+    pub orca_session_id: String,
+    pub kind: String,
+    pub sub_agent: String,
+    pub state: String,
+    pub outcome: Option<String>,
+    pub unread: bool,
+    pub title: String,
+    pub preview: String,
+    pub worktree_id: String,
+    pub worktree_path: String,
+    pub workspace_kind: String,
+    pub is_main_worktree: bool,
+    pub repo_name: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub project_path: Option<String>,
+    pub branch: Option<String>,
+    pub terminal_handle: Option<String>,
+    pub updated_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaFloatingBallSnapshot {
+    pub online: bool,
+    pub from_cache: bool,
+    pub live_count: usize,
+    pub working_count: usize,
+    pub waiting_count: usize,
+    pub blocked_count: usize,
+    pub unread_count: usize,
+    pub sessions: Vec<OrcaFloatingBallSession>,
+    pub linked_worktree_paths: Vec<String>,
+    pub main_worktree_fingerprints: Vec<OrcaMainWorktreeFingerprint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaTranscriptMessage {
+    pub kind: String,
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaAgentTranscript {
+    pub orca_session_id: String,
+    pub kind: String,
+    pub sub_agent: String,
+    pub state: Option<String>,
+    pub limited: bool,
+    pub online: bool,
+    pub messages: Vec<OrcaTranscriptMessage>,
+    pub fallback_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaSendResult {
+    pub ok: bool,
+    pub orca_session_id: String,
+    pub request_id: Option<String>,
+    pub status: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OrcaLaunchRequest {
+    pub project_path: String,
+    pub prompt: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub surface: Option<String>, // "" | "chat" | "terminal"
+    pub worktree_selector: Option<String>,
+    pub focus: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaLaunchResult {
+    pub ok: bool,
+    pub repo_added: bool,
+    pub outcome_kind: Option<String>,
+    pub handle: Option<String>,
+    pub orca_session_id: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OrcaFocusRequest {
+    pub orca_session_id: Option<String>,
+    pub kind: Option<String>, // "chat" | "terminal"
+    pub worktree_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub workspace_kind: Option<String>, // "git" | "folder"
+    pub terminal_handle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaFocusResult {
+    pub ok: bool,
+    pub window_focused: bool,
+    pub navigated: bool,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaSearchHit {
+    pub orca_session_id: Option<String>,
+    pub native_session_id: String,
+    pub sub_agent: String,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub snippet: String,
+    pub role: Option<String>,
+    pub updated_ts: i64,
+    pub score: f64,
+    pub worktree_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaSearchResult {
+    pub online: bool,
+    pub index_enabled: bool,
+    pub phase: Option<String>,
+    pub hits: Vec<OrcaSearchHit>,
+    pub error: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Internal persisted ULTE row shared between `orca` and `telemetry`
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct TelemetryOrcaSessionRow {
+    pub orca_session_id: String,
+    pub kind: String,
+    pub sub_agent: String,
+    pub repo_id: Option<String>,
+    pub repo_name: Option<String>,
+    pub repo_path: Option<String>,
+    pub worktree_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_name: Option<String>,
+    pub workspace_kind: String,
+    pub branch: Option<String>,
+    pub is_main_worktree: bool,
+    pub is_worktree_archived: bool,
+    pub title: String,
+    pub prompt: String,
+    pub last_assistant_message: String,
+    pub state: String,
+    pub outcome: Option<String>,
+    pub unread: bool,
+    pub is_pinned: bool,
+    pub updated_ts: i64,
+    pub last_seen_ts: i64,
+    pub cached_excerpt: String,
+}

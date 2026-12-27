@@ -16,7 +16,7 @@ export interface FloatingBallSessionLike {
   failedSubagentTitle?: string | null;
   waitingTaskCount?: number;
   waitingTaskTitle?: string | null;
-  engine: "claude" | "agy" | "t3";
+  engine: "claude" | "agy" | "t3" | "orca";
 }
 
 export type FloatingBallSessionKind =

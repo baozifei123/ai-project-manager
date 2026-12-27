@@ -63,6 +63,7 @@ export const ENGINE_BADGE: Record<
   claude: { label: ENGINE_UI_META.claude.label, shortLabel: ENGINE_UI_META.claude.shortLabel, cls: ENGINE_UI_META.claude.badgeClass },
   agy: { label: ENGINE_UI_META.agy.label, shortLabel: ENGINE_UI_META.agy.shortLabel, cls: ENGINE_UI_META.agy.badgeClass },
   codex: { label: ENGINE_UI_META.codex.label, shortLabel: ENGINE_UI_META.codex.shortLabel, cls: ENGINE_UI_META.codex.badgeClass },
+  orca: { label: ENGINE_UI_META.orca.label, shortLabel: ENGINE_UI_META.orca.shortLabel, cls: ENGINE_UI_META.orca.badgeClass },
 };
 
 function parseIsoEpochSecs(iso: string | null | undefined): number | null {

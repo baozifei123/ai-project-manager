@@ -7,13 +7,20 @@ import {
 } from "./aiEngine";
 
 describe("aiEngine active engine helpers", () => {
-  it("defaults to all four engines when enabledAiEngines is omitted or empty", () => {
-    expect(getEnabledEngines(undefined)).toEqual(["claude", "agy", "t3", "codex"]);
+  it("defaults to all five engines when enabledAiEngines is omitted or empty", () => {
+    expect(getEnabledEngines(undefined)).toEqual([
+      "claude",
+      "agy",
+      "t3",
+      "codex",
+      "orca",
+    ]);
     expect(getEnabledEngines({ enabledAiEngines: [] })).toEqual([
       "claude",
       "agy",
       "t3",
       "codex",
+      "orca",
     ]);
   });
 
@@ -72,5 +79,7 @@ describe("aiEngine active engine helpers", () => {
     expect(engineShortTag("agy")).toBe("AGY");
     expect(engineDisplayName("claude")).toBe("Claude Code");
     expect(engineShortTag("claude")).toBe("Claude");
+    expect(engineDisplayName("orca")).toBe("Orca");
+    expect(engineShortTag("orca")).toBe("Orca");
   });
 });

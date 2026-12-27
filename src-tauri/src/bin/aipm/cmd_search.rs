@@ -43,9 +43,9 @@ pub fn handle_search(db: &Database, args: &ParsedArgs, as_json: bool) -> Result<
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "all".to_string());
-    if !matches!(engine.as_str(), "all" | "claude" | "agy" | "codex" | "t3") {
+    if !matches!(engine.as_str(), "all" | "claude" | "agy" | "codex" | "t3" | "orca") {
         return Err(format!(
-            "无效引擎：{engine}（可选：all, claude, agy, codex, t3）"
+            "无效引擎：{engine}（可选：all, claude, agy, codex, t3, orca）"
         ));
     }
 

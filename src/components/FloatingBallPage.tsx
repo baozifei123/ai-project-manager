@@ -29,6 +29,7 @@ import {
   resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
+import { isHostedByOrca } from "../lib/unifiedRadar";
 import {
   classifyT3ContextStatus,
   DEFAULT_T3_CONTEXT_THRESHOLDS,
@@ -68,11 +69,16 @@ interface NotableBallSession {
   waitingTaskCount?: number;
   waitingTaskTitle?: string | null;
   resetAt?: string | null;
-  engine: "claude" | "agy" | "t3";
+  engine: "claude" | "agy" | "t3" | "orca";
   t3Provider?: string;
   activeProviderThreadId?: string | null;
   contextUsedTokens?: number | null;
   contextMaxTokens?: number | null;
+  orcaSubAgent?: string | null;
+  orcaKind?: string | null;
+  orcaWorktreeId?: string | null;
+  orcaWorkspaceKind?: string | null;
+  orcaTerminalHandle?: string | null;
 }
 
 function t3ShortBadge(provider?: string): string {
@@ -427,6 +433,7 @@ export function FloatingBallPage() {
       const claudeEnabled = engSet.has("claude");
       const agyEnabled = engSet.has("agy");
       const t3Enabled = showT3Ref.current && engSet.has("t3");
+      const orcaEnabled = engSet.has("orca");
 
       Promise.all([
         claudeEnabled || agyEnabled
@@ -435,31 +442,67 @@ export function FloatingBallPage() {
         t3Enabled
           ? api.getT3FloatingBallSnapshot().catch(() => null)
           : Promise.resolve(null),
+        orcaEnabled
+          ? api.getOrcaFloatingBallSnapshot().catch(() => null)
+          : Promise.resolve(null),
       ])
-        .then(([ov, t3Snap]) => {
+        .then(([ov, t3Snap, orcaSnap]) => {
           if (!active || reqId !== pollReqIdRef.current) return;
           const hostedSet = new Set(
             (t3Snap?.hostedNativeIds ?? []).map((id) => id.toLowerCase())
           );
+          const orcaLinked = orcaSnap?.linkedWorktreePaths ?? [];
+          const orcaMainFps = orcaSnap?.mainWorktreeFingerprints ?? [];
 
-          // Exact deduplication + honor enabledAiEngines toggles
+          // Exact deduplication + Orca L1/L2 dedup + honor enabledAiEngines toggles
           const claudeVisible =
             claudeEnabled && ov
               ? ov.visibleAgents.filter((a) => {
-                  if (hostedSet.size === 0) return true;
                   const sid = a.sessionId?.toLowerCase();
-                  if (sid && hostedSet.has(sid)) return false;
-                  if (hostedSet.has(a.id.toLowerCase())) return false;
+                  if (hostedSet.size > 0) {
+                    if (sid && hostedSet.has(sid)) return false;
+                    if (hostedSet.has(a.id.toLowerCase())) return false;
+                  }
+                  if (
+                    orcaEnabled &&
+                    orcaSnap &&
+                    isHostedByOrca({
+                      nativeEngine: "claude",
+                      cwd: a.cwd,
+                      title: a.name,
+                      updatedTs: a.updatedAt ? Math.floor(Date.parse(a.updatedAt) / 1000) : 0,
+                      linkedWorktreePaths: orcaLinked,
+                      mainWorktreeFingerprints: orcaMainFps,
+                    })
+                  ) {
+                    return false;
+                  }
                   return true;
                 })
               : [];
           const agyList =
             agyEnabled && ov
-              ? (ov.agySessions ?? []).filter(
-                  (s) => !s.isArchived && !hostedSet.has(s.id.toLowerCase())
-                )
+              ? (ov.agySessions ?? []).filter((s) => {
+                  if (s.isArchived || hostedSet.has(s.id.toLowerCase())) return false;
+                  if (
+                    orcaEnabled &&
+                    orcaSnap &&
+                    isHostedByOrca({
+                      nativeEngine: "agy",
+                      cwd: s.cwd,
+                      title: s.name,
+                      updatedTs: s.updatedTs ?? 0,
+                      linkedWorktreePaths: orcaLinked,
+                      mainWorktreeFingerprints: orcaMainFps,
+                    })
+                  ) {
+                    return false;
+                  }
+                  return true;
+                })
               : [];
           const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
+          const orcaSessions = orcaEnabled ? (orcaSnap?.sessions ?? []) : [];
 
           const claudeLive = claudeVisible.filter((a) => a.isLive).length;
           const claudeWorking = claudeVisible.filter(
@@ -471,9 +514,11 @@ export function FloatingBallPage() {
           ).length;
           const t3LiveCount = t3Enabled ? (t3Snap?.liveCount ?? 0) : 0;
           const t3WorkingCount = t3Enabled ? (t3Snap?.workingCount ?? 0) : 0;
+          const orcaLiveCount = orcaEnabled ? (orcaSnap?.liveCount ?? 0) : 0;
+          const orcaWorkingCount = orcaEnabled ? (orcaSnap?.workingCount ?? 0) : 0;
 
-          setLiveCount(claudeLive + agyLiveCount + t3LiveCount);
-          setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount);
+          setLiveCount(claudeLive + agyLiveCount + t3LiveCount + orcaLiveCount);
+          setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount + orcaWorkingCount);
           setHiddenCount(claudeEnabled && ov ? ov.hiddenCount : 0);
           setGlobalHiddenCount(
             claudeEnabled && ov
@@ -548,6 +593,43 @@ export function FloatingBallPage() {
               contextUsedTokens: t.contextUsedTokens ?? null,
               contextMaxTokens: t.contextMaxTokens ?? null,
             })),
+            ...orcaSessions
+              .filter((o) => {
+                const isBlocked = o.state === "blocked" || o.state === "waiting";
+                const isWorking = o.state === "working";
+                const isErr =
+                  o.outcome?.toLowerCase() === "error" ||
+                  o.outcome?.toLowerCase() === "failed";
+                return isBlocked || isWorking || o.unread || isErr;
+              })
+              .map((o) => {
+                const isBlocked = o.state === "blocked" || o.state === "waiting";
+                const isWorking = o.state === "working";
+                const isErr =
+                  o.outcome?.toLowerCase() === "error" ||
+                  o.outcome?.toLowerCase() === "failed";
+                return {
+                  id: o.orcaSessionId,
+                  markReadId: `orca:${o.orcaSessionId}`,
+                  name: o.title || o.projectName || o.repoName,
+                  cwd: o.projectPath || o.worktreePath || null,
+                  state: isBlocked ? "blocked" : isWorking ? "working" : "idle",
+                  isLive: isBlocked || isWorking || o.unread || isErr,
+                  isUnread: o.unread,
+                  isStickyIssue: isErr,
+                  needsReply: o.state === "waiting",
+                  updatedAt:
+                    o.updatedTs > 0
+                      ? new Date(o.updatedTs * 1000).toISOString()
+                      : null,
+                  engine: "orca" as const,
+                  orcaSubAgent: o.subAgent,
+                  orcaKind: o.kind,
+                  orcaWorktreeId: o.worktreeId,
+                  orcaWorkspaceKind: o.workspaceKind,
+                  orcaTerminalHandle: o.terminalHandle,
+                };
+              }),
           ];
           setNotableSessions(sortFloatingBallSessions(mergedNotable));
 
@@ -1623,7 +1705,21 @@ export function FloatingBallPage() {
                   const rowKey = `${s.engine}:${s.id}`;
                   const isPreviewOpen = inlinePreviewKey === rowKey;
                   const openSessionDirect = () => {
-                    if (s.engine === "t3") {
+                    if (s.engine === "orca") {
+                      api
+                        .focusOrcaSession({
+                          orcaSessionId: s.id,
+                          kind: s.orcaKind ?? "chat",
+                          worktreeId: s.orcaWorktreeId ?? null,
+                          worktreePath: s.cwd ?? null,
+                          workspaceKind: s.orcaWorkspaceKind ?? null,
+                          terminalHandle: s.orcaTerminalHandle ?? null,
+                        })
+                        .catch(() => {});
+                      if (isUnread) {
+                        markSessionsReadOptimistic([s.markReadId]);
+                      }
+                    } else if (s.engine === "t3") {
                       api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
                       if (isUnread) {
                         markSessionsReadOptimistic([s.markReadId]);

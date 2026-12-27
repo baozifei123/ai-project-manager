@@ -6,6 +6,7 @@ use ai_project_manager_lib::codex;
 use ai_project_manager_lib::db::Database;
 use ai_project_manager_lib::mcp_health::{self, Action};
 use ai_project_manager_lib::models::LifecycleStage;
+use ai_project_manager_lib::orca;
 use ai_project_manager_lib::t3code;
 use ai_project_manager_lib::telemetry;
 use serde_json::{json, Value};
@@ -394,6 +395,12 @@ pub fn handle_doctor(
     }
 
     let tele_status = telemetry::get_telemetry_status(db).ok();
+    let orca_override = db
+        .get_settings()
+        .ok()
+        .map(|s| s.orca_cli_path.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let orca_cli = orca::get_orca_status(orca_override.as_deref());
     let val = json!({
         "ok": true,
         "database": {
@@ -438,6 +445,14 @@ pub fn handle_doctor(
                 "desktopInstalled": t3_env.desktop_exe_path.is_some(),
                 "serverOnline": t3_env.server_online,
             },
+            "orca": {
+                "available": orca_cli.available,
+                "online": orca_cli.online,
+                "resolvedPath": orca_cli.resolved_path,
+                "source": orca_cli.source,
+                "runtimeId": orca_cli.runtime_id,
+                "error": orca_cli.error,
+            },
         },
         "cliToolbox": {
             "boundCount": cli_ov.project_clis.len(),
@@ -456,7 +471,7 @@ pub fn handle_doctor(
     let tele_line = tele_status
         .map(|st| {
             format!(
-                "ULTE 遥测库: Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · cc-switch {} 小时桶（约 {:.1} KB）",
+                "ULTE 遥测库: Git {} 仓/{} 提交 · Claude {} 文件/{} 日桶 · T3 {} · Codex {} · AGY {} · Orca {} · cc-switch {} 小时桶（约 {:.1} KB）",
                 st.git_repos_indexed,
                 st.git_commits_indexed,
                 st.claude_files_indexed,
@@ -464,6 +479,7 @@ pub fn handle_doctor(
                 st.t3_threads_indexed,
                 st.codex_sessions_indexed,
                 st.agy_sessions_indexed,
+                st.orca_sessions_indexed,
                 st.cc_switch_hourly_rows,
                 st.estimated_bytes as f64 / 1024.0
             )
@@ -482,7 +498,7 @@ pub fn handle_doctor(
             open_changes.len()
         ),
         format!(
-            "引擎: Claude(trusted={}/{}) · AGY(available={}) · Codex(available={}, trusted={}/{}) · T3(db={}, cli={}, online={})",
+            "引擎: Claude(trusted={}/{}) · AGY(available={}) · Codex(available={}, trusted={}/{}) · T3(db={}, cli={}, online={}) · Orca(cli={}, online={})",
             claude_trusted.unwrap_or(0),
             claude_trust.as_ref().map(|t| t.total_managed).unwrap_or(0),
             agy_cli.available,
@@ -491,7 +507,9 @@ pub fn handle_doctor(
             codex_trust.managed_total,
             t3_env.state_db_exists,
             t3_env.cli_path.is_some(),
-            t3_env.server_online
+            t3_env.server_online,
+            orca_cli.available,
+            orca_cli.online
         ),
         format!(
             "CLI Toolbox: 绑定 {}（落后 {} / 缺失 {}）· 未归属 {}",

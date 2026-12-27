@@ -140,6 +140,8 @@ pub struct ProjectRankRecord {
     pub codex_sessions_in_range: u32,
     pub t3_sessions_in_range: u32,
     pub agy_sessions_in_range: u32,
+    #[serde(default)]
+    pub orca_sessions_in_range: u32,
     pub engines_with_data: Vec<String>,
     pub token_coverage_incomplete: bool,
     pub idle_days: Option<i64>,
@@ -608,6 +610,7 @@ pub fn compute_rankings_snapshot(
     };
 
     let agy_sessions = crate::telemetry::query_agy_sessions(db).unwrap_or_default();
+    let orca_sessions = crate::telemetry::read_orca_sessions_snapshot(db).unwrap_or_default();
     let t3_agy_turns = crate::telemetry::query_t3_agy_turns(
         db,
         if is_all_time { 0 } else { min_sec },
@@ -674,6 +677,7 @@ pub fn compute_rankings_snapshot(
         codex_sessions: &codex_sessions,
         t3_overview: t3_overview.as_ref(),
         agy_sessions: &agy_sessions,
+        orca_sessions: &orca_sessions,
         t3_agy_turns: &t3_agy_turns,
         prev_claude_by_project: &prev_claude_by_project,
         prev_agy_by_project: &prev_agy_by_project,
@@ -700,6 +704,7 @@ struct AssemblyInput<'a> {
     codex_sessions: &'a [codex::CodexSessionEntry],
     t3_overview: Option<&'a T3Overview>,
     agy_sessions: &'a [crate::models::AgySessionEntry],
+    orca_sessions: &'a [crate::orca::TelemetryOrcaSessionRow],
     t3_agy_turns: &'a [crate::telemetry::TelemetryT3AgyTurn],
     prev_claude_by_project: &'a HashMap<String, u64>,
     prev_agy_by_project: &'a HashMap<String, u64>,
@@ -731,6 +736,7 @@ struct ProjectSessionAgg {
     codex_sessions: u32,
     t3_sessions: u32,
     agy_sessions: u32,
+    orca_sessions: u32,
     total_messages: u64,
     last_active_ts: i64,
     drilldown: Vec<SessionDrilldownItem>,
@@ -3074,6 +3080,93 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
         raw_sessions.push(rec);
     }
 
+    // 5. Orca sessions (ULTE snapshot; activity/session-count tracked, 0 fabricated tokens)
+    for orca in input.orca_sessions {
+        let ts = orca.updated_ts.max(orca.last_seen_ts);
+        if !input.is_all_time && (ts == 0 || ts < input.min_sec || ts > input.max_sec) {
+            continue;
+        }
+        let matched = orca
+            .repo_path
+            .as_deref()
+            .and_then(|p| project_matcher.match_cwd(Some(p)))
+            .or_else(|| {
+                orca.worktree_path
+                    .as_deref()
+                    .and_then(|p| project_matcher.match_cwd(Some(p)))
+            });
+        let pid = matched.map(|p| p.project.id.clone());
+        let pname = matched
+            .map(project_display_name)
+            .unwrap_or_else(|| "未归属".to_string());
+        let ppath = matched
+            .map(|p| p.project.path.clone())
+            .or_else(|| orca.repo_path.clone())
+            .or_else(|| orca.worktree_path.clone());
+
+        let (discipline, bloat, is_gem) = score_session_discipline_and_bloat(
+            "orca",
+            0,
+            1,
+            1,
+            None,
+            orca.is_worktree_archived,
+            false,
+            orca.is_pinned,
+            false,
+            None,
+            0,
+            default_t3_thresh,
+        );
+        let title = if !orca.title.trim().is_empty() {
+            orca.title.clone()
+        } else {
+            format!("Orca {} 会话", orca.sub_agent)
+        };
+
+        let rec = SessionRankRecord {
+            id: format!("orca:{}", orca.orca_session_id),
+            engine: "orca".to_string(),
+            title,
+            project_id: pid.clone(),
+            project_name: pname,
+            project_path: ppath,
+            is_unassigned: pid.is_none(),
+            metric_tokens: 0,
+            is_context_window_only: false,
+            billed_tokens: None,
+            cache_hit_rate: None,
+            messages: 1,
+            activity_units: 1,
+            activity_unit_label: format!("Orca · {}", orca.sub_agent),
+            last_active_ts: ts,
+            is_archived: orca.is_worktree_archived,
+            is_settled: false,
+            is_pinned: orca.is_pinned,
+            has_note: false,
+            note_preview: None,
+            is_gem,
+            context_status: None,
+            provider: Some(format!("orca-{}", orca.sub_agent)),
+            model: None,
+            session_id: Some(orca.orca_session_id.clone()),
+            t3_thread_id: None,
+            burn_share_pct: 0.0,
+            discipline,
+            bloat,
+        };
+
+        if let Some(ref project_id) = pid {
+            let agg = proj_agg.entry(project_id.clone()).or_default();
+            agg.orca_sessions += 1;
+            agg.total_messages = agg.total_messages.saturating_add(1);
+            agg.last_active_ts = agg.last_active_ts.max(ts);
+            agg.drilldown.push(to_drilldown(&rec));
+        }
+
+        raw_sessions.push(rec);
+    }
+
     // Compute total cumulative burn across Claude + Codex sessions for share%
     let total_session_burn: u64 = raw_sessions
         .iter()
@@ -3116,6 +3209,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
                 "codex" => "codex",
                 "t3" => "t3",
                 "agy" => "agy",
+                "orca" => "orca",
                 _ => "other",
             };
             let cnt = engine_counts.entry(eng).or_insert(0);
@@ -3247,10 +3341,16 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
         if agg.agy_sessions > 0 || pv.agy_activity.session_count > 0 {
             engines_with_data.push("agy".to_string());
         }
+        if agg.orca_sessions > 0 {
+            engines_with_data.push("orca".to_string());
+        }
 
-        let session_count_in_range =
-            agg.claude_sessions + agg.codex_sessions + agg.t3_sessions + agg.agy_sessions;
-        let non_token_sessions = agg.t3_sessions + agg.agy_sessions;
+        let session_count_in_range = agg.claude_sessions
+            + agg.codex_sessions
+            + agg.t3_sessions
+            + agg.agy_sessions
+            + agg.orca_sessions;
+        let non_token_sessions = agg.t3_sessions + agg.agy_sessions + agg.orca_sessions;
         let token_coverage_incomplete = session_count_in_range > 0
             && non_token_sessions * 2 >= session_count_in_range
             && period_tokens < 200_000;
@@ -3365,6 +3465,7 @@ fn assemble_rankings_snapshot(input: AssemblyInput<'_>) -> RankingsSnapshot {
             codex_sessions_in_range: agg.codex_sessions,
             t3_sessions_in_range: agg.t3_sessions,
             agy_sessions_in_range: agg.agy_sessions,
+            orca_sessions_in_range: agg.orca_sessions,
             engines_with_data,
             token_coverage_incomplete,
             idle_days,
@@ -3968,6 +4069,7 @@ mod tests {
             codex_sessions: &[codex_archived],
             t3_overview: None,
             agy_sessions: &[agy],
+            orca_sessions: &[],
             t3_agy_turns: &[],
             prev_claude_by_project: &empty_prev,
             prev_agy_by_project: &empty_prev,
@@ -4036,6 +4138,7 @@ mod tests {
             codex_sessions: &[],
             t3_overview: None,
             agy_sessions: &[],
+            orca_sessions: &[],
             t3_agy_turns: &[],
             prev_claude_by_project: &empty_prev,
             prev_agy_by_project: &empty_prev,

@@ -23,6 +23,8 @@ import type {
   AutostartStatus,
   CodexCliStatus,
   IgnoredDirectory,
+  OrcaCliStatus,
+  OrcaInstalledAgent,
   ScanRoot,
   SpotlightShortcutStatus,
   T3CliStatus,
@@ -62,6 +64,8 @@ export function SettingsPage({
   const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
   const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
+  const [orcaCli, setOrcaCli] = useState<OrcaCliStatus | null>(null);
+  const [orcaAgents, setOrcaAgents] = useState<OrcaInstalledAgent[]>([]);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [spotlightStatus, setSpotlightStatus] =
     useState<SpotlightShortcutStatus | null>(null);
@@ -110,6 +114,7 @@ export function SettingsPage({
   const agyEnabled = enabledEngines.includes("agy");
   const t3Enabled = enabledEngines.includes("t3");
   const codexEnabled = enabledEngines.includes("codex");
+  const orcaEnabled = enabledEngines.includes("orca");
 
   const handleToggleEnabledEngine = (engine: AiEngine) => {
     const current = getEnabledEngines(draft);
@@ -137,7 +142,7 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, tokStats, teleSt, autostartSt, agySt, t3St, codexSt] =
+      const [r, ig, tokStats, teleSt, autostartSt, agySt, t3St, codexSt, orcaSt, orcaAgList] =
         await Promise.all([
           api.listScanRoots(),
           api.listIgnoredDirectories(),
@@ -147,6 +152,8 @@ export function SettingsPage({
           api.getAgyCliStatus().catch(() => null),
           api.getT3CliStatus().catch(() => null),
           api.getCodexCliStatus().catch(() => null),
+          api.getOrcaStatus().catch(() => null),
+          api.listOrcaInstalledAgents().catch(() => []),
         ]);
       setRoots(r);
       setIgnored(ig);
@@ -156,6 +163,8 @@ export function SettingsPage({
       setAgyCli(agySt);
       setT3Cli(t3St);
       setCodexCli(codexSt);
+      setOrcaCli(orcaSt);
+      setOrcaAgents(orcaAgList);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -339,7 +348,7 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
             {(
               [
                 {
@@ -387,6 +396,22 @@ export function SettingsPage({
                           ? codexCli.version || "codex 已安装"
                           : "未检测到 Codex",
                         title: codexCli.binaryPath ?? "未检测到 codex CLI",
+                      }
+                    : null,
+                },
+                {
+                  id: "orca" as AiEngine,
+                  title: "Orca",
+                  desc: "官方 orca --json 协议接入多 Agent 会话、原地追问与 ULTE 缓存",
+                  cliPill: orcaCli
+                    ? {
+                        ok: orcaCli.available,
+                        text: orcaCli.online
+                          ? "Orca 在线"
+                          : orcaCli.available
+                          ? "Orca CLI 已装（离线）"
+                          : "未检测到 Orca",
+                        title: orcaCli.resolvedPath ?? orcaCli.error ?? "未检测到 orca.exe",
                       }
                     : null,
                 },
@@ -467,7 +492,7 @@ export function SettingsPage({
             })}
           </div>
 
-          {(agyEnabled || t3Enabled || codexEnabled) && (
+          {(agyEnabled || t3Enabled || codexEnabled || orcaEnabled) && (
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs sm:grid-cols-2">
             {agyEnabled && (
             <>
@@ -815,6 +840,77 @@ export function SettingsPage({
                 placeholder="留空即跟随 config.toml 默认模型，如 gpt-5.4"
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
               />
+            </div>
+            </>
+            )}
+
+            {orcaEnabled && (
+            <>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca CLI 可执行文件路径覆写（留空自动探测 ORCA_CLI_COMMAND / PATH / 默认安装路径）
+              </label>
+              <input
+                type="text"
+                value={draft.orcaCliPath ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, orcaCliPath: e.target.value })
+                }
+                onBlur={() => commitIfChanged("orcaCliPath")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                placeholder={orcaCli?.resolvedPath || "留空即自动探测 orca.exe"}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca 启动默认 Agent (--agent，留空跟随 Orca 默认)
+              </label>
+              <select
+                value={draft.orcaDefaultAgent ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    orcaDefaultAgent: e.target.value,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 Orca 默认设置</option>
+                {orcaAgents.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.name} ({ag.id}){ag.isDefault ? " · 默认" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca 启动默认界面 (--surface，留空跟随 Orca 偏好)
+              </label>
+              <select
+                value={draft.orcaDefaultSurface ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    orcaDefaultSurface: e.target
+                      .value as AppSettings["orcaDefaultSurface"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 Orca 默认偏好</option>
+                <option value="chat">chat（结构化对话）</option>
+                <option value="terminal">terminal（终端模式）</option>
+              </select>
             </div>
             </>
             )}
