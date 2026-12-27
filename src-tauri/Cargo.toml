@@ -39,6 +39,7 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 tungstenite = { version = "0.24", default-features = false, features = ["native-tls", "handshake"] }
 url = "2"
 memchr = "2"
+flate2 = "1"
 notify = "7"
 toml_edit = { version = "0.22", features = ["serde"] }
 

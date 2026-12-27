@@ -27,6 +27,7 @@ fn normalize_fb_max_items(n: u32) -> u32 {
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
+    pub(crate) active_sessions: Arc<crate::session_search::ActiveSessionIndex>,
     /// Dedicated concurrent read-only WAL connection for file-backed DBs so UI reads
     /// never block behind background index/token/cache write transactions.
     read_conn: Option<Arc<Mutex<Connection>>>,
@@ -93,6 +94,7 @@ impl Database {
         let conn = Connection::open(db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
         let mut db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            active_sessions: Default::default(),
             read_conn: None,
             data_dir,
             is_in_memory: false,
@@ -143,6 +145,7 @@ impl Database {
         let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            active_sessions: Default::default(),
             read_conn: None,
             data_dir: None,
             is_in_memory: true,
@@ -225,6 +228,15 @@ impl Database {
             PRAGMA cache_size = -16000;
             PRAGMA busy_timeout = 5000;
 
+            CREATE TABLE IF NOT EXISTS showcase_cli_cache (
+                id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, updated INTEGER NOT NULL, payload TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS showcase_probe_cache (
+                project_id TEXT PRIMARY KEY,
+                head_sha TEXT NOT NULL,
+                manifest_mtime TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS scan_roots (
                 id TEXT PRIMARY KEY,
                 path TEXT NOT NULL,

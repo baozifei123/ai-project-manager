@@ -680,7 +680,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-fn resolve_git_dirs_fast(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_git_dirs_fast(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot_git = project_dir.join(".git");
     let git_dir = if dot_git.is_dir() {
         dot_git
@@ -4779,19 +4779,29 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
         }
     });
 
-    // Independent worker: one pending dirty bit, no telemetry locks during indexing.
-    // Coalesce bursts, but still refresh during a continuously streaming session.
-    let (index_dirty, changes) = std::sync::mpsc::sync_channel(1);
-    let index_db = db.clone();
+    // Bound the queue by unique paths, not by the number of WAL/JSONL events.
+    let (index_dirty,changes)=std::sync::mpsc::sync_channel(1);
+    let pending=std::sync::Arc::new(Mutex::new(HashSet::new()));
+    let queue=pending.clone();
+    let index_db=db.clone();
     std::thread::spawn(move || {
+        let mut full=true;
         loop {
-            if let Err(error) = crate::session_search::rebuild_session_search_index(&index_db, false) {
-                eprintln!("会话索引同步失败: {error}");
-            }
-            if changes.recv().is_err() { break; }
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(5)
-                && changes.recv_timeout(Duration::from_millis(650)).is_ok() {}
+            let paths=std::mem::take(&mut *queue.lock().unwrap_or_else(|e|e.into_inner()));
+            let result=if full {
+                crate::session_search::rebuild_session_search_index(&index_db,false)
+            } else {
+                crate::session_search::update_streams(&index_db,paths)
+            };
+            full=result.is_err();
+            if let Err(err)=result {eprintln!("会话索引同步失败: {err}");}
+            if full || index_db.active_sessions.pending() {
+                match changes.recv_timeout(Duration::from_secs(60)) {
+                    Ok(()) => {},
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => break,
+                }
+            } else if changes.recv().is_err(){break;}
         }
     });
 
@@ -4921,6 +4931,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
                 if (p.starts_with(&claude_projects) || p.starts_with(&codex_sessions_dir) || p.starts_with(&codex_archive))
                     && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
                 {
+                    pending.lock().unwrap_or_else(|e|e.into_inner()).insert(p.clone());
                     let _ = index_dirty.try_send(());
                 }
                 if p.starts_with(&claude_projects) {

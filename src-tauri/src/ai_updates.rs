@@ -1927,7 +1927,7 @@ fn probe_single_mcp_local_only(spec: &RawMcpSpec, home: &Path) -> McpUpdateItem 
     }
 }
 
-fn read_local_cc_switch_skills_inventory(
+pub(crate) fn read_local_cc_switch_skills_inventory(
     home: &Path,
 ) -> (Vec<GlobalSkillInventoryItem>, usize, usize, BTreeMap<String, usize>) {
     let mut items: Vec<GlobalSkillInventoryItem> = Vec::new();
