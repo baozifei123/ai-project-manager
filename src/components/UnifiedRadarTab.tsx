@@ -815,7 +815,7 @@ export function UnifiedRadarTab({
         onClick={e => {
           if (!(e.target as Element).closest("button,input,details,a,label")) handleQuickPreview(s);
         }}
-        className={`group cursor-pointer data-[reading=true]:ring-2 data-[reading=true]:ring-inset data-[reading=true]:ring-[var(--accent)] transition-colors ${
+        className={`pm-lazy-radar group cursor-pointer data-[reading=true]:ring-2 data-[reading=true]:ring-inset data-[reading=true]:ring-[var(--accent)] transition-colors ${
           s.status === "blocked"
             ? "border-l-2 border-l-rose-500"
             : s.status === "running"

@@ -1,3 +1,4 @@
+mod window_idle;
 mod radar_store;
 mod desktop_events;
 mod fs_event_hub;
@@ -165,6 +166,10 @@ pub fn sync_spotlight_shortcut(
 }
 
 pub fn ensure_spotlight_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    spotlight_with_query(app, "")
+}
+
+fn spotlight_with_query(app: &tauri::AppHandle, query: &str) -> Option<tauri::WebviewWindow> {
     if let Some(existing) = app.get_webview_window("spotlight") {
         return Some(existing);
     }
@@ -173,6 +178,8 @@ pub fn ensure_spotlight_window(app: &tauri::AppHandle) -> Option<tauri::WebviewW
         "spotlight",
         WebviewUrl::App("index.html?window=spotlight".into()),
     )
+    // On first open React has not registered its event listener yet.
+    .initialization_script(format!("window.__initialSpotlightQuery = {};", serde_json::json!(query)))
     .title("AI 项目管理器 · 极速启动器")
     .decorations(false)
     .transparent(true)
@@ -228,8 +235,12 @@ fn position_spotlight_on_cursor_monitor(
 }
 
 pub fn open_spotlight_window(app: &tauri::AppHandle, initial_query: Option<String>) {
-    let Some(win) = ensure_spotlight_window(app) else {
+    window_idle::spotlight_opening();
+    let Some(win) = spotlight_with_query(app, initial_query.as_deref().unwrap_or_default()) else {
         show_and_focus_main(app);
+        if initial_query.as_deref() == Some("+ ") {
+            let _ = app.emit("open-quick-capture", ());
+        }
         return;
     };
     position_spotlight_on_cursor_monitor(app, &win);
@@ -248,7 +259,7 @@ pub fn toggle_spotlight_window(app: &tauri::AppHandle) {
         let visible = win.is_visible().unwrap_or(false);
         let focused = win.is_focused().unwrap_or(false);
         if visible && focused {
-            let _ = win.hide();
+            hide_spotlight_window(app);
             return;
         }
     }
@@ -258,6 +269,7 @@ pub fn toggle_spotlight_window(app: &tauri::AppHandle) {
 pub fn hide_spotlight_window(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("spotlight") {
         let _ = win.hide();
+        window_idle::spotlight_hidden(app);
     }
 }
 
@@ -316,6 +328,7 @@ fn emit_main_window_visibility(app: &tauri::AppHandle) {
 
 fn show_and_focus_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        window_idle::resume(&win);
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -330,6 +343,7 @@ pub fn toggle_main_window(app: &tauri::AppHandle) {
         let focused = win.is_focused().unwrap_or(false);
         if visible && !minimized && focused {
             let _ = win.hide();
+            window_idle::main_hidden(app);
             emit_main_window_visibility(app);
         } else {
             show_and_focus_main(app);
@@ -473,12 +487,7 @@ pub fn current_floating_ball_edge(app: &tauri::AppHandle) -> String {
 }
 
 pub fn trigger_floating_ball_quick_capture(app: &tauri::AppHandle) {
-    if ensure_spotlight_window(app).is_some() {
-        open_spotlight_window(app, Some("+ ".to_string()));
-    } else {
-        show_and_focus_main(app);
-        let _ = app.emit("open-quick-capture", ());
-    }
+    open_spotlight_window(app, Some("+ ".to_string()));
 }
 
 pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
@@ -1868,6 +1877,7 @@ pub fn run() {
             if let Some(win) = app.get_webview_window("main") {
                 if silent_launch {
                     let _ = win.hide();
+                    window_idle::main_hidden(app.handle());
                 } else {
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -1998,8 +2008,6 @@ pub fn run() {
                 initial_settings.spotlight_shortcut_enabled,
                 &initial_settings.spotlight_shortcut,
             );
-            // Pre-warm hidden Spotlight window so Alt+Space opens instantaneously
-            let _ = ensure_spotlight_window(app.handle());
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
             if let Some(db_state) = app.try_state::<Database>() {
                 desktop_events::start(app.handle().clone(), db_state.inner().clone());
@@ -2026,13 +2034,13 @@ pub fn run() {
             if window.label() == "spotlight" {
                 match event {
                     WindowEvent::Focused(false) => {
-                        let _ = window.hide();
+                        hide_spotlight_window(window.app_handle());
                     }
                     WindowEvent::CloseRequested { api, .. }
                         if !ALLOW_EXIT.load(Ordering::SeqCst) =>
                     {
                         api.prevent_close();
-                        let _ = window.hide();
+                        hide_spotlight_window(window.app_handle());
                     }
                     _ => {}
                 }
@@ -2062,6 +2070,7 @@ pub fn run() {
                     if close_to_tray && !ALLOW_EXIT.load(Ordering::SeqCst) {
                         api.prevent_close();
                         let _ = window.hide();
+                        window_idle::main_hidden(app);
                         emit_main_window_visibility(app);
                     } else {
                         if let Some(fb) = app.get_webview_window("floating-ball") {

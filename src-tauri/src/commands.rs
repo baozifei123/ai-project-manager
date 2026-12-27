@@ -2520,7 +2520,7 @@ pub fn get_spotlight_shortcut_status(app: AppHandle) -> crate::models::Spotlight
 }
 
 #[tauri::command]
-pub fn open_spotlight_window(app: AppHandle, initial_query: Option<String>) {
+pub async fn open_spotlight_window(app: AppHandle, initial_query: Option<String>) {
     crate::open_spotlight_window(&app, initial_query);
 }
 

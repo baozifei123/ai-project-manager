@@ -418,29 +418,18 @@ export function FloatingBallPage() {
   useEffect(() => {
     let active = true;
     let pulseTimer: number | null = null;
-    let pollTimer: number | null = null;
     let eventCoalesceTimer: number | null = null;
-    const scheduleNextPoll = () => {
-      if (!active) return;
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
-      // OS notify watcher pushes bounded real-time changes (<=1.2s); fallback poll catches silent PID exit
-      pollTimer = window.setTimeout(refreshStatus, 60_000);
-    };
     let inFlight = false;
     let refreshPending = false;
     let latestRevision = -1;
     let pushed: EngineRadarSnapshot | undefined;
     const refreshStatus = () => {
-      if (!active || !enabledEnginesRef.current.length) return;
+      if (!active || document.hidden || !enabledEnginesRef.current.length) return;
       if (inFlight) {
         refreshPending = true;
         return;
       }
       inFlight = true;
-      if (pollTimer !== null) {
-        window.clearTimeout(pollTimer);
-        pollTimer = null;
-      }
       const reqId = ++pollReqIdRef.current;
       const engSet = floatingBallEngines(
         enabledEnginesRef.current, showT3Ref.current, showOrcaRef.current
@@ -450,12 +439,11 @@ export function FloatingBallPage() {
       const t3Enabled = engSet.has("t3");
       const orcaEnabled = engSet.has("orca");
 
-
       const request = pushed ? Promise.resolve(pushed) : api.getEngineRadar();
       pushed = undefined;
       request.then((snapshot) => {
           if (!active || reqId !== pollReqIdRef.current) return;
-          if (snapshot.revision < latestRevision) return scheduleNextPoll();
+          if (snapshot.revision < latestRevision) return;
           latestRevision = snapshot.revision;
           const { t3: t3Snap, orca: orcaSnap } = snapshot;
           const claudeVisible = claudeEnabled ? snapshot.claude : [];
@@ -801,11 +789,8 @@ export function FloatingBallPage() {
             }, 12000);
           }
 
-          scheduleNextPoll();
         })
-        .catch(() => {
-          scheduleNextPoll();
-        })
+        .catch(() => {})
         .finally(() => {
           inFlight = false;
           if (active && (refreshPending || reqId !== pollReqIdRef.current)) {
@@ -822,6 +807,14 @@ export function FloatingBallPage() {
         if (active) refreshStatus();
       }, 60);
     };
+    // Busy T3 streams must not keep deferring the fallback for other engines.
+    const heartbeat = () => {
+      if (!active || document.hidden) return;
+      pushed = undefined;
+      refreshStatus();
+    };
+    const timer = window.setInterval(heartbeat, 60_000);
+    document.addEventListener("visibilitychange", heartbeat);
     refreshBall.current = triggerCoalescedRefresh;
     const subscriptions = [
       getCurrentWebviewWindow().listen<EngineRadarSnapshot>("engine-radar", ({ payload }) => {
@@ -833,7 +826,8 @@ export function FloatingBallPage() {
 
     return () => {
       active = false;
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", heartbeat);
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (eventCoalesceTimer !== null) window.clearTimeout(eventCoalesceTimer);
       refreshBall.current = null;
