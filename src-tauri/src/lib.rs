@@ -18,6 +18,7 @@ pub mod discovery;
 pub mod git_ops;
 pub mod mcp_health;
 pub mod models;
+pub mod orca;
 pub mod rankings;
 pub mod project_dirs;
 pub mod scanner;
@@ -481,6 +482,12 @@ pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
     app.try_state::<Database>()
         .map(|db| db.get_floating_ball_show_t3())
         .unwrap_or(true)
+}
+
+fn current_floating_ball_show_orca(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Database>()
+        .and_then(|db| db.get_setting("floating_ball_show_orca").ok().flatten())
+        .is_none_or(|v| v != "false" && v != "0")
 }
 
 pub fn set_floating_ball_show_t3_persisted(
@@ -1161,6 +1168,15 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
             let next = !current_floating_ball_show_t3(&app_for_menu);
             let _ = set_floating_ball_show_t3_persisted(&app_for_menu, next);
         }
+        "fb-toggle-orca" => {
+            let next = !current_floating_ball_show_orca(&app_for_menu);
+            if let Some(db) = app_for_menu.try_state::<Database>() {
+                if db.set_setting("floating_ball_show_orca", &next.to_string()).is_ok() {
+                    let _ = app_for_menu.emit("floating-ball-show-orca-changed", next);
+                    let _ = app_for_menu.emit("settings-changed", ());
+                }
+            }
+        }
         "fb-dock-top" => dock_floating_ball_to_edge(&app_for_menu, "top"),
         "fb-dock-right" => dock_floating_ball_to_edge(&app_for_menu, "right"),
         "fb-dock-left" => dock_floating_ball_to_edge(&app_for_menu, "left"),
@@ -1494,6 +1510,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let cur_mode = current_floating_ball_display_mode(app);
     let cur_limit = current_floating_ball_max_items(app);
     let cur_show_t3 = current_floating_ball_show_t3(app);
+    let cur_show_orca = current_floating_ball_show_orca(app);
     let cur_theme = current_floating_ball_theme(app);
     let cur_two_line = current_floating_ball_two_line(app);
 
@@ -1596,6 +1613,14 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         } else {
             "显示 T3 Code 会话"
         },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let toggle_orca = MenuItem::with_id(
+        app,
+        "fb-toggle-orca",
+        if cur_show_orca { "✓ 显示 Orca 会话" } else { "显示 Orca 会话" },
         true,
         None::<&str>,
     )
@@ -1708,6 +1733,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &limit_all,
             &sep_t3,
             &toggle_t3,
+            &toggle_orca,
             &toggle_two_line,
             &sep_theme,
             &theme_obsidian,
@@ -1836,6 +1862,13 @@ pub fn run() {
             let database = Database::open(&db_path)?;
             let _ = database.seed_default_scan_root_if_empty("E:\\code");
             let _ = database.auto_enable_codex_once_if_detected(codex::is_codex_available());
+            let initial_settings_pre = database.get_settings().unwrap_or_default();
+            let orca_override = if initial_settings_pre.orca_cli_path.trim().is_empty() {
+                None
+            } else {
+                Some(initial_settings_pre.orca_cli_path.as_str())
+            };
+            let _ = database.auto_enable_orca_once_if_detected(orca::is_orca_cli_installed(orca_override));
             let initial_settings = database.get_settings().unwrap_or_default();
             actions::repair_autostart_if_enabled(initial_settings.silent_launch_at_login);
 
@@ -2343,6 +2376,7 @@ pub fn run() {
             commands::get_t3_context_alert_watermarks,
             commands::save_t3_context_alert_watermarks,
             commands::get_t3_floating_ball_snapshot,
+            commands::get_codex_floating_ball_snapshot,
             commands::focus_t3_app_window,
             commands::floating_ball_open_t3_thread_preview,
             commands::floating_ball_open_session_progress,
@@ -2365,6 +2399,23 @@ pub fn run() {
             commands::archive_codex_session_cmd,
             commands::apply_archive_action,
             commands::retry_pending_archives,
+            commands::get_orca_status,
+            commands::get_orca_overview,
+            commands::get_orca_floating_ball_snapshot,
+            commands::list_orca_installed_agents,
+            commands::read_orca_agent_messages,
+            commands::send_orca_agent_message,
+            commands::launch_orca_agent,
+            commands::focus_orca_session,
+            commands::search_orca_sessions,
+            commands::extract_orca_session_summary,
+            commands::sync_projects_to_orca,
+            commands::mark_orca_worktree_read,
+            commands::get_orca_cleanup_rules,
+            commands::set_orca_cleanup_rule,
+            commands::preview_orca_workspace_cleanup,
+            commands::run_orca_workspace_cleanup,
+            commands::get_orca_rate_limits,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
             commands::trust_codex_directories,

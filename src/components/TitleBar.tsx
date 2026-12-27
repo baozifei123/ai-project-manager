@@ -25,6 +25,7 @@ import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
 import type {
   GlobalDigestReport,
   JobRecord,
+  PrimaryWorkbenchMode,
   UnmanagedT3ProjectCandidate,
 } from "../types";
 import { BrandLogo } from "./BrandLogo";
@@ -62,6 +63,9 @@ export interface TitleBarProps {
   onDismissJob: (jobId: string) => void;
   unmanagedT3Projects: UnmanagedT3ProjectCandidate[];
   t3Enabled: boolean;
+  primaryWorkbench?: PrimaryWorkbenchMode;
+  showWorkbenchSwitcher?: boolean;
+  onSwitchPrimaryWorkbench?: (mode: PrimaryWorkbenchMode) => void;
   onAdoptUnmanagedT3: (paths: string[]) => void;
   onOpenBatchImport: () => void;
   onDismissUnmanagedT3: (paths: string[]) => void;
@@ -93,6 +97,9 @@ export function TitleBar({
   onDismissJob,
   unmanagedT3Projects,
   t3Enabled,
+  primaryWorkbench = "dual",
+  showWorkbenchSwitcher = false,
+  onSwitchPrimaryWorkbench,
   onAdoptUnmanagedT3,
   onOpenBatchImport,
   onDismissUnmanagedT3,
@@ -109,8 +116,10 @@ export function TitleBar({
   const [maximized, setMaximized] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [wbOpen, setWbOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const jobsRef = useRef<HTMLDivElement>(null);
+  const wbRef = useRef<HTMLDivElement>(null);
   const prevFailedJobCountRef = useRef(0);
 
   useEffect(() => {
@@ -162,7 +171,7 @@ export function TitleBar({
 
   // Close popovers on outside click / Escape
   useEffect(() => {
-    if (!notifOpen && !jobsOpen) return;
+    if (!notifOpen && !jobsOpen && !wbOpen) return;
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (notifOpen && notifRef.current && !notifRef.current.contains(target)) {
@@ -171,11 +180,15 @@ export function TitleBar({
       if (jobsOpen && jobsRef.current && !jobsRef.current.contains(target)) {
         setJobsOpen(false);
       }
+      if (wbOpen && wbRef.current && !wbRef.current.contains(target)) {
+        setWbOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setNotifOpen(false);
         setJobsOpen(false);
+        setWbOpen(false);
       }
     };
     document.addEventListener("mousedown", onDocDown);
@@ -184,7 +197,7 @@ export function TitleBar({
       document.removeEventListener("mousedown", onDocDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [notifOpen, jobsOpen]);
+  }, [notifOpen, jobsOpen, wbOpen]);
 
   const handleDragMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -342,8 +355,108 @@ export function TitleBar({
         </button>
       </div>
 
-      {/* Right Zone: Live Pulse + Background Jobs + Notification Center + Native Controls */}
+      {/* Right Zone: Workbench Switcher + Live Pulse + Background Jobs + Notification Center + Native Controls */}
       <div className="flex shrink-0 items-center gap-1">
+        {showWorkbenchSwitcher && onSwitchPrimaryWorkbench && (
+          <div className="relative" ref={wbRef} data-no-drag>
+            <button
+              type="button"
+              data-testid="titlebar-workbench-switcher"
+              onClick={() => {
+                setNotifOpen(false);
+                setJobsOpen(false);
+                setWbOpen((v) => !v);
+              }}
+              title="切换主力工作台模式（Orca 主力 / T3 主力 / 双开并行）"
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition ${
+                primaryWorkbench === "orca"
+                  ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 hover:bg-cyan-500/15 dark:text-cyan-300"
+                  : primaryWorkbench === "t3"
+                  ? "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  primaryWorkbench === "orca"
+                    ? "bg-cyan-500"
+                    : primaryWorkbench === "t3"
+                    ? "bg-sky-500"
+                    : "bg-emerald-500"
+                }`}
+              />
+              <span>
+                {primaryWorkbench === "orca"
+                  ? "Orca"
+                  : primaryWorkbench === "t3"
+                  ? "T3"
+                  : "双开"}
+              </span>
+            </button>
+            {wbOpen && (
+              <div className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-panel)] p-1.5 shadow-xl">
+                <div className="px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+                  主力工作台模式（无损随时换挡）
+                </div>
+                {(
+                  [
+                    {
+                      id: "orca",
+                      label: "Orca 主力",
+                      desc: "聚焦 Orca，T3 退居历史只读",
+                      dot: "bg-cyan-500",
+                    },
+                    {
+                      id: "t3",
+                      label: "T3 Code 主力",
+                      desc: "聚焦 T3，Orca 退居历史只读",
+                      dot: "bg-sky-500",
+                    },
+                    {
+                      id: "dual",
+                      label: "双开并行",
+                      desc: "Orca 与 T3 同时监控与提醒",
+                      dot: "bg-emerald-500",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = primaryWorkbench === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setWbOpen(false);
+                        if (!active) onSwitchPrimaryWorkbench(opt.id);
+                      }}
+                      className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition ${
+                        active
+                          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                          : "text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]"
+                      }`}
+                    >
+                      <span
+                        className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${opt.dot}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between text-xs font-medium">
+                          <span>{opt.label}</span>
+                          {active && (
+                            <span className="text-[10px] opacity-75">当前</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {opt.desc}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Live Four-Engine Pulse Pill (silent when idle) */}
         {hasLivePulse && (
           <button

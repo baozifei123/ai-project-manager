@@ -1485,7 +1485,30 @@ pub struct AppSettings {
     /// Optional Codex CLI default `--ask-for-approval` (`""` | `"on-request"` | `"never"`).
     #[serde(default)]
     pub codex_default_approval: String,
-    /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex"]`; always non-empty).
+    /// Optional custom `orca` CLI executable path (empty = auto-detect ORCA_CLI_COMMAND / PATH / default install).
+    #[serde(default)]
+    pub orca_cli_path: String,
+    /// Optional Orca default `--agent` sub-agent ID (empty = follow Orca default).
+    #[serde(default)]
+    pub orca_default_agent: String,
+    /// Optional Orca default `--surface` (`""` | `"chat"` | `"terminal"`).
+    #[serde(default)]
+    pub orca_default_surface: String,
+    /// Whether the floating ball displays Orca sessions when Orca is enabled.
+    #[serde(default = "default_true")]
+    pub floating_ball_show_orca: bool,
+    /// When true, changing a project's stage/hidden state automatically aligns its Orca sidebar visibility (`hide`/`unhide`).
+    #[serde(default = "default_true")]
+    pub orca_auto_sync_stage: bool,
+    /// Active primary multi-agent host workbench mode: `"orca"` | `"t3"` | `"dual"` (default `"dual"`).
+    /// Derives runtime behavior (default launch, floating ball, radar focus, stage sync, alerts)
+    /// without destructively overwriting underlying per-engine settings.
+    #[serde(default = "default_primary_workbench")]
+    pub primary_workbench: String,
+    /// Legacy alias kept for backward compatibility (auto-migrated to `primary_workbench = "orca"`).
+    #[serde(default)]
+    pub t3_archive_mode: bool,
+    /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex", "orca"]`; always non-empty).
     #[serde(default = "default_enabled_ai_engines")]
     pub enabled_ai_engines: Vec<String>,
     /// Auto-sync workbench project stage/hide/pin changes to T3 Code & Claude Agent Stealth.
@@ -1531,6 +1554,10 @@ pub struct AppSettings {
 
 fn default_enabled_ai_engines() -> Vec<String> {
     vec!["claude".to_string(), "agy".to_string(), "t3".to_string()]
+}
+
+fn default_primary_workbench() -> String {
+    "dual".to_string()
 }
 
 fn default_ai_engine_claude() -> String {
@@ -1641,6 +1668,13 @@ impl Default for AppSettings {
             codex_default_model: String::new(),
             codex_default_sandbox: String::new(),
             codex_default_approval: String::new(),
+            orca_cli_path: String::new(),
+            orca_default_agent: String::new(),
+            orca_default_surface: String::new(),
+            floating_ball_show_orca: true,
+            orca_auto_sync_stage: true,
+            primary_workbench: default_primary_workbench(),
+            t3_archive_mode: false,
             enabled_ai_engines: default_enabled_ai_engines(),
             auto_sync_stage_to_sessions: false,
             auto_discover_projects: true,

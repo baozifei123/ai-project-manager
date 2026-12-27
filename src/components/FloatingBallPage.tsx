@@ -19,7 +19,15 @@ import { getEnabledEngines } from "../lib/aiEngine";
 import { playSubtleChime } from "../lib/subtleAudio";
 import { applyDocumentTheme } from "../lib/themeSync";
 import {
+  ballTransitionNotice,
   classifyFloatingBallSession,
+  countFloatingBallEngines,
+  floatingBallEngineLabel,
+  floatingBallEngines,
+  floatingBallEngineTag,
+  floatingBallPollInterval,
+  nativeCodexSessions,
+  orcaBallStatus,
   extractSessionProjectLabel,
   floatingBallRowPresentation,
   floatingBallStatusSublabel,
@@ -29,6 +37,7 @@ import {
   resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
+import { isHostedByOrca } from "../lib/unifiedRadar";
 import {
   classifyT3ContextStatus,
   DEFAULT_T3_CONTEXT_THRESHOLDS,
@@ -68,25 +77,20 @@ interface NotableBallSession {
   waitingTaskCount?: number;
   waitingTaskTitle?: string | null;
   resetAt?: string | null;
-  engine: "claude" | "agy" | "t3";
+  engine: AiEngine;
+  preview?: string;
   t3Provider?: string;
   activeProviderThreadId?: string | null;
   contextUsedTokens?: number | null;
   contextMaxTokens?: number | null;
-}
-
-function t3ShortBadge(provider?: string): string {
-  switch (provider) {
-    case "antigravity":
-      return "T3·AGY";
-    case "claudeAgent":
-    case "claude":
-      return "T3·Claude";
-    case "codex":
-      return "T3·Codex";
-    default:
-      return "T3";
-  }
+  orcaSubAgent?: string | null;
+  orcaKind?: string | null;
+  orcaWorktreeId?: string | null;
+  orcaWorktreePath?: string | null;
+  orcaWorkspaceKind?: string | null;
+  orcaBotName?: string | null;
+  orcaTerminalHandle?: string | null;
+  orcaToolName?: string | null;
 }
 
 const DESKTOP_NOTIFY_KEY = "ai-pm-desktop-session-notify-v1";
@@ -153,6 +157,25 @@ export function FloatingBallPage() {
     meta?: string;
     error?: string;
   } | null>(null);
+  const [focusNotice, setFocusNotice] = useState<string | null>(null);
+  const focusNoticeTimerRef = useRef<number | null>(null);
+  const showFocusNotice = (msg: string) => {
+    setFocusNotice(msg);
+    if (focusNoticeTimerRef.current !== null) {
+      window.clearTimeout(focusNoticeTimerRef.current);
+    }
+    focusNoticeTimerRef.current = window.setTimeout(() => {
+      focusNoticeTimerRef.current = null;
+      setFocusNotice(null);
+    }, 3200);
+  };
+  useEffect(() => {
+    return () => {
+      if (focusNoticeTimerRef.current !== null) {
+        window.clearTimeout(focusNoticeTimerRef.current);
+      }
+    };
+  }, []);
   const prevUrgentSigRef = useRef<string>("");
   const expandTimerRef = useRef<number | null>(null);
   const [themeSettings, setThemeSettings] = useState<
@@ -160,14 +183,9 @@ export function FloatingBallPage() {
   >({ theme: "system", visualPreset: "neutral", uiDensity: "comfortable" });
   const subtleAudioRef = useRef<boolean>(false);
   const [maxItems, setMaxItems] = useState<number>(4);
-  const [showT3, setShowT3] = useState<boolean>(true);
-  const showT3Ref = useRef<boolean>(true);
-  const [enabledEngines, setEnabledEngines] = useState<AiEngine[]>([
-    "claude",
-    "agy",
-    "t3",
-  ]);
-  const enabledEnginesRef = useRef<AiEngine[]>(["claude", "agy", "t3"]);
+  const showT3Ref = useRef(true);
+  const showOrcaRef = useRef(true);
+  const enabledEnginesRef = useRef<AiEngine[]>([]);
   const [listExpanded, setListExpanded] = useState(false);
   const pollReqIdRef = useRef(0);
   const mountedAtMsRef = useRef<number>(Date.now());
@@ -175,7 +193,6 @@ export function FloatingBallPage() {
   const notifiedResetRunKeysRef = useRef<Set<string>>(new Set());
   const contextMenuOpenRef = useRef(false);
   const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
-  const enabledEnginesKey = enabledEngines.join(",");
   const lastAutoModeRef = useRef<"active" | "hover">("active");
   const [edge, setEdge] = useState<DockEdge>("right");
   const [mainVisible, setMainVisible] = useState(true);
@@ -250,30 +267,27 @@ export function FloatingBallPage() {
       })
       .catch(() => {});
     api
-      .getFloatingBallShowT3()
-      .then((enabled) => {
-        if (!active) return;
-        const val = Boolean(enabled);
-        showT3Ref.current = val;
-        setShowT3(val);
-      })
-      .catch(() => {});
-    api
       .getFloatingBallTwoLine()
       .then((enabled) => {
         if (active) setTwoLineMode(Boolean(enabled));
       })
       .catch(() => {});
-    api
-      .getSettings()
-      .then((s) => {
-        if (!active) return;
+    let settingsRequest = 0;
+    const reloadSettings = async () => {
+      const request = ++settingsRequest;
+      const [s, showT3] = await Promise.all([
+        api.getSettings().catch(() => null),
+        api.getFloatingBallShowT3().catch(() => showT3Ref.current),
+      ]);
+      if (!active || request !== settingsRequest) return;
+      pollReqIdRef.current += 1;
+      showT3Ref.current = showT3;
+      if (s) {
         const cfg = resolveT3ContextThresholds(s);
         contextConfigRef.current = cfg;
         setContextConfig(cfg);
-        const eng = getEnabledEngines(s);
-        enabledEnginesRef.current = eng;
-        setEnabledEngines(eng);
+        enabledEnginesRef.current = getEnabledEngines(s);
+        showOrcaRef.current = s.floatingBallShowOrca !== false;
         setThemeSettings({
           theme: s.theme,
           visualPreset: s.visualPreset ?? "neutral",
@@ -281,8 +295,12 @@ export function FloatingBallPage() {
         });
         setBallTheme(toBallThemeMode(s.floatingBallTheme));
         subtleAudioRef.current = Boolean(s.subtleAudioEnabled);
-      })
-      .catch(() => {});
+      } else if (!enabledEnginesRef.current.length) {
+        enabledEnginesRef.current = getEnabledEngines();
+      }
+      refreshBall.current?.();
+    };
+    void reloadSettings();
     api
       .getT3ContextAlertWatermarks()
       .then((wm) => {
@@ -302,6 +320,7 @@ export function FloatingBallPage() {
     let unTwoLine: (() => void) | null = null;
     let unMax: (() => void) | null = null;
     let unShowT3: (() => void) | null = null;
+    let unShowOrca: (() => void) | null = null;
     let unSettings: (() => void) | null = null;
     listen<boolean>("main-window-visibility", (ev) => {
       setMainVisible(Boolean(ev.payload));
@@ -356,36 +375,26 @@ export function FloatingBallPage() {
       })
       .catch(() => {});
     listen<boolean>("floating-ball-show-t3-changed", (ev) => {
-      const val = Boolean(ev.payload);
-      showT3Ref.current = val;
-      setShowT3(val);
+      pollReqIdRef.current += 1;
+      showT3Ref.current = ev.payload;
+      refreshBall.current?.();
     })
       .then((fn) => {
         if (!active) fn();
         else unShowT3 = fn;
       })
       .catch(() => {});
-    listen("settings-changed", () => {
-      api
-        .getSettings()
-        .then((s) => {
-          if (!active) return;
-          const cfg = resolveT3ContextThresholds(s);
-          contextConfigRef.current = cfg;
-          setContextConfig(cfg);
-          const eng = getEnabledEngines(s);
-          enabledEnginesRef.current = eng;
-          setEnabledEngines(eng);
-          setThemeSettings({
-            theme: s.theme,
-            visualPreset: s.visualPreset ?? "neutral",
-            uiDensity: s.uiDensity ?? "comfortable",
-          });
-          setBallTheme(toBallThemeMode(s.floatingBallTheme));
-          subtleAudioRef.current = Boolean(s.subtleAudioEnabled);
-        })
-        .catch(() => {});
+    listen<boolean>("floating-ball-show-orca-changed", (ev) => {
+      pollReqIdRef.current += 1;
+      showOrcaRef.current = ev.payload;
+      refreshBall.current?.();
     })
+      .then((fn) => {
+        if (!active) fn();
+        else unShowOrca = fn;
+      })
+      .catch(() => {});
+    listen("settings-changed", () => void reloadSettings())
       .then((fn) => {
         if (!active) fn();
         else unSettings = fn;
@@ -401,6 +410,7 @@ export function FloatingBallPage() {
       if (unTwoLine) unTwoLine();
       if (unMax) unMax();
       if (unShowT3) unShowT3();
+      if (unShowOrca) unShowOrca();
       if (unSettings) unSettings();
     };
   }, []);
@@ -411,22 +421,34 @@ export function FloatingBallPage() {
     let pulseTimer: number | null = null;
     let pollTimer: number | null = null;
     let eventCoalesceTimer: number | null = null;
-    const scheduleNextPoll = (hasLiveActive: boolean) => {
+    const scheduleNextPoll = (sessions: NotableBallSession[]) => {
       if (!active) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       // OS notify watcher pushes bounded real-time changes (<=1.2s); fallback poll catches silent PID exit
-      pollTimer = window.setTimeout(refreshStatus, hasLiveActive ? 6000 : 45000);
+      pollTimer = window.setTimeout(refreshStatus, floatingBallPollInterval(sessions));
     };
+    let inFlight = false;
+    let refreshPending = false;
     const refreshStatus = () => {
+      if (!active || !enabledEnginesRef.current.length) return;
+      if (inFlight) {
+        refreshPending = true;
+        return;
+      }
+      inFlight = true;
       if (pollTimer !== null) {
         window.clearTimeout(pollTimer);
         pollTimer = null;
       }
       const reqId = ++pollReqIdRef.current;
-      const engSet = new Set<AiEngine>(enabledEnginesRef.current);
+      const engSet = floatingBallEngines(
+        enabledEnginesRef.current, showT3Ref.current, showOrcaRef.current
+      );
       const claudeEnabled = engSet.has("claude");
       const agyEnabled = engSet.has("agy");
-      const t3Enabled = showT3Ref.current && engSet.has("t3");
+      const t3Enabled = engSet.has("t3");
+      const orcaEnabled = engSet.has("orca");
+      const codexEnabled = engSet.has("codex");
 
       Promise.all([
         claudeEnabled || agyEnabled
@@ -435,31 +457,99 @@ export function FloatingBallPage() {
         t3Enabled
           ? api.getT3FloatingBallSnapshot().catch(() => null)
           : Promise.resolve(null),
+        orcaEnabled
+          ? api.getOrcaFloatingBallSnapshot().catch(() => null)
+          : Promise.resolve(null),
+        codexEnabled
+          ? api.getCodexFloatingBallSnapshot().catch(() => null)
+          : Promise.resolve(null),
       ])
-        .then(([ov, t3Snap]) => {
+        .then(([ov, t3Snap, orcaSnap, codexSnap]) => {
           if (!active || reqId !== pollReqIdRef.current) return;
           const hostedSet = new Set(
             (t3Snap?.hostedNativeIds ?? []).map((id) => id.toLowerCase())
           );
+          const orcaLinked = orcaSnap?.linkedWorktreePaths ?? [];
+          const orcaMainFps = orcaSnap?.mainWorktreeFingerprints ?? [];
 
-          // Exact deduplication + honor enabledAiEngines toggles
+          // Exact deduplication + Orca L1/L2 dedup + honor enabledAiEngines toggles
           const claudeVisible =
             claudeEnabled && ov
               ? ov.visibleAgents.filter((a) => {
-                  if (hostedSet.size === 0) return true;
                   const sid = a.sessionId?.toLowerCase();
-                  if (sid && hostedSet.has(sid)) return false;
-                  if (hostedSet.has(a.id.toLowerCase())) return false;
+                  if (hostedSet.size > 0) {
+                    if (sid && hostedSet.has(sid)) return false;
+                    if (hostedSet.has(a.id.toLowerCase())) return false;
+                  }
+                  if (
+                    orcaEnabled &&
+                    orcaSnap &&
+                    isHostedByOrca({
+                      nativeEngine: "claude",
+                      cwd: a.cwd,
+                      title: a.name,
+                      updatedTs: a.updatedAt ? Math.floor(Date.parse(a.updatedAt) / 1000) : 0,
+                      linkedWorktreePaths: orcaLinked,
+                      mainWorktreeFingerprints: orcaMainFps,
+                    })
+                  ) {
+                    return false;
+                  }
                   return true;
                 })
               : [];
           const agyList =
             agyEnabled && ov
-              ? (ov.agySessions ?? []).filter(
-                  (s) => !s.isArchived && !hostedSet.has(s.id.toLowerCase())
-                )
+              ? (ov.agySessions ?? []).filter((s) => {
+                  if (s.isArchived || hostedSet.has(s.id.toLowerCase())) return false;
+                  if (
+                    orcaEnabled &&
+                    orcaSnap &&
+                    isHostedByOrca({
+                      nativeEngine: "agy",
+                      cwd: s.cwd,
+                      title: s.name,
+                      updatedTs: s.updatedTs ?? 0,
+                      linkedWorktreePaths: orcaLinked,
+                      mainWorktreeFingerprints: orcaMainFps,
+                    })
+                  ) {
+                    return false;
+                  }
+                  return true;
+                })
               : [];
           const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
+          const orcaSessions = (orcaSnap?.sessions ?? []).map(o => ({
+            ...orcaBallStatus(o),
+            id: o.orcaSessionId,
+            markReadId: `orca:${o.orcaSessionId}`,
+            name: o.title || o.projectName || o.repoName,
+            cwd: o.projectPath || o.worktreePath || null,
+            updatedAt: o.updatedTs > 0 ? new Date(o.updatedTs * 1000).toISOString() : null,
+            startedAt: o.startedAt ?? null,
+            activeSubagentCount: o.activeSubagentCount ?? 0,
+            activeSubagentTitle: o.activeSubagentTitle ?? null,
+            failedSubagentTitle: o.failedSubagentTitle ?? null,
+            engine: "orca" as const,
+            preview: o.preview,
+            orcaSubAgent: o.subAgent,
+            orcaKind: o.kind,
+            orcaWorktreeId: o.worktreeId,
+            orcaWorktreePath: o.worktreePath,
+            orcaWorkspaceKind: o.workspaceKind,
+            orcaBotName: o.botName ?? null,
+            orcaTerminalHandle: o.terminalHandle,
+            orcaToolName: o.toolName ?? null,
+          }));
+          const codexSessions = nativeCodexSessions(codexSnap?.sessions ?? [], hostedSet, orcaSnap)
+            .map(s => ({
+              ...s,
+              name: s.title,
+              engine: "codex" as const,
+              markReadId: `codex:${s.id}`,
+            }));
+          const codexWorking = codexSessions.filter(s => s.isLive).length;
 
           const claudeLive = claudeVisible.filter((a) => a.isLive).length;
           const claudeWorking = claudeVisible.filter(
@@ -471,9 +561,11 @@ export function FloatingBallPage() {
           ).length;
           const t3LiveCount = t3Enabled ? (t3Snap?.liveCount ?? 0) : 0;
           const t3WorkingCount = t3Enabled ? (t3Snap?.workingCount ?? 0) : 0;
+          const orcaLiveCount = orcaEnabled ? (orcaSnap?.liveCount ?? 0) : 0;
+          const orcaWorkingCount = orcaEnabled ? (orcaSnap?.workingCount ?? 0) : 0;
 
-          setLiveCount(claudeLive + agyLiveCount + t3LiveCount);
-          setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount);
+          setLiveCount(claudeLive + agyLiveCount + t3LiveCount + orcaLiveCount + codexWorking);
+          setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount + orcaWorkingCount + codexWorking);
           setHiddenCount(claudeEnabled && ov ? ov.hiddenCount : 0);
           setGlobalHiddenCount(
             claudeEnabled && ov
@@ -548,6 +640,8 @@ export function FloatingBallPage() {
               contextUsedTokens: t.contextUsedTokens ?? null,
               contextMaxTokens: t.contextMaxTokens ?? null,
             })),
+            ...orcaSessions.filter(o => o.isLive || o.isUnread || o.isStickyIssue),
+            ...codexSessions,
           ];
           setNotableSessions(sortFloatingBallSessions(mergedNotable));
 
@@ -611,6 +705,32 @@ export function FloatingBallPage() {
                   )
                   .catch(() => {});
               }
+            }
+          }
+
+          for (const s of [...orcaSessions, ...codexSessions]) {
+            if (s.engine === "orca" && !orcaSnap?.online) continue;
+            const key = s.markReadId;
+            nextMap.set(key, s.state);
+            if (!initializedPollRef.current) continue;
+            const needsReply = "needsReply" in s ? Boolean(s.needsReply) : false;
+            const notice = ballTransitionNotice(s.engine, prevMap.get(key), s.state, needsReply);
+            if (!notice) continue;
+            if (s.state === "completed" || s.state === "interrupted" || s.state === "failed") {
+              anyJustDone = true;
+            }
+            if (notifyOn) {
+              const detail =
+                s.state === "blocked"
+                  ? "正在等待审批或输入"
+                  : s.state === "failed"
+                  ? "执行失败，请切回 Orca 查看"
+                  : s.state === "interrupted"
+                  ? "已中断，点击悬浮球可一键查看现场"
+                  : needsReply
+                  ? "已结束并等待你的确认或回复"
+                  : "已完成本轮执行";
+              api.sendDesktopNotification(notice, `会话「${s.name || s.id}」${detail}`).catch(() => {});
             }
           }
 
@@ -745,24 +865,17 @@ export function FloatingBallPage() {
             }, 12000);
           }
 
-          const hasLiveActive =
-            claudeVisible.some(
-              (a) => a.isLive && (a.state === "working" || a.state === "blocked")
-            ) ||
-            agyList.some(
-              (s) => s.isLive && (s.state === "working" || s.state === "blocked")
-            ) ||
-            t3Sessions.some(
-              (t) =>
-                t.isLive &&
-                (t.state === "working" ||
-                  t.state === "waiting" ||
-                  t.state === "blocked")
-            );
-          scheduleNextPoll(hasLiveActive);
+          scheduleNextPoll(mergedNotable);
         })
         .catch(() => {
-          scheduleNextPoll(false);
+          scheduleNextPoll([]);
+        })
+        .finally(() => {
+          inFlight = false;
+          if (active && (refreshPending || reqId !== pollReqIdRef.current)) {
+            refreshPending = false;
+            triggerCoalescedRefresh();
+          }
         });
     };
     const triggerCoalescedRefresh = () => {
@@ -774,21 +887,16 @@ export function FloatingBallPage() {
       }, 60);
     };
     refreshBall.current = triggerCoalescedRefresh;
-    refreshStatus();
-    let unStealth: (() => void) | null = null;
-    let unT3: (() => void) | null = null;
-    listen("agent-stealth-changed", triggerCoalescedRefresh)
-      .then((fn) => {
-        if (!active) fn();
-        else unStealth = fn;
-      })
-      .catch(() => {});
-    listen("t3-state-changed", triggerCoalescedRefresh)
-      .then((fn) => {
-        if (!active) fn();
-        else unT3 = fn;
-      })
-      .catch(() => {});
+    const subscriptions = [
+      listen("agent-stealth-changed", triggerCoalescedRefresh),
+      listen("t3-state-changed", triggerCoalescedRefresh),
+      listen("orca-state-changed", triggerCoalescedRefresh),
+      listen<{ source: string }>("telemetry-dirty", ev => {
+        if (ev.payload.source === "codex" && enabledEnginesRef.current.includes("codex")) {
+          triggerCoalescedRefresh();
+        }
+      }),
+    ].map(sub => sub.catch(() => null));
 
     return () => {
       active = false;
@@ -796,10 +904,9 @@ export function FloatingBallPage() {
       if (pulseTimer !== null) window.clearTimeout(pulseTimer);
       if (eventCoalesceTimer !== null) window.clearTimeout(eventCoalesceTimer);
       refreshBall.current = null;
-      if (unStealth) unStealth();
-      if (unT3) unT3();
+      for (const sub of subscriptions) void sub.then(unlisten => unlisten?.());
     };
-  }, [showT3, enabledEnginesKey]);
+  }, []);
 
   // Lightweight 30s ticker for live running elapsed time + `resetAt` quota recovery flip
   const needsClockTick = notableSessions.some(
@@ -883,11 +990,12 @@ export function FloatingBallPage() {
       prev.filter((item) => !(item.engine === s.engine && item.id === s.id))
     );
     api
-      .markAgentSessionsRead([`t3-dismiss:${s.id}`, s.markReadId])
+      .markAgentSessionsRead([`${s.engine}-dismiss:${s.id}`, s.markReadId])
       .catch(() => {});
   };
 
   const sortedNotable = sortFloatingBallSessions(notableSessions, clockNowMs);
+  const distinctEngineCount = countFloatingBallEngines(sortedNotable);
   const blockedCount = sortedNotable.filter(
     (a) => a.isLive && a.state === "blocked"
   ).length;
@@ -994,7 +1102,9 @@ export function FloatingBallPage() {
       expanded && visibleSessions.length > 0
         ? Math.min(visibleSessions.length, 10) + (hasFooterBar ? 1 : 0)
         : 0;
-    const extraHeightPx = expanded && inlinePreviewKey ? 118 : 0;
+    const extraHeightPx =
+      (expanded && inlinePreviewKey ? 118 : 0) +
+      (expanded && focusNotice ? 28 : 0);
     api
       .setFloatingBallExpanded(expanded, rows, extraHeightPx)
       .then((e) => setEdge(toDockEdge(e)))
@@ -1006,6 +1116,7 @@ export function FloatingBallPage() {
     dragging,
     twoLineMode,
     inlinePreviewKey,
+    focusNotice,
   ]);
 
   const clearExpandTimer = () => {
@@ -1051,21 +1162,40 @@ export function FloatingBallPage() {
     }, 260);
   };
 
+  // Reading a completed row removes it from the list. Keep it mounted until the preview closes.
+  const closeInlinePreview = () => {
+    const current = notableSessions.find(s => `${s.engine}:${s.id}` === inlinePreviewKey);
+    if (current?.isUnread && !inlinePreviewData?.error && !inlinePreviewData?.loading) {
+      markSessionsReadOptimistic([current.markReadId]);
+    }
+    setInlinePreviewKey(null);
+    setInlinePreviewData(null);
+  };
+
+  const previewRequest = useRef(0);
   const handleToggleInlinePreview = async (s: NotableBallSession) => {
     const key = `${s.engine}:${s.id}`;
-    if (inlinePreviewKey === key) {
-      setInlinePreviewKey(null);
-      setInlinePreviewData(null);
-      return;
-    }
+    if (inlinePreviewKey) closeInlinePreview();
+    if (inlinePreviewKey === key) return;
+    const request = ++previewRequest.current;
     setInlinePreviewKey(key);
     setInlinePreviewData({ loading: true, text: "" });
-    if (s.isUnread) {
-      markSessionsReadOptimistic([s.markReadId]);
-    }
     try {
-      if (s.engine === "t3") {
+      if (s.engine === "orca" || s.engine === "codex") {
+        let text = s.preview?.trim();
+        if (!text && s.engine === "orca") {
+          const rep = await api.readOrcaAgentMessages(s.id, 4);
+          text = [...rep.messages].reverse().find(m => m.role === "assistant")?.text
+            || rep.fallbackExcerpt || undefined;
+        } else if (!text) {
+          const rep = await api.extractCodexSessionSummary(s.id);
+          text = rep.summary?.trim() || rep.suggestedFocus?.trim();
+        }
+        if (request !== previewRequest.current) return;
+        setInlinePreviewData({ loading: false, text: text || "暂无可预览的对话正文" });
+      } else if (s.engine === "t3") {
         const preview = await api.getT3ThreadPreview(s.id, null, 4);
+        if (request !== previewRequest.current) return;
         const latestAssistant = [...preview.messages]
           .reverse()
           .find((m) => m.role === "assistant");
@@ -1079,6 +1209,7 @@ export function FloatingBallPage() {
         });
       } else if (s.engine === "claude") {
         const rep = await api.extractSessionSummary(s.sessionId ?? null, s.id);
+        if (request !== previewRequest.current) return;
         const body =
           rep.summary?.trim() ||
           rep.suggestedFocus?.trim() ||
@@ -1096,6 +1227,7 @@ export function FloatingBallPage() {
         });
       }
     } catch (err) {
+      if (request !== previewRequest.current) return;
       setInlinePreviewData({
         loading: false,
         text: "",
@@ -1530,6 +1662,25 @@ export function FloatingBallPage() {
             </div>
           </div>
 
+          {focusNotice && (
+            <div
+              data-testid="floating-ball-focus-notice"
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] leading-tight text-amber-600 dark:text-amber-200/90"
+            >
+              <span className="min-w-0 truncate" title={focusNotice}>
+                {focusNotice}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFocusNotice(null)}
+                aria-label="关闭提示"
+                className="shrink-0 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
           {visibleSessions.length > 0 && (
             <div className="mt-1.5 flex min-h-0 flex-1 flex-col border-t border-[var(--fb-divider)] pt-1.5">
               <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin]">
@@ -1546,7 +1697,25 @@ export function FloatingBallPage() {
                       ? formatResetClock(s.resetAt, clockNowMs)
                       : null;
                   const rowTooltip =
-                    s.engine === "t3"
+                    s.engine === "orca"
+                      ? rowUi.kind === "blocked"
+                        ? "等待确认或输入 · 点击切回 Orca 会话窗口"
+                        : rowUi.kind === "failed"
+                        ? "执行出错常驻提醒 · 重新运行或点 × 前一直保留"
+                        : rowUi.kind === "interrupted"
+                        ? "该会话已中断 · 点击切回 Orca 查看（自动消红点）"
+                        : rowUi.kind === "needs_reply"
+                        ? "该会话已结束并等待你的决策/回复 · 点进去看一眼后会转为柔和「待拍板」继续保留"
+                        : rowUi.kind === "pending_decision"
+                        ? "你已查看过此提问，暂未回复 · 发出新消息或点右侧 ✓ 即可清除"
+                        : rowUi.kind === "working"
+                        ? elapsed
+                          ? `运行中（已耗时 ${elapsed}）· 点击切回 Orca 会话窗口`
+                          : "运行中 · 点击切回 Orca 会话窗口"
+                        : "已完成未读 · 点击切回 Orca 会话窗口（自动消红点）"
+                      : s.engine === "codex"
+                      ? `${isUnread ? "已完成未读" : "运行中"} · 点击在终端执行 codex resume 恢复会话`
+                      : s.engine === "t3"
                       ? rowUi.kind === "rate_limit_ready"
                         ? `配额受限已于 ${resetInfo?.clockText ?? ""} 恢复 · 点击直达 T3 Code 继续重试${s.failureMessage ? `\n原原因：${s.failureMessage}` : ""}`
                         : rowUi.kind === "rate_limited"
@@ -1571,14 +1740,12 @@ export function FloatingBallPage() {
                       : isUnread
                       ? `点击切回原终端或接管刚完成的会话（自动消红点）`
                       : `点击优先切回原终端，无原窗口时执行 claude attach ${s.id}`;
-                  const projectLabel = extractSessionProjectLabel(s.cwd);
+                  const projectLabel =
+                    s.engine === "orca" && s.orcaBotName
+                      ? `Bot · ${s.orcaBotName}`
+                      : extractSessionProjectLabel(s.cwd);
                   const sublabel = floatingBallStatusSublabel(s, clockNowMs);
-                  const engineLabel =
-                    s.engine === "t3"
-                      ? t3ShortBadge(s.t3Provider)
-                      : s.engine === "agy"
-                      ? "AGY"
-                      : "Claude";
+                  const engineLabel = floatingBallEngineLabel(s.engine, s.orcaSubAgent ?? s.t3Provider);
                   const ctxAlert =
                     s.engine === "t3" &&
                     s.contextUsedTokens != null &&
@@ -1615,6 +1782,7 @@ export function FloatingBallPage() {
                       .filter(Boolean)
                       .join(" · "),
                     s.activeSubagentTitle ? `运行中的子代理 · ${s.activeSubagentTitle}` : null,
+                    s.isLive && s.orcaToolName ? `正在执行 · ${s.orcaToolName}` : null,
                     s.waitingTaskTitle ? `等待后台任务 · ${s.waitingTaskTitle}` : null,
                     s.failedSubagentTitle ? `子代理 · ${s.failedSubagentTitle}` : null,
                     rowTooltip,
@@ -1623,22 +1791,32 @@ export function FloatingBallPage() {
                   const rowKey = `${s.engine}:${s.id}`;
                   const isPreviewOpen = inlinePreviewKey === rowKey;
                   const openSessionDirect = () => {
-                    if (s.engine === "t3") {
+                    if (isUnread) markSessionsReadOptimistic([s.markReadId]);
+                    if (s.engine === "orca") {
+                      api.focusOrcaSession({
+                        orcaSessionId: s.id,
+                        kind: s.orcaKind ?? "chat",
+                        worktreeId: s.orcaWorktreeId ?? null,
+                        worktreePath: s.orcaWorktreePath || s.cwd,
+                        workspaceKind: s.orcaWorkspaceKind ?? null,
+                        botName: s.orcaBotName ?? null,
+                        terminalHandle: s.orcaTerminalHandle ?? null,
+                      }).then((res) => {
+                        if (!res.navigated && res.detail) {
+                          showFocusNotice(res.detail);
+                        } else if (!res.ok) {
+                          showFocusNotice("未能找到运行中的 Orca 窗口");
+                        }
+                      }).catch((err) => {
+                        showFocusNotice(`跳转 Orca 失败：${String(err)}`);
+                      });
+                    } else if (s.engine === "t3") {
                       api.focusT3AppWindow(null, s.cwd, s.id).catch(() => {});
-                      if (isUnread) {
-                        markSessionsReadOptimistic([s.markReadId]);
-                      }
                     } else if (s.engine === "agy") {
-                      if (isUnread) {
-                        markSessionsReadOptimistic([s.markReadId]);
-                      }
-                      api
-                        .openAgyResumeTerminal(s.cwd ?? "", s.id)
-                        .catch(() => {});
+                      api.openAgyResumeTerminal(s.cwd ?? "", s.id).catch(() => {});
+                    } else if (s.engine === "codex") {
+                      api.openCodexResumeTerminal(s.cwd ?? "", s.id).catch(() => {});
                     } else {
-                      if (isUnread) {
-                        markSessionsReadOptimistic([s.markReadId]);
-                      }
                       api
                         .openClaudeAttachTerminal(s.cwd ?? "", s.id, s.sessionId)
                         .catch(() => {});
@@ -1658,6 +1836,11 @@ export function FloatingBallPage() {
                         <button
                           type="button"
                           onClick={openSessionDirect}
+                          onContextMenu={isUnread ? e => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            markSessionsReadOptimistic([s.markReadId]);
+                          } : undefined}
                           title={fullTooltip}
                           className={`flex w-full min-w-0 cursor-pointer flex-col px-2 text-left focus:outline-none ${
                             twoLineMode ? "py-1.5" : "py-[5px]"
@@ -1668,6 +1851,11 @@ export function FloatingBallPage() {
                             <span
                               className={`h-[6px] w-[6px] shrink-0 rounded-full ${rowUi.dotClass}`}
                             />
+                            {!twoLineMode && distinctEngineCount >= 2 && (
+                              <span className="-mx-0.5 shrink-0 font-mono text-[9px] leading-none text-[var(--fb-text-muted)]">
+                                {floatingBallEngineTag[s.engine]}
+                              </span>
+                            )}
                             <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.35] font-normal tracking-[0.01em] text-[var(--fb-text)] transition-colors group-hover:text-[var(--fb-text-strong)]">
                               {s.name || s.id}
                             </span>
@@ -1697,6 +1885,8 @@ export function FloatingBallPage() {
                           {twoLineMode && (
                             <div className="mt-0.5 flex min-w-0 items-center justify-between gap-2 pl-3.5 text-[10px] leading-tight font-normal">
                               <span className="flex min-w-0 items-center gap-1 truncate">
+                                <span className="shrink-0 font-mono text-[var(--fb-text-muted)]">{engineLabel}</span>
+                                <span className="text-[var(--fb-text-muted)]/45">·</span>
                                 {projectLabel && (
                                   <>
                                     <span className="truncate text-[var(--fb-text-muted)]">
@@ -1769,31 +1959,17 @@ export function FloatingBallPage() {
                                 if (isUnread) {
                                   markSessionsReadOptimistic([s.markReadId]);
                                 }
-                                const payload =
-                                  s.engine === "t3"
-                                    ? {
-                                        t3ThreadId: s.id,
-                                        sessionName: s.name,
-                                        projectPath: s.cwd,
-                                        engine: "t3",
-                                        isRunning: false,
-                                      }
-                                    : s.engine === "agy"
-                                    ? {
-                                        sessionId: s.id,
-                                        sessionName: s.name,
-                                        projectPath: s.cwd,
-                                        engine: "agy",
-                                        isRunning: false,
-                                      }
-                                    : {
-                                        sessionId: s.sessionId ?? null,
-                                        jobId: s.id,
-                                        sessionName: s.name,
-                                        projectPath: s.cwd,
-                                        engine: "claude",
-                                        isRunning: false,
-                                      };
+                                const payload = {
+                                  engine: s.engine,
+                                  sessionName: s.name,
+                                  projectPath: s.cwd,
+                                  isRunning: false,
+                                  ...(s.engine === "t3"
+                                    ? { t3ThreadId: s.id }
+                                    : s.engine === "claude"
+                                    ? { sessionId: s.sessionId ?? null, jobId: s.id }
+                                    : { sessionId: s.id }),
+                                };
                                 api
                                   .floatingBallOpenSessionProgress(payload)
                                   .catch(() => {});
@@ -1880,10 +2056,7 @@ export function FloatingBallPage() {
                             </span>
                             <button
                               type="button"
-                              onClick={() => {
-                                setInlinePreviewKey(null);
-                                setInlinePreviewData(null);
-                              }}
+                              onClick={closeInlinePreview}
                               className="shrink-0 text-[var(--fb-text-muted)] hover:text-[var(--fb-text-strong)]"
                             >
                               收起

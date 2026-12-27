@@ -47,7 +47,8 @@ export interface GitStatus {
   lastCommitSubject: string | null;
 }
 
-export type AiEngine = "claude" | "agy" | "t3" | "codex";
+export type AiEngine = "claude" | "agy" | "t3" | "codex" | "orca";
+export type PrimaryWorkbenchMode = "orca" | "t3" | "dual";
 
 export interface AiInitStatus {
   initialized: boolean;
@@ -1001,6 +1002,13 @@ export interface AppSettings {
   codexDefaultModel?: string;
   codexDefaultSandbox?: "" | "read-only" | "workspace-write" | "danger-full-access";
   codexDefaultApproval?: "" | "on-request" | "never";
+  orcaCliPath?: string;
+  orcaDefaultAgent?: string;
+  orcaDefaultSurface?: "" | "chat" | "terminal";
+  floatingBallShowOrca?: boolean;
+  orcaAutoSyncStage?: boolean;
+  primaryWorkbench?: PrimaryWorkbenchMode;
+  t3ArchiveMode?: boolean;
   enabledAiEngines?: AiEngine[];
   autoSyncStageToSessions?: boolean;
   autoDiscoverProjects?: boolean;
@@ -2235,6 +2243,22 @@ export interface CodexCliStatus {
   configPath: string;
 }
 
+export interface CodexFloatingBallSession {
+  id: string;
+  cwd: string | null;
+  title: string;
+  updatedAt: string;
+  startedAt: string | null;
+  isLive: boolean;
+  state: "working" | "completed";
+  isUnread: boolean;
+  preview: string;
+}
+
+export interface CodexFloatingBallSnapshot {
+  sessions: CodexFloatingBallSession[];
+}
+
 export interface CodexSessionEntry {
   isRunning?: boolean;
   id: string;
@@ -2587,6 +2611,7 @@ export interface ProjectRankRecord {
   codexSessionsInRange: number;
   t3SessionsInRange: number;
   agySessionsInRange: number;
+  orcaSessionsInRange?: number;
   enginesWithData: string[];
   tokenCoverageIncomplete: boolean;
   idleDays: number | null;
@@ -2687,6 +2712,7 @@ export interface TelemetryStatus {
   t3ThreadsIndexed: number;
   codexSessionsIndexed: number;
   agySessionsIndexed: number;
+  orcaSessionsIndexed?: number;
   ccSwitchHourlyRows: number;
   estimatedBytes: number;
 }
@@ -3083,4 +3109,343 @@ export interface UpsertBookmarkInput {
   sourceUpdatedAt?: string | null;
   note?: string | null;
   tags?: string[];
+}
+
+// --- Orca Multi-Agent Workbench Integration (Phase 1) ---
+
+export interface OrcaCliStatus {
+  available: boolean;
+  online: boolean;
+  resolvedPath: string | null;
+  source: "env" | "override" | "path" | "default_install" | "missing" | string;
+  runtimeId: string | null;
+  appRunning: boolean;
+  graphState: string | null;
+  error: string | null;
+  backoffUntilTs: number | null;
+}
+
+export interface OrcaInstalledAgent {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
+export interface OrcaRepoEntry {
+  id: string;
+  path: string;
+  displayName: string;
+  kind: string;
+  isHidden?: boolean;
+  hiddenAt?: number | null;
+}
+
+export interface OrcaWorktreeEntry {
+  worktreeId: string;
+  repoId: string;
+  repoName: string;
+  repoPath: string | null;
+  path: string;
+  displayName: string;
+  branch: string | null;
+  workspaceKind: string;
+  botName?: string | null;
+  isMainWorktree: boolean;
+  isArchived: boolean;
+  isPinned: boolean;
+  isActive: boolean;
+  unread: boolean;
+  workspaceStatus: string | null;
+  liveTerminalCount: number;
+  lastActivityTs: number;
+  agentCount: number;
+}
+
+export interface OrcaAgentSession {
+  orcaSessionId: string;
+  kind: "chat" | "terminal" | string;
+  subAgent: string;
+  state: "working" | "blocked" | "waiting" | "done" | string;
+  outcome: string | null;
+  unread: boolean;
+  isPinned: boolean;
+  isArchived: boolean;
+  isWorktreeArchived: boolean;
+  isLocalArchived: boolean;
+  title: string;
+  prompt: string;
+  lastAssistantMessage: string;
+  worktreeId: string;
+  worktreePath: string;
+  worktreeName: string;
+  workspaceKind: string;
+  botName?: string | null;
+  isMainWorktree: boolean;
+  repoId: string;
+  repoName: string;
+  repoPath: string | null;
+  branch: string | null;
+  paneKey: string | null;
+  parentPaneKey?: string | null;
+  foldedChild?: boolean;
+  unlisted?: boolean;
+  interrupted?: boolean;
+  stateStartedAt?: string | null;
+  toolName?: string | null;
+  botLatestRequest?: string | null;
+  taskTitle?: string | null;
+  terminalHandle: string | null;
+  hostId: string;
+  updatedTs: number;
+  lastSeenTs: number;
+  projectId: string | null;
+  projectName: string | null;
+  projectPath: string | null;
+  cachedExcerpt: string | null;
+}
+
+export interface OrcaMainWorktreeFingerprint {
+  orcaSessionId: string;
+  normalizedCwd: string;
+  subAgent: string;
+  title: string;
+  prompt: string;
+  updatedTs: number;
+}
+
+export interface OrcaOverview {
+  cliAvailable: boolean;
+  resolvedCliPath: string | null;
+  online: boolean;
+  fromCache: boolean;
+  staleSinceTs: number | null;
+  error: string | null;
+  repos: OrcaRepoEntry[];
+  worktrees: OrcaWorktreeEntry[];
+  sessions: OrcaAgentSession[];
+  linkedWorktreePaths: string[];
+  mainWorktreeFingerprints: OrcaMainWorktreeFingerprint[];
+}
+
+export interface OrcaFloatingBallSession {
+  orcaSessionId: string;
+  kind: string;
+  subAgent: string;
+  state: string;
+  outcome: string | null;
+  unread: boolean;
+  title: string;
+  preview: string;
+  worktreeId: string;
+  worktreePath: string;
+  workspaceKind: string;
+  botName?: string | null;
+  isMainWorktree: boolean;
+  repoName: string;
+  projectId: string | null;
+  projectName: string | null;
+  projectPath: string | null;
+  branch: string | null;
+  terminalHandle: string | null;
+  updatedTs: number;
+  startedAt?: string | null;
+  isStickyIssue?: boolean;
+  needsReply?: boolean;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
+  failedSubagentTitle?: string | null;
+  toolName?: string | null;
+}
+
+export interface OrcaFloatingBallSnapshot {
+  online: boolean;
+  fromCache: boolean;
+  liveCount: number;
+  workingCount: number;
+  waitingCount: number;
+  blockedCount: number;
+  unreadCount: number;
+  sessions: OrcaFloatingBallSession[];
+  linkedWorktreePaths: string[];
+  mainWorktreeFingerprints: OrcaMainWorktreeFingerprint[];
+}
+
+export interface OrcaTranscriptMessage {
+  kind: string;
+  role: string;
+  text: string;
+}
+
+export interface OrcaAgentTranscript {
+  orcaSessionId: string;
+  kind: string;
+  subAgent: string;
+  state: string | null;
+  limited: boolean;
+  online: boolean;
+  messages: OrcaTranscriptMessage[];
+  fallbackExcerpt: string | null;
+}
+
+export interface OrcaSendResult {
+  ok: boolean;
+  orcaSessionId: string;
+  requestId: string | null;
+  status: string | null;
+  detail: string | null;
+}
+
+export interface OrcaLaunchRequest {
+  projectPath: string;
+  prompt?: string | null;
+  agent?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  surface?: "" | "chat" | "terminal" | null;
+  worktreeSelector?: string | null;
+  focus?: boolean;
+}
+
+export interface OrcaLaunchResult {
+  ok: boolean;
+  repoAdded: boolean;
+  outcomeKind: string | null;
+  handle: string | null;
+  orcaSessionId: string | null;
+  detail: string | null;
+}
+
+export interface OrcaFocusRequest {
+  orcaSessionId?: string | null;
+  kind?: string | null;
+  worktreeId?: string | null;
+  worktreePath?: string | null;
+  workspaceKind?: string | null;
+  botName?: string | null;
+  terminalHandle?: string | null;
+}
+
+export interface OrcaFocusResult {
+  ok: boolean;
+  windowFocused: boolean;
+  navigated: boolean;
+  detail: string | null;
+}
+
+export interface OrcaSearchHit {
+  orcaSessionId: string | null;
+  nativeSessionId: string;
+  subAgent: string;
+  title: string;
+  cwd: string | null;
+  branch: string | null;
+  snippet: string;
+  role: string | null;
+  updatedTs: number;
+  score: number;
+  worktreeId: string | null;
+}
+
+export interface OrcaSearchResult {
+  online: boolean;
+  indexEnabled: boolean;
+  phase: string | null;
+  hits: OrcaSearchHit[];
+  error: string | null;
+}
+
+export interface OrcaSyncProjectsRequest {
+  projectIds?: string[];
+  stage?: string | null;
+  groups?: string[];
+  syncVisibility?: boolean;
+  dryRun?: boolean;
+}
+
+export interface OrcaSyncProjectsReport {
+  ok: boolean;
+  dryRun: boolean;
+  online: boolean;
+  totalCandidates: number;
+  added: string[];
+  hidden: string[];
+  unhidden: string[];
+  skippedExisting: string[];
+  skippedMissing: string[];
+  failed: string[];
+  message: string;
+}
+
+export interface OrcaCleanupRules {
+  botWorkspaces: boolean;
+  merged: boolean;
+  unchanged: boolean;
+  unchangedAfterDays: number;
+  inactive: boolean;
+  inactiveAfterDays: number;
+  automationRuns: boolean;
+  orchestrationWorkers: boolean;
+  keepWhen: string;
+}
+
+export interface OrcaCleanupPreviewRow {
+  worktreeId: string;
+  repoName: string;
+  displayName: string;
+  branch: string | null;
+  path: string;
+  action: string;
+  cause: string;
+}
+
+export interface OrcaCleanupPreview {
+  online: boolean;
+  evaluatedAt: number;
+  removableCount: number;
+  keptCount: number;
+  rows: OrcaCleanupPreviewRow[];
+  error: string | null;
+}
+
+export interface OrcaCleanupRunResult {
+  ok: boolean;
+  removed: string[];
+  kept: string[];
+  failed: string[];
+  message: string;
+}
+
+export interface OrcaRateLimitWindow {
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: number | null;
+  resetDescription: string | null;
+}
+
+export interface OrcaRateLimitBucket {
+  id: string;
+  name: string;
+  group: string;
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: number | null;
+}
+
+export interface OrcaProviderRateLimit {
+  provider: string;
+  status: string;
+  planType: string | null;
+  accountEmail: string | null;
+  session: OrcaRateLimitWindow | null;
+  weekly: OrcaRateLimitWindow | null;
+  buckets: OrcaRateLimitBucket[];
+  error: string | null;
+}
+
+export interface OrcaRateLimitsSnapshot {
+  online: boolean;
+  fromCache: boolean;
+  updatedTs: number;
+  providers: OrcaProviderRateLimit[];
+  error: string | null;
 }

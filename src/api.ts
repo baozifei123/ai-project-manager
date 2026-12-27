@@ -27,6 +27,7 @@ import type {
   CliToolboxOverview,
   CodexCliStatus,
   CodexSessionEntry,
+  CodexFloatingBallSnapshot,
   CodexTrustOverview,
   CodexTrustReport,
   CompanionCliConfig,
@@ -126,6 +127,23 @@ import type {
   UpsertBookmarkInput,
   UpsertShowcaseOverrideInput,
   TelemetryStatus, ArchiveRequest, ArchiveActionReport,
+  OrcaAgentTranscript,
+  OrcaCleanupPreview,
+  OrcaCleanupRules,
+  OrcaCleanupRunResult,
+  OrcaCliStatus,
+  OrcaFloatingBallSnapshot,
+  OrcaFocusRequest,
+  OrcaFocusResult,
+  OrcaInstalledAgent,
+  OrcaLaunchRequest,
+  OrcaLaunchResult,
+  OrcaOverview,
+  OrcaRateLimitsSnapshot,
+  OrcaSearchResult,
+  OrcaSendResult,
+  OrcaSyncProjectsReport,
+  OrcaSyncProjectsRequest,
 } from "./types";
 
 export const api = {
@@ -1562,6 +1580,59 @@ export const api = {
     invoke<BookmarkRecord>("upsert_bookmark", { input }),
   removeBookmark: (entityKind: string, entityKey: string) =>
     invoke<boolean>("remove_bookmark", { entityKind, entityKey }),
+  getOrcaStatus: (cliPathOverride?: string | null) =>
+    invoke<OrcaCliStatus>("get_orca_status", {
+      cliPathOverride: cliPathOverride ?? null,
+    }),
+  getOrcaOverview: (forceRefresh?: boolean) =>
+    invoke<OrcaOverview>("get_orca_overview", {
+      forceRefresh: forceRefresh ?? false,
+    }),
+  getCodexFloatingBallSnapshot: () =>
+    invoke<CodexFloatingBallSnapshot>("get_codex_floating_ball_snapshot"),
+  getOrcaFloatingBallSnapshot: () =>
+    invoke<OrcaFloatingBallSnapshot>("get_orca_floating_ball_snapshot"),
+  listOrcaInstalledAgents: () =>
+    invoke<OrcaInstalledAgent[]>("list_orca_installed_agents"),
+  readOrcaAgentMessages: (sessionId: string, limit?: number) =>
+    invoke<OrcaAgentTranscript>("read_orca_agent_messages", {
+      sessionId,
+      limit: limit ?? 20,
+    }),
+  sendOrcaAgentMessage: (sessionId: string, text: string, now?: boolean) =>
+    invoke<OrcaSendResult>("send_orca_agent_message", {
+      sessionId,
+      text,
+      now: now ?? false,
+    }),
+  launchOrcaAgent: (request: OrcaLaunchRequest) =>
+    invoke<OrcaLaunchResult>("launch_orca_agent", { request }),
+  focusOrcaSession: (request: OrcaFocusRequest) =>
+    invoke<OrcaFocusResult>("focus_orca_session", { request }),
+  searchOrcaSessions: (query: string, path?: string | null, limit?: number) =>
+    invoke<OrcaSearchResult>("search_orca_sessions", {
+      query,
+      path: path ?? null,
+      limit: limit ?? 20,
+    }),
+  extractOrcaSessionSummary: (sessionId: string) =>
+    invoke<SessionSummaryExtract>("extract_orca_session_summary", { sessionId }),
+  syncProjectsToOrca: (request: OrcaSyncProjectsRequest) =>
+    invoke<OrcaSyncProjectsReport>("sync_projects_to_orca", { request }),
+  markOrcaWorktreeRead: (worktreeSelector: string) =>
+    invoke<boolean>("mark_orca_worktree_read", { worktreeSelector }),
+  getOrcaCleanupRules: () =>
+    invoke<OrcaCleanupRules>("get_orca_cleanup_rules"),
+  setOrcaCleanupRule: (rule: string, enabled: boolean) =>
+    invoke<OrcaCleanupRules>("set_orca_cleanup_rule", { rule, enabled }),
+  previewOrcaWorkspaceCleanup: () =>
+    invoke<OrcaCleanupPreview>("preview_orca_workspace_cleanup"),
+  runOrcaWorkspaceCleanup: () =>
+    invoke<OrcaCleanupRunResult>("run_orca_workspace_cleanup"),
+  getOrcaRateLimits: (forceRefresh?: boolean) =>
+    invoke<OrcaRateLimitsSnapshot>("get_orca_rate_limits", {
+      forceRefresh: forceRefresh ?? false,
+    }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

@@ -1,0 +1,639 @@
+use super::actions::{
+    build_focus_orca_plan, build_mark_read_args, build_repo_visibility_args,
+    is_folder_workspace_kind, normalize_worktree_activate_selector, parse_agent_read_result,
+    parse_cleanup_preview_result, parse_cleanup_rules_result, parse_rate_limits_result,
+    parse_search_result, should_hide_in_orca, validate_cleanup_rule_name, OrcaFocusPlan,
+};
+use super::cli::{
+    format_orca_session_address, normalize_orca_session_id, parse_orca_envelope,
+    validate_cli_token, validate_surface, validate_worktree_selector,
+};
+use super::overview::{
+    canonical_sub_agent, parse_repos_result, parse_worktree_ps_result,
+};
+use crate::models::{LifecycleStage, Priority, ProjectRecord};
+use serde_json::json;
+
+#[test]
+fn floating_ball_counts_only_active_sessions_and_honors_local_marks() {
+    use super::floating_ball::snapshot_from_overview;
+    use super::types::{OrcaAgentSession, OrcaOverview};
+    let sessions = ["working", "waiting", "blocked", "done", "done", "working"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, state)| OrcaAgentSession {
+            orca_session_id: i.to_string(),
+            state: state.into(),
+            is_archived: i == 5,
+            unread: i == 3,
+            outcome: (i == 4).then(|| "error".into()),
+            updated_ts: 100,
+            ..Default::default()
+        })
+        .collect();
+    let ov = OrcaOverview {
+        sessions,
+        ..Default::default()
+    };
+    let snap = snapshot_from_overview(ov.clone(), "", &Default::default());
+    assert_eq!(
+        (
+            snap.live_count,
+            snap.working_count,
+            snap.blocked_count,
+            snap.waiting_count
+        ),
+        (3, 1, 2, 1)
+    );
+    assert_eq!((snap.sessions.len(), snap.unread_count), (5, 1));
+    let marks =
+        ["orca:3", "orca-dismiss:4"].map(|k| (k.to_string(), "1970-01-01T00:01:40Z".into()));
+    let snap = snapshot_from_overview(ov, "", &marks.into());
+    assert_eq!((snap.sessions.len(), snap.unread_count), (4, 0));
+}
+
+#[test]
+fn rejects_cli_flag_injection_in_session_and_tokens() {
+    assert!(normalize_orca_session_id("--help").is_err());
+    assert!(normalize_orca_session_id("-x").is_err());
+    assert!(normalize_orca_session_id("abc def").is_err());
+    assert!(normalize_orca_session_id("").is_err());
+    assert_eq!(
+        format_orca_session_address("4904e12e-a8f1-42c0-8a72-85121364132d").unwrap(),
+        "orca_session_id:4904e12e-a8f1-42c0-8a72-85121364132d"
+    );
+    assert_eq!(
+        normalize_orca_session_id("orca_session_id:4904e12e-a8f1-42c0-8a72-85121364132d").unwrap(),
+        "4904e12e-a8f1-42c0-8a72-85121364132d"
+    );
+
+    assert!(validate_cli_token("agent", "--exec").is_err());
+    assert!(validate_cli_token("model", "bad\nline").is_err());
+    assert_eq!(validate_cli_token("agent", "antigravity").unwrap(), "antigravity");
+
+    assert!(validate_surface("gui").is_err());
+    assert_eq!(validate_surface("CHAT").unwrap(), "chat");
+    assert_eq!(validate_surface("terminal").unwrap(), "terminal");
+
+    assert!(validate_worktree_selector("--force").is_err());
+    assert_eq!(
+        validate_worktree_selector("path:E:/code/AI项目管理器").unwrap(),
+        "path:E:/code/AI项目管理器"
+    );
+}
+
+#[test]
+fn parses_orca_envelope_success_and_error() {
+    let ok_raw = r#"{"id":"1","ok":true,"result":{"app":{"running":true}},"_meta":{"runtimeId":"rt-1"}}"#;
+    let env = parse_orca_envelope(ok_raw).unwrap();
+    assert!(env.ok);
+    assert_eq!(env.runtime_id.as_deref(), Some("rt-1"));
+
+    let err_raw = r#"{"id":"2","ok":false,"error":{"code":"runtime_unavailable","message":"Orca not running"}}"#;
+    let err_env = parse_orca_envelope(err_raw).unwrap();
+    assert!(!err_env.ok);
+    assert_eq!(err_env.error_code.as_deref(), Some("runtime_unavailable"));
+    assert_eq!(err_env.error_message.as_deref(), Some("Orca not running"));
+}
+
+#[test]
+fn parses_worktree_ps_filters_remote_hosts_and_maps_repo_paths() {
+    let repos_val = json!({
+        "repos": [
+            { "id": "repo-1", "path": "E:/code/AI项目管理器", "displayName": "AI项目管理器", "kind": "git" }
+        ]
+    });
+    let repos = parse_repos_result(&repos_val);
+    assert_eq!(repos.len(), 1);
+
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "git",
+                "worktreeId": "repo-1::C:/Users/baozi/orca/workspaces/AI项目管理器/orca",
+                "repoId": "repo-1",
+                "hostId": "local",
+                "repo": "AI项目管理器",
+                "path": "C:/Users/baozi/orca/workspaces/AI项目管理器/orca",
+                "branch": "refs/heads/baozifei123/feat-orca-integration",
+                "isArchived": false,
+                "isMainWorktree": false,
+                "displayName": "Feat orca integration",
+                "isPinned": true,
+                "isActive": true,
+                "unread": true,
+                "lastActivityAt": 1798330667977_i64,
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-abc-123:pane",
+                        "orcaSessionId": "abc-123",
+                        "agentType": "antigravity",
+                        "state": "waiting",
+                        "prompt": "hello",
+                        "conversationName": "开发适配orca",
+                        "lastAssistantMessage": "等待确认",
+                        "mainAgent": { "state": "waiting", "outcome": "success" },
+                        "updatedAt": 1798330667935_i64,
+                        "activity": { "unread": true, "sortAt": 1798330667930_i64 }
+                    }
+                ]
+            },
+            {
+                "workspaceKind": "git",
+                "worktreeId": "remote-wt",
+                "repoId": "repo-2",
+                "hostId": "vps-1",
+                "repo": "RemoteRepo",
+                "path": "/srv/remote",
+                "agents": [
+                    { "orcaSessionId": "remote-sess", "agentType": "claude", "state": "working" }
+                ]
+            }
+        ]
+    });
+
+    let (wts, sessions) = parse_worktree_ps_result(&ps_val, &repos, 1_798_330_700);
+    assert_eq!(wts.len(), 1);
+    assert_eq!(sessions.len(), 1);
+    let s = &sessions[0];
+    assert_eq!(s.orca_session_id, "abc-123");
+    assert_eq!(s.kind, "chat");
+    assert_eq!(s.sub_agent, "antigravity");
+    assert_eq!(s.state, "waiting");
+    assert_eq!(s.branch.as_deref(), Some("baozifei123/feat-orca-integration"));
+    assert_eq!(s.repo_path.as_deref(), Some("E:/code/AI项目管理器"));
+    assert!(!s.is_main_worktree);
+    assert!(s.unread);
+    assert_eq!(s.updated_ts, 1_798_330_667);
+}
+
+#[test]
+fn parses_agent_read_and_search_results() {
+    let read_val = json!({
+        "orcaSessionId": "sess-1",
+        "kind": "chat",
+        "agent": "antigravity",
+        "state": "done",
+        "limited": false,
+        "entries": [
+            { "kind": "message", "role": "user", "text": "你好" },
+            { "kind": "message", "role": "assistant", "text": "你好！" }
+        ]
+    });
+    let tr = parse_agent_read_result("sess-1", &read_val);
+    assert_eq!(tr.messages.len(), 2);
+    assert_eq!(tr.messages[0].role, "user");
+    assert_eq!(tr.messages[1].text, "你好！");
+
+    let search_val = json!({
+        "hits": [
+            {
+                "agent": "antigravity",
+                "sessionId": "native-1",
+                "title": "Orca 适配",
+                "cwd": "C:/Users/baozi/orca/workspaces/AI项目管理器/orca",
+                "updatedAt": "2026-12-27T00:17:36.000Z",
+                "score": 17.3,
+                "evidence": { "snippet": "命中 [[Orca]]", "role": "assistant" },
+                "structuredSession": { "sessionId": "orca-1", "workspaceId": "wt-1" }
+            }
+        ]
+    });
+    let hits = parse_search_result(&search_val);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].orca_session_id.as_deref(), Some("orca-1"));
+    assert_eq!(hits[0].worktree_id.as_deref(), Some("wt-1"));
+    assert_eq!(canonical_sub_agent("Antigravity"), "agy");
+    assert_eq!(canonical_sub_agent("claude-code"), "claude");
+}
+
+#[test]
+fn parses_repo_hidden_state_and_validates_visibility_args() {
+    let repos_val = json!({
+        "repos": [
+            { "id": "r1", "path": "E:/code/a", "displayName": "A", "kind": "git" },
+            { "id": "r2", "path": "E:/code/b", "displayName": "B", "kind": "folder", "hiddenAt": 1798350000000_i64 },
+            { "id": "r3", "path": "E:/code/c", "displayName": "C", "kind": "git", "hiddenAt": "2026-12-27T06:00:00Z" }
+        ]
+    });
+    let repos = parse_repos_result(&repos_val);
+    assert_eq!(repos.len(), 3);
+    assert!(!repos[0].is_hidden);
+    assert!(repos[0].hidden_at.is_none());
+    assert!(repos[1].is_hidden);
+    assert_eq!(repos[1].hidden_at, Some(1798350000000));
+    assert!(repos[2].is_hidden);
+    assert!(repos[2].hidden_at.is_some());
+
+    assert!(build_repo_visibility_args("--force", true).is_err());
+    assert!(build_repo_visibility_args("", false).is_err());
+    assert!(build_repo_visibility_args("id:r1\n--rm", true).is_err());
+    assert_eq!(
+        build_repo_visibility_args("id:r1", true).unwrap(),
+        vec!["repo", "hide", "--repo", "id:r1", "--json"]
+    );
+    assert_eq!(
+        build_repo_visibility_args("id:r1", false).unwrap(),
+        vec!["repo", "unhide", "--repo", "id:r1", "--json"]
+    );
+
+    let mut proj = ProjectRecord {
+        id: "p1".into(),
+        path: "E:/code/a".into(),
+        folder_name: "a".into(),
+        display_name: None,
+        stage: LifecycleStage::Active,
+        project_kind: None,
+        priority: Priority::Medium,
+        group_name: None,
+        current_focus: String::new(),
+        tags: vec![],
+        is_manual: false,
+        is_missing: false,
+        is_pinned: false,
+        is_hidden: false,
+        sort_order: None,
+        last_reviewed_commit: None,
+        last_reviewed_at: None,
+        last_init_checked_commit: None,
+        last_init_checked_at: None,
+        skip_github_check: false,
+        skip_version_check: false,
+        skip_review_check: false,
+        custom_commands: vec![],
+        preferred_ai_engine: None,
+        companion_cli: None,
+        value_tier: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    assert!(!should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Standby;
+    assert!(should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Archived;
+    assert!(should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Active;
+    proj.is_hidden = true;
+    assert!(should_hide_in_orca(&proj));
+}
+
+#[test]
+fn validates_p0_mark_read_cleanup_and_rate_limits_parsers() {
+    assert!(build_mark_read_args("--force").is_err());
+    assert_eq!(
+        build_mark_read_args("id:repo-1::E:/code/a").unwrap(),
+        vec!["worktree", "set", "--worktree", "id:repo-1::E:/code/a", "--read", "--json"]
+    );
+
+    assert_eq!(validate_cleanup_rule_name("merged").unwrap(), "merged");
+    assert_eq!(validate_cleanup_rule_name("bot_workspaces").unwrap(), "bot-workspaces");
+    assert!(validate_cleanup_rule_name("--all").is_err());
+
+    let rules_val = json!({
+        "rules": {
+            "botWorkspaces": { "enabled": true },
+            "merged": { "enabled": true },
+            "unchanged": { "enabled": true, "afterDays": 2 },
+            "inactive": { "enabled": false, "afterDays": 30 },
+            "keepWhen": "any-local-files"
+        }
+    });
+    let rules = parse_cleanup_rules_result(&rules_val);
+    assert!(rules.merged && rules.unchanged && !rules.inactive);
+    assert_eq!(rules.unchanged_after_days, 2);
+    assert_eq!(rules.keep_when, "any-local-files");
+
+    let preview_val = json!({
+        "evaluatedAt": 1798358499582_i64,
+        "rows": [
+            { "worktreeId": "w1", "repoName": "A", "displayName": "main", "path": "E:/a", "evaluation": { "action": "keep", "cause": "not-removable" } },
+            { "worktreeId": "w2", "repoName": "A", "displayName": "feat", "branch": "feat/x", "path": "C:/orca/a/feat", "evaluation": { "action": "delete", "cause": "merged" } }
+        ]
+    });
+    let prev = parse_cleanup_preview_result(&preview_val);
+    assert_eq!(prev.removable_count, 1);
+    assert_eq!(prev.kept_count, 1);
+    assert_eq!(prev.rows.len(), 1);
+    assert_eq!(prev.rows[0].action, "delete");
+
+    let rl_val = json!({
+        "rateLimits": {
+            "antigravity": {
+                "status": "ok",
+                "session": { "usedPercent": 5.0, "windowMinutes": 300, "resetsAt": 1798362297000_i64 },
+                "weekly": { "usedPercent": 41.0, "windowMinutes": 10080, "resetsAt": 1798428327000_i64 },
+                "buckets": [{ "id": "gemini-weekly", "name": "Gemini Weekly", "group": "Gemini", "usedPercent": 41.0, "windowMinutes": 10080 }],
+                "usageMetadata": { "account": { "email": "test@example.com" } }
+            },
+            "codex": {
+                "status": "ok",
+                "planType": "team",
+                "session": { "usedPercent": 0.0, "windowMinutes": 300, "resetDescription": "19:56" },
+                "weekly": { "usedPercent": 12.0, "windowMinutes": 10080 }
+            },
+            "gemini": { "status": "unavailable" }
+        }
+    });
+    let rl = parse_rate_limits_result(&rl_val, 1_798_358_500);
+    assert!(rl.online);
+    assert_eq!(rl.providers.len(), 2);
+    assert_eq!(rl.providers[0].provider, "antigravity");
+    assert_eq!(rl.providers[0].account_email.as_deref(), Some("test@example.com"));
+    assert_eq!(rl.providers[0].buckets.len(), 1);
+    assert_eq!(rl.providers[1].provider, "codex");
+    assert_eq!(rl.providers[1].plan_type.as_deref(), Some("team"));
+}
+
+#[test]
+fn parses_bot_workspaces_and_builds_distinct_bot_chat_titles() {
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "folder-workspace",
+                "worktreeId": "folder:8b1ec278-fe94-4239-96b9-28affad4b828",
+                "repoId": "folder-workspace:6e7dcbca",
+                "hostId": "local",
+                "repo": "Bots",
+                "path": "C:\\Users\\baozi\\.orca\\bots\\bot-4",
+                "bot": "仓库清道夫",
+                "botHome": true,
+                "displayName": "仓库清道夫",
+                "agents": [
+                    {
+                        "orcaSessionId": "82cb99fd-f988-4a04-b199-f7b8cb68b03f",
+                        "agentType": "antigravity",
+                        "state": "working",
+                        "conversationName": "仓库清道夫",
+                        "activity": { "title": "检查所有项目", "unread": false }
+                    },
+                    {
+                        "orcaSessionId": "68b9fb21-061a-4348-9256-744ca287291a",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "仓库清道夫",
+                        "activity": { "title": "Home", "unread": false }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (wts, sessions) = parse_worktree_ps_result(&ps_val, &[], 1_798_368_705);
+    assert_eq!(wts.len(), 1);
+    assert_eq!(wts[0].bot_name.as_deref(), Some("仓库清道夫"));
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].bot_name.as_deref(), Some("仓库清道夫"));
+    assert_eq!(sessions[0].title, "仓库清道夫 · 检查所有项目");
+    assert_eq!(sessions[1].title, "仓库清道夫 · Home");
+}
+
+#[test]
+fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
+    use super::types::OrcaFocusRequest;
+
+    // 1. Bot chat uses bare UUID + --bot + --focus (strips orca_session_id: prefix)
+    let bot_plan = build_focus_orca_plan(&OrcaFocusRequest {
+        orca_session_id: Some("orca_session_id:82cb99fd-f988-4a04-b199-f7b8cb68b03f".into()),
+        kind: Some("chat".into()),
+        worktree_id: Some("folder:8b1ec278-fe94-4239-96b9-28affad4b828".into()),
+        workspace_kind: Some("folder-workspace".into()),
+        bot_name: Some("仓库清道夫".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        bot_plan,
+        OrcaFocusPlan::BotChat {
+            args: vec![
+                "bot".into(),
+                "chats".into(),
+                "open".into(),
+                "82cb99fd-f988-4a04-b199-f7b8cb68b03f".into(),
+                "--bot".into(),
+                "仓库清道夫".into(),
+                "--focus".into(),
+                "--json".into(),
+            ]
+        }
+    );
+
+    // 2. Terminal session passes explicit --terminal flag
+    let term_plan = build_focus_orca_plan(&OrcaFocusRequest {
+        kind: Some("terminal".into()),
+        terminal_handle: Some("term_abc123".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        term_plan,
+        OrcaFocusPlan::Terminal {
+            args: vec![
+                "terminal".into(),
+                "switch".into(),
+                "--terminal".into(),
+                "term_abc123".into(),
+                "--json".into(),
+            ]
+        }
+    );
+
+    // 3. Non-bot folder-workspace degrades cleanly without calling worktree activate
+    assert!(is_folder_workspace_kind(Some("folder-workspace"), None));
+    assert!(is_folder_workspace_kind(Some("folder"), None));
+    assert!(is_folder_workspace_kind(None, Some("folder:a360aa81")));
+    let folder_plan = build_focus_orca_plan(&OrcaFocusRequest {
+        orca_session_id: Some("b5c05fe2-9bbe-4934-949b-d2a8038c4b64".into()),
+        kind: Some("chat".into()),
+        worktree_id: Some("folder:a360aa81-0993-4bbe-b988-910cd947ca90".into()),
+        workspace_kind: Some("folder-workspace".into()),
+        ..Default::default()
+    });
+    assert!(matches!(folder_plan, OrcaFocusPlan::WindowOnly { .. }));
+
+    // 4. Git worktree preserves existing selector prefix and adds id: when bare
+    assert_eq!(
+        normalize_worktree_activate_selector(Some("identity:wt2:local:123"), None).as_deref(),
+        Some("identity:wt2:local:123")
+    );
+    assert_eq!(
+        normalize_worktree_activate_selector(Some("repo-1::C:/work/a"), None).as_deref(),
+        Some("id:repo-1::C:/work/a")
+    );
+    assert_eq!(
+        normalize_worktree_activate_selector(None, Some("C:/work/a")).as_deref(),
+        Some("path:C:/work/a")
+    );
+    let git_plan = build_focus_orca_plan(&OrcaFocusRequest {
+        kind: Some("chat".into()),
+        worktree_id: Some("repo-1::C:/work/a".into()),
+        workspace_kind: Some("git".into()),
+        ..Default::default()
+    });
+    assert_eq!(
+        git_plan,
+        OrcaFocusPlan::Worktree {
+            args: vec![
+                "worktree".into(),
+                "activate".into(),
+                "--worktree".into(),
+                "id:repo-1::C:/work/a".into(),
+                "--json".into(),
+            ]
+        }
+    );
+}
+
+#[test]
+fn folds_orca_orchestration_children_and_surfaces_timer_interrupted_and_needs_reply() {
+    use super::floating_ball::snapshot_from_overview_at;
+    use super::types::OrcaOverview;
+
+    let now_ts: i64 = 1_798_369_600;
+    let ps_val = json!({
+        "worktrees": [
+            {
+                "workspaceKind": "folder-workspace",
+                "worktreeId": "folder:bot-4",
+                "repoId": "folder-workspace:bots",
+                "hostId": "local",
+                "repo": "Bots",
+                "path": "C:\\Users\\baozi\\.orca\\bots\\bot-4",
+                "bot": "仓库清道夫",
+                "botHome": true,
+                "displayName": "仓库清道夫",
+                "agents": [
+                    {
+                        "paneKey": "structured-agent-session-parent-1:pane-a",
+                        "orcaSessionId": "parent-1",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "仓库清道夫",
+                        "prompt": "──── From: structworker_abc (worker_done) ────",
+                        "botLatestRequest": { "from": "person", "text": "清理多余仓库" },
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": 1_798_369_500_000_i64 },
+                        "updatedAt": 1_798_369_500_000_i64,
+                        "activity": { "listed": true, "status": "done", "unread": true, "title": "检查所有项目" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-child-run:pane-b",
+                        "parentPaneKey": "structured-agent-session-parent-1:pane-a",
+                        "orcaSessionId": "child-run",
+                        "agentType": "antigravity",
+                        "state": "working",
+                        "conversationName": "仓库清道夫",
+                        "taskTitle": "执行批次2基建手术",
+                        "displayName": "执行批次2基建手术",
+                        "toolName": "Diff",
+                        "mainAgent": { "state": "working", "stateStartedAt": 1_798_369_400_000_i64 },
+                        "updatedAt": 1_798_369_520_000_i64,
+                        "activity": {
+                            "listed": true,
+                            "status": "working",
+                            "unread": true,
+                            "title": "只读体检批次2(4仓)",
+                            "childOf": "structured-agent-session-parent-1:pane-a"
+                        }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-child-done:pane-c",
+                        "parentPaneKey": "structured-agent-session-parent-1:pane-a",
+                        "orcaSessionId": "child-done",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "仓库清道夫",
+                        "taskTitle": "执行批次1基建手术",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": 1_798_369_450_000_i64 },
+                        "updatedAt": 1_798_369_510_000_i64,
+                        "activity": {
+                            "listed": true,
+                            "status": "done",
+                            "unread": true,
+                            "foldedChild": true,
+                            "title": "只读体检批次1(4仓)",
+                            "childOf": "structured-agent-session-parent-1:pane-a"
+                        }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-grill-1:pane-d",
+                        "orcaSessionId": "grill-1",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "conversationName": "仓库清道夫",
+                        "lastAssistantMessage": "第一轮决策：\n❓ **Q1** - 请确认是否保留该目录？",
+                        "mainAgent": { "state": "done", "outcome": "success", "stateStartedAt": 1_798_369_480_000_i64 },
+                        "updatedAt": 1_798_369_480_000_i64,
+                        "activity": { "listed": true, "status": "done", "unread": false, "title": "盘点待确认" }
+                    },
+                    {
+                        "paneKey": "structured-agent-session-int-1:pane-e",
+                        "orcaSessionId": "int-1",
+                        "agentType": "antigravity",
+                        "state": "done",
+                        "interrupted": true,
+                        "conversationName": "仓库清道夫",
+                        "mainAgent": { "state": "done", "outcome": "cancellation", "stateStartedAt": 1_798_369_490_000_i64 },
+                        "updatedAt": 1_798_369_490_000_i64,
+                        "activity": { "listed": true, "status": "interrupted", "unread": true, "title": "已取消任务" }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let (_, sessions) = parse_worktree_ps_result(&ps_val, &[], now_ts);
+    let ov = OrcaOverview {
+        online: true,
+        sessions,
+        ..Default::default()
+    };
+    let snap = snapshot_from_overview_at(ov.clone(), "", &Default::default(), now_ts);
+
+    // Child workers fold into parent-1: only 3 top-level rows remain (parent-1, grill-1, int-1).
+    assert_eq!(snap.sessions.len(), 3);
+    assert_eq!(snap.live_count, 1);
+    assert_eq!(snap.working_count, 1);
+
+    let parent = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "parent-1")
+        .expect("parent present");
+    assert_eq!(parent.title, "仓库清道夫 · 检查所有项目");
+    assert_eq!(parent.state, "working");
+    assert!(!parent.unread);
+    assert_eq!(parent.active_subagent_count, 1);
+    assert_eq!(parent.active_subagent_title.as_deref(), Some("执行批次2基建手术"));
+    assert_eq!(parent.tool_name.as_deref(), Some("Diff"));
+    assert!(parent.started_at.is_some());
+    assert_eq!(parent.preview, "清理多余仓库");
+
+    let grill = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "grill-1")
+        .expect("grill present");
+    assert_eq!(grill.title, "仓库清道夫 · 盘点待确认");
+    assert!(grill.needs_reply);
+    assert!(grill.is_sticky_issue);
+    assert!(!grill.unread);
+
+    let interrupted = snap
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "int-1")
+        .expect("interrupted present");
+    assert_eq!(interrupted.state, "interrupted");
+    assert!(interrupted.unread);
+
+    // Dismissing grill-1 clears sticky needs_reply cleanly via local watermark.
+    let dismiss_ts = chrono::DateTime::from_timestamp(now_ts, 0)
+        .unwrap()
+        .to_rfc3339();
+    let marks = [("orca-dismiss:grill-1".to_string(), dismiss_ts)].into();
+    let snap_after = snapshot_from_overview_at(ov, "", &marks, now_ts);
+    let grill_after = snap_after
+        .sessions
+        .iter()
+        .find(|s| s.orca_session_id == "grill-1")
+        .expect("grill still in raw snapshot list");
+    assert!(!grill_after.needs_reply);
+    assert!(!grill_after.is_sticky_issue);
+}

@@ -183,6 +183,8 @@ export interface CommandPaletteProps {
   bookmarks?: BookmarkRecord[];
   onOpenBookmarkedSession?: (bookmark: BookmarkRecord) => void;
   onOpenFavorites?: () => void;
+  primaryWorkbench?: import("../types").PrimaryWorkbenchMode;
+  onSwitchPrimaryWorkbench?: (mode: import("../types").PrimaryWorkbenchMode) => void;
   t3HomeOverride?: string | null;
   onToast?: (msg: string, tone?: "info" | "success" | "error") => void;
 }
@@ -229,6 +231,8 @@ export function CommandPalette({
   bookmarks = [],
   onOpenBookmarkedSession,
   onOpenFavorites,
+  primaryWorkbench = "dual",
+  onSwitchPrimaryWorkbench,
   t3HomeOverride,
   onToast,
 }: CommandPaletteProps) {
@@ -1081,6 +1085,51 @@ export function CommandPalette({
           onAddManualProject();
         },
       },
+      ...(onSwitchPrimaryWorkbench &&
+      enabledAiEngines.includes("orca") &&
+      enabledAiEngines.includes("t3")
+        ? [
+            {
+              id: "act:wb-orca",
+              kind: "action" as const,
+              title: "切换主力工作台：Orca 主力",
+              subtitle:
+                primaryWorkbench === "orca"
+                  ? "当前已处于 Orca 主力模式（T3 历史只读可查）"
+                  : "默认发起/悬浮球/雷达聚焦 Orca，T3 退居历史只读，随时可无损切回",
+              onSelect: () => {
+                onClose();
+                onSwitchPrimaryWorkbench("orca");
+              },
+            },
+            {
+              id: "act:wb-t3",
+              kind: "action" as const,
+              title: "切换主力工作台：T3 Code 主力",
+              subtitle:
+                primaryWorkbench === "t3"
+                  ? "当前已处于 T3 主力模式（Orca 历史只读可查）"
+                  : "默认发起/悬浮球/雷达聚焦 T3 Code，Orca 退居历史只读，随时可无损切回",
+              onSelect: () => {
+                onClose();
+                onSwitchPrimaryWorkbench("t3");
+              },
+            },
+            {
+              id: "act:wb-dual",
+              kind: "action" as const,
+              title: "切换主力工作台：双开并行",
+              subtitle:
+                primaryWorkbench === "dual"
+                  ? "当前已处于双开并行模式"
+                  : "Orca 与 T3 Code 同时活跃监控、同时出现在悬浮球与雷达",
+              onSelect: () => {
+                onClose();
+                onSwitchPrimaryWorkbench("dual");
+              },
+            },
+          ]
+        : []),
       {
         id: "act:settings",
         kind: "action",

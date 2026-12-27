@@ -2,12 +2,13 @@
 
 本文件收纳从根 `AGENTS.md` 下沉的子系统实现细节，仅在改动对应模块时读取。
 
-## 四引擎配置与状态源
+## 五引擎配置与状态源
 
 - **Claude**：`~/.claude.json`（信任与全局 MCP）、项目 `.claude/settings[.local].json` & `.mcp.json`；隐身保险箱 `~/.claude/jobs-stealth/manifest.json`（`STEALTH_OP_LOCK` 串行，仅迁卡片索引，不删真实对话 JSONL）。
 - **AGY**：`~/.gemini/antigravity-cli/settings.json`（`trustedWorkspaces` 前缀信任）、全局 MCP `~/.gemini/config/mcp_config.json`、只读 `conversation_summaries.db`。
 - **Codex**：`~/.codex/config.toml`（`CODEX_HOME` 可覆盖，`toml_edit` 无损写）；会话优先只读 `state_*.sqlite`，回退 JSONL。
 - **T3 Code**：只读 `~/.t3/userdata/statev2.sqlite` 投影；写入走官方 `t3` CLI + Bearer Token + WebSocket RPC（请求串行化，批量支持取消）；worktree 根 `~/.t3/worktrees`（`T3CODE_HOME` 可覆盖）。
+- **Orca**：严格遵循 [ADR-0006](adr/0006-orca-cli-authoritative-protocol.md)——在线全走官方 `orca --json` CLI（`worktree ps`、`repo list/add`、`agent read/send/launch/installed`、`worktree activate`、`terminal switch`、`search`），严禁直读写 `%APPDATA%\orca\` 内部 SQLite；离线只读 ULTE `telemetry_orca_sessions` 快照，永不自动 `orca open`；worktree 根 `~/orca/workspaces` 已纳入 `discovery.rs` 排除与 `ProjectCwdMatcher` 归因。
 
 ## 三方状态同步与 Worktree 清理
 
@@ -16,7 +17,7 @@
 
 ## ULTE 本地遥测、锁序与前端缓存
 
-- **ULTE 锁序**：`src-tauri/src/telemetry.rs` 在 `data.db` 维护增量 `telemetry_*` 表，由 `notify` 监听驱动脏标记与单调 `telemetry_epoch`。全量清理或重建必须严格遵循锁序 `GIT -> CLAUDE -> T3 -> CODEX -> AGY -> CC_SWITCH` 防死锁与重复累计。
+- **ULTE 锁序**：`src-tauri/src/telemetry.rs` 在 `data.db` 维护增量 `telemetry_*` 表，由 `notify` 监听驱动脏标记与单调 `telemetry_epoch`。全量清理或重建必须严格遵循锁序 `GIT -> CLAUDE -> T3 -> CODEX -> AGY -> ORCA -> CC_SWITCH` 防死锁与重复累计。
 - **前端缓存失效**：写操作后按需调用 `invalidate_all_ai_config_caches`、`invalidate_stealth_cache`、`invalidateT3OverviewCache` 或 `clearAllPageCaches`；纯逻辑与单测放在 `src/lib/`。
 
 ## 打包 manifest 与数据路径覆盖

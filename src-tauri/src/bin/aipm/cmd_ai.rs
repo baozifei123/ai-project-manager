@@ -252,6 +252,57 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
             print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
+        "workbench" => {
+            let mut settings = db.get_settings()?;
+            let prev = settings.primary_workbench.clone();
+            let target = args
+                .positionals
+                .first()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let changed = if let Some(ref mode) = target {
+                let normalized = match mode.as_str() {
+                    "orca" => "orca",
+                    "t3" | "t3code" => "t3",
+                    "dual" | "both" => "dual",
+                    other => {
+                        return Err(format!(
+                            "无效工作台模式：{other}（可选：orca, t3, dual）"
+                        ));
+                    }
+                };
+                if settings.primary_workbench != normalized {
+                    settings.primary_workbench = normalized.to_string();
+                    settings.t3_archive_mode = normalized == "orca";
+                    db.save_settings(&settings)?;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let current = settings.primary_workbench.as_str();
+            let label = match current {
+                "orca" => "Orca 主力（T3 退居历史只读）",
+                "t3" => "T3 Code 主力（Orca 退居历史只读）",
+                _ => "双开并行（Orca + T3 同时活跃）",
+            };
+            let val = json!({
+                "ok": true,
+                "primaryWorkbench": current,
+                "previousWorkbench": prev,
+                "changed": changed,
+                "label": label,
+            });
+            let text = if target.is_some() {
+                format!("主力工作台模式：{}（{}）", label, if changed { "已切换" } else { "已是当前模式" })
+            } else {
+                format!("当前主力工作台模式：{label} ({current})")
+            };
+            print_output(as_json, &val, &text);
+            Ok(())
+        }
         _ => Err(format!("未知 ai 子命令：{sub}\n\n{}", module_help("ai"))),
     }
 }

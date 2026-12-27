@@ -24,6 +24,29 @@ pub struct AgyArchive {
     pub archived_at: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaArchive {
+    pub session_id: String,
+    pub worktree_path: Option<String>,
+    pub archived_at: String,
+}
+
+pub fn orca_rows(conn: &Connection) -> Result<Vec<OrcaArchive>, String> {
+    let mut stmt = conn
+        .prepare("SELECT session_id,worktree_path,archived_at FROM orca_archived_sessions")
+        .map_err(|e| e.to_string())?;
+    stmt.query_map([], |r| {
+        Ok(OrcaArchive {
+            session_id: r.get(0)?,
+            worktree_path: r.get(1)?,
+            archived_at: r.get(2)?,
+        })
+    })
+    .and_then(|rows| rows.collect())
+    .map_err(|e| e.to_string())
+}
+
 pub fn agy_rows(conn: &Connection) -> Result<Vec<AgyArchive>, String> {
     let mut stmt = conn
         .prepare("SELECT session_id,cwd,archived_at FROM agy_archived_sessions")
@@ -55,21 +78,40 @@ pub fn decorate_hits(
     db: &Database,
     hits: &mut [crate::session_search::SessionSearchHit],
 ) -> Result<(), String> {
-    if !hits.iter().any(|h| h.engine == "agy") {
+    let has_agy = hits.iter().any(|h| h.engine == "agy");
+    let has_orca = hits.iter().any(|h| h.engine == "orca");
+    if !has_agy && !has_orca {
         return Ok(());
     }
     db.with_read_conn(|conn| {
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM agy_archived_sessions WHERE session_id=?1)",
-            )
-            .map_err(|e| e.to_string())?;
-        for h in hits.iter_mut().filter(|h| h.engine == "agy") {
-            if stmt
-                .query_row([&h.session_id], |r| r.get::<_, bool>(0))
-                .map_err(|e| e.to_string())?
-            {
-                h.card_state = "hidden".into();
+        if has_agy {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM agy_archived_sessions WHERE session_id=?1)",
+                )
+                .map_err(|e| e.to_string())?;
+            for h in hits.iter_mut().filter(|h| h.engine == "agy") {
+                if stmt
+                    .query_row([&h.session_id], |r| r.get::<_, bool>(0))
+                    .map_err(|e| e.to_string())?
+                {
+                    h.card_state = "hidden".into();
+                }
+            }
+        }
+        if has_orca {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM orca_archived_sessions WHERE session_id=?1)",
+                )
+                .map_err(|e| e.to_string())?;
+            for h in hits.iter_mut().filter(|h| h.engine == "orca") {
+                if stmt
+                    .query_row([&h.session_id], |r| r.get::<_, bool>(0))
+                    .map_err(|e| e.to_string())?
+                {
+                    h.card_state = "hidden".into();
+                }
             }
         }
         Ok(())
@@ -253,6 +295,39 @@ fn inventory(
             Err(e) => report.errors.push(e),
         }
     }
+    if needed("orca") {
+        let local_archived: HashSet<String> = db
+            .with_read_conn(orca_rows)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.session_id)
+            .collect();
+        let cached = crate::telemetry::read_orca_sessions_snapshot(db).unwrap_or_default();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        for o in cached {
+            seen_ids.insert(o.orca_session_id.clone());
+            let cwd = o.repo_path.clone().or(o.worktree_path.clone());
+            rows.push(Row {
+                key: key("orca", &o.orca_session_id),
+                cwd,
+                archived: local_archived.contains(&o.orca_session_id) || o.is_worktree_archived,
+                running: running(&o.state),
+                pinned: o.is_pinned,
+                updated: (o.updated_ts > 0).then_some(o.updated_ts),
+                ..Default::default()
+            });
+        }
+        // Also allow explicit unarchive/archive of session IDs present only in request or local table
+        for k in req.sessions.iter().filter(|k| k.engine == "orca") {
+            if seen_ids.insert(k.id.clone()) {
+                rows.push(Row {
+                    key: k.clone(),
+                    archived: local_archived.contains(&k.id),
+                    ..Default::default()
+                });
+            }
+        }
+    }
     Ok((rows, protected))
 }
 
@@ -360,6 +435,23 @@ fn set_agy(db: &Database, row: &Row, archive: bool) -> Result<bool, String> {
     })
 }
 
+fn set_orca(db: &Database, row: &Row, archive: bool) -> Result<bool, String> {
+    db.with_conn(|conn| {
+        let n = if archive {
+            conn.execute(
+                "INSERT OR IGNORE INTO orca_archived_sessions(session_id,worktree_path,archived_at) VALUES (?1,?2,?3)",
+                params![row.key.id, row.cwd, Utc::now().to_rfc3339()],
+            )
+        } else {
+            conn.execute(
+                "DELETE FROM orca_archived_sessions WHERE session_id=?1",
+                [&row.key.id],
+            )
+        };
+        n.map(|n| n > 0).map_err(|e| e.to_string())
+    })
+}
+
 fn local_actions(
     db: &Database,
     chosen: &[&Row],
@@ -375,6 +467,13 @@ fn local_actions(
                 continue;
             }
             "agy" => set_agy(db, row, archive),
+            "orca" => {
+                let r = set_orca(db, row, archive);
+                if matches!(r, Ok(true)) {
+                    crate::orca::invalidate_orca_overview_cache();
+                }
+                r
+            }
             "codex" => {
                 // Earlier operations in a batch may have taken several seconds.
                 if codex::rollout_running(row.rollout.as_deref()) {

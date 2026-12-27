@@ -219,6 +219,8 @@ pub(crate) fn build_excluded_subtrees(
         }
         // Codex Desktop auto-generated scratch chat directories (`~/Documents/Codex/YYYY-MM-DD/<slug>`)
         push_path(&h.join("Documents").join("Codex"));
+        // Orca-managed linked worktree root (`~/orca/workspaces/<repo>/<wt>`)
+        push_path(&h.join("orca").join("workspaces"));
     }
     if let Some(t3) = t3_home {
         push_path(&t3.join("worktrees"));
@@ -323,6 +325,7 @@ pub(crate) fn check_noise_or_container_path(
         || key.contains("\\system volume information")
         || key.contains("\\appdata\\local\\temp")
         || key.contains("\\.t3\\worktrees")
+        || key.contains("\\orca\\workspaces")
     {
         return Some("system_or_engine_dir");
     }

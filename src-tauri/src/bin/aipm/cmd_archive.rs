@@ -71,7 +71,7 @@ fn request(db: &Database, args: &ParsedArgs) -> Result<ArchiveRequest, String> {
     }
     for raw in args.csv("session") {
         let (engine, id) = raw.split_once(':').ok_or("会话格式应为 engine:id")?;
-        if !matches!(engine, "t3" | "claude" | "agy" | "codex")
+        if !matches!(engine, "t3" | "claude" | "agy" | "codex" | "orca")
             || id.trim().is_empty()
             || id.starts_with('-')
             || id.contains(char::is_whitespace)

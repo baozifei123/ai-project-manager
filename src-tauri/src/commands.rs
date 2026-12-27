@@ -338,20 +338,63 @@ pub async fn run_batch_command_on_projects(
 
 #[tauri::command]
 pub async fn update_project(
+    app: AppHandle,
     db: State<'_, Database>,
     input: UpdateProjectInput,
 ) -> Result<ProjectView, String> {
     let db = db.inner().clone();
     let kind_changed = input.project_kind.is_some();
-    run_blocking(move || {
-        let rec = db.update_project(input)?;
-        if kind_changed {
-            scanner::build_single_project_view(&db, &rec.id)
+    let check_orca_stage = input.stage.is_some() || input.is_hidden.is_some();
+    let (view, orca_sync_target) = run_blocking(move || {
+        let prev_stage_hidden = if check_orca_stage {
+            db.get_project(&input.id)
+                .ok()
+                .flatten()
+                .map(|p| (p.stage, p.is_hidden))
         } else {
-            scanner::build_project_view_fast(&db, &rec.id)
-        }
+            None
+        };
+        let rec = db.update_project(input)?;
+        let stage_actually_changed = prev_stage_hidden
+            .map(|(st, hid)| st != rec.stage || hid != rec.is_hidden)
+            .unwrap_or(false);
+        let sync_rec = if stage_actually_changed {
+            let settings = db.get_settings().unwrap_or_default();
+            let orca_enabled = settings
+                .enabled_ai_engines
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case("orca"));
+            let orca_active_in_mode = settings.primary_workbench != "t3";
+            if orca_enabled && orca_active_in_mode && settings.orca_auto_sync_stage {
+                let cli_override = resolve_effective_orca_cli_path(&db, None);
+                Some((cli_override, rec.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let view = if kind_changed {
+            scanner::build_single_project_view(&db, &rec.id)?
+        } else {
+            scanner::build_project_view_fast(&db, &rec.id)?
+        };
+        Ok::<_, String>((view, sync_rec))
     })
-    .await
+    .await?;
+
+    if let Some((cli_override, rec)) = orca_sync_target {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(true) =
+                crate::orca::sync_single_project_stage_to_orca(cli_override.as_deref(), &rec)
+            {
+                let _ = app_clone.emit("orca-state-changed", ());
+            }
+        });
+    }
+
+    Ok(view)
 }
 
 #[tauri::command]
@@ -3528,6 +3571,18 @@ pub async fn save_t3_context_alert_watermarks(
 }
 
 #[tauri::command]
+pub async fn get_codex_floating_ball_snapshot(
+    db: State<'_, Database>,
+) -> Result<crate::codex::CodexFloatingBallSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let (baseline_at, watermarks) = db.get_unread_watermarks()?;
+        Ok(crate::codex::get_codex_floating_ball_snapshot(&baseline_at, &watermarks))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_t3_floating_ball_snapshot(
     db: State<'_, Database>,
     home_override: Option<String>,
@@ -4480,4 +4535,302 @@ pub async fn retry_pending_archives(app:AppHandle, db: State<'_,Database>)->Resu
     }).await?;
     if changed {let _=app.emit("t3-state-changed", ());}
     Ok(changed)
+}
+
+// ============================================================================
+// Orca Multi-Agent Workbench Integration (Phase 1 — ADR-0006 Official CLI Only)
+// ============================================================================
+
+fn resolve_effective_orca_cli_path(db: &Database, explicit: Option<&str>) -> Option<String> {
+    if let Some(p) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(p.to_string());
+    }
+    db.get_settings()
+        .ok()
+        .map(|s| s.orca_cli_path.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[tauri::command]
+pub async fn get_orca_status(
+    db: State<'_, Database>,
+    cli_path_override: Option<String>,
+) -> Result<crate::orca::OrcaCliStatus, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, cli_path_override.as_deref());
+        Ok(crate::orca::get_orca_status(override_path.as_deref()))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_orca_overview(
+    db: State<'_, Database>,
+    force_refresh: Option<bool>,
+) -> Result<crate::orca::OrcaOverview, String> {
+    let db = db.inner().clone();
+    let force = force_refresh.unwrap_or(false);
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        let projects = db.list_projects().unwrap_or_default();
+        Ok(crate::orca::get_orca_overview(
+            &db,
+            override_path.as_deref(),
+            &projects,
+            force,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_orca_floating_ball_snapshot(
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaFloatingBallSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        let projects = db.list_projects().unwrap_or_default();
+        Ok(crate::orca::get_orca_floating_ball_snapshot(
+            &db,
+            override_path.as_deref(),
+            &projects,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_orca_installed_agents(
+    db: State<'_, Database>,
+) -> Result<Vec<crate::orca::OrcaInstalledAgent>, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::list_orca_installed_agents(override_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_orca_agent_messages(
+    db: State<'_, Database>,
+    session_id: String,
+    limit: Option<usize>,
+) -> Result<crate::orca::OrcaAgentTranscript, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::read_orca_agent_messages(
+            Some(&db),
+            override_path.as_deref(),
+            &session_id,
+            limit,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn send_orca_agent_message(
+    app: AppHandle,
+    db: State<'_, Database>,
+    session_id: String,
+    text: String,
+    now: Option<bool>,
+) -> Result<crate::orca::OrcaSendResult, String> {
+    let db = db.inner().clone();
+    let res = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::send_orca_agent_message(
+            override_path.as_deref(),
+            &session_id,
+            &text,
+            now.unwrap_or(false),
+        )
+    })
+    .await?;
+    let _ = app.emit("orca-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn launch_orca_agent(
+    app: AppHandle,
+    db: State<'_, Database>,
+    request: crate::orca::OrcaLaunchRequest,
+) -> Result<crate::orca::OrcaLaunchResult, String> {
+    let db = db.inner().clone();
+    let res = run_blocking(move || {
+        let settings = db.get_settings().unwrap_or_default();
+        let override_path = if settings.orca_cli_path.trim().is_empty() {
+            None
+        } else {
+            Some(settings.orca_cli_path.clone())
+        };
+        crate::orca::launch_orca_agent(override_path.as_deref(), &settings, &request)
+    })
+    .await?;
+    let _ = app.emit("orca-state-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn focus_orca_session(
+    db: State<'_, Database>,
+    request: crate::orca::OrcaFocusRequest,
+) -> Result<crate::orca::OrcaFocusResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::focus_orca_session(override_path.as_deref(), &request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search_orca_sessions(
+    db: State<'_, Database>,
+    query: String,
+    path: Option<String>,
+    limit: Option<usize>,
+) -> Result<crate::orca::OrcaSearchResult, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        Ok(crate::orca::search_orca_sessions(
+            override_path.as_deref(),
+            &query,
+            path.as_deref(),
+            limit,
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn extract_orca_session_summary(
+    db: State<'_, Database>,
+    session_id: String,
+) -> Result<SessionSummaryExtract, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::extract_orca_session_summary(&db, override_path.as_deref(), &session_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_projects_to_orca(
+    app: AppHandle,
+    db: State<'_, Database>,
+    request: crate::orca::OrcaSyncProjectsRequest,
+) -> Result<crate::orca::OrcaSyncProjectsReport, String> {
+    let db = db.inner().clone();
+    let report = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        let projects = db.list_projects()?;
+        crate::orca::sync_projects_to_orca(override_path.as_deref(), &projects, &request)
+    })
+    .await?;
+    if !report.dry_run
+        && (!report.added.is_empty() || !report.hidden.is_empty() || !report.unhidden.is_empty())
+    {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn mark_orca_worktree_read(
+    app: AppHandle,
+    db: State<'_, Database>,
+    worktree_selector: String,
+) -> Result<bool, String> {
+    let db = db.inner().clone();
+    let ok = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::mark_orca_worktree_read(override_path.as_deref(), &worktree_selector)
+    })
+    .await?;
+    if ok {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(ok)
+}
+
+#[tauri::command]
+pub async fn get_orca_cleanup_rules(
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupRules, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::get_orca_cleanup_rules(override_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_orca_cleanup_rule(
+    db: State<'_, Database>,
+    rule: String,
+    enabled: bool,
+) -> Result<crate::orca::OrcaCleanupRules, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::set_orca_cleanup_rule(override_path.as_deref(), &rule, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_orca_workspace_cleanup(
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupPreview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        Ok(crate::orca::preview_orca_workspace_cleanup(
+            override_path.as_deref(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_orca_workspace_cleanup(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupRunResult, String> {
+    let db = db.inner().clone();
+    let res = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::run_orca_workspace_cleanup(override_path.as_deref())
+    })
+    .await?;
+    if !res.removed.is_empty() {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn get_orca_rate_limits(
+    db: State<'_, Database>,
+    force_refresh: Option<bool>,
+) -> Result<crate::orca::OrcaRateLimitsSnapshot, String> {
+    let db = db.inner().clone();
+    let force = force_refresh.unwrap_or(false);
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        Ok(crate::orca::get_orca_rate_limits(
+            override_path.as_deref(),
+            force,
+        ))
+    })
+    .await
 }

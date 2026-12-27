@@ -43,8 +43,11 @@ import { Sidebar, type NavTab } from "./components/Sidebar";
 import {
   engineDisplayName,
   getEnabledEngines,
+  isWorkbenchActiveInMode,
   launchEngineWithPrompt,
   resolveEffectiveEngine,
+  resolvePrimaryWorkbench,
+  workbenchModeLabel,
 } from "./lib/aiEngine";
 import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "./lib/pageCache";
@@ -103,6 +106,7 @@ import {
   type GlobalDigestReport,
   type JobRecord,
   type LifecycleStage,
+  type PrimaryWorkbenchMode,
   type Priority,
   type ProjectView,
   type ScanProgressEvent,
@@ -575,7 +579,11 @@ export function App() {
     }
     const home = curSettings.t3codeHomePath?.trim() || null;
     try {
-      if (curSettings.autoSyncStageToSessions && !pullingT3StateRef.current) {
+      if (
+        curSettings.autoSyncStageToSessions &&
+        isWorkbenchActiveInMode("t3", curSettings) &&
+        !pullingT3StateRef.current
+      ) {
         pullingT3StateRef.current = true;
         try {
           const pullRep = await api.pullT3StateToProjects(home);
@@ -1193,7 +1201,11 @@ export function App() {
       projectIds: string[],
       opts: { stage?: LifecycleStage; isHidden?: boolean }
     ) => {
-      if (!settingsRef.current.autoSyncStageToSessions || projectIds.length === 0) {
+      if (
+        !settingsRef.current.autoSyncStageToSessions ||
+        !isWorkbenchActiveInMode("t3", settingsRef.current) ||
+        projectIds.length === 0
+      ) {
         return;
       }
       const home = settingsRef.current.t3codeHomePath?.trim() || null;
@@ -1232,7 +1244,10 @@ export function App() {
         nextStage === "active" &&
         !isHidden &&
         (prevStage === "archived" || prevStage === "standby");
-      if (settingsRef.current.autoSyncStageToSessions) {
+      if (
+        settingsRef.current.autoSyncStageToSessions &&
+        isWorkbenchActiveInMode("t3", settingsRef.current)
+      ) {
         void runProjectSessionLinkage(projectId, true, shouldRestoreClaude);
       } else if (
         linkTarget === "archive" ||
@@ -1426,7 +1441,10 @@ export function App() {
           },
         }
       );
-      if (settingsRef.current.autoSyncStageToSessions) {
+      if (
+        settingsRef.current.autoSyncStageToSessions &&
+        isWorkbenchActiveInMode("t3", settingsRef.current)
+      ) {
         void runProjectSessionLinkage(p.id, true, false);
       }
     } catch (err) {
@@ -1740,6 +1758,44 @@ export function App() {
       .catch((e) => pushToast(`启动续聊失败: ${String(e)}`, "error"));
   };
 
+  const handleSwitchPrimaryWorkbench = async (mode: PrimaryWorkbenchMode) => {
+    const nextSettings: AppSettings = {
+      ...settingsRef.current,
+      primaryWorkbench: mode,
+      t3ArchiveMode: mode === "orca",
+    };
+    setSettings(nextSettings);
+    try {
+      const saved = await api.saveSettings(nextSettings);
+      setSettings(saved);
+      const action =
+        mode === "orca"
+          ? {
+              label: "同步项目到 Orca",
+              onClick: () => {
+                api
+                  .syncProjectsToOrca({
+                    stage: "active_and_standby",
+                    syncVisibility: true,
+                  })
+                  .then((rep) => pushToast(rep.message, rep.ok ? "success" : "error"))
+                  .catch((err) => pushToast(`同步 Orca 失败: ${String(err)}`, "error"));
+              },
+            }
+          : mode === "t3"
+          ? {
+              label: "同步项目到 T3",
+              onClick: () => {
+                void handleSyncAllSessionsFromPalette();
+              },
+            }
+          : undefined;
+      pushToast(`已切换主力工作台：${workbenchModeLabel(mode)}`, "success", action);
+    } catch (err) {
+      pushToast(`切换主力工作台失败: ${String(err)}`, "error");
+    }
+  };
+
   const handleToggleUiDensity = async () => {
     const nextDensity =
       settings.uiDensity === "compact" ? "comfortable" : "compact";
@@ -1943,7 +1999,16 @@ export function App() {
           setJobs((prev) => prev.filter((j) => j.jobId !== jobId))
         }
         unmanagedT3Projects={visibleUnmanagedT3}
-        t3Enabled={enabledEngines.includes("t3")}
+        t3Enabled={
+          enabledEngines.includes("t3") && isWorkbenchActiveInMode("t3", settings)
+        }
+        primaryWorkbench={resolvePrimaryWorkbench(settings)}
+        showWorkbenchSwitcher={
+          enabledEngines.includes("orca") && enabledEngines.includes("t3")
+        }
+        onSwitchPrimaryWorkbench={(mode) => {
+          void handleSwitchPrimaryWorkbench(mode);
+        }}
         onAdoptUnmanagedT3={(paths) => {
           void handleAdoptUnmanagedT3(paths);
         }}
@@ -2448,6 +2513,9 @@ export function App() {
         onToggleUiDensity={handleToggleUiDensity}
         onOpenBookmarkedSession={handleOpenBookmarkedSession}
         onOpenFavorites={handleOpenFavoritesTab}
+        onSwitchPrimaryWorkbench={(mode) => {
+          void handleSwitchPrimaryWorkbench(mode);
+        }}
         onScanAll={scanAll}
         onSyncFastSnapshot={syncFastSnapshot}
         onRefreshSingleProject={refreshSingleProject}

@@ -3,7 +3,7 @@
 #[cfg(test)]
 pub const TOP_LEVEL_MODULES: &[&str] = &[
     "project", "todo", "log", "stats", "search", "ai", "doctor", "cli", "archive", "fav", "backup",
-    "report", "digest", "batch", "sync", "restore", "stealth", "t3",
+    "report", "digest", "batch", "sync", "restore", "stealth", "t3", "orca",
 ];
 
 pub fn root_help() -> &'static str {
@@ -38,6 +38,7 @@ pub fn root_help() -> &'static str {
   restore   恢复项目及随项目收纳的四引擎会话
   stealth   Claude Agent 隐身保险箱查询/隐身/恢复/清理 tmp 缓存
   t3        T3 Code 项目/线程/摘要/Worktree 深度治理
+  orca      Orca 多 Agent 工作台只读查询（status / list / read，走官方 CLI + ULTE 离线快照）
 
 查看子模块详细帮助:
   aipm <模块> --help"#
@@ -100,15 +101,15 @@ pub fn module_help(module: &str) -> &'static str {
   - telemetry：查看 ULTE 本地遥测索引状态；加 --rebuild 清空并全量重建（支持 --dry-run 预演）。"#
         }
         "search" => {
-            r#"aipm search - 四引擎会话全文检索（Claude / AGY / Codex / T3 Code）
+            r#"aipm search - 多引擎会话全文检索（Claude / AGY / Codex / T3 Code / Orca）
 
 用法:
-  aipm search <query> [--engine all|claude|agy|codex|t3] [--project <target>]
+  aipm search <query> [--engine all|claude|agy|codex|t3|orca] [--project <target>]
                       [--limit 20] [--full-history]
   aipm search --rebuild [--full-history]
 
 说明:
-  - 默认并发检索 Claude / Antigravity / Codex（FTS5 索引）与 T3 Code 消息。
+  - 默认并发检索 Claude / Antigravity / Codex / Orca（FTS5 索引）与 T3 Code 消息。
   - --project 可将命中结果按项目路径或 T3 项目精确过滤。
   - --rebuild 仅重建/刷新本地 FTS5 会话检索索引（不返回命中列表）。"#
         }
@@ -119,6 +120,7 @@ pub fn module_help(module: &str) -> &'static str {
   profile       [<id|name|path>] [--engine all|claude|agy|codex]
   check-updates [--refresh]
   assets-audit  [--kind all|skills|mcps] [--refresh] [--json]
+  workbench     [orca|t3|dual] [--json]                    查看或无损切换主力工作台模式（Orca 主力 / T3 主力 / 双开并行）
 
 说明:
   - profile：只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、
@@ -266,12 +268,26 @@ aipm archive --session t3:abc,codex:def --restore --dry-run"#
             r#"aipm fav - 本地收藏夹（精选会话与项目星标）
 
 子命令:
-  list    [--kind session|project|all] [--engine claude|codex|agy|t3] [--tag <标签>] [--query <关键词>] [--json]
+  list    [--kind session|project|all] [--engine claude|codex|agy|t3|orca] [--tag <标签>] [--query <关键词>] [--json]
   add     <engine:id | 项目ID/名/路径> [--kind session|project] [--title <标题>] [--note <备注>] [--tags t1,t2] [--project <项目名>]
   remove  <engine:id | 项目ID/名/路径> [--kind session|project]
 
 说明:
   - 收藏纯本地存储在 SQLite 中，不污染外部引擎置顶状态，跨归档常驻（项目亦可用 aipm project update --star|--unstar）。"#
+        }
+        "orca" => {
+            r#"aipm orca - Orca 多 Agent 工作台控制面（Phase 1）
+
+子命令:
+  status  [--orca-cli <path>] [--json]                     检测 Orca CLI 与运行态，汇总本地 Repo/Worktree/会话数
+  list    [--project <target>] [--state working|blocked|waiting|done] [--all] [--offline] [--json]
+                                                           列出 Orca 会话（在线走官方 CLI，离线回落 ULTE 快照）
+  read    <session-id> [--limit 20] [--json]               读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
+  sync    [--stage active|active_and_standby|standby|all] [--sync-visibility]
+          [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
+                                                           将选中/指定阶段项目幂等登记进 Orca，可选按阶段联动 hide/unhide 侧边栏
+  cleanup [rules|preview|run] [--dry-run] [--json]         查看 Orca 原生清理规则、预演或执行安全清理（遵守 any-local-files 保护）
+  quotas  [--json]                                         透传 Orca 实时多账号配额读数（Antigravity / Codex 5h 与周配额）"#
         }
         _ => root_help(),
     }

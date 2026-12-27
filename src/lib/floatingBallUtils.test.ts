@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  ballTransitionNotice,
   classifyFloatingBallSession,
+  countFloatingBallEngines,
   extractSessionProjectLabel,
+  floatingBallEngineLabel,
+  floatingBallEngines,
+  floatingBallEngineTag,
+  floatingBallPollInterval,
   floatingBallRowPresentation,
   floatingBallStatusSublabel,
   formatElapsedCompact,
   formatResetClock,
+  nativeCodexSessions,
+  orcaBallStatus,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
@@ -27,6 +35,99 @@ function mk(
 }
 
 describe("floatingBallUtils", () => {
+  it("monitors both workbenches unless explicitly hidden or disabled", () => {
+    const all = ["claude", "agy", "t3", "orca", "codex"] as const;
+    expect([...floatingBallEngines(all, true, true)]).toEqual(all);
+    expect([...floatingBallEngines(all, false, false)]).toEqual(["claude", "agy", "codex"]);
+    expect([...floatingBallEngines(["orca"], true, true)]).toEqual(["orca"]);
+    expect([...floatingBallEngines(["t3", "orca"], true, false)]).toEqual(["t3"]);
+  });
+
+  it("polls active Orca and Codex every six seconds and lets terminal reminders idle", () => {
+    for (const state of ["working", "waiting", "blocked"]) {
+      expect(floatingBallPollInterval([mk({ id: "o", engine: "orca", state })])).toBe(6000);
+    }
+    expect(floatingBallPollInterval([mk({ id: "c", engine: "codex" })])).toBe(6000);
+    expect(floatingBallPollInterval([
+      mk({ id: "o", engine: "orca", state: "failed", isStickyIssue: true, isLive: false }),
+      mk({ id: "c", engine: "codex", state: "completed", isUnread: true, isLive: false }),
+    ])).toBe(45000);
+  });
+
+  it("counts distinct workbenches, keeping the provider in the detailed label", () => {
+    const one = [mk({ id: "a", engine: "orca" }), mk({ id: "b", engine: "orca" })];
+    expect(countFloatingBallEngines([])).toBe(0);
+    expect(countFloatingBallEngines(one)).toBe(1);
+    expect(countFloatingBallEngines([...one, mk({ id: "c", engine: "codex" })])).toBe(2);
+    expect(floatingBallEngineTag).toEqual({
+      t3: "T3", orca: "Orca", codex: "Codex", claude: "CC", agy: "AGY",
+    });
+    expect(floatingBallEngineLabel("orca")).toBe("Orca");
+    expect(floatingBallEngineLabel("orca", "codex")).toBe("Orca·Codex");
+    expect(floatingBallEngineLabel("orca", "agy")).toBe("Orca·AGY");
+    expect(floatingBallEngineLabel("t3", "claudeAgent")).toBe("T3·Claude");
+  });
+
+  it("keeps Orca activity independent of unread or stale outcomes", () => {
+    const orca = (state: string, outcome: string | null = null, unread = true) =>
+      mk({ id: "o", engine: "orca", ...orcaBallStatus({ state, outcome, unread }) });
+    for (const state of ["waiting", "blocked"]) {
+      expect(classifyFloatingBallSession(orca(state))).toBe("blocked");
+    }
+    expect(floatingBallRowPresentation(orca("working", "error"))).toMatchObject({
+      kind: "working", dotClass: "bg-cyan-400", actionLabel: "切窗口",
+    });
+    expect(orca("done")).toMatchObject({ isLive: false, state: "completed" });
+    expect(floatingBallStatusSublabel(orca("done")).label).toBe("刚完成");
+    expect(orca("done", "ERROR", false)).toMatchObject({
+      isLive: false, isStickyIssue: true, state: "failed",
+    });
+    expect(classifyFloatingBallSession(orca("done", "failed"))).toBe("failed");
+    expect(classifyFloatingBallSession(
+      mk({ id: "oi", engine: "orca", ...orcaBallStatus({ state: "interrupted", outcome: "cancellation", unread: true }) })
+    )).toBe("interrupted");
+    expect(classifyFloatingBallSession(
+      mk({ id: "or", engine: "orca", ...orcaBallStatus({ state: "done", outcome: "success", unread: true, needsReply: true, isStickyIssue: true }) })
+    )).toBe("needs_reply");
+    expect(classifyFloatingBallSession(
+      mk({ id: "op", engine: "orca", ...orcaBallStatus({ state: "done", outcome: "success", unread: false, needsReply: true, isStickyIssue: true }) })
+    )).toBe("pending_decision");
+    expect(floatingBallRowPresentation(mk({ id: "c", engine: "codex" })).dotClass)
+      .toBe("bg-amber-400");
+  });
+
+  it("only announces new confirmations and actual terminal transitions", () => {
+    expect(ballTransitionNotice("orca", "working", "blocked")).toBe("Orca 等待你的确认");
+    expect(ballTransitionNotice("orca", "blocked", "blocked")).toBeNull();
+    expect(ballTransitionNotice("orca", "working", "failed")).toBe("Orca 任务执行出错");
+    expect(ballTransitionNotice("orca", "working", "interrupted")).toBe("Orca 任务已中断");
+    expect(ballTransitionNotice("orca", "working", "completed", true)).toBe("Orca 等待你的回复");
+    expect(ballTransitionNotice("orca", "working", "completed")).toBe("Orca 任务已完成");
+    expect(ballTransitionNotice("codex", "working", "completed")).toBe("Codex 任务已完成");
+    expect(ballTransitionNotice("codex", undefined, "completed")).toBeNull();
+    expect(ballTransitionNotice("codex", "completed", "completed")).toBeNull();
+  });
+
+  it("deduplicates native Codex before counting or notifying, including Orca main worktrees", () => {
+    const session = {
+      cwd: "C:/repo", title: "test headline", updatedAt: "2026-12-16T04:00:00Z",
+      state: "working" as const, isLive: true, isUnread: false, startedAt: null, preview: "",
+    };
+    const rows = nativeCodexSessions([
+      { ...session, id: "T3-child", cwd: "D:/other" },
+      { ...session, id: "linked", cwd: "D:/Orca/workspace/subdir" },
+      { ...session, id: "main" },
+      { ...session, id: "native", title: "different task" },
+    ], new Set(["t3-child"]), {
+      linkedWorktreePaths: ["d:\\orca\\workspace"],
+      mainWorktreeFingerprints: [{
+        orcaSessionId: "orca-id", normalizedCwd: "c:\\repo", prompt: "", subAgent: "codex",
+        title: session.title, updatedTs: Date.parse(session.updatedAt) / 1000,
+      }],
+    });
+    expect(rows.map(s => s.id)).toEqual(["native"]);
+  });
+
   it("classifies blocked, failed, interrupted, needs_reply, unread, and working states", () => {
     expect(
       classifyFloatingBallSession(mk({ id: "1", state: "blocked", isLive: true }))

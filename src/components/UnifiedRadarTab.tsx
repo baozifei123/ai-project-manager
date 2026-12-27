@@ -61,6 +61,7 @@ import {
   ENGINE_DOT_CLASS,
   ENGINE_NEUTRAL_PILL_CLASS,
   engineShortTag,
+  isWorkbenchActiveInMode,
 } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
@@ -80,6 +81,9 @@ import type {
   AppSettings,
   BookmarkRecord,
   CodexSessionEntry,
+  OrcaAgentSession,
+  OrcaOverview,
+  OrcaRateLimitsSnapshot,
   ProjectView,
   SessionSummaryExtract,
   T3Overview,
@@ -87,6 +91,7 @@ import type {
   T3ThreadEntry,
 } from "../types";
 import { BookmarkEditorModal } from "./BookmarkEditorModal";
+import { OrcaSessionPreviewDrawer } from "./orca/OrcaSessionPreviewDrawer";
 import type { ConfirmState } from "./ConfirmModal";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
 import { InlineSelectPopover } from "./InlineSelectPopover";
@@ -180,6 +185,8 @@ export function UnifiedRadarTab({
 }: UnifiedRadarTabProps) {
   const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
   const [codexSessions, setCodexSessions] = useState<CodexSessionEntry[] | null>(null);
+  const [orcaOverview, setOrcaOverview] = useState<OrcaOverview | null>(null);
+  const [orcaRateLimits, setOrcaRateLimits] = useState<OrcaRateLimitsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastPulseAt, setLastPulseAt] = useState<string>("");
   const [engineFilter, setEngineFilter] = useState<AiEngine | "all">("all");
@@ -259,6 +266,18 @@ export function UnifiedRadarTab({
                 .then((res) => setCodexSessions(res))
                 .catch(() => {})
             : Promise.resolve(),
+          enabledEngines.includes("orca")
+            ? api
+                .getOrcaOverview(!silent)
+                .then((res) => setOrcaOverview(res))
+                .catch(() => {})
+            : Promise.resolve(),
+          enabledEngines.includes("orca") && isWorkbenchActiveInMode("orca", settings)
+            ? api
+                .getOrcaRateLimits(!silent)
+                .then((res) => setOrcaRateLimits(res))
+                .catch(() => {})
+            : Promise.resolve(),
         ]);
         const now = new Date();
         setLastPulseAt(
@@ -296,7 +315,7 @@ export function UnifiedRadarTab({
       if (document.visibilityState === "visible" && debounce == null &&
           Date.now() - lastRefresh.current >= 15_000) void refreshAll(true, !event);
     };
-    const unlisteners = ["t3-state-changed", "archive-changed", "agent-stealth-changed"]
+    const unlisteners = ["t3-state-changed", "orca-state-changed", "archive-changed", "agent-stealth-changed"]
       .map((event) => listen(event, schedule).catch(() => undefined));
     const timer = window.setInterval(refreshVisible, HEARTBEAT_MS);
     window.addEventListener("focus", refreshVisible);
@@ -319,6 +338,14 @@ export function UnifiedRadarTab({
     return map;
   }, [t3Overview]);
 
+  const orcaSessionMap = useMemo(() => {
+    const map = new Map<string, OrcaAgentSession>();
+    for (const s of orcaOverview?.sessions ?? []) {
+      map.set(s.orcaSessionId, s);
+    }
+    return map;
+  }, [orcaOverview]);
+
   const body = useDeepBody(query);
   const search = useSessionSearch({
     query,
@@ -335,9 +362,10 @@ export function UnifiedRadarTab({
         stealthOverview,
         t3Overview,
         codexSessions,
+        orcaOverview,
         enabledEngines,
       }),
-    [projects, stealthOverview, t3Overview, codexSessions, enabledEngines],
+    [projects, stealthOverview, t3Overview, codexSessions, orcaOverview, enabledEngines],
   );
 
   const sessions = useMemo(
@@ -439,24 +467,32 @@ export function UnifiedRadarTab({
     }
     return map;
   }, [enriched]);
+  // In single-workbench mode (Orca / T3 primary), hide the non-primary host's daily cards from
+  // the default "all" view unless the user is actively searching or explicitly selects that engine pill.
+  const modeSessions = useMemo(() => {
+    if (engineFilter !== "all" || deferredQuery.trim().length > 0) {
+      return sessions;
+    }
+    return sessions.filter((s) => isWorkbenchActiveInMode(s.engine, settings));
+  }, [sessions, engineFilter, deferredQuery, settings]);
   const filtered = useMemo(
     () =>
       view === "favorites"
         ? []
         : filterSessions(
-            sessions,
+            modeSessions,
             view,
             engineFilter,
             deferredQuery,
             project?.projectPath,
             searchHitSet,
           ),
-    [sessions, view, engineFilter, deferredQuery, project, searchHitSet],
+    [modeSessions, view, engineFilter, deferredQuery, project, searchHitSet],
   );
   const otherStatusMatches = useMemo(() => {
     if (!deferredQuery.trim() || view === "all" || view === "favorites") return 0;
     const allCount = filterSessions(
-      sessions,
+      modeSessions,
       "all",
       engineFilter,
       deferredQuery,
@@ -464,7 +500,7 @@ export function UnifiedRadarTab({
       searchHitSet,
     ).length;
     return Math.max(0, allCount - filtered.length);
-  }, [sessions, view, engineFilter, deferredQuery, project, searchHitSet, filtered.length]);
+  }, [modeSessions, view, engineFilter, deferredQuery, project, searchHitSet, filtered.length]);
   const projectFilterOptions = useMemo(() => {
     const map = new Map<string, { key: string; projectPath: string; projectName: string; count: number }>();
     for (const s of sessions) {
@@ -799,10 +835,14 @@ export function UnifiedRadarTab({
             />
           )}
           <span
-            className={`inline-flex w-16 shrink-0 items-center justify-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${ENGINE_NEUTRAL_PILL_CLASS}`}
+            className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+              s.engine === "orca" && s.orcaSubAgent ? "min-w-16" : "w-16"
+            } ${ENGINE_NEUTRAL_PILL_CLASS}`}
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ENGINE_DOT_CLASS[s.engine]}`} />
-            {engineShortTag(s.engine)}
+            {s.engine === "orca" && s.orcaSubAgent
+              ? `Orca·${s.orcaSubAgent === "antigravity" ? "AGY" : s.orcaSubAgent}`
+              : engineShortTag(s.engine)}
           </span>
           <div className="min-w-[min(100%,180px)] flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1190,13 +1230,120 @@ export function UnifiedRadarTab({
 
   const days = staleDays(settings);
   const viewCounts = useMemo(
-    () => countSessionViews(sessions, engineFilter, project?.projectPath),
-    [sessions, engineFilter, project]
+    () => countSessionViews(modeSessions, engineFilter, project?.projectPath),
+    [modeSessions, engineFilter, project]
   );
   const allCount = viewCounts.all;
   const attentionCount = viewCounts.attention;
   const desktopCount = viewCounts.desktop;
   const renderDetail = (s: UnifiedRadarSession, headerNav: ReactNode) => {
+    const orcaSession = s.engine === "orca" ? orcaSessionMap.get(s.rawId) : undefined;
+    if (orcaSession) {
+      const bm = findSessionBookmark(bookmarkIndex, s);
+      return (
+        <OrcaSessionPreviewDrawer
+          session={orcaSession}
+          online={Boolean(orcaOverview?.online)}
+          headerActions={headerNav}
+          isBookmarked={Boolean(bm)}
+          onToggleBookmark={() => {
+            if (bm) {
+              void api
+                .removeBookmark("session", bm.entityKey)
+                .then(() => {
+                  void reloadBookmarks();
+                  onToast("已取消收藏", "info");
+                })
+                .catch((e) => onToast(String(e), "error"));
+            } else {
+              void api
+                .upsertBookmark(buildSessionBookmarkInput(s))
+                .then(() => {
+                  void reloadBookmarks();
+                  onToast("已加入本地收藏夹", "success");
+                })
+                .catch((e) => onToast(String(e), "error"));
+            }
+          }}
+          onArchiveToggle={() => {
+            void runArchive(
+              {
+                archive: !orcaSession.isLocalArchived,
+                sessions: [{ engine: "orca", id: orcaSession.orcaSessionId }],
+                exact: true,
+              },
+              onToast,
+              () => void refreshAll(true, false),
+            );
+          }}
+          onRecordProgress={
+            onRecordSessionProgress
+              ? (os) => {
+                  onRecordSessionProgress({
+                    sessionId: os.orcaSessionId,
+                    sessionName: os.title,
+                    projectPath: os.projectPath || os.repoPath || os.worktreePath,
+                    projectId: os.projectId,
+                    engine: "orca",
+                    isRunning: os.state === "working",
+                  });
+                }
+              : undefined
+          }
+          onStartRelay={
+            onStartRelay
+              ? (os) => {
+                  const targetProj =
+                    (os.projectId ? projects.find((p) => p.id === os.projectId) : null) ||
+                    projects.find(
+                      (p) =>
+                        normalizeWinPathKey(p.path) ===
+                        normalizeWinPathKey(os.projectPath || os.repoPath || os.worktreePath),
+                    );
+                  if (!targetProj) {
+                    onToast("该 Orca 会话未归属已纳管项目，无法发起跨引擎接力", "info");
+                    return;
+                  }
+                  onStartRelay({
+                    project: targetProj,
+                    sourceEngine: "orca",
+                    sourceSessionId: os.orcaSessionId,
+                    sourceSessionTitle: os.title,
+                    sourcePreviewFallback: os.lastAssistantMessage || os.prompt,
+                  });
+                }
+              : undefined
+          }
+          onRelayToT3={
+            onStartRelay && enabledEngines.includes("t3")
+              ? (os) => {
+                  const targetProj =
+                    (os.projectId ? projects.find((p) => p.id === os.projectId) : null) ||
+                    projects.find(
+                      (p) =>
+                        normalizeWinPathKey(p.path) ===
+                        normalizeWinPathKey(os.projectPath || os.repoPath || os.worktreePath),
+                    );
+                  if (!targetProj) {
+                    onToast("该 Orca 会话未归属已纳管项目，无法转交 T3", "info");
+                    return;
+                  }
+                  onStartRelay({
+                    project: targetProj,
+                    sourceEngine: "orca",
+                    sourceSessionId: os.orcaSessionId,
+                    sourceSessionTitle: os.title,
+                    sourcePreviewFallback: os.lastAssistantMessage || os.prompt,
+                    preferredTargetEngine: "t3",
+                  });
+                }
+              : undefined
+          }
+          onSentMessage={() => void refreshAll(true, false)}
+          onToast={onToast}
+        />
+      );
+    }
     const thread = s.t3ThreadId && t3ThreadMap.get(s.t3ThreadId);
     if (thread) return (
       <T3ThreadPreviewDrawer
@@ -1223,6 +1370,29 @@ export function UnifiedRadarTab({
                   projectPath: th.workspaceRoot,
                   engine: "t3",
                   isRunning: th.isRunning,
+                });
+              }
+            : undefined
+        }
+        onRelayToOrca={
+          onStartRelay && enabledEngines.includes("orca")
+            ? (th) => {
+                const targetProj = projects.find(
+                  (p) =>
+                    normalizeWinPathKey(p.path) ===
+                    normalizeWinPathKey(th.workspaceRoot),
+                );
+                if (!targetProj) {
+                  onToast("该 T3 线程未归属已纳管项目，无法发起转交", "info");
+                  return;
+                }
+                onStartRelay({
+                  project: targetProj,
+                  sourceEngine: "t3",
+                  sourceT3ThreadId: th.threadId,
+                  sourceSessionTitle: th.title,
+                  sourcePreviewFallback: `${th.provider}${th.model ? ` · ${th.model}` : ""}`,
+                  preferredTargetEngine: "orca",
                 });
               }
             : undefined
@@ -1360,6 +1530,41 @@ export function UnifiedRadarTab({
                 <Sparkles className="h-3 w-3" /> 写入进展
               </button>
             )}
+            {onStartRelay && enabledEngines.includes("orca") && s.engine !== "orca" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetProj =
+                    (s.projectId ? projects.find((p) => p.id === s.projectId) : null) ||
+                    (s.projectPath
+                      ? projects.find(
+                          (p) =>
+                            normalizeWinPathKey(p.path) ===
+                            normalizeWinPathKey(s.projectPath!),
+                        )
+                      : null);
+                  if (!targetProj) {
+                    onToast("该会话未归属已纳管项目，无法转交 Orca", "info");
+                    return;
+                  }
+                  onStartRelay({
+                    project: targetProj,
+                    sourceEngine: s.engine,
+                    sourceSessionId: s.sessionId ?? s.rawId,
+                    sourceJobId: s.jobId,
+                    sourceT3ThreadId: s.t3ThreadId,
+                    sourceCodexRolloutPath: s.codexRolloutPath,
+                    sourceSessionTitle: s.title,
+                    sourcePreviewFallback: summary || s.preview,
+                    preferredTargetEngine: "orca",
+                  });
+                }}
+                title="提取此会话摘要并预选 Orca 发起跨引擎接力"
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+              >
+                <ArrowLeftRight className="h-3 w-3" /> 转交 Orca
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
@@ -1420,7 +1625,7 @@ export function UnifiedRadarTab({
                 </strong>
                 <span className="ml-0.5">条</span>
               </span>
-              {attentionCount > 0 && (
+                {attentionCount > 0 && (
                 <>
                   <span className="opacity-45">·</span>
                   <span className="inline-flex items-center gap-1 font-medium text-[var(--tone-ok)]">
@@ -1429,6 +1634,61 @@ export function UnifiedRadarTab({
                   </span>
                 </>
               )}
+              {enabledEngines.includes("orca") &&
+                isWorkbenchActiveInMode("orca", settings) &&
+                orcaRateLimits?.online &&
+                orcaRateLimits.providers.some((p) => p.status === "ok") && (
+                  <>
+                    <span className="opacity-45">·</span>
+                    <div className="hidden items-center gap-1.5 sm:inline-flex">
+                      {orcaRateLimits.providers
+                        .filter((p) => p.status === "ok" && (p.session || p.weekly))
+                        .map((p) => {
+                          const sPct = p.session ? Math.round(p.session.usedPercent) : null;
+                          const wPct = p.weekly ? Math.round(p.weekly.usedPercent) : null;
+                          const maxPct = Math.max(sPct ?? 0, wPct ?? 0);
+                          const label =
+                            p.provider === "antigravity"
+                              ? "AGY"
+                              : p.provider === "codex"
+                              ? "Codex"
+                              : p.provider;
+                          const cls =
+                            maxPct >= 95
+                              ? "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300"
+                              : maxPct >= 80
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]";
+                          return (
+                            <span
+                              key={p.provider}
+                              title={`${p.provider}${p.accountEmail ? ` (${p.accountEmail})` : ""} · 来自 Orca 实时配额`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}
+                            >
+                              <span className="font-sans font-medium">{label}</span>
+                              {sPct !== null && <span>5h:{sPct}%</span>}
+                              {wPct !== null && <span>周:{wPct}%</span>}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  </>
+                )}
+              {enabledEngines.includes("orca") &&
+                orcaOverview &&
+                !orcaOverview.online &&
+                orcaOverview.fromCache &&
+                (engineFilter === "orca" || orcaOverview.sessions.length > 0) && (
+                  <>
+                    <span className="opacity-45">·</span>
+                    <span
+                      title={orcaOverview.error || "Orca 当前离线，展示 ULTE 历史快照"}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400"
+                    >
+                      Orca 离线（ULTE 快照）
+                    </span>
+                  </>
+                )}
               {lastPulseAt && (
                 <>
                   <span className="hidden opacity-45 sm:inline">·</span>
@@ -1540,21 +1800,32 @@ export function UnifiedRadarTab({
             <div className="flex flex-wrap items-center gap-1">
               {(["all" as const, ...enabledEngines]).map((e) => {
                 const active = engineFilter === e;
+                const isHistoryHost =
+                  e !== "all" && !isWorkbenchActiveInMode(e, settings);
                 return (
                   <button
                     key={e}
                     type="button"
                     aria-pressed={active}
                     onClick={() => setEngineFilter(e)}
+                    title={
+                      isHistoryHost
+                        ? "当前处于单主力模式，点击可随时查看该工作台的历史会话并接力"
+                        : undefined
+                    }
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                       active
                         ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : isHistoryHost
+                        ? "text-[var(--text-muted)]/75 hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {e !== "all" && (
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[e]}`}
+                        className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[e]} ${
+                          isHistoryHost ? "opacity-55" : ""
+                        }`}
                       />
                     )}
                     {e === "all"
@@ -1563,6 +1834,8 @@ export function UnifiedRadarTab({
                       ? "Claude"
                       : e === "codex"
                       ? "Codex"
+                      : isHistoryHost
+                      ? `${e.toUpperCase()}·历史`
                       : e.toUpperCase()}
                   </button>
                 );

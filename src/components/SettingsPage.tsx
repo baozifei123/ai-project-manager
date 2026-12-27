@@ -12,7 +12,11 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { getEnabledEngines } from "../lib/aiEngine";
+import {
+  ENGINE_DOT_CLASS,
+  getEnabledEngines,
+  resolvePrimaryWorkbench,
+} from "../lib/aiEngine";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "../lib/pageCache";
 import { hasSessionSyncChanges, undoSessionLinkageSync } from "../lib/sessionLinkage";
 import { playSubtleChime } from "../lib/subtleAudio";
@@ -23,6 +27,11 @@ import type {
   AutostartStatus,
   CodexCliStatus,
   IgnoredDirectory,
+  OrcaCleanupPreview,
+  OrcaCleanupRules,
+  OrcaCliStatus,
+  OrcaInstalledAgent,
+  OrcaRateLimitsSnapshot,
   ScanRoot,
   SpotlightShortcutStatus,
   T3CliStatus,
@@ -62,6 +71,12 @@ export function SettingsPage({
   const [agyCli, setAgyCli] = useState<AgyCliStatus | null>(null);
   const [t3Cli, setT3Cli] = useState<T3CliStatus | null>(null);
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
+  const [orcaCli, setOrcaCli] = useState<OrcaCliStatus | null>(null);
+  const [orcaAgents, setOrcaAgents] = useState<OrcaInstalledAgent[]>([]);
+  const [orcaCleanupRules, setOrcaCleanupRules] = useState<OrcaCleanupRules | null>(null);
+  const [orcaCleanupPreview, setOrcaCleanupPreview] = useState<OrcaCleanupPreview | null>(null);
+  const [orcaCleanupBusy, setOrcaCleanupBusy] = useState(false);
+  const [orcaRateLimits, setOrcaRateLimits] = useState<OrcaRateLimitsSnapshot | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [spotlightStatus, setSpotlightStatus] =
     useState<SpotlightShortcutStatus | null>(null);
@@ -110,6 +125,7 @@ export function SettingsPage({
   const agyEnabled = enabledEngines.includes("agy");
   const t3Enabled = enabledEngines.includes("t3");
   const codexEnabled = enabledEngines.includes("codex");
+  const orcaEnabled = enabledEngines.includes("orca");
 
   const handleToggleEnabledEngine = (engine: AiEngine) => {
     const current = getEnabledEngines(draft);
@@ -137,8 +153,20 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, tokStats, teleSt, autostartSt, agySt, t3St, codexSt] =
-        await Promise.all([
+      const [
+        r,
+        ig,
+        tokStats,
+        teleSt,
+        autostartSt,
+        agySt,
+        t3St,
+        codexSt,
+        orcaSt,
+        orcaAgList,
+        orcaCleanRules,
+        orcaQuotas,
+      ] = await Promise.all([
           api.listScanRoots(),
           api.listIgnoredDirectories(),
           api.getTokenCacheStats().catch(() => null),
@@ -147,6 +175,10 @@ export function SettingsPage({
           api.getAgyCliStatus().catch(() => null),
           api.getT3CliStatus().catch(() => null),
           api.getCodexCliStatus().catch(() => null),
+          api.getOrcaStatus().catch(() => null),
+          api.listOrcaInstalledAgents().catch(() => []),
+          api.getOrcaCleanupRules().catch(() => null),
+          api.getOrcaRateLimits(false).catch(() => null),
         ]);
       setRoots(r);
       setIgnored(ig);
@@ -156,6 +188,10 @@ export function SettingsPage({
       setAgyCli(agySt);
       setT3Cli(t3St);
       setCodexCli(codexSt);
+      setOrcaCli(orcaSt);
+      setOrcaAgents(orcaAgList);
+      setOrcaCleanupRules(orcaCleanRules);
+      setOrcaRateLimits(orcaQuotas);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -339,7 +375,7 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
             {(
               [
                 {
@@ -387,6 +423,22 @@ export function SettingsPage({
                           ? codexCli.version || "codex 已安装"
                           : "未检测到 Codex",
                         title: codexCli.binaryPath ?? "未检测到 codex CLI",
+                      }
+                    : null,
+                },
+                {
+                  id: "orca" as AiEngine,
+                  title: "Orca",
+                  desc: "官方 orca --json 协议接入多 Agent 会话、原地追问与 ULTE 缓存",
+                  cliPill: orcaCli
+                    ? {
+                        ok: orcaCli.available,
+                        text: orcaCli.online
+                          ? "Orca 在线"
+                          : orcaCli.available
+                          ? "Orca CLI 已装（离线）"
+                          : "未检测到 Orca",
+                        title: orcaCli.resolvedPath ?? orcaCli.error ?? "未检测到 orca.exe",
                       }
                     : null,
                 },
@@ -467,7 +519,7 @@ export function SettingsPage({
             })}
           </div>
 
-          {(agyEnabled || t3Enabled || codexEnabled) && (
+          {(agyEnabled || t3Enabled || codexEnabled || orcaEnabled) && (
           <div className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-3.5 text-xs sm:grid-cols-2">
             {agyEnabled && (
             <>
@@ -815,6 +867,335 @@ export function SettingsPage({
                 placeholder="留空即跟随 config.toml 默认模型，如 gpt-5.4"
                 className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
               />
+            </div>
+            </>
+            )}
+
+            {orcaEnabled && (
+            <>
+            <div className="sm:col-span-2">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca CLI 可执行文件路径覆写（留空自动探测 ORCA_CLI_COMMAND / PATH / 默认安装路径）
+              </label>
+              <input
+                type="text"
+                value={draft.orcaCliPath ?? ""}
+                onChange={(e) =>
+                  setDraft({ ...draft, orcaCliPath: e.target.value })
+                }
+                onBlur={() => commitIfChanged("orcaCliPath")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                placeholder={orcaCli?.resolvedPath || "留空即自动探测 orca.exe"}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca 启动默认 Agent (--agent，留空跟随 Orca 默认)
+              </label>
+              <select
+                value={draft.orcaDefaultAgent ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    orcaDefaultAgent: e.target.value,
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 Orca 默认设置</option>
+                {orcaAgents.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.name} ({ag.id}){ag.isDefault ? " · 默认" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
+                Orca 启动默认界面 (--surface，留空跟随 Orca 偏好)
+              </label>
+              <select
+                value={draft.orcaDefaultSurface ?? ""}
+                onChange={(e) => {
+                  const next: AppSettings = {
+                    ...draft,
+                    orcaDefaultSurface: e.target
+                      .value as AppSettings["orcaDefaultSurface"],
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              >
+                <option value="">跟随 Orca 默认偏好</option>
+                <option value="chat">chat（结构化对话）</option>
+                <option value="terminal">terminal（终端模式）</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2 space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2.5">
+              {t3Enabled && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)]/60 pb-2">
+                  <div>
+                    <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                      主力工作台模式（无损随时换挡）
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      仅切换默认发起、雷达聚焦与阶段联动对象。悬浮窗始终监控已启用且打开显示开关的引擎，两边历史全文检索与复盘始终保留。
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                    {(
+                      [
+                        { id: "orca", label: "Orca 主力", dot: ENGINE_DOT_CLASS.orca },
+                        { id: "t3", label: "T3 主力", dot: ENGINE_DOT_CLASS.t3 },
+                        { id: "dual", label: "双开并行", dot: "bg-emerald-500" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = resolvePrimaryWorkbench(draft) === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const next: AppSettings = {
+                              ...draft,
+                              primaryWorkbench: opt.id,
+                              t3ArchiveMode: opt.id === "orca",
+                            };
+                            setDraft(next);
+                            handleSaveSettings(next);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                            active
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-2xs"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                    项目阶段变更时自动联动 Orca 侧边栏显示 / 隐藏
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                    仅在手动切换阶段时触发官方 orca repo hide/unhide，不做后台定时覆盖
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={draft.orcaAutoSyncStage ?? true}
+                  onChange={(e) => {
+                    const next: AppSettings = {
+                      ...draft,
+                      orcaAutoSyncStage: e.target.checked,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                  }}
+                  className="h-4 w-4 rounded accent-[var(--accent-solid)]"
+                />
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2">
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  分层同步：Active 登记并常显，Standby 登记并隐藏，Archived 跳过导入（若已在 Orca 则自动隐藏）
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!orcaCli?.online}
+                    onClick={async () => {
+                      try {
+                        const rep = await api.syncProjectsToOrca({
+                          stage: "active_and_standby",
+                          syncVisibility: true,
+                        });
+                        onToast(rep.message, rep.ok ? "success" : "error");
+                      } catch (e) {
+                        onToast(`分层同步到 Orca 失败: ${String(e)}`, "error");
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 disabled:opacity-45 dark:text-cyan-300"
+                  >
+                    分层同步并对齐隐藏
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!orcaCli?.online}
+                    onClick={async () => {
+                      try {
+                        const rep = await api.syncProjectsToOrca({
+                          stage: "active",
+                          syncVisibility: true,
+                        });
+                        onToast(rep.message, rep.ok ? "success" : "error");
+                      } catch (e) {
+                        onToast(`同步到 Orca 失败: ${String(e)}`, "error");
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] disabled:opacity-45"
+                  >
+                    仅同步 Active
+                  </button>
+                </div>
+              </div>
+
+              {/* Phase 2 P0: Orca native workspace cleanup thin controls */}
+              <div className="space-y-1.5 border-t border-[var(--border-hairline)]/60 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                      Orca 原生 Worktree 安全清理（薄封装官方规则）
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      保护边界：{orcaCleanupRules?.keepWhen || "any-local-files"}（有本地未提交/未跟踪改动绝不删除）
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!orcaCli?.online || orcaCleanupBusy}
+                      onClick={async () => {
+                        setOrcaCleanupBusy(true);
+                        try {
+                          const prev = await api.previewOrcaWorkspaceCleanup();
+                          setOrcaCleanupPreview(prev);
+                          onToast(
+                            prev.online
+                              ? `预演完成：可清理 ${prev.removableCount} 个，保留 ${prev.keptCount} 个`
+                              : `预览失败：${prev.error || "Orca 离线"}`,
+                            prev.online ? "info" : "error"
+                          );
+                        } catch (e) {
+                          onToast(`预演失败: ${String(e)}`, "error");
+                        } finally {
+                          setOrcaCleanupBusy(false);
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-45"
+                    >
+                      预演清理
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!orcaCli?.online || orcaCleanupBusy}
+                      onClick={async () => {
+                        setOrcaCleanupBusy(true);
+                        try {
+                          const res = await api.runOrcaWorkspaceCleanup();
+                          onToast(res.message, res.ok ? "success" : "error");
+                          const prev = await api.previewOrcaWorkspaceCleanup();
+                          setOrcaCleanupPreview(prev);
+                        } catch (e) {
+                          onToast(`执行清理失败: ${String(e)}`, "error");
+                        } finally {
+                          setOrcaCleanupBusy(false);
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-45 dark:text-amber-300"
+                    >
+                      执行安全清理
+                    </button>
+                  </div>
+                </div>
+                {orcaCleanupRules && (
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+                    {(
+                      [
+                        { key: "merged", label: "已合并自动清理", val: orcaCleanupRules.merged },
+                        {
+                          key: "unchanged",
+                          label: `无改动超 ${orcaCleanupRules.unchangedAfterDays} 天`,
+                          val: orcaCleanupRules.unchanged,
+                        },
+                        {
+                          key: "inactive",
+                          label: `不活跃超 ${orcaCleanupRules.inactiveAfterDays} 天`,
+                          val: orcaCleanupRules.inactive,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <label key={item.key} className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          disabled={orcaCleanupBusy}
+                          checked={item.val}
+                          onChange={async (e) => {
+                            setOrcaCleanupBusy(true);
+                            try {
+                              const nextRules = await api.setOrcaCleanupRule(
+                                item.key,
+                                e.target.checked
+                              );
+                              setOrcaCleanupRules(nextRules);
+                              onToast(`已更新 Orca 清理规则：${item.label}`, "success");
+                            } catch (err) {
+                              onToast(`更新清理规则失败: ${String(err)}`, "error");
+                            } finally {
+                              setOrcaCleanupBusy(false);
+                            }
+                          }}
+                          className="rounded"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {orcaCleanupPreview && orcaCleanupPreview.online && (
+                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-[10px] text-[var(--text-muted)]">
+                    最近预演：可清理{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {orcaCleanupPreview.removableCount}
+                    </strong>{" "}
+                    个 · 保留 {orcaCleanupPreview.keptCount} 个
+                  </div>
+                )}
+              </div>
+
+              {/* Phase 2 P0: Orca live provider rate-limits pass-through */}
+              {orcaRateLimits?.online &&
+                orcaRateLimits.providers.some((p) => p.status === "ok") && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      实时模型配额（透传自 Orca）
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {orcaRateLimits.providers
+                        .filter((p) => p.status === "ok" && (p.session || p.weekly))
+                        .map((p) => {
+                          const sPct = p.session ? Math.round(p.session.usedPercent) : null;
+                          const wPct = p.weekly ? Math.round(p.weekly.usedPercent) : null;
+                          return (
+                            <span
+                              key={p.provider}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                            >
+                              <span className="font-sans font-medium text-[var(--text-primary)]">
+                                {p.provider === "antigravity" ? "Antigravity" : p.provider}
+                              </span>
+                              {sPct !== null && <span>5h {sPct}%</span>}
+                              {wPct !== null && <span>周 {wPct}%</span>}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
             </div>
             </>
             )}
@@ -1344,7 +1725,7 @@ export function SettingsPage({
                   后台会话桌面通知提醒
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  当后台 Claude 会话进入等待确认（blocked）或执行完成时，弹出 Windows 桌面通知（悬浮球同步亮灯）
+                  悬浮窗监控的会话需要确认、执行完成或出错时，弹出 Windows 桌面通知
                 </div>
               </div>
               <input
