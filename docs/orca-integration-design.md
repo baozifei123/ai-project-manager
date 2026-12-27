@@ -274,3 +274,29 @@ Orca 官方状态为 `working` / `blocked` / `waiting` / `done`（其中 `blocke
 | **M2 · IPC、搜索与去重聚合** | `commands.rs`/`lib.rs`/`api.ts`/`types.ts` 四处同步、`session_search.rs` Orca FTS5 索引、`floating_ball.rs`、两级去重核心逻辑 | `cargo test` + `pnpm typecheck` + 去重边界单测（L1 派生 Worktree + L2 保守时间窗） |
 | **M3 · 前端五引擎 UI 闭环** | `aiEngine.ts`、`unifiedRadar.ts`、`OrcaSessionPreviewDrawer.tsx`、`UnifiedRadarTab`、`FloatingBallPage`、`SpotlightPage`、记进展/接力弹窗、`SettingsPage` | `pnpm typecheck && pnpm test`（状态映射、雷达合并、筛选归档 Vitest 用例） |
 | **M4 · `aipm` 控制面与收尾** | `cmd_orca.rs`、聚合命令适配、`docs/AGENT_REFERENCE.md` 锁序/引擎源更新、`clippy` 清零 | `cargo clippy --all-targets -- -D warnings` + `cargo test` + `pnpm typecheck && pnpm test` + 本机 `aipm orca status/list` 实测 |
+
+---
+
+## 8. Phase 2 融合架构：AI-PM × Orca 职责分工与演进蓝图（`v2.35+`）
+
+### 8.1 职责分工宪法（宏观总控 vs 微观执行）
+
+| 层级 | 归属 | 职责边界 |
+| --- | --- | --- |
+| **宏观资产与复盘总控台** | AI 项目管理器（AI-PM） | 跨项目台账与阶段（`Active`/`Standby`/`Archived`/`Inbox`）、全局待改池、Current Focus、进度日志、工程健康（Git/AI Init/CodeGraph）、交付就绪度、复盘与多口径排行、Skills/MCP 资产治理、伴生 CLI 台账、主力工作台模式（`primaryWorkbench: orca \| t3 \| dual`） |
+| **微观并发执行工作台** | Orca（Host） | 多 Agent 并发编码、Git Worktree 隔离、原生 `repo hide/unhide`、原生 26-Agent 会话全文检索（`orca search`）、原生自动清理规则（`workspace cleanup`）、原生多账号配额读数（`account list` `rateLimits`） |
+
+**核心原则**：
+- 严格维持 [ADR-0006](adr/0006-orca-cli-authoritative-protocol.md) 禁止直读写 Orca 内部 SQLite 的红线；所有读写均经由官方 `orca --json` CLI 薄透传。
+- **不重复造 Orca 已做好的重轮子**：Worktree 清理复用 `orca workspace cleanup` / `orca worktree rm`；实时配额复用 `orca account list` `rateLimits`；在线对话深搜优先借力 `orca search`。
+- **写回保守边界**：AI-PM 仅在显式操作或阶段变更单点触发 `repo hide/unhide`（不做后台定时强推）；标已读（`worktree set --read`）随时安全；`--comment` / `--workspace-status` 仅写入派生任务 Worktree，不覆写主工作区看板列。
+
+### 8.2 分批交付清单
+
+- **Phase 2 · P0（`v2.35.0` 落地）**：
+  1. **未读红点同步**：新增 `mark_orca_worktree_read`（薄调 `orca worktree set --worktree <selector> --read --json`），在会话抽屉点击「标已读」、记进展或本地软归档未读 Orca 会话时同步消除 Orca 侧边栏蓝点。
+  2. **Orca 原生 Worktree 清理薄封装**：封装 `get_orca_cleanup_rules`、`set_orca_cleanup_rule`、`preview_orca_workspace_cleanup`、`run_orca_workspace_cleanup` 与 `remove_orca_worktree`（默认禁用 `--force`），同步至设置页薄面板与 `aipm orca cleanup`。
+  3. **实时配额透传桥**：封装 `get_orca_rate_limits`（60s 短缓存，薄调 `orca account list --json` 提取 Antigravity 分桶 + Codex Team 5h/周配额），接入会话脉冲雷达与 `aipm orca quotas`。
+- **Phase 2 · P1（下一批次）**：
+  1. **跨引擎检索融合**：Orca 在线时自动聚合 `orca search` 对话正文与 AI-PM 待改项/进展日志/收藏备注，离线回落本地 ULTE/FTS5。
+  2. **待改池 ↔ Orca 任务闭环桥**：派发待改项到派生 Worktree 时自动写 `worktree set --comment` + `--workspace-status in-progress`；记进展收口时自动勾完待改项 + 置 `completed` & `--read`。

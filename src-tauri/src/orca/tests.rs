@@ -1,5 +1,7 @@
 use super::actions::{
-    build_repo_visibility_args, parse_agent_read_result, parse_search_result, should_hide_in_orca,
+    build_mark_read_args, build_repo_visibility_args, parse_agent_read_result,
+    parse_cleanup_preview_result, parse_cleanup_rules_result, parse_rate_limits_result,
+    parse_search_result, should_hide_in_orca, validate_cleanup_rule_name,
 };
 use super::cli::{
     format_orca_session_address, normalize_orca_session_id, parse_orca_envelope,
@@ -234,4 +236,71 @@ fn parses_repo_hidden_state_and_validates_visibility_args() {
     proj.stage = LifecycleStage::Active;
     proj.is_hidden = true;
     assert!(should_hide_in_orca(&proj));
+}
+
+#[test]
+fn validates_p0_mark_read_cleanup_and_rate_limits_parsers() {
+    assert!(build_mark_read_args("--force").is_err());
+    assert_eq!(
+        build_mark_read_args("id:repo-1::E:/code/a").unwrap(),
+        vec!["worktree", "set", "--worktree", "id:repo-1::E:/code/a", "--read", "--json"]
+    );
+
+    assert_eq!(validate_cleanup_rule_name("merged").unwrap(), "merged");
+    assert_eq!(validate_cleanup_rule_name("bot_workspaces").unwrap(), "bot-workspaces");
+    assert!(validate_cleanup_rule_name("--all").is_err());
+
+    let rules_val = json!({
+        "rules": {
+            "botWorkspaces": { "enabled": true },
+            "merged": { "enabled": true },
+            "unchanged": { "enabled": true, "afterDays": 2 },
+            "inactive": { "enabled": false, "afterDays": 30 },
+            "keepWhen": "any-local-files"
+        }
+    });
+    let rules = parse_cleanup_rules_result(&rules_val);
+    assert!(rules.merged && rules.unchanged && !rules.inactive);
+    assert_eq!(rules.unchanged_after_days, 2);
+    assert_eq!(rules.keep_when, "any-local-files");
+
+    let preview_val = json!({
+        "evaluatedAt": 1798358499582_i64,
+        "rows": [
+            { "worktreeId": "w1", "repoName": "A", "displayName": "main", "path": "E:/a", "evaluation": { "action": "keep", "cause": "not-removable" } },
+            { "worktreeId": "w2", "repoName": "A", "displayName": "feat", "branch": "feat/x", "path": "C:/orca/a/feat", "evaluation": { "action": "delete", "cause": "merged" } }
+        ]
+    });
+    let prev = parse_cleanup_preview_result(&preview_val);
+    assert_eq!(prev.removable_count, 1);
+    assert_eq!(prev.kept_count, 1);
+    assert_eq!(prev.rows.len(), 1);
+    assert_eq!(prev.rows[0].action, "delete");
+
+    let rl_val = json!({
+        "rateLimits": {
+            "antigravity": {
+                "status": "ok",
+                "session": { "usedPercent": 5.0, "windowMinutes": 300, "resetsAt": 1798362297000_i64 },
+                "weekly": { "usedPercent": 41.0, "windowMinutes": 10080, "resetsAt": 1798428327000_i64 },
+                "buckets": [{ "id": "gemini-weekly", "name": "Gemini Weekly", "group": "Gemini", "usedPercent": 41.0, "windowMinutes": 10080 }],
+                "usageMetadata": { "account": { "email": "test@example.com" } }
+            },
+            "codex": {
+                "status": "ok",
+                "planType": "team",
+                "session": { "usedPercent": 0.0, "windowMinutes": 300, "resetDescription": "19:56" },
+                "weekly": { "usedPercent": 12.0, "windowMinutes": 10080 }
+            },
+            "gemini": { "status": "unavailable" }
+        }
+    });
+    let rl = parse_rate_limits_result(&rl_val, 1_798_358_500);
+    assert!(rl.online);
+    assert_eq!(rl.providers.len(), 2);
+    assert_eq!(rl.providers[0].provider, "antigravity");
+    assert_eq!(rl.providers[0].account_email.as_deref(), Some("test@example.com"));
+    assert_eq!(rl.providers[0].buckets.len(), 1);
+    assert_eq!(rl.providers[1].provider, "codex");
+    assert_eq!(rl.providers[1].plan_type.as_deref(), Some("team"));
 }

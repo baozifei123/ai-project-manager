@@ -4730,3 +4730,95 @@ pub async fn sync_projects_to_orca(
     }
     Ok(report)
 }
+
+#[tauri::command]
+pub async fn mark_orca_worktree_read(
+    app: AppHandle,
+    db: State<'_, Database>,
+    worktree_selector: String,
+) -> Result<bool, String> {
+    let db = db.inner().clone();
+    let ok = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::mark_orca_worktree_read(override_path.as_deref(), &worktree_selector)
+    })
+    .await?;
+    if ok {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(ok)
+}
+
+#[tauri::command]
+pub async fn get_orca_cleanup_rules(
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupRules, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::get_orca_cleanup_rules(override_path.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_orca_cleanup_rule(
+    db: State<'_, Database>,
+    rule: String,
+    enabled: bool,
+) -> Result<crate::orca::OrcaCleanupRules, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::set_orca_cleanup_rule(override_path.as_deref(), &rule, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_orca_workspace_cleanup(
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupPreview, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        Ok(crate::orca::preview_orca_workspace_cleanup(
+            override_path.as_deref(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn run_orca_workspace_cleanup(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<crate::orca::OrcaCleanupRunResult, String> {
+    let db = db.inner().clone();
+    let res = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        crate::orca::run_orca_workspace_cleanup(override_path.as_deref())
+    })
+    .await?;
+    if !res.removed.is_empty() {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn get_orca_rate_limits(
+    db: State<'_, Database>,
+    force_refresh: Option<bool>,
+) -> Result<crate::orca::OrcaRateLimitsSnapshot, String> {
+    let db = db.inner().clone();
+    let force = force_refresh.unwrap_or(false);
+    run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        Ok(crate::orca::get_orca_rate_limits(
+            override_path.as_deref(),
+            force,
+        ))
+    })
+    .await
+}

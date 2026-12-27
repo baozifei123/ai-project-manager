@@ -83,6 +83,7 @@ import type {
   CodexSessionEntry,
   OrcaAgentSession,
   OrcaOverview,
+  OrcaRateLimitsSnapshot,
   ProjectView,
   SessionSummaryExtract,
   T3Overview,
@@ -185,6 +186,7 @@ export function UnifiedRadarTab({
   const [t3Overview, setT3Overview] = useState<T3Overview | null>(null);
   const [codexSessions, setCodexSessions] = useState<CodexSessionEntry[] | null>(null);
   const [orcaOverview, setOrcaOverview] = useState<OrcaOverview | null>(null);
+  const [orcaRateLimits, setOrcaRateLimits] = useState<OrcaRateLimitsSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [lastPulseAt, setLastPulseAt] = useState<string>("");
   const [engineFilter, setEngineFilter] = useState<AiEngine | "all">("all");
@@ -268,6 +270,12 @@ export function UnifiedRadarTab({
             ? api
                 .getOrcaOverview(!silent)
                 .then((res) => setOrcaOverview(res))
+                .catch(() => {})
+            : Promise.resolve(),
+          enabledEngines.includes("orca") && isWorkbenchActiveInMode("orca", settings)
+            ? api
+                .getOrcaRateLimits(!silent)
+                .then((res) => setOrcaRateLimits(res))
                 .catch(() => {})
             : Promise.resolve(),
         ]);
@@ -1626,6 +1634,46 @@ export function UnifiedRadarTab({
                   </span>
                 </>
               )}
+              {enabledEngines.includes("orca") &&
+                isWorkbenchActiveInMode("orca", settings) &&
+                orcaRateLimits?.online &&
+                orcaRateLimits.providers.some((p) => p.status === "ok") && (
+                  <>
+                    <span className="opacity-45">·</span>
+                    <div className="hidden items-center gap-1.5 sm:inline-flex">
+                      {orcaRateLimits.providers
+                        .filter((p) => p.status === "ok" && (p.session || p.weekly))
+                        .map((p) => {
+                          const sPct = p.session ? Math.round(p.session.usedPercent) : null;
+                          const wPct = p.weekly ? Math.round(p.weekly.usedPercent) : null;
+                          const maxPct = Math.max(sPct ?? 0, wPct ?? 0);
+                          const label =
+                            p.provider === "antigravity"
+                              ? "AGY"
+                              : p.provider === "codex"
+                              ? "Codex"
+                              : p.provider;
+                          const cls =
+                            maxPct >= 95
+                              ? "border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300"
+                              : maxPct >= 80
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                              : "border-[var(--border-hairline)] bg-[var(--surface-base)] text-[var(--text-muted)]";
+                          return (
+                            <span
+                              key={p.provider}
+                              title={`${p.provider}${p.accountEmail ? ` (${p.accountEmail})` : ""} · 来自 Orca 实时配额`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] leading-none ${cls}`}
+                            >
+                              <span className="font-sans font-medium">{label}</span>
+                              {sPct !== null && <span>5h:{sPct}%</span>}
+                              {wPct !== null && <span>周:{wPct}%</span>}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  </>
+                )}
               {enabledEngines.includes("orca") &&
                 orcaOverview &&
                 !orcaOverview.online &&

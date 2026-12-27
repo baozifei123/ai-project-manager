@@ -3340,3 +3340,77 @@ export interface OrcaSyncProjectsReport {
   failed: string[];
   message: string;
 }
+
+export interface OrcaCleanupRules {
+  botWorkspaces: boolean;
+  merged: boolean;
+  unchanged: boolean;
+  unchangedAfterDays: number;
+  inactive: boolean;
+  inactiveAfterDays: number;
+  automationRuns: boolean;
+  orchestrationWorkers: boolean;
+  keepWhen: string;
+}
+
+export interface OrcaCleanupPreviewRow {
+  worktreeId: string;
+  repoName: string;
+  displayName: string;
+  branch: string | null;
+  path: string;
+  action: string;
+  cause: string;
+}
+
+export interface OrcaCleanupPreview {
+  online: boolean;
+  evaluatedAt: number;
+  removableCount: number;
+  keptCount: number;
+  rows: OrcaCleanupPreviewRow[];
+  error: string | null;
+}
+
+export interface OrcaCleanupRunResult {
+  ok: boolean;
+  removed: string[];
+  kept: string[];
+  failed: string[];
+  message: string;
+}
+
+export interface OrcaRateLimitWindow {
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: number | null;
+  resetDescription: string | null;
+}
+
+export interface OrcaRateLimitBucket {
+  id: string;
+  name: string;
+  group: string;
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: number | null;
+}
+
+export interface OrcaProviderRateLimit {
+  provider: string;
+  status: string;
+  planType: string | null;
+  accountEmail: string | null;
+  session: OrcaRateLimitWindow | null;
+  weekly: OrcaRateLimitWindow | null;
+  buckets: OrcaRateLimitBucket[];
+  error: string | null;
+}
+
+export interface OrcaRateLimitsSnapshot {
+  online: boolean;
+  fromCache: boolean;
+  updatedTs: number;
+  providers: OrcaProviderRateLimit[];
+  error: string | null;
+}

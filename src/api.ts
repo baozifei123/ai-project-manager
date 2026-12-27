@@ -127,6 +127,9 @@ import type {
   UpsertShowcaseOverrideInput,
   TelemetryStatus, ArchiveRequest, ArchiveActionReport,
   OrcaAgentTranscript,
+  OrcaCleanupPreview,
+  OrcaCleanupRules,
+  OrcaCleanupRunResult,
   OrcaCliStatus,
   OrcaFloatingBallSnapshot,
   OrcaFocusRequest,
@@ -135,6 +138,7 @@ import type {
   OrcaLaunchRequest,
   OrcaLaunchResult,
   OrcaOverview,
+  OrcaRateLimitsSnapshot,
   OrcaSearchResult,
   OrcaSendResult,
   OrcaSyncProjectsReport,
@@ -1612,6 +1616,20 @@ export const api = {
     invoke<SessionSummaryExtract>("extract_orca_session_summary", { sessionId }),
   syncProjectsToOrca: (request: OrcaSyncProjectsRequest) =>
     invoke<OrcaSyncProjectsReport>("sync_projects_to_orca", { request }),
+  markOrcaWorktreeRead: (worktreeSelector: string) =>
+    invoke<boolean>("mark_orca_worktree_read", { worktreeSelector }),
+  getOrcaCleanupRules: () =>
+    invoke<OrcaCleanupRules>("get_orca_cleanup_rules"),
+  setOrcaCleanupRule: (rule: string, enabled: boolean) =>
+    invoke<OrcaCleanupRules>("set_orca_cleanup_rule", { rule, enabled }),
+  previewOrcaWorkspaceCleanup: () =>
+    invoke<OrcaCleanupPreview>("preview_orca_workspace_cleanup"),
+  runOrcaWorkspaceCleanup: () =>
+    invoke<OrcaCleanupRunResult>("run_orca_workspace_cleanup"),
+  getOrcaRateLimits: (forceRefresh?: boolean) =>
+    invoke<OrcaRateLimitsSnapshot>("get_orca_rate_limits", {
+      forceRefresh: forceRefresh ?? false,
+    }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

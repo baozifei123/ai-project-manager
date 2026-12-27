@@ -8,8 +8,10 @@ use super::overview::{
     truncate_chars,
 };
 use super::types::{
-    OrcaAgentTranscript, OrcaCliStatus, OrcaFocusRequest, OrcaFocusResult, OrcaInstalledAgent,
-    OrcaLaunchRequest, OrcaLaunchResult, OrcaSearchHit, OrcaSearchResult, OrcaSendResult,
+    OrcaAgentTranscript, OrcaCleanupPreview, OrcaCleanupPreviewRow, OrcaCleanupRules,
+    OrcaCleanupRunResult, OrcaCliStatus, OrcaFocusRequest, OrcaFocusResult, OrcaInstalledAgent,
+    OrcaLaunchRequest, OrcaLaunchResult, OrcaProviderRateLimit, OrcaRateLimitBucket,
+    OrcaRateLimitWindow, OrcaRateLimitsSnapshot, OrcaSearchHit, OrcaSearchResult, OrcaSendResult,
     OrcaSyncProjectsReport, OrcaSyncProjectsRequest, OrcaTranscriptMessage,
 };
 use crate::db::Database;
@@ -1104,6 +1106,416 @@ pub fn sync_single_project_stage_to_orca(
         invalidate_orca_caches();
     }
     Ok(mutated)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 P0: Read-state sync, native workspace cleanup, and live rate-limits
+// ---------------------------------------------------------------------------
+
+const ORCA_RATE_LIMITS_CACHE_TTL_MS: u64 = 60_000;
+
+static RATE_LIMITS_CACHE: std::sync::Mutex<Option<(std::time::Instant, OrcaRateLimitsSnapshot)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn build_mark_read_args(worktree_selector: &str) -> Result<Vec<String>, String> {
+    let sel = validate_worktree_selector(worktree_selector).map_err(|e| e.to_string())?;
+    Ok(vec![
+        "worktree".into(),
+        "set".into(),
+        "--worktree".into(),
+        sel,
+        "--read".into(),
+        "--json".into(),
+    ])
+}
+
+/// Clears the Orca sidebar unread indicator on a worktree via `orca worktree set --read`.
+/// Safe & idempotent; never wakes a closed Orca instance.
+pub fn mark_orca_worktree_read(
+    cli_path_override: Option<&str>,
+    worktree_selector: &str,
+) -> Result<bool, String> {
+    let args = build_mark_read_args(worktree_selector)?;
+    run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())?;
+    invalidate_orca_overview_cache();
+    Ok(true)
+}
+
+pub(crate) fn validate_cleanup_rule_name(rule: &str) -> Result<&'static str, String> {
+    match rule.trim().to_ascii_lowercase().as_str() {
+        "bot-workspaces" | "bot_workspaces" => Ok("bot-workspaces"),
+        "merged" => Ok("merged"),
+        "unchanged" => Ok("unchanged"),
+        "inactive" => Ok("inactive"),
+        "automation-runs" | "automation_runs" => Ok("automation-runs"),
+        "orchestration-workers" | "orchestration_workers" => Ok("orchestration-workers"),
+        other => Err(format!(
+            "未知 Orca 清理规则：{other}（可选：bot-workspaces, merged, unchanged, inactive, automation-runs, orchestration-workers）"
+        )),
+    }
+}
+
+pub(crate) fn parse_cleanup_rules_result(val: &Value) -> OrcaCleanupRules {
+    let root = val.get("rules").unwrap_or(val);
+    let enabled_of = |key: &str| {
+        root.get(key)
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let after_days = |key: &str, default: u32| {
+        root.get(key)
+            .and_then(|v| v.get("afterDays"))
+            .and_then(Value::as_u64)
+            .map(|n| n as u32)
+            .unwrap_or(default)
+    };
+    OrcaCleanupRules {
+        bot_workspaces: enabled_of("botWorkspaces"),
+        merged: enabled_of("merged"),
+        unchanged: enabled_of("unchanged"),
+        unchanged_after_days: after_days("unchanged", 1),
+        inactive: enabled_of("inactive"),
+        inactive_after_days: after_days("inactive", 30),
+        automation_runs: enabled_of("automationRuns"),
+        orchestration_workers: enabled_of("orchestrationWorkers"),
+        keep_when: root
+            .get("keepWhen")
+            .and_then(Value::as_str)
+            .unwrap_or("any-local-files")
+            .to_string(),
+    }
+}
+
+pub fn get_orca_cleanup_rules(cli_path_override: Option<&str>) -> Result<OrcaCleanupRules, String> {
+    let args = vec![
+        "workspace".into(),
+        "cleanup".into(),
+        "rules".into(),
+        "--json".into(),
+    ];
+    let env = run_orca_read_json(cli_path_override, &args).map_err(|e| e.to_string())?;
+    Ok(parse_cleanup_rules_result(&env.result))
+}
+
+pub fn set_orca_cleanup_rule(
+    cli_path_override: Option<&str>,
+    rule: &str,
+    enabled: bool,
+) -> Result<OrcaCleanupRules, String> {
+    let canon = validate_cleanup_rule_name(rule)?;
+    let args = vec![
+        "workspace".into(),
+        "cleanup".into(),
+        "rules".into(),
+        "set".into(),
+        "--rule".into(),
+        canon.to_string(),
+        if enabled { "--on" } else { "--off" }.into(),
+        "--json".into(),
+    ];
+    let env = run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())?;
+    Ok(parse_cleanup_rules_result(&env.result))
+}
+
+pub(crate) fn parse_cleanup_preview_result(val: &Value) -> OrcaCleanupPreview {
+    let evaluated_at = val
+        .get("evaluatedAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let mut rows = Vec::new();
+    let mut removable_count = 0usize;
+    let mut kept_count = 0usize;
+    if let Some(arr) = val.get("rows").and_then(Value::as_array) {
+        for item in arr {
+            let action = item
+                .get("evaluation")
+                .and_then(|e| e.get("action"))
+                .and_then(Value::as_str)
+                .unwrap_or("keep")
+                .to_string();
+            let cause = item
+                .get("evaluation")
+                .and_then(|e| e.get("cause"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if action == "keep" {
+                kept_count += 1;
+            } else {
+                removable_count += 1;
+            }
+            // Only keep non-trivial rows (removable or linked worktrees with a real rule evaluation)
+            // so the preview list stays concise when 70+ main repos are registered.
+            if action != "keep" || cause != "not-removable" {
+                rows.push(OrcaCleanupPreviewRow {
+                    worktree_id: item
+                        .get("worktreeId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    repo_name: item
+                        .get("repoName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    display_name: item
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    branch: item
+                        .get("branch")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    path: item
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    action,
+                    cause,
+                });
+            }
+        }
+    }
+    OrcaCleanupPreview {
+        online: true,
+        evaluated_at,
+        removable_count,
+        kept_count,
+        rows,
+        error: None,
+    }
+}
+
+pub fn preview_orca_workspace_cleanup(cli_path_override: Option<&str>) -> OrcaCleanupPreview {
+    let args = vec![
+        "workspace".into(),
+        "cleanup".into(),
+        "preview".into(),
+        "--json".into(),
+    ];
+    match run_orca_read_json(cli_path_override, &args) {
+        Ok(env) => parse_cleanup_preview_result(&env.result),
+        Err(e) => OrcaCleanupPreview {
+            online: false,
+            error: Some(e.to_string()),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn run_orca_workspace_cleanup(
+    cli_path_override: Option<&str>,
+) -> Result<OrcaCleanupRunResult, String> {
+    let args = vec![
+        "workspace".into(),
+        "cleanup".into(),
+        "run".into(),
+        "--json".into(),
+    ];
+    let env = run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())?;
+    let extract_names = |key: &str| -> Vec<String> {
+        env.result
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .or_else(|| {
+                                v.get("displayName")
+                                    .or_else(|| v.get("path"))
+                                    .or_else(|| v.get("worktreeId"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string)
+                            })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let removed = extract_names("removed");
+    let kept = extract_names("kept");
+    let failed = extract_names("failed");
+    if !removed.is_empty() {
+        invalidate_orca_caches();
+    }
+    let message = format!(
+        "Orca 安全清理完成：已清理 {} 个，保留 {} 个，失败 {} 个",
+        removed.len(),
+        kept.len(),
+        failed.len()
+    );
+    Ok(OrcaCleanupRunResult {
+        ok: failed.is_empty(),
+        removed,
+        kept,
+        failed,
+        message,
+    })
+}
+
+fn parse_rate_limit_window(v: Option<&Value>) -> Option<OrcaRateLimitWindow> {
+    let obj = v?.as_object()?;
+    let used_percent = obj.get("usedPercent").and_then(Value::as_f64)?;
+    let window_minutes = obj
+        .get("windowMinutes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let resets_at = obj.get("resetsAt").and_then(Value::as_i64);
+    let reset_description = obj
+        .get("resetDescription")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some(OrcaRateLimitWindow {
+        used_percent,
+        window_minutes,
+        resets_at,
+        reset_description,
+    })
+}
+
+pub(crate) fn parse_rate_limits_result(val: &Value, now_ts: i64) -> OrcaRateLimitsSnapshot {
+    let Some(rl) = val.get("rateLimits").and_then(Value::as_object) else {
+        return OrcaRateLimitsSnapshot {
+            online: true,
+            from_cache: false,
+            updated_ts: now_ts,
+            providers: Vec::new(),
+            error: None,
+        };
+    };
+    let mut providers = Vec::new();
+    for key in ["antigravity", "codex", "claude", "gemini"] {
+        let Some(entry) = rl.get(key).and_then(Value::as_object) else {
+            continue;
+        };
+        let status = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable")
+            .to_string();
+        let session = parse_rate_limit_window(entry.get("session"));
+        let weekly = parse_rate_limit_window(entry.get("weekly"));
+        let buckets: Vec<OrcaRateLimitBucket> = entry
+            .get("buckets")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|b| {
+                        let id = b.get("id").and_then(Value::as_str)?.to_string();
+                        let name = b
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&id)
+                            .to_string();
+                        let group = b
+                            .get("group")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let used_percent = b.get("usedPercent").and_then(Value::as_f64)?;
+                        let window_minutes = b
+                            .get("windowMinutes")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let resets_at = b.get("resetsAt").and_then(Value::as_i64);
+                        Some(OrcaRateLimitBucket {
+                            id,
+                            name,
+                            group,
+                            used_percent,
+                            window_minutes,
+                            resets_at,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Skip providers that are simply unconfigured / unavailable without any readings.
+        if status == "unavailable" && session.is_none() && weekly.is_none() && buckets.is_empty() {
+            continue;
+        }
+        let account_email = entry
+            .get("usageMetadata")
+            .and_then(|m| m.get("account"))
+            .and_then(|a| a.get("email"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                val.get(key)
+                    .and_then(|p| p.get("systemDefault").or_else(|| p.get("currentAccount")))
+                    .and_then(|a| a.get("email"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        providers.push(OrcaProviderRateLimit {
+            provider: key.to_string(),
+            status,
+            plan_type: entry
+                .get("planType")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            account_email,
+            session,
+            weekly,
+            buckets,
+            error: entry
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        });
+    }
+    OrcaRateLimitsSnapshot {
+        online: true,
+        from_cache: false,
+        updated_ts: now_ts,
+        providers,
+        error: None,
+    }
+}
+
+pub fn get_orca_rate_limits(
+    cli_path_override: Option<&str>,
+    force_refresh: bool,
+) -> OrcaRateLimitsSnapshot {
+    if !force_refresh {
+        if let Ok(guard) = RATE_LIMITS_CACHE.lock() {
+            if let Some((fetched, snap)) = guard.as_ref() {
+                if fetched.elapsed()
+                    < std::time::Duration::from_millis(ORCA_RATE_LIMITS_CACHE_TTL_MS)
+                {
+                    let mut cached = snap.clone();
+                    cached.from_cache = true;
+                    return cached;
+                }
+            }
+        }
+    }
+    let args = vec!["account".into(), "list".into(), "--json".into()];
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match run_orca_read_json(cli_path_override, &args) {
+        Ok(env) => {
+            let snap = parse_rate_limits_result(&env.result, now_ts);
+            if let Ok(mut guard) = RATE_LIMITS_CACHE.lock() {
+                *guard = Some((std::time::Instant::now(), snap.clone()));
+            }
+            snap
+        }
+        Err(e) => OrcaRateLimitsSnapshot {
+            online: false,
+            from_cache: false,
+            updated_ts: now_ts,
+            providers: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
 }
 
 #[cfg(windows)]

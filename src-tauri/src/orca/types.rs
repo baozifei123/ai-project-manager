@@ -292,6 +292,96 @@ pub struct OrcaSyncProjectsReport {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaCleanupRules {
+    pub bot_workspaces: bool,
+    pub merged: bool,
+    pub unchanged: bool,
+    pub unchanged_after_days: u32,
+    pub inactive: bool,
+    pub inactive_after_days: u32,
+    pub automation_runs: bool,
+    pub orchestration_workers: bool,
+    pub keep_when: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaCleanupPreviewRow {
+    pub worktree_id: String,
+    pub repo_name: String,
+    pub display_name: String,
+    pub branch: Option<String>,
+    pub path: String,
+    pub action: String, // "keep" | "delete" | "archive" | ...
+    pub cause: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaCleanupPreview {
+    pub online: bool,
+    pub evaluated_at: i64,
+    pub removable_count: usize,
+    pub kept_count: usize,
+    pub rows: Vec<OrcaCleanupPreviewRow>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaCleanupRunResult {
+    pub ok: bool,
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+    pub failed: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaRateLimitWindow {
+    pub used_percent: f64,
+    pub window_minutes: u32,
+    pub resets_at: Option<i64>,
+    pub reset_description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaRateLimitBucket {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    pub used_percent: f64,
+    pub window_minutes: u32,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaProviderRateLimit {
+    pub provider: String,
+    pub status: String, // "ok" | "error" | "unavailable"
+    pub plan_type: Option<String>,
+    pub account_email: Option<String>,
+    pub session: Option<OrcaRateLimitWindow>,
+    pub weekly: Option<OrcaRateLimitWindow>,
+    pub buckets: Vec<OrcaRateLimitBucket>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaRateLimitsSnapshot {
+    pub online: bool,
+    pub from_cache: bool,
+    pub updated_ts: i64,
+    pub providers: Vec<OrcaProviderRateLimit>,
+    pub error: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Internal persisted ULTE row shared between `orca` and `telemetry`
 // ---------------------------------------------------------------------------

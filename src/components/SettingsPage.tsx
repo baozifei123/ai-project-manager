@@ -27,8 +27,11 @@ import type {
   AutostartStatus,
   CodexCliStatus,
   IgnoredDirectory,
+  OrcaCleanupPreview,
+  OrcaCleanupRules,
   OrcaCliStatus,
   OrcaInstalledAgent,
+  OrcaRateLimitsSnapshot,
   ScanRoot,
   SpotlightShortcutStatus,
   T3CliStatus,
@@ -70,6 +73,10 @@ export function SettingsPage({
   const [codexCli, setCodexCli] = useState<CodexCliStatus | null>(null);
   const [orcaCli, setOrcaCli] = useState<OrcaCliStatus | null>(null);
   const [orcaAgents, setOrcaAgents] = useState<OrcaInstalledAgent[]>([]);
+  const [orcaCleanupRules, setOrcaCleanupRules] = useState<OrcaCleanupRules | null>(null);
+  const [orcaCleanupPreview, setOrcaCleanupPreview] = useState<OrcaCleanupPreview | null>(null);
+  const [orcaCleanupBusy, setOrcaCleanupBusy] = useState(false);
+  const [orcaRateLimits, setOrcaRateLimits] = useState<OrcaRateLimitsSnapshot | null>(null);
   const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
   const [spotlightStatus, setSpotlightStatus] =
     useState<SpotlightShortcutStatus | null>(null);
@@ -146,8 +153,20 @@ export function SettingsPage({
 
   const loadMeta = async () => {
     try {
-      const [r, ig, tokStats, teleSt, autostartSt, agySt, t3St, codexSt, orcaSt, orcaAgList] =
-        await Promise.all([
+      const [
+        r,
+        ig,
+        tokStats,
+        teleSt,
+        autostartSt,
+        agySt,
+        t3St,
+        codexSt,
+        orcaSt,
+        orcaAgList,
+        orcaCleanRules,
+        orcaQuotas,
+      ] = await Promise.all([
           api.listScanRoots(),
           api.listIgnoredDirectories(),
           api.getTokenCacheStats().catch(() => null),
@@ -158,6 +177,8 @@ export function SettingsPage({
           api.getCodexCliStatus().catch(() => null),
           api.getOrcaStatus().catch(() => null),
           api.listOrcaInstalledAgents().catch(() => []),
+          api.getOrcaCleanupRules().catch(() => null),
+          api.getOrcaRateLimits(false).catch(() => null),
         ]);
       setRoots(r);
       setIgnored(ig);
@@ -169,6 +190,8 @@ export function SettingsPage({
       setCodexCli(codexSt);
       setOrcaCli(orcaSt);
       setOrcaAgents(orcaAgList);
+      setOrcaCleanupRules(orcaCleanRules);
+      setOrcaRateLimits(orcaQuotas);
     } catch (err) {
       onToast(`加载配置失败: ${String(err)}`, "error");
     }
@@ -1030,6 +1053,149 @@ export function SettingsPage({
                   </button>
                 </div>
               </div>
+
+              {/* Phase 2 P0: Orca native workspace cleanup thin controls */}
+              <div className="space-y-1.5 border-t border-[var(--border-hairline)]/60 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                      Orca 原生 Worktree 安全清理（薄封装官方规则）
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      保护边界：{orcaCleanupRules?.keepWhen || "any-local-files"}（有本地未提交/未跟踪改动绝不删除）
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!orcaCli?.online || orcaCleanupBusy}
+                      onClick={async () => {
+                        setOrcaCleanupBusy(true);
+                        try {
+                          const prev = await api.previewOrcaWorkspaceCleanup();
+                          setOrcaCleanupPreview(prev);
+                          onToast(
+                            prev.online
+                              ? `预演完成：可清理 ${prev.removableCount} 个，保留 ${prev.keptCount} 个`
+                              : `预览失败：${prev.error || "Orca 离线"}`,
+                            prev.online ? "info" : "error"
+                          );
+                        } catch (e) {
+                          onToast(`预演失败: ${String(e)}`, "error");
+                        } finally {
+                          setOrcaCleanupBusy(false);
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] disabled:opacity-45"
+                    >
+                      预演清理
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!orcaCli?.online || orcaCleanupBusy}
+                      onClick={async () => {
+                        setOrcaCleanupBusy(true);
+                        try {
+                          const res = await api.runOrcaWorkspaceCleanup();
+                          onToast(res.message, res.ok ? "success" : "error");
+                          const prev = await api.previewOrcaWorkspaceCleanup();
+                          setOrcaCleanupPreview(prev);
+                        } catch (e) {
+                          onToast(`执行清理失败: ${String(e)}`, "error");
+                        } finally {
+                          setOrcaCleanupBusy(false);
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-45 dark:text-amber-300"
+                    >
+                      执行安全清理
+                    </button>
+                  </div>
+                </div>
+                {orcaCleanupRules && (
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+                    {(
+                      [
+                        { key: "merged", label: "已合并自动清理", val: orcaCleanupRules.merged },
+                        {
+                          key: "unchanged",
+                          label: `无改动超 ${orcaCleanupRules.unchangedAfterDays} 天`,
+                          val: orcaCleanupRules.unchanged,
+                        },
+                        {
+                          key: "inactive",
+                          label: `不活跃超 ${orcaCleanupRules.inactiveAfterDays} 天`,
+                          val: orcaCleanupRules.inactive,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <label key={item.key} className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          disabled={orcaCleanupBusy}
+                          checked={item.val}
+                          onChange={async (e) => {
+                            setOrcaCleanupBusy(true);
+                            try {
+                              const nextRules = await api.setOrcaCleanupRule(
+                                item.key,
+                                e.target.checked
+                              );
+                              setOrcaCleanupRules(nextRules);
+                              onToast(`已更新 Orca 清理规则：${item.label}`, "success");
+                            } catch (err) {
+                              onToast(`更新清理规则失败: ${String(err)}`, "error");
+                            } finally {
+                              setOrcaCleanupBusy(false);
+                            }
+                          }}
+                          className="rounded"
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {orcaCleanupPreview && orcaCleanupPreview.online && (
+                  <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1.5 text-[10px] text-[var(--text-muted)]">
+                    最近预演：可清理{" "}
+                    <strong className="text-[var(--text-primary)]">
+                      {orcaCleanupPreview.removableCount}
+                    </strong>{" "}
+                    个 · 保留 {orcaCleanupPreview.keptCount} 个
+                  </div>
+                )}
+              </div>
+
+              {/* Phase 2 P0: Orca live provider rate-limits pass-through */}
+              {orcaRateLimits?.online &&
+                orcaRateLimits.providers.some((p) => p.status === "ok") && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2">
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      实时模型配额（透传自 Orca）
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {orcaRateLimits.providers
+                        .filter((p) => p.status === "ok" && (p.session || p.weekly))
+                        .map((p) => {
+                          const sPct = p.session ? Math.round(p.session.usedPercent) : null;
+                          const wPct = p.weekly ? Math.round(p.weekly.usedPercent) : null;
+                          return (
+                            <span
+                              key={p.provider}
+                              className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                            >
+                              <span className="font-sans font-medium text-[var(--text-primary)]">
+                                {p.provider === "antigravity" ? "Antigravity" : p.provider}
+                              </span>
+                              {sPct !== null && <span>5h {sPct}%</span>}
+                              {wPct !== null && <span>周 {wPct}%</span>}
+                            </span>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
             </div>
             </>
             )}

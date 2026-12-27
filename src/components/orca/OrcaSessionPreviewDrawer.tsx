@@ -51,6 +51,30 @@ export function OrcaSessionPreviewDrawer({
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [focusing, setFocusing] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+
+  const worktreeSelector = session.worktreeId
+    ? `id:${session.worktreeId}`
+    : session.worktreePath
+    ? `path:${session.worktreePath}`
+    : null;
+
+  const markReadBestEffort = useCallback(
+    async (notify = false) => {
+      if (!online || !session.unread || !worktreeSelector) return;
+      setMarkingRead(true);
+      try {
+        await api.markOrcaWorktreeRead(worktreeSelector);
+        if (notify) onToast("已同步清除 Orca 侧边栏未读标记", "success");
+        onSentMessage?.();
+      } catch (e) {
+        if (notify) onToast(`清除 Orca 未读失败: ${String(e)}`, "error");
+      } finally {
+        setMarkingRead(false);
+      }
+    },
+    [online, session.unread, worktreeSelector, onSentMessage, onToast]
+  );
 
   const loadMessages = useCallback(async () => {
     setLoading(true);
@@ -205,10 +229,25 @@ export function OrcaSessionPreviewDrawer({
             )}
             唤起 Orca
           </button>
+          {online && session.unread && worktreeSelector && (
+            <button
+              type="button"
+              disabled={markingRead}
+              onClick={() => void markReadBestEffort(true)}
+              title="同步清除 Orca 侧边栏的未读蓝点"
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+            >
+              {markingRead ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+              标已读
+            </button>
+          )}
           {onRecordProgress && (
             <button
               type="button"
-              onClick={() => onRecordProgress(session)}
+              onClick={() => {
+                void markReadBestEffort(false);
+                onRecordProgress(session);
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
             >
               <StickyNote className="h-3 w-3" />
@@ -253,9 +292,14 @@ export function OrcaSessionPreviewDrawer({
           {onArchiveToggle && (
             <button
               type="button"
-              onClick={onArchiveToggle}
+              onClick={() => {
+                if (!session.isLocalArchived) {
+                  void markReadBestEffort(false);
+                }
+                onArchiveToggle();
+              }}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
-              title="本地软归档（不改写 Orca 状态）"
+              title="本地软归档（不改写 Orca 状态；归档时同步清除 Orca 未读蓝点）"
             >
               {session.isLocalArchived ? (
                 <>

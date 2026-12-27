@@ -280,6 +280,109 @@ pub fn handle_orca(
             print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
+        "quotas" => {
+            let snap = orca::get_orca_rate_limits(cli_override.as_deref(), true);
+            let val = json!({
+                "ok": snap.online,
+                "snapshot": snap,
+            });
+            let mut lines = vec![format!(
+                "Orca 实时配额（{}）：",
+                if snap.online { "在线" } else { "离线" }
+            )];
+            for p in &snap.providers {
+                let s5 = p
+                    .session
+                    .as_ref()
+                    .map(|w| format!("5h {:.0}%", w.used_percent))
+                    .unwrap_or_else(|| "-".into());
+                let sw = p
+                    .weekly
+                    .as_ref()
+                    .map(|w| format!("周 {:.0}%", w.used_percent))
+                    .unwrap_or_else(|| "-".into());
+                let acct = p
+                    .account_email
+                    .as_deref()
+                    .map(|e| format!(" ({e})"))
+                    .unwrap_or_default();
+                lines.push(format!("  [{}] {}{} · {} · {}", p.status, p.provider, acct, s5, sw));
+            }
+            if snap.providers.is_empty() {
+                lines.push(format!(
+                    "  无可用配额读数{}",
+                    snap.error
+                        .as_deref()
+                        .map(|e| format!("：{e}"))
+                        .unwrap_or_default()
+                ));
+            }
+            print_output(as_json, &val, &lines.join("\n"));
+            Ok(())
+        }
+        "cleanup" => {
+            let action = args
+                .positionals
+                .first()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| "preview".to_string());
+            match action.as_str() {
+                "rules" => {
+                    let rules = orca::get_orca_cleanup_rules(cli_override.as_deref())?;
+                    let val = json!({ "ok": true, "rules": rules });
+                    let text = format!(
+                        "Orca 自动清理规则：merged={} · unchanged={}({}d) · inactive={}({}d) · bot={} · keepWhen={}",
+                        rules.merged,
+                        rules.unchanged,
+                        rules.unchanged_after_days,
+                        rules.inactive,
+                        rules.inactive_after_days,
+                        rules.bot_workspaces,
+                        rules.keep_when
+                    );
+                    print_output(as_json, &val, &text);
+                    Ok(())
+                }
+                "preview" => {
+                    let prev = orca::preview_orca_workspace_cleanup(cli_override.as_deref());
+                    let val = json!({ "ok": prev.online, "preview": prev });
+                    let mut lines = vec![format!(
+                        "Orca Worktree 清理预演：可清理 {} 个 · 保留 {} 个",
+                        prev.removable_count, prev.kept_count
+                    )];
+                    for r in &prev.rows {
+                        lines.push(format!(
+                            "  [{}] {} / {} ({}) -> {}",
+                            r.action, r.repo_name, r.display_name, r.cause, r.path
+                        ));
+                    }
+                    print_output(as_json, &val, &lines.join("\n"));
+                    Ok(())
+                }
+                "run" => {
+                    if args.has("dry-run") {
+                        let prev = orca::preview_orca_workspace_cleanup(cli_override.as_deref());
+                        let val = json!({ "ok": prev.online, "dryRun": true, "preview": prev });
+                        print_output(
+                            as_json,
+                            &val,
+                            &format!(
+                                "[预演] 将清理 {} 个 Orca Worktree，保留 {} 个",
+                                prev.removable_count, prev.kept_count
+                            ),
+                        );
+                        return Ok(());
+                    }
+                    let res = orca::run_orca_workspace_cleanup(cli_override.as_deref())?;
+                    let val = json!({ "ok": res.ok, "result": res });
+                    print_output(as_json, &val, &res.message);
+                    Ok(())
+                }
+                other => Err(format!(
+                    "未知 cleanup 子动作：{other}（可选：rules, preview, run）"
+                )),
+            }
+        }
         other => Err(format!("未知 orca 子命令：{other}\n\n{}", module_help("orca"))),
     }
 }
