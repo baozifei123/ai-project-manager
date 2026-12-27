@@ -598,3 +598,23 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.52);
 }
+
+/* Keep the DOM order and native table layout for selection, resize and drag.
+   Size estimates apply only before the browser has measured a visible item. */
+@supports (content-visibility: auto) {
+  .pm-lazy-card { --item-height: 236px; }
+  .pm-lazy-thread { --item-height: 68px; }
+  .pm-lazy-radar { --item-height: 72px; }
+  /* Keep containment off individual cells and their contents to avoid table reflow. */
+  .pm-lazy-project:not(:only-of-type) {
+    content-visibility: auto;
+  }
+  .pm-lazy-project + .pm-lazy-project {
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  :is(.pm-lazy-card, .pm-lazy-thread, .pm-lazy-radar):not(:focus-within, :active, [data-reading="true"], :has(details[open])) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto var(--item-height);
+  }
+}

@@ -3450,3 +3450,26 @@ export interface OrcaRateLimitsSnapshot {
   providers: OrcaProviderRateLimit[];
   error: string | null;
 }
+
+interface RadarNativeSession {
+  id: string;
+  sessionId: string | null;
+  shortId: string;
+  name: string | null;
+  cwd: string | null;
+  state: string;
+  isLive: boolean;
+  isUnread: boolean;
+  updatedAt: string | null;
+}
+
+export interface EngineRadarSnapshot {
+  revision: number;
+  claude: RadarNativeSession[];
+  agy: RadarNativeSession[];
+  hiddenCount: number;
+  globalHiddenCount: number;
+  t3: T3FloatingBallSnapshot | null;
+  orca: OrcaFloatingBallSnapshot | null;
+  codex: CodexFloatingBallSession[];
+}

@@ -35,7 +35,9 @@ export function SpotlightPage() {
   const [settings, setSettings] = useState<AppSettings>(
     DEFAULT_SPOTLIGHT_SETTINGS
   );
-  const [initialQuery, setInitialQuery] = useState("");
+  const [initialQuery, setInitialQuery] = useState(
+    () => (window as Window & { __initialSpotlightQuery?: string }).__initialSpotlightQuery ?? "",
+  );
   const [focusNonce, setFocusNonce] = useState(0);
 
   // Transparent frameless viewport with zero scrollbars

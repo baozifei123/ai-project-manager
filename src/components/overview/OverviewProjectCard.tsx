@@ -87,7 +87,7 @@ export const OverviewProjectCard = memo(function OverviewProjectCard({
         e.preventDefault();
         openProjectMenu(p, e.clientX, e.clientY);
       }}
-      className={`pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-[var(--space-card-p)] ${
+      className={`pm-lazy-card pm-card pm-card-interactive group relative flex cursor-pointer flex-col justify-between overflow-hidden rounded-xl border p-[var(--space-card-p)] ${
         alertStatus === "blocked"
           ? "border-l-2 border-l-rose-500"
           : alertStatus === "redline"

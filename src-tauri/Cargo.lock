@@ -36,6 +36,7 @@ version = "2.35.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "memchr",
  "notify",
  "rayon",
@@ -53,6 +54,7 @@ dependencies = [
  "tungstenite",
  "url",
  "uuid",
+ "webview2-com",
  "windows",
  "windows-sys 0.61.2",
  "zip",

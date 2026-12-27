@@ -33,7 +33,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  Fragment,
   createContext,
   memo,
   useContext,
@@ -52,6 +51,37 @@ import {
   useClickVsDoubleClick,
 } from "../lib/clickVsDoubleClick";
 import type { CrossEngineAlertSummary } from "../lib/unifiedRadar";
+// Keep each layout boundary outside the table. Containing individual cells
+// or rows invalidates the entire table during scrolling in WebView2.
+function BatchedProjectTable({ columns, minWidth, children }: {
+  columns: React.ReactElement;
+  minWidth: number;
+  children: React.ReactElement[];
+}) {
+  const size = children.length > 100 ? 20 : 100;
+  return (
+    <div data-testid="overview-table" style={{ minWidth }}>
+      {Array.from({ length: Math.ceil(children.length / size) }, (_, index) => {
+        const batch = children.slice(index * size, (index + 1) * size);
+        return (
+          <div
+            key={index}
+            className="pm-lazy-project"
+            style={{ containIntrinsicBlockSize: `auto ${batch.length * 40}px` }}
+          >
+            <table className="w-full table-fixed border-collapse text-left text-sm">
+              {columns}
+              <tbody className="divide-y divide-[var(--border-hairline)]/70">
+                {batch}
+              </tbody>
+            </table>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 const BatchApplyPresetModal = lazy(() =>
   import("./ai-config/PresetManagerModal").then((m) => ({
     default: m.BatchApplyPresetModal,
@@ -2779,19 +2809,15 @@ const OverviewContent = memo(function OverviewContent({
               }}
               className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-b-xl"
             >
-              <table
-                data-testid="overview-table"
-                style={{ minWidth: `${tableMinWidthPx}px` }}
-                className="w-full table-fixed border-collapse text-left text-sm"
-              >
+              <BatchedProjectTable minWidth={tableMinWidthPx} columns={
                 <colgroup>
                   {batchMode && <col style={{ width: "32px" }} />}
                   {activeTableCols.map(([key]) => (
                     <col key={key} style={colStyleFor(key)} />
                   ))}
                 </colgroup>
-                <tbody className="divide-y divide-[var(--border-hairline)]/70">
-                {groups.map((bucket) => {
+              }>
+                {groups.flatMap((bucket) => {
                   const collapsed =
                     groupBy !== "none" && collapsedGroups.has(bucket.key);
                   const allGroupChecked =
@@ -2804,10 +2830,18 @@ const OverviewContent = memo(function OverviewContent({
                   );
                   const isRenaming =
                     bucket.isCustomGroup && renamingGroup === bucket.label;
-                  return (
-                    <Fragment key={bucket.key}>
-                      {groupBy !== "none" && (
+                  const rows = collapsed ? [] : bucket.items.map((p) => (
+                    <OverviewProjectRow key={p.id} p={p} {...itemProps}
+                      isStarred={Boolean(starredProjectIds?.has(p.id))}
+                      checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
+                      dragOver={dragOverProjectId === p.id}
+                      {...rowProps} menuOpen={projectMenu?.project.id === p.id}
+                    />
+                  ));
+                  if (groupBy === "none") return rows;
+                  const header = (
                         <tr
+                          key={`group-${bucket.key}`}
                           data-testid={`overview-group-header-${bucket.key}`}
                           className="bg-[var(--surface-subtle)]/65 text-xs"
                         >
@@ -2909,21 +2943,10 @@ const OverviewContent = memo(function OverviewContent({
                             </div>
                           </td>
                         </tr>
-                      )}
-                      {!collapsed &&
-                        bucket.items.map((p) => (
-                          <OverviewProjectRow key={p.id} p={p} {...itemProps}
-                            isStarred={Boolean(starredProjectIds?.has(p.id))}
-                            checked={selectedIds.has(p.id)} inspected={inspectedProjectId === p.id}
-                            dragOver={dragOverProjectId === p.id}
-                            {...rowProps} menuOpen={projectMenu?.project.id === p.id}
-                          />
-                        ))}
-                    </Fragment>
                   );
+                  return [header, ...rows];
                 })}
-              </tbody>
-            </table>
+              </BatchedProjectTable>
             </div>
           </div>
         ) : (

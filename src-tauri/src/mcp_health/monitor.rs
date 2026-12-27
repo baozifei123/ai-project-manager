@@ -1,6 +1,6 @@
 use super::{cc_flags, codex, inspect, installed_root, t3code, Report};
 use crate::db::Database;
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, RecursiveMode};
 use serde::Serialize;
 use std::{
     path::{Path, PathBuf},
@@ -97,7 +97,7 @@ pub fn start_monitor(app: tauri::AppHandle, db: Database) {
         let mut t3 = t3_path(&db);
         let (tx, rx) = mpsc::sync_channel(1);
         let _keep_alive = tx.clone();
-        let mut watcher = RecommendedWatcher::new(
+        let mut watcher = crate::fs_event_hub::Subscription::new(
             move |res: notify::Result<Event>| {
                 if let Ok(e) = res {
                     if !e.kind.is_access() && e.paths.iter().any(|p| watch_path(p)) {
@@ -105,7 +105,6 @@ pub fn start_monitor(app: tauri::AppHandle, db: Database) {
                     }
                 }
             },
-            Config::default(),
         )
         .ok();
         let mut watched = Vec::new();

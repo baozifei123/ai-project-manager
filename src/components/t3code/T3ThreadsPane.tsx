@@ -820,7 +820,7 @@ export function T3ThreadsPane({
         data-reading={previewThread?.threadId === t.threadId}
         onClick={(e) => e.shiftKey || e.ctrlKey || e.metaKey ? handleRowClick(t.threadId, e) : togglePreview(t)}
         onContextMenu={(e) => openThreadContextMenu(t, e)}
-        className={`group flex cursor-pointer select-none items-center gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+        className={`pm-lazy-thread group flex cursor-pointer select-none items-center gap-3 rounded-xl border px-3.5 py-2.5 transition ${
           checked || previewThread?.threadId === t.threadId
             ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
             : "border-[var(--border-hairline)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]"

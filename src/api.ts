@@ -83,6 +83,7 @@ import type {
   T3ExportMarkdownReport,
   T3ExportMarkdownRequest,
   T3FloatingBallSnapshot,
+  EngineRadarSnapshot,
   T3ImportProjectsRequest,
   T3SearchResponse,
   SearchOptions,
@@ -1287,6 +1288,7 @@ export const api = {
     invoke<Record<string, number>>("get_t3_context_alert_watermarks"),
   saveT3ContextAlertWatermarks: (watermarks: Record<string, number>) =>
     invoke<void>("save_t3_context_alert_watermarks", { watermarks }),
+  getEngineRadar: () => invoke<EngineRadarSnapshot>("get_engine_radar"),
   getT3FloatingBallSnapshot: (homeOverride?: string | null) =>
     invoke<T3FloatingBallSnapshot>("get_t3_floating_ball_snapshot", {
       homeOverride: homeOverride ?? null,

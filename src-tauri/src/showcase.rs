@@ -729,7 +729,7 @@ fn resolve_skill_dir_path(home: Option<&Path>, raw_dir: &str) -> Option<String> 
     None
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct GitTagInfo {
     name: String,
     semver_key: Option<String>,
@@ -1146,13 +1146,108 @@ pub fn save_showcase_cover(
     db.set_showcase_cover_filename(item_key, item_kind, Some(filename))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct ProjectProbeResult {
-    inferred_category: &'static str,
+    inferred_category: String,
     auto_pitch: Option<String>,
-    pitch_source: &'static str,
+    pitch_source: String,
     local_skill_count: u32,
     tags: Vec<GitTagInfo>,
+}
+
+type StoredProbes=HashMap<String,(String,String,ProjectProbeResult)>;
+
+fn probe_key(pv:&ProjectView)->(String,String) {
+    use std::hash::{DefaultHasher,Hash,Hasher};
+    let root=Path::new(&pv.project.path);
+    let mut hash=DefaultHasher::new();
+    (&pv.project.path,&pv.project.current_focus,&pv.project.display_name,&pv.project.group_name,
+        pv.project.companion_cli.is_some(),pv.health.git.initialized,infer_effective_kind(pv)==ProjectKind::Dev).hash(&mut hash);
+    for a in &pv.delivery.artifacts {a.name.hash(&mut hash);}
+    let mut add=|p:PathBuf|{
+        p.hash(&mut hash);
+        if let Ok(meta)=fs::metadata(p){
+            (meta.len(),meta.modified().ok()).hash(&mut hash);
+        }
+    };
+    for rel in ["package.json","src-tauri/Cargo.toml","Cargo.toml","pyproject.toml","requirements.txt",
+        "README.md","README_zh.md","readme.md","README.zh-CN.md","src-tauri/tauri.conf.json",
+        "vite.config.ts","vite.config.js","next.config.mjs","next.config.ts","next.config.js","index.html","SKILL.md",".claude/skills"] {
+        add(root.join(rel));
+    }
+    if let Ok(entries)=fs::read_dir(root.join(".claude/skills")){
+        for e in entries.flatten(){add(e.path().join("SKILL.md"));}
+    }
+    // Tag changes need not move HEAD. Include loose and packed refs in the key.
+    if let Some((_,git))=crate::telemetry::resolve_git_dirs_fast(root){
+        add(git.join("packed-refs"));
+        let mut dirs=vec![git.join("refs/tags")];
+        while let Some(d)=dirs.pop(){
+            if let Ok(entries)=fs::read_dir(d){
+                for e in entries.flatten(){
+                    if e.file_type().is_ok_and(|v|v.is_dir()){dirs.push(e.path());}
+                    else {add(e.path());}
+                }
+            }
+        }
+    }
+    (crate::telemetry::resolve_git_head_sha_fast(root).unwrap_or_default(),hash.finish().to_string())
+}
+
+fn load_probes(db:&Database)->StoredProbes {
+    db.with_read_conn(|c|{
+        let mut stmt=c.prepare("SELECT project_id,head_sha,manifest_mtime,payload FROM showcase_probe_cache").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?))).map_err(|e|e.to_string())?;
+        Ok(rows.flatten().filter_map(|(id,sha,stamp,json)|Some((id,(sha,stamp,serde_json::from_str(&json).ok()?)))).collect())
+    }).unwrap_or_default()
+}
+fn persist_probes(db:&Database,changed:&StoredProbes)->Result<(),String>{
+    if changed.is_empty(){return Ok(());}
+    db.with_conn(|c|{
+        let tx=c.transaction().map_err(|e|e.to_string())?;
+        for (id,(sha,stamp,probe)) in changed{
+            let json=serde_json::to_string(probe).map_err(|e|e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO showcase_probe_cache(project_id,head_sha,manifest_mtime,payload) VALUES(?1,?2,?3,?4)",
+                rusqlite::params![id,sha,stamp,json]).map_err(|e|e.to_string())?;
+        }
+        tx.commit().map_err(|e|e.to_string())
+    })
+}
+
+// The toolbox also probes Git per companion CLI. Reuse only the fields
+// consumed by Showcase, with the same TTL as the desktop environment cache.
+fn showcase_cli(db:&Database, projects:&[&ProjectView], force:bool)->Option<crate::models::CliToolboxOverview>{
+    use std::hash::{DefaultHasher,Hash,Hasher};
+    let mut key=DefaultHasher::new();
+    for pv in projects {
+        pv.project.id.hash(&mut key);
+        if let Some(config)=&pv.project.companion_cli {
+            serde_json::to_string(config).ok().hash(&mut key);
+            pv.health.git.last_commit_ts.hash(&mut key);
+        }
+    }
+    if let Some(home)=dirs::home_dir(){
+        for rel in [".local/bin",".cc-switch/skills",".codex/skills",".agents/skills",".claude/skills"] {
+            fs::metadata(home.join(rel)).and_then(|m|m.modified()).ok().hash(&mut key);
+        }
+    }
+    let key=key.finish().to_string();
+    let now=Utc::now().timestamp();
+    if !force {
+        if let Ok(raw)=db.with_read_conn(|c|c.query_row(
+            "SELECT payload FROM showcase_cli_cache WHERE id=1 AND fingerprint=?1 AND updated BETWEEN ?2 AND ?3",
+            rusqlite::params![key,now-SHOWCASE_ENV_CACHE_TTL.as_secs() as i64,now],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())){
+            if let Ok(hit)=serde_json::from_str(&raw){return Some(hit);}
+        }
+    }
+    let mut cli=cli_toolbox::get_cli_toolbox_overview(db,false).ok()?;
+    cli.discovery_candidates.clear();
+    cli.system_bins.clear();
+    cli.third_party_cli_skills.clear();
+    if let Ok(raw)=serde_json::to_string(&cli) {
+        let _=db.with_conn(|c|c.execute("INSERT OR REPLACE INTO showcase_cli_cache VALUES(1,?1,?2,?3)",rusqlite::params![key,now,raw]).map_err(|e|e.to_string()));
+    }
+    Some(cli)
 }
 
 struct CachedShowcaseEnv {
@@ -1160,7 +1255,7 @@ struct CachedShowcaseEnv {
     telemetry_epoch: u64,
     project_ids_fingerprint: Vec<String>,
     cli_overview: Option<crate::models::CliToolboxOverview>,
-    global_assets: Option<ai_updates::GlobalAiAssetsInventory>,
+    global_assets: Option<Vec<ai_updates::GlobalSkillInventoryItem>>,
     project_probes: HashMap<String, ProjectProbeResult>,
 }
 
@@ -1173,7 +1268,7 @@ fn load_or_refresh_showcase_env(
     force_refresh: bool,
 ) -> (
     Option<crate::models::CliToolboxOverview>,
-    Option<ai_updates::GlobalAiAssetsInventory>,
+    Option<Vec<ai_updates::GlobalSkillInventoryItem>>,
     HashMap<String, ProjectProbeResult>,
 ) {
     let mut fp: Vec<String> = visible_projects
@@ -1181,7 +1276,7 @@ fn load_or_refresh_showcase_env(
         .map(|pv| pv.project.id.clone())
         .collect();
     fp.sort();
-    let current_epoch = crate::telemetry::current_telemetry_epoch();
+    let current_epoch = crate::telemetry::showcase_epoch();
 
     if !db.is_in_memory() && !force_refresh {
         let lock = SHOWCASE_ENV_CACHE.get_or_init(|| Mutex::new(None));
@@ -1204,18 +1299,24 @@ fn load_or_refresh_showcase_env(
     let cli_overview = if db.is_in_memory() {
         None
     } else {
-        cli_toolbox::get_cli_toolbox_overview(db, false).ok()
+        showcase_cli(db,visible_projects,force_refresh)
     };
     let global_assets = if db.is_in_memory() {
         None
     } else {
-        ai_updates::get_global_ai_assets_inventory(db).ok()
+        dirs::home_dir().map(|home| ai_updates::read_local_cc_switch_skills_inventory(&home).0)
     };
 
+    let stored=if force_refresh {HashMap::new()} else {load_probes(db)};
+    let changes=Mutex::new(StoredProbes::new());
     let project_probes: HashMap<String, ProjectProbeResult> = visible_projects
         .par_iter()
         .map(|pv| {
             let dir = Path::new(&pv.project.path);
+            let (sha,stamp)=probe_key(pv);
+            if let Some((prev,mtime,hit))=stored.get(&pv.project.id) {
+                if sha==*prev && stamp==*mtime {return (pv.project.id.clone(),hit.clone());}
+            }
             let eff_kind = infer_effective_kind(pv);
             let inferred_category = infer_project_category(pv, eff_kind);
             let (auto_pitch, pitch_source) =
@@ -1226,19 +1327,14 @@ fn load_or_refresh_showcase_env(
             } else {
                 Vec::new()
             };
-            (
-                pv.project.id.clone(),
-                ProjectProbeResult {
-                    inferred_category,
-                    auto_pitch,
-                    pitch_source,
-                    local_skill_count,
-                    tags,
-                },
-            )
-        })
-        .collect();
+            let probe=ProjectProbeResult {
+                inferred_category:inferred_category.into(), auto_pitch, pitch_source:pitch_source.into(),local_skill_count,tags,
+            };
+            if let Ok(mut changed)=changes.lock(){changed.insert(pv.project.id.clone(),(sha,stamp,probe.clone()));}
+            (pv.project.id.clone(),probe)
+        }).collect();
 
+    if let Ok(changed)=changes.into_inner(){let _=persist_probes(db,&changed);}
     if !db.is_in_memory() {
         let lock = SHOWCASE_ENV_CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = lock.lock() {
@@ -1439,7 +1535,7 @@ pub fn compute_showcase_snapshot(
         let non_work = is_non_work_group(&title, group_name.as_deref());
 
         let inferred_category = probe
-            .map(|p| p.inferred_category)
+            .map(|p| p.inferred_category.as_str())
             .unwrap_or("automation")
             .to_string();
         let (category, category_overridden) = match ov.and_then(|o| o.category.as_deref()) {
@@ -1454,7 +1550,7 @@ pub fn compute_showcase_snapshot(
             }
             _ => (
                 auto_pitch.clone().unwrap_or_default(),
-                probe.map(|p| p.pitch_source).unwrap_or("none").to_string(),
+                probe.map(|p| p.pitch_source.as_str()).unwrap_or("none").to_string(),
                 false,
             ),
         };
@@ -1870,7 +1966,7 @@ pub fn compute_showcase_snapshot(
     let mut seen_skill_keys: HashSet<String> = HashSet::new();
     let user_home = dirs::home_dir();
     if let Some(assets) = &global_assets {
-        for sk in &assets.skills {
+        for sk in assets {
             let sk_lower = sk.name.trim().to_lowercase();
             if !seen_skill_keys.insert(sk_lower.clone()) {
                 continue;
@@ -2369,4 +2465,25 @@ mod tests {
         assert_eq!(resolved, Some(normalize_showcase_path(&skill_dir)));
         assert_eq!(resolve_skill_dir_path(Some(dir.path()), "missing-skill"), None);
     }
+}
+
+#[test]
+fn showcase_probe_survives_reopen_and_manifest_change() {
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("probe.db");
+    let pkg=dir.path().join("package.json");
+    fs::write(&pkg,r#"{"description":"first project description"}"#).unwrap();
+    let db=Database::open(&path).unwrap();
+    let p=db.upsert_discovered_project(&dir.path().to_string_lossy(),true).unwrap();
+    let views=scanner::load_projects_snapshot(&db).unwrap();
+    let pv=views.iter().find(|v|v.project.id==p.id).unwrap();
+    let (sha,stamp)=probe_key(pv);
+    let probe=ProjectProbeResult { inferred_category:"cli".into(),auto_pitch:extract_project_auto_pitch(dir.path(),"").0,
+        pitch_source:"package_json".into(),local_skill_count:1,tags:vec![GitTagInfo{name:"v1".into(),semver_key:None,ts:42,subject:"release".into()}]};
+    persist_probes(&db,&HashMap::from([(p.id.clone(),(sha,stamp.clone(),probe.clone()))])).unwrap();
+    drop(db);
+    let db=Database::open(&path).unwrap();
+    assert_eq!(load_probes(&db)[&p.id].2,probe);
+    fs::write(pkg,r#"{"description":"second description with different size"}"#).unwrap();
+    assert_ne!(probe_key(pv).1,stamp);
 }

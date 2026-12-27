@@ -2536,7 +2536,7 @@ pub fn get_spotlight_shortcut_status(app: AppHandle) -> crate::models::Spotlight
 }
 
 #[tauri::command]
-pub fn open_spotlight_window(app: AppHandle, initial_query: Option<String>) {
+pub async fn open_spotlight_window(app: AppHandle, initial_query: Option<String>) {
     crate::open_spotlight_window(&app, initial_query);
 }
 
@@ -4849,4 +4849,9 @@ pub async fn get_orca_rate_limits(
         ))
     })
     .await
+}
+
+#[tauri::command]
+pub async fn get_engine_radar(app: AppHandle) -> Result<serde_json::Value, String> {
+    run_blocking(move || crate::radar_store::refresh(&app)).await
 }

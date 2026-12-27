@@ -1417,117 +1417,137 @@ fn get_foreground_terminal_title() -> Option<String> {
 /// Zero-overhead background watcher that detects when the user views a finished Claude session
 /// directly inside native Agent View / Windows Terminal (by matching foreground terminal title),
 /// and automatically clears its unread red-dot in SQLite + notifies all windows.
-pub fn start_native_agent_view_read_watcher(app: tauri::AppHandle, db: crate::db::Database) {
+pub(crate) fn foreground_observer(app: tauri::AppHandle, db: crate::db::Database) -> impl FnMut() {
     use tauri::Emitter;
-    std::thread::Builder::new()
-        .name("native-agent-read-watcher".to_string())
-        .spawn(move || {
-            let mut last_title = String::new();
-            let mut last_check = std::time::Instant::now()
-                .checked_sub(std::time::Duration::from_secs(20))
-                .unwrap_or_else(std::time::Instant::now);
-            let mut had_unread = true;
-            // Sessions the user was actively looking at in the foreground terminal.
-            // When they exit/switch away, stamp a leave watermark (+3s detach grace) on any
-            // of those sessions that are in `done` state so detach metadata writes never re-light the dot.
-            let mut active_viewed_ids: Vec<String> = Vec::new();
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                let fg_title_opt = get_foreground_terminal_title();
-                let Some(fg_title) = fg_title_opt else {
-                    if !active_viewed_ids.is_empty() {
-                        let leave_ids = std::mem::take(&mut active_viewed_ids);
-                        // Fresh disk inspect on leave so a session that just finished 1-2s ago isn't missed by 3s cache
-                        if let Ok(ov) = inspect_agent_stealth_state() {
-                            let done_leave_ids: Vec<String> = ov
-                                .visible_agents
-                                .iter()
-                                .filter(|a| a.state == "done" && leave_ids.iter().any(|id| id == &a.id))
-                                .map(|a| a.id.clone())
-                                .collect();
-                            if !done_leave_ids.is_empty() {
-                                let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
-                                let _ = db.mark_agent_sessions_read(&done_leave_ids, &leave_ts);
-                                invalidate_stealth_cache();
-                                let _ = app.emit("agent-stealth-changed", ());
-                            }
-                        }
-                    }
-                    last_title.clear();
-                    continue;
-                };
-                let title_changed = fg_title != last_title;
-                if title_changed && !active_viewed_ids.is_empty() {
-                    let prev_ids = std::mem::take(&mut active_viewed_ids);
-                    if let Ok(ov) = inspect_agent_stealth_state() {
-                        let done_prev_ids: Vec<String> = ov
-                            .visible_agents
-                            .iter()
-                            .filter(|a| a.state == "done" && prev_ids.iter().any(|id| id == &a.id))
-                            .map(|a| a.id.clone())
-                            .collect();
-                        if !done_prev_ids.is_empty() {
-                            let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
-                            let _ = db.mark_agent_sessions_read(&done_prev_ids, &leave_ts);
-                            invalidate_stealth_cache();
-                            let _ = app.emit("agent-stealth-changed", ());
-                        }
-                    }
-                }
-                let recheck_interval = if had_unread {
-                    std::time::Duration::from_secs(6)
-                } else {
-                    std::time::Duration::from_secs(15)
-                };
-                if !title_changed && last_check.elapsed() < recheck_interval {
-                    continue;
-                }
-                last_title = fg_title.clone();
-                last_check = std::time::Instant::now();
-
-                let Ok(mut ov) = inspect_agent_stealth_state_cached(std::time::Duration::from_secs(3)) else {
-                    continue;
-                };
-                let Ok((baseline, map)) = db.get_unread_watermarks() else {
-                    continue;
-                };
-                apply_unread_watermarks(&mut ov, &baseline, &map);
-                had_unread = ov.unread_count > 0;
-
-                // Track currently focused session(s) even if already marked read
-                active_viewed_ids = ov
-                    .visible_agents
-                    .iter()
-                    .filter(|a| {
-                        a.name
-                            .as_deref()
-                            .is_some_and(|n| terminal_title_matches_session_name(&fg_title, n))
-                    })
-                    .map(|a| a.id.clone())
-                    .collect();
-
-                if !had_unread {
-                    continue;
-                }
-
-                let matched_ids: Vec<String> = ov
-                    .visible_agents
-                    .iter()
-                    .filter(|a| a.is_unread)
-                    .filter(|a| active_viewed_ids.iter().any(|id| id == &a.id))
-                    .map(|a| a.id.clone())
-                    .collect();
-
-                if !matched_ids.is_empty() {
-                    let now = Utc::now().to_rfc3339();
-                    if db.mark_agent_sessions_read(&matched_ids, &now).is_ok() {
+    let mut last_title = String::new();
+    let mut last_check = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(20))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut had_unread = true;
+    // Sessions the user was actively looking at in the foreground terminal.
+    // When they exit/switch away, stamp a leave watermark (+3s detach grace) on any
+    // of those sessions that are in `done` state so detach metadata writes never re-light the dot.
+    let mut active_viewed_ids: Vec<String> = Vec::new();
+    move || {
+        let fg_title_opt = get_foreground_terminal_title();
+        let Some(fg_title) = fg_title_opt else {
+            if !active_viewed_ids.is_empty() {
+                let leave_ids = std::mem::take(&mut active_viewed_ids);
+                // Fresh disk inspect on leave so a session that just finished 1-2s ago isn't missed by 3s cache
+                if let Ok(ov) = inspect_agent_stealth_state() {
+                    let done_leave_ids: Vec<String> = ov
+                        .visible_agents
+                        .iter()
+                        .filter(|a| a.state == "done" && leave_ids.iter().any(|id| id == &a.id))
+                        .map(|a| a.id.clone())
+                        .collect();
+                    if !done_leave_ids.is_empty() {
+                        let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
+                        let _ = db.mark_agent_sessions_read(&done_leave_ids, &leave_ts);
                         invalidate_stealth_cache();
                         let _ = app.emit("agent-stealth-changed", ());
                     }
                 }
             }
-        })
-        .ok();
+            last_title.clear();
+            return;
+        };
+        let title_changed = fg_title != last_title;
+        if title_changed && !active_viewed_ids.is_empty() {
+            let prev_ids = std::mem::take(&mut active_viewed_ids);
+            if let Ok(ov) = inspect_agent_stealth_state() {
+                let done_prev_ids: Vec<String> = ov
+                    .visible_agents
+                    .iter()
+                    .filter(|a| a.state == "done" && prev_ids.iter().any(|id| id == &a.id))
+                    .map(|a| a.id.clone())
+                    .collect();
+                if !done_prev_ids.is_empty() {
+                    let leave_ts = (Utc::now() + chrono::Duration::seconds(3)).to_rfc3339();
+                    let _ = db.mark_agent_sessions_read(&done_prev_ids, &leave_ts);
+                    invalidate_stealth_cache();
+                    let _ = app.emit("agent-stealth-changed", ());
+                }
+            }
+        }
+        let recheck_interval = if had_unread {
+            std::time::Duration::from_secs(6)
+        } else {
+            std::time::Duration::from_secs(15)
+        };
+        if !title_changed && last_check.elapsed() < recheck_interval {
+            return;
+        }
+        last_title = fg_title.clone();
+        last_check = std::time::Instant::now();
+
+        let Ok(mut ov) = inspect_agent_stealth_state_cached(std::time::Duration::from_secs(3)) else {
+            return;
+        };
+        let Ok((baseline, map)) = db.get_unread_watermarks() else {
+            return;
+        };
+        apply_unread_watermarks(&mut ov, &baseline, &map);
+        had_unread = ov.unread_count > 0;
+
+        // Track currently focused session(s) even if already marked read
+        active_viewed_ids = ov
+            .visible_agents
+            .iter()
+            .filter(|a| {
+                a.name
+                    .as_deref()
+                    .is_some_and(|n| terminal_title_matches_session_name(&fg_title, n))
+            })
+            .map(|a| a.id.clone())
+            .collect();
+
+        if !had_unread {
+            return;
+        }
+
+        let matched_ids: Vec<String> = ov
+            .visible_agents
+            .iter()
+            .filter(|a| a.is_unread)
+            .filter(|a| active_viewed_ids.iter().any(|id| id == &a.id))
+            .map(|a| a.id.clone())
+            .collect();
+
+        if !matched_ids.is_empty() {
+            let now = Utc::now().to_rfc3339();
+            if db.mark_agent_sessions_read(&matched_ids, &now).is_ok() {
+                invalidate_stealth_cache();
+                let _ = app.emit("agent-stealth-changed", ());
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct StealthBatch {
+    config: bool,
+    t3: bool,
+    stealth: bool,
+}
+
+impl StealthBatch {
+    fn record(&mut self, config: bool, t3: bool) {
+        self.config |= config;
+        self.t3 |= t3;
+        self.stealth |= !config && !t3;
+    }
+}
+
+#[test]
+fn t3_burst_is_isolated_from_stealth() {
+    let mut batch = StealthBatch::default();
+    batch.record(false, true);
+    batch.record(false, true);
+    batch.record(true, false);
+    assert!(batch.t3 && batch.config && !batch.stealth);
+    batch.record(false, false);
+    assert!(batch.stealth);
 }
 
 /// OS-level filesystem watcher (ReadDirectoryChangesW on Windows via `notify`) for
@@ -1537,7 +1557,7 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
     let _ = std::thread::Builder::new()
         .name("stealth-fs-watcher".to_string())
         .spawn(move || {
-            use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+            use notify::{Event, RecursiveMode};
             use std::sync::mpsc;
             use tauri::{Emitter, Manager};
 
@@ -1545,11 +1565,10 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 return;
             };
             let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-            let Ok(mut watcher) = RecommendedWatcher::new(
+            let Ok(mut watcher) = crate::fs_event_hub::Subscription::new(
                 move |res| {
                     let _ = tx.send(res);
                 },
-                Config::default(),
             ) else {
                 return;
             };
@@ -1571,17 +1590,6 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
             }
             let mut t3_userdata_watch_dir: Option<PathBuf> = None;
             let mut ai_config_watch_dirs: Vec<PathBuf> = Vec::new();
-            let mut app_db_watch_dir: Option<PathBuf> = None;
-            if let Ok(app_data_dir) = app.path().app_data_dir() {
-                if app_data_dir.is_dir()
-                    && watcher
-                        .watch(&app_data_dir, RecursiveMode::NonRecursive)
-                        .is_ok()
-                {
-                    app_db_watch_dir = Some(app_data_dir);
-                    watching_any = true;
-                }
-            }
             if let Some(home) = dirs::home_dir() {
                 let agy_cli_dir = home.join(".gemini").join("antigravity-cli");
                 if agy_cli_dir.is_dir()
@@ -1642,25 +1650,9 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 }
             };
 
-            let is_db_event = |ev: &Event| -> bool {
-                if let Some(ref db_dir) = app_db_watch_dir {
-                    !ev.paths.is_empty() && ev.paths.iter().all(|p| p.starts_with(db_dir))
-                } else {
-                    false
-                }
-            };
-
             let is_relevant_event = |ev: &Event| -> bool {
                 if matches!(ev.kind, notify::EventKind::Access(_)) {
                     return false;
-                }
-                if is_db_event(ev) {
-                    return ev.paths.iter().any(|p| {
-                        matches!(
-                            p.file_name().and_then(|s| s.to_str()),
-                            Some("data.db" | "data.db-wal")
-                        )
-                    });
                 }
                 if is_ai_config_event(ev) {
                     return ev.paths.iter().any(|p| {
@@ -1708,10 +1700,8 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                     continue;
                 }
                 let batch_started = std::time::Instant::now();
-                let mut saw_ai_cfg = is_ai_config_event(&ev);
-                let mut saw_t3 = is_t3_event(&ev);
-                let mut saw_db = is_db_event(&ev);
-                let mut saw_stealth = !saw_ai_cfg && !saw_db;
+                let mut batch = StealthBatch::default();
+                batch.record(is_ai_config_event(&ev), is_t3_event(&ev));
                 loop {
                     let elapsed = batch_started.elapsed();
                     if elapsed >= MAX_COALESCE_WAIT {
@@ -1721,33 +1711,22 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                     match rx.recv_timeout(wait) {
                         Ok(Ok(nev)) => {
                             if is_relevant_event(&nev) {
-                                if is_ai_config_event(&nev) {
-                                    saw_ai_cfg = true;
-                                } else if is_db_event(&nev) {
-                                    saw_db = true;
-                                } else {
-                                    if is_t3_event(&nev) {
-                                        saw_t3 = true;
-                                    }
-                                    saw_stealth = true;
-                                }
+                                batch.record(is_ai_config_event(&nev), is_t3_event(&nev));
                             }
                         }
                         Ok(Err(_)) => continue,
                         Err(_) => break,
                     }
                 }
-                if saw_ai_cfg {
+                if batch.config {
                     crate::ai_registry::invalidate_all_ai_config_caches();
                     let _ = app.emit("ai-config-changed", ());
                 }
-                if saw_db {
-                    let _ = app.emit("db-external-changed", ());
-                }
-                if saw_t3 {
+                if batch.t3 || batch.stealth { crate::desktop_events::wake(); }
+                if batch.t3 {
                     let _ = app.emit("t3-state-changed", ());
                 }
-                if saw_stealth {
+                if batch.stealth {
                     invalidate_stealth_cache();
                     let _ = app.emit("agent-stealth-changed", ());
                 }

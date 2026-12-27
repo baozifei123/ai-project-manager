@@ -118,7 +118,14 @@ pub fn current_telemetry_epoch() -> u64 {
     TELEMETRY_EPOCH.load(Ordering::Acquire)
 }
 
+static SHOWCASE_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn showcase_epoch() -> u64 {
+    SHOWCASE_EPOCH.load(Ordering::Acquire)
+}
+
 pub fn bump_telemetry_epoch() -> u64 {
+    SHOWCASE_EPOCH.fetch_add(1, Ordering::AcqRel);
     TELEMETRY_EPOCH.fetch_add(1, Ordering::AcqRel) + 1
 }
 
@@ -673,7 +680,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-fn resolve_git_dirs_fast(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_git_dirs_fast(project_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let dot_git = project_dir.join(".git");
     let git_dir = if dot_git.is_dir() {
         dot_git
@@ -4198,10 +4205,48 @@ pub fn upsert_orca_sessions_snapshot(
     let _lock = LOCK_ORCA
         .lock()
         .map_err(|e| format!("Orca 遥测锁失败: {e}"))?;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let fingerprint = |row: &crate::orca::TelemetryOrcaSessionRow| {
+        let mut h = DefaultHasher::new();
+        row.hash(&mut h);
+        h.finish()
+    };
+    // Compare against persisted rows so a new CLI process, a restore or an ULTE reset
+    // cannot invalidate the gate. Normalize fields preserved by the UPSERT first.
+    let mut persisted: HashMap<_, _> = read_orca_sessions_snapshot(db)?
+        .into_iter().map(|r| (r.orca_session_id.clone(), r)).collect();
+    let mut changed = Vec::new();
+    let mut heartbeat = Vec::new();
+    for row in rows {
+        if let Some(old) = persisted.get_mut(&row.orca_session_id) {
+            let mut next = row.clone();
+            next.repo_path = next.repo_path.or_else(|| old.repo_path.clone());
+            if next.cached_excerpt.is_empty() {
+                next.cached_excerpt.clone_from(&old.cached_excerpt);
+            }
+            next.updated_ts = next.updated_ts.max(old.updated_ts);
+            next.last_seen_ts = old.last_seen_ts;
+            if fingerprint(&next) == fingerprint(old) && &next == old {
+                if row.last_seen_ts.saturating_sub(old.last_seen_ts) >= 600 {
+                    heartbeat.push(row);
+                }
+                continue;
+            }
+        }
+        changed.push(row);
+    }
+    if changed.is_empty() && heartbeat.is_empty() {
+        SYNCED_ORCA_ONCE.store(true, Ordering::Release);
+        return Ok(0);
+    }
     let count = db.with_conn(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut upserted = 0usize;
-        for r in rows {
+        for r in heartbeat {
+            tx.execute("UPDATE telemetry_orca_sessions SET last_seen_ts=?1 WHERE orca_session_id=?2",
+                params![r.last_seen_ts, r.orca_session_id]).map_err(|e| e.to_string())?;
+        }
+        for r in changed {
             tx.execute(
                 "INSERT INTO telemetry_orca_sessions (
                     orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
@@ -4278,7 +4323,7 @@ pub fn upsert_orca_sessions_snapshot(
     })?;
     SYNCED_ORCA_ONCE.store(true, Ordering::Release);
     if count > 0 {
-        bump_telemetry_epoch();
+        TELEMETRY_EPOCH.fetch_add(1, Ordering::AcqRel);
     }
     Ok(count)
 }
@@ -4734,30 +4779,40 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
         }
     });
 
-    // Independent worker: one pending dirty bit, no telemetry locks during indexing.
-    // Coalesce bursts, but still refresh during a continuously streaming session.
-    let (index_dirty, changes) = std::sync::mpsc::sync_channel(1);
-    let index_db = db.clone();
+    // Bound the queue by unique paths, not by the number of WAL/JSONL events.
+    let (index_dirty,changes)=std::sync::mpsc::sync_channel(1);
+    let pending=std::sync::Arc::new(Mutex::new(HashSet::new()));
+    let queue=pending.clone();
+    let index_db=db.clone();
     std::thread::spawn(move || {
+        let mut full=true;
         loop {
-            if let Err(error) = crate::session_search::rebuild_session_search_index(&index_db, false) {
-                eprintln!("会话索引同步失败: {error}");
-            }
-            if changes.recv().is_err() { break; }
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(5)
-                && changes.recv_timeout(Duration::from_millis(650)).is_ok() {}
+            let paths=std::mem::take(&mut *queue.lock().unwrap_or_else(|e|e.into_inner()));
+            let result=if full {
+                crate::session_search::rebuild_session_search_index(&index_db,false)
+            } else {
+                crate::session_search::update_streams(&index_db,paths)
+            };
+            full=result.is_err();
+            if let Err(err)=result {eprintln!("会话索引同步失败: {err}");}
+            if full || index_db.active_sessions.pending() {
+                match changes.recv_timeout(Duration::from_secs(60)) {
+                    Ok(()) => {},
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => break,
+                }
+            } else if changes.recv().is_err(){break;}
         }
     });
 
     // 2. Event-driven OS file watcher for zero-syscall desktop queries
     std::thread::spawn(move || {
-        use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+        use notify::{Event, RecursiveMode};
         use std::sync::mpsc;
         use tauri::Emitter;
 
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-        let Ok(mut watcher) = RecommendedWatcher::new(tx, Config::default()) else {
+        let Ok(mut watcher) = crate::fs_event_hub::Subscription::new(tx) else {
             return;
         };
 
@@ -4876,6 +4931,7 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
                 if (p.starts_with(&claude_projects) || p.starts_with(&codex_sessions_dir) || p.starts_with(&codex_archive))
                     && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
                 {
+                    pending.lock().unwrap_or_else(|e|e.into_inner()).insert(p.clone());
                     let _ = index_dirty.try_send(());
                 }
                 if p.starts_with(&claude_projects) {
@@ -5448,4 +5504,25 @@ mod tests {
             "cc-switch request with native_claude_uuid from live T3 thread must attribute to managed project"
         );
     }
+}
+
+#[test]
+fn orca_stream_unchanged_writes_nothing() {
+    let db = Database::open_in_memory().unwrap();
+    let mut rows = [crate::orca::TelemetryOrcaSessionRow {
+        orca_session_id: "probe".into(), last_seen_ts: 1000, ..Default::default()
+    }];
+    let changes = || db.with_conn(|c| Ok(c.total_changes())).unwrap();
+    assert_eq!(upsert_orca_sessions_snapshot(&db, &rows).unwrap(), 1);
+    let baseline = changes();
+    for _ in 0..99 {
+        rows[0].last_seen_ts += 6;
+        assert_eq!(upsert_orca_sessions_snapshot(&db, &rows).unwrap(), 0);
+    }
+    assert_eq!(changes(), baseline);
+    rows[0].last_seen_ts += 6;
+    assert_eq!(upsert_orca_sessions_snapshot(&db, &rows).unwrap(), 0);
+    assert_eq!(changes(), baseline + 1);
+    rows[0].unread = true;
+    assert_eq!(upsert_orca_sessions_snapshot(&db, &rows).unwrap(), 1);
 }
