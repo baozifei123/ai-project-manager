@@ -2068,6 +2068,174 @@ pub fn sync_and_scan_all_with_progress(
     Ok((views, discovered))
 }
 
+pub(crate) fn should_probe_in_active_scan(
+    proj: &ProjectRecord,
+    newly_discovered_ids: &HashSet<String>,
+) -> bool {
+    newly_discovered_ids.contains(&proj.id)
+        || (!proj.is_hidden && proj.stage == LifecycleStage::Active)
+}
+
+/// Lightweight background scan that only probes Active + non-hidden projects (plus any
+/// newly discovered projects when `run_discovery` is true). Inactive/archived/hidden projects
+/// reuse their persisted probe snapshots without spawning `git.exe` or walking their artifacts.
+pub fn sync_and_scan_active(
+    db: &Database,
+    run_discovery: bool,
+) -> Result<(Vec<ProjectView>, Vec<crate::models::AutoDiscoveredProject>), String> {
+    hydrate_probe_cache_once(db);
+    hydrate_git_graph_cache_once(db);
+
+    let discovered = if run_discovery {
+        crate::discovery::discover_and_ingest_projects(db, false, None)
+            .map(|rep| rep.ingested)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let newly_discovered_ids: HashSet<String> = discovered.iter().map(|d| d.id.clone()).collect();
+
+    let settings = db.get_settings()?;
+    let mut projects = db.list_projects()?;
+    let probe_ids: HashSet<String> = projects
+        .iter()
+        .filter(|proj| should_probe_in_active_scan(proj, &newly_discovered_ids))
+        .map(|proj| proj.id.clone())
+        .collect();
+
+    for proj in &mut projects {
+        if !probe_ids.contains(&proj.id) {
+            continue;
+        }
+        let exists = Path::new(&proj.path).is_dir();
+        let should_be_missing = !exists;
+        if proj.is_missing != should_be_missing {
+            let _ = db.set_project_missing(&proj.id, should_be_missing);
+            proj.is_missing = should_be_missing;
+        }
+        if proj.project_kind.is_none() && !proj.is_missing {
+            let kind = infer_project_kind(Path::new(&proj.path));
+            if db.set_project_kind(&proj.id, kind).is_ok() {
+                proj.project_kind = Some(kind);
+            }
+        }
+    }
+
+    let counts = db.project_counts()?;
+    let next_changes = db.next_changes_map()?;
+    let threshold = settings.stale_threshold_minutes;
+    let keep_versions = settings.release_keep_versions;
+    let include_agy_desktop = settings.include_agy_desktop_sessions;
+
+    let (activity_map, (agy_activity_map, codex_activity_map)) = rayon::join(
+        claude_config::build_all_claude_activity_map,
+        || {
+            rayon::join(
+                || crate::antigravity::build_all_agy_activity_map(include_agy_desktop),
+                crate::codex::build_all_codex_activity_map,
+            )
+        },
+    );
+
+    let cached_snapshot_map: HashMap<String, CachedProjectProbe> = project_probe_cache()
+        .lock()
+        .map(|m| {
+            projects
+                .iter()
+                .filter(|p| !probe_ids.contains(&p.id))
+                .filter_map(|p| m.get(&p.id).cloned().map(|hit| (p.id.clone(), hit)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut views: Vec<ProjectView> = projects
+        .into_par_iter()
+        .map(|proj: ProjectRecord| {
+            let c = counts.get(&proj.id).cloned().unwrap_or_default();
+            let claude_activity =
+                claude_config::lookup_claude_activity_for_project(&activity_map, &proj.path);
+            let pkey = path_key(&proj.path);
+            let agy_activity = agy_activity_map.get(&pkey).cloned().unwrap_or_default();
+            let codex_activity = codex_activity_map.get(&pkey).cloned().unwrap_or_default();
+            let next_change = next_changes.get(&proj.id).cloned();
+
+            let (health, delivery) = if probe_ids.contains(&proj.id) {
+                let (h, d) = probe_project_health_and_delivery(&proj, threshold, keep_versions);
+                if let Ok(mut cache) = project_probe_cache().lock() {
+                    cache.insert(
+                        proj.id.clone(),
+                        CachedProjectProbe {
+                            health: h.clone(),
+                            delivery: d.clone(),
+                            claude_activity: claude_activity.clone(),
+                            agy_activity: agy_activity.clone(),
+                            codex_activity: codex_activity.clone(),
+                        },
+                    );
+                }
+                (h, d)
+            } else if let Some(mut hit) = cached_snapshot_map.get(&proj.id).cloned() {
+                hit.delivery.alerts_active = !proj.is_missing
+                    && proj.project_kind != Some(ProjectKind::General)
+                    && proj.stage == LifecycleStage::Active;
+                (hit.health, hit.delivery)
+            } else {
+                (empty_engineering_health(), DeliveryStatus::default())
+            };
+
+            ProjectView {
+                project: proj,
+                health,
+                delivery,
+                open_change_count: c.open_changes,
+                in_progress_change_count: c.in_progress_changes,
+                high_priority_count: c.high_priority_changes,
+                progress_count: c.progress_entries,
+                next_change,
+                claude_activity,
+                agy_activity,
+                codex_activity,
+            }
+        })
+        .collect();
+
+    if !probe_ids.is_empty() {
+        if let Ok(gc) = git_graph_cache().lock() {
+            let rows: Vec<(String, String, String)> = gc
+                .iter()
+                .filter_map(|(pk, entry)| {
+                    serde_json::to_string(entry)
+                        .ok()
+                        .map(|json| (pk.clone(), entry.fingerprint.clone(), json))
+                })
+                .collect();
+            let _ = db.upsert_git_graph_cache(&rows);
+        }
+        let snapshot_rows: Vec<(String, String)> = views
+            .iter()
+            .filter(|v| probe_ids.contains(&v.project.id))
+            .filter_map(|v| {
+                let snap = CachedProjectProbe {
+                    health: v.health.clone(),
+                    delivery: v.delivery.clone(),
+                    claude_activity: v.claude_activity.clone(),
+                    agy_activity: v.agy_activity.clone(),
+                    codex_activity: v.codex_activity.clone(),
+                };
+                serde_json::to_string(&snap)
+                    .ok()
+                    .map(|json| (v.project.id.clone(), json))
+            })
+            .collect();
+        if !snapshot_rows.is_empty() {
+            let _ = db.upsert_project_probe_snapshots(&snapshot_rows);
+        }
+    }
+
+    views.sort_by(|a, b| b.project.updated_at.cmp(&a.project.updated_at));
+    Ok((views, discovered))
+}
+
 /// Fast SQLite-only snapshot for instant first paint; hydrates persisted probe snapshots on cold start.
 pub fn load_projects_snapshot(db: &Database) -> Result<Vec<ProjectView>, String> {
     hydrate_probe_cache_once(db);
@@ -2198,17 +2366,26 @@ pub fn build_single_project_view(db: &Database, project_id: &str) -> Result<Proj
             .unwrap_or_default()
     };
     let next_change = db.next_change_for_project(&proj.id)?;
+    let snap = CachedProjectProbe {
+        health: health.clone(),
+        delivery: delivery.clone(),
+        claude_activity: claude_activity.clone(),
+        agy_activity: agy_activity.clone(),
+        codex_activity: codex_activity.clone(),
+    };
     if let Ok(mut cache) = project_probe_cache().lock() {
-        cache.insert(
-            proj.id.clone(),
-            CachedProjectProbe {
-                health: health.clone(),
-                delivery: delivery.clone(),
-                claude_activity: claude_activity.clone(),
-                agy_activity: agy_activity.clone(),
-                codex_activity: codex_activity.clone(),
-            },
-        );
+        cache.insert(proj.id.clone(), snap.clone());
+    }
+    if let Ok(json) = serde_json::to_string(&snap) {
+        let _ = db.upsert_project_probe_snapshots(&[(proj.id.clone(), json)]);
+    }
+    if let Ok(gc) = git_graph_cache().lock() {
+        let pkey = path_key(&proj.path);
+        if let Some(entry) = gc.get(&pkey) {
+            if let Ok(json) = serde_json::to_string(entry) {
+                let _ = db.upsert_git_graph_cache(&[(pkey, entry.fingerprint.clone(), json)]);
+            }
+        }
     }
     Ok(ProjectView {
         project: proj,
@@ -2614,6 +2791,109 @@ mod tests {
         assert_eq!(
             cancelled_phases.lock().unwrap().last().map(String::as_str),
             Some("cancelled")
+        );
+    }
+
+    #[test]
+    fn should_probe_in_active_scan_filters_stages_hidden_and_newly_discovered() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let active_dir = dir.path().join("p-active");
+        let inbox_dir = dir.path().join("p-inbox");
+        let standby_dir = dir.path().join("p-standby");
+        let arch_dir = dir.path().join("p-arch");
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::create_dir_all(&inbox_dir).unwrap();
+        fs::create_dir_all(&standby_dir).unwrap();
+        fs::create_dir_all(&arch_dir).unwrap();
+
+        let created = db
+            .upsert_discovered_projects_with_stage(&[
+                (active_dir.to_string_lossy().to_string(), LifecycleStage::Active),
+                (inbox_dir.to_string_lossy().to_string(), LifecycleStage::Inbox),
+                (standby_dir.to_string_lossy().to_string(), LifecycleStage::Standby),
+                (arch_dir.to_string_lossy().to_string(), LifecycleStage::Archived),
+            ])
+            .unwrap();
+        let empty = HashSet::new();
+        assert!(should_probe_in_active_scan(&created[0], &empty));
+        assert!(!should_probe_in_active_scan(&created[1], &empty));
+        assert!(!should_probe_in_active_scan(&created[2], &empty));
+        assert!(!should_probe_in_active_scan(&created[3], &empty));
+
+        let mut hidden_active = created[0].clone();
+        hidden_active.is_hidden = true;
+        assert!(!should_probe_in_active_scan(&hidden_active, &empty));
+
+        let mut newly = HashSet::new();
+        newly.insert(created[3].id.clone());
+        assert!(should_probe_in_active_scan(&created[3], &newly));
+    }
+
+    #[test]
+    fn sync_and_scan_active_probes_only_active_and_reuses_archived_snapshot() {
+        let db = Database::open_in_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let active_dir = dir.path().join("active-proj");
+        let archived_dir = dir.path().join("archived-proj");
+        fs::create_dir_all(&active_dir).unwrap();
+        fs::create_dir_all(&archived_dir).unwrap();
+        fs::write(active_dir.join("CLAUDE.md"), "# Active").unwrap();
+        fs::write(archived_dir.join("CLAUDE.md"), "# Archived").unwrap();
+
+        let created = db
+            .upsert_discovered_projects_with_stage(&[
+                (active_dir.to_string_lossy().to_string(), LifecycleStage::Active),
+                (archived_dir.to_string_lossy().to_string(), LifecycleStage::Archived),
+            ])
+            .unwrap();
+        let active_id = created[0].id.clone();
+        let archived_id = created[1].id.clone();
+
+        // Seed sentinel snapshot for archived project in both memory cache & SQLite
+        let sentinel_ts = "2025-01-01T00:00:00Z".to_string();
+        let mut sentinel_health = empty_engineering_health();
+        sentinel_health.checked_at = sentinel_ts.clone();
+        let sentinel_snap = CachedProjectProbe {
+            health: sentinel_health,
+            delivery: DeliveryStatus::default(),
+            claude_activity: ClaudeActivitySummary::default(),
+            agy_activity: AgyActivitySummary::default(),
+            codex_activity: CodexActivitySummary::default(),
+        };
+        if let Ok(mut cache) = project_probe_cache().lock() {
+            cache.insert(archived_id.clone(), sentinel_snap.clone());
+        }
+        let sentinel_json = serde_json::to_string(&sentinel_snap).unwrap();
+        db.upsert_project_probe_snapshots(&[(archived_id.clone(), sentinel_json)])
+            .unwrap();
+
+        let (views, discovered) = sync_and_scan_active(&db, false).unwrap();
+        assert!(discovered.is_empty());
+        assert_eq!(views.len(), 2);
+
+        let active_view = views.iter().find(|v| v.project.id == active_id).unwrap();
+        let archived_view = views.iter().find(|v| v.project.id == archived_id).unwrap();
+        assert!(
+            active_view.health.ai_init.initialized,
+            "active project should be freshly probed"
+        );
+        assert_ne!(active_view.health.checked_at, "");
+        assert_eq!(
+            archived_view.health.checked_at, sentinel_ts,
+            "archived project must reuse cached snapshot without re-probing"
+        );
+
+        // On-demand single-project refresh DOES probe archived project and persists to SQLite
+        let refreshed_archived = build_single_project_view(&db, &archived_id).unwrap();
+        assert!(refreshed_archived.health.ai_init.initialized);
+        assert_ne!(refreshed_archived.health.checked_at, sentinel_ts);
+        let persisted = db.load_project_probe_snapshots().unwrap();
+        let persisted_archived: CachedProjectProbe =
+            serde_json::from_str(persisted.get(&archived_id).unwrap()).unwrap();
+        assert_eq!(
+            persisted_archived.health.checked_at,
+            refreshed_archived.health.checked_at
         );
     }
 

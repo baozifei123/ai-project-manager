@@ -150,6 +150,8 @@ export const api = {
   applyArchiveAction: (request: ArchiveRequest) => invoke<ArchiveActionReport>("apply_archive_action", { request }),
   retryPendingArchives: () => invoke<boolean>("retry_pending_archives"),
   listProjectsFast: () => invoke<ProjectView[]>("list_projects_fast"),
+  scanActiveProjects: (runDiscovery = false) =>
+    invoke<ProjectView[]>("scan_active_projects", { runDiscovery }),
   scanAllProjects: () => invoke<ProjectView[]>("scan_all_projects"),
   cancelScanAllProjects: () => invoke<void>("cancel_scan_all_projects"),
   refreshProjectView: (projectId: string) =>

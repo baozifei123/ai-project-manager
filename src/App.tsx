@@ -53,6 +53,11 @@ import { installGlobalContextMenuGuard } from "./lib/contextMenuGuard";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "./lib/pageCache";
 import { buildEnrichedPromptBundle } from "./lib/promptBundle";
 import {
+  decideFocusRefreshAction,
+  shouldApplyScanResult,
+  shouldProbeProjectOnOpen,
+} from "./lib/scanPolicy";
+import {
   hasReversibleSessionChanges,
   hasSessionSyncChanges,
   stageSessionLinkageTarget,
@@ -199,9 +204,9 @@ export function App() {
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [scanning, setScanning] = useState(false);
+  const [bgRefreshing, setBgRefreshing] = useState(false);
   const [scanCancelling, setScanCancelling] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressEvent | null>(null);
-  const [showScanBanner, setShowScanBanner] = useState(false);
   const [lastScannedAt, setLastScannedAt] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [tmpWarnStats, setTmpWarnStats] = useState<{
@@ -418,8 +423,12 @@ export function App() {
     sidebarCollapsed ||
     (bladeDockedOpen && isMidDesktop && !bladeManualSidebarExpand);
 
-  const lastScanTimeRef = useRef<number>(0);
+  const lastProbeTimeRef = useRef<number>(0);
+  const lastProjectProbeAtRef = useRef<Map<string, number>>(new Map());
+  const scanSeqRef = useRef<number>(0);
+  const latestAppliedSeqRef = useRef<number>(0);
   const scanningRef = useRef<boolean>(false);
+  const bgRefreshingRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -431,9 +440,6 @@ export function App() {
       // ignore storage quota errors
     }
   }, [sidebarCollapsed]);
-
-
-  const scanBannerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -453,9 +459,6 @@ export function App() {
     return () => {
       disposed = true;
       if (unlisten) unlisten();
-      if (scanBannerTimerRef.current !== null) {
-        window.clearTimeout(scanBannerTimerRef.current);
-      }
     };
   }, []);
 
@@ -481,9 +484,37 @@ export function App() {
     }
   }, [pushErrorToast]);
 
+  const scanActive = useCallback(async (runDiscovery = false) => {
+    if (bgRefreshingRef.current || scanningRef.current) return;
+    const seq = ++scanSeqRef.current;
+    bgRefreshingRef.current = true;
+    setBgRefreshing(true);
+    try {
+      const list = await api.scanActiveProjects(runDiscovery);
+      if (shouldApplyScanResult(seq, latestAppliedSeqRef.current)) {
+        latestAppliedSeqRef.current = seq;
+        setProjects(list);
+        const now = Date.now();
+        lastProbeTimeRef.current = now;
+        setLastScannedAt(new Date(now).toISOString());
+        for (const p of list) {
+          if (!p.isHidden && p.stage === "active") {
+            lastProjectProbeAtRef.current.set(p.id, now);
+          }
+        }
+      }
+    } catch {
+      // Background active-only refresh is best-effort and stays silent
+    } finally {
+      bgRefreshingRef.current = false;
+      setBgRefreshing(false);
+    }
+  }, []);
+
   const scanAll = useCallback(
     async (silent = false) => {
       if (scanningRef.current) return;
+      const seq = ++scanSeqRef.current;
       scanningRef.current = true;
       setScanning(true);
       setScanCancelling(false);
@@ -495,26 +526,18 @@ export function App() {
         newlyDiscovered: 0,
         message: "正在扫描根目录与四引擎活跃会话…",
       });
-      if (scanBannerTimerRef.current !== null) {
-        window.clearTimeout(scanBannerTimerRef.current);
-        scanBannerTimerRef.current = null;
-      }
-      if (silent) {
-        setShowScanBanner(false);
-        scanBannerTimerRef.current = window.setTimeout(() => {
-          if (scanningRef.current) {
-            setShowScanBanner(true);
-          }
-        }, 450);
-      } else {
-        setShowScanBanner(true);
-      }
       try {
         const list = await api.scanAllProjects();
-        setProjects(list);
-        const now = new Date().toISOString();
-        setLastScannedAt(now);
-        lastScanTimeRef.current = Date.now();
+        if (shouldApplyScanResult(seq, latestAppliedSeqRef.current)) {
+          latestAppliedSeqRef.current = seq;
+          setProjects(list);
+          const now = Date.now();
+          lastProbeTimeRef.current = now;
+          setLastScannedAt(new Date(now).toISOString());
+          for (const p of list) {
+            lastProjectProbeAtRef.current.set(p.id, now);
+          }
+        }
       } catch (err) {
         const translated = translateError(err, "扫描项目失败");
         if (translated.isCancelled) {
@@ -524,14 +547,9 @@ export function App() {
           pushErrorToast("扫描项目失败", err);
         }
       } finally {
-        if (scanBannerTimerRef.current !== null) {
-          window.clearTimeout(scanBannerTimerRef.current);
-          scanBannerTimerRef.current = null;
-        }
         scanningRef.current = false;
         setScanning(false);
         setScanCancelling(false);
-        setShowScanBanner(false);
         setScanProgress(null);
       }
     },
@@ -539,8 +557,10 @@ export function App() {
   );
 
   const refreshSingleProject = useCallback(async (projectId: string) => {
+    lastProjectProbeAtRef.current.set(projectId, Date.now());
     try {
       const updated = await api.refreshProjectView(projectId);
+      lastProjectProbeAtRef.current.set(projectId, Date.now());
       setProjects((prev) =>
         prev.some((p) => p.id === projectId)
           ? prev.map((p) => (p.id === projectId ? updated : p))
@@ -622,7 +642,7 @@ export function App() {
     }
   }, [pushToast, syncFastSnapshot]);
 
-  // Initial load: instant SQLite snapshot first, then background full scan
+  // Initial load: instant SQLite snapshot first, then silent discovery + active-only probe
   useEffect(() => {
     api
       .getSettings()
@@ -634,12 +654,12 @@ export function App() {
       .catch(() => {});
     syncFastSnapshot();
     loadStealthOverview(true);
-    scanAll(true);
-  }, [scanAll, syncFastSnapshot, loadStealthOverview, refreshT3LinkageState]);
+    void scanActive(true);
+  }, [scanActive, syncFastSnapshot, loadStealthOverview, refreshT3LinkageState]);
 
   // Auto silent refresh when returning to the app window:
-  // Always refresh Agent Stealth / unread red-dots immediately on focus (no 15s throttle);
-  // keep the 15s throttle only for heavier full project scans.
+  // Refresh Agent Stealth / unread red-dots immediately on focus (500ms debounce);
+  // read fast SQLite snapshot after 15s; only run silent active-only git/health probe after 5 min.
   const lastFocusRefreshRef = useRef<number>(0);
   const lastStealthFocusRef = useRef<number>(0);
   useEffect(() => {
@@ -650,13 +670,18 @@ export function App() {
         lastStealthFocusRef.current = now;
         loadStealthOverview(true);
       }
-      if (now - lastFocusRefreshRef.current < 15_000) return;
+      const action = decideFocusRefreshAction({
+        now,
+        lastFocusCheckAt: lastFocusRefreshRef.current,
+        lastProbeAt: lastProbeTimeRef.current,
+      });
+      if (action === "none") return;
       lastFocusRefreshRef.current = now;
-      if (now - lastScanTimeRef.current > 15_000) {
-        scanAll(true);
+      if (action === "active_scan") {
+        void scanActive(false);
         setRefreshNonce((n) => n + 1);
       } else {
-        syncFastSnapshot();
+        void syncFastSnapshot();
       }
     };
     const onVisibility = () => {
@@ -668,7 +693,34 @@ export function App() {
       window.removeEventListener("focus", triggerRefresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadStealthOverview, scanAll, syncFastSnapshot]);
+  }, [loadStealthOverview, scanActive, syncFastSnapshot]);
+
+  // On-demand single-project probe when opening Project Detail or Mission Blade (30s cooldown)
+  useEffect(() => {
+    if (
+      selectedProjectId &&
+      shouldProbeProjectOnOpen(
+        selectedProjectId,
+        lastProjectProbeAtRef.current,
+        Date.now()
+      )
+    ) {
+      void refreshSingleProject(selectedProjectId);
+    }
+  }, [selectedProjectId, refreshSingleProject]);
+
+  useEffect(() => {
+    if (
+      inspectedProjectId &&
+      shouldProbeProjectOnOpen(
+        inspectedProjectId,
+        lastProjectProbeAtRef.current,
+        Date.now()
+      )
+    ) {
+      void refreshSingleProject(inspectedProjectId);
+    }
+  }, [inspectedProjectId, refreshSingleProject]);
 
   // Keep project list, stealth overview, and T3 activity synced whenever any
   // view restores/archives a project or auto-promotes an archived project via session restore.
@@ -937,7 +989,8 @@ export function App() {
         api
           .syncAllProjectsToSessions(home)
           .then(() => {
-            void scanAll(true);
+            void syncFastSnapshot();
+            void refreshT3LinkageState();
           })
           .catch(() => {});
       }
@@ -955,7 +1008,7 @@ export function App() {
       if (unlistenSpotlightStatus) unlistenSpotlightStatus();
       if (unlistenSpotlightAction) unlistenSpotlightAction();
     };
-  }, [scanAll]);
+  }, [scanAll, syncFastSnapshot, refreshT3LinkageState]);
 
   // Listen to tray / global shortcut stealth events
   useEffect(() => {
@@ -1118,7 +1171,11 @@ export function App() {
 
       if (ev.status === "succeeded") {
         pushToast(`${ev.projectName}：${ev.action} 执行完成`, "success");
-        scanAll(true);
+        if (ev.projectId) {
+          void refreshSingleProject(ev.projectId);
+        } else {
+          void scanActive(false);
+        }
         setRefreshNonce((n) => n + 1);
       } else if (ev.status === "failed") {
         pushToast(
@@ -1135,7 +1192,7 @@ export function App() {
       disposed = true;
       if (unlisten) unlisten();
     };
-  }, [pushToast, scanAll]);
+  }, [pushToast, refreshSingleProject, scanActive]);
 
   const handleLinkageReport = useCallback(
     async (
@@ -1917,7 +1974,7 @@ export function App() {
     async (paths: string[]) => {
       try {
         const rep = await api.adoptT3ProjectsAsActive(paths);
-        await Promise.all([scanAll(true), refreshT3LinkageState()]);
+        await Promise.all([scanActive(false), refreshT3LinkageState()]);
         pushToast(
           `已从 T3 Code 导入 ${rep.succeeded} 个项目（进行中）`,
           rep.failed > 0 ? "error" : "success"
@@ -1926,7 +1983,7 @@ export function App() {
         pushToast(`导入失败: ${String(err)}`, "error");
       }
     },
-    [pushToast, refreshT3LinkageState, scanAll]
+    [pushToast, refreshT3LinkageState, scanActive]
   );
 
   const handleDismissUnmanagedT3 = useCallback((paths: string[]) => {
@@ -2064,6 +2121,7 @@ export function App() {
           cliBoundCount={cliBadgeStats.boundCount}
           cliAlertCount={cliBadgeStats.alertCount}
           scanning={scanning}
+          bgRefreshing={bgRefreshing}
           scanCancelling={scanCancelling}
           scanProgress={scanProgress}
           lastScannedAt={lastScannedAt}
@@ -2083,7 +2141,7 @@ export function App() {
           handleSelectTab("assets");
         }} />
         <ScanProgressBanner
-          scanning={scanning && showScanBanner}
+          scanning={scanning}
           cancelling={scanCancelling}
           progress={scanProgress}
           onCancel={() => void cancelScanAll()}
@@ -2215,7 +2273,7 @@ export function App() {
                     onContinueClaude={handleContinueClaude}
                     onConfirm={setConfirmState}
                     onBatchDone={(fastOnly?: boolean) =>
-                      fastOnly ? syncFastSnapshot() : scanAll(true)
+                      fastOnly ? syncFastSnapshot() : scanActive(false)
                     }
                     scanning={scanning}
                     scanCancelling={scanCancelling}
@@ -2357,7 +2415,7 @@ export function App() {
                   setActiveTab("overview");
                   setInspectedProjectId(id);
                 }}
-                onAiPmProjectsChanged={() => scanAll(true)}
+                onAiPmProjectsChanged={() => scanActive(false)}
                 onConfirm={setConfirmState}
                 onToast={pushToast}
               />
@@ -2390,7 +2448,7 @@ export function App() {
                 }}
                 onProjectUpdated={() => {
                   clearAllPageCaches();
-                  void scanAll(true);
+                  void scanActive(false);
                 }}
                 onToast={pushToast}
               />
@@ -2517,6 +2575,7 @@ export function App() {
           void handleSwitchPrimaryWorkbench(mode);
         }}
         onScanAll={scanAll}
+        onScanActive={scanActive}
         onSyncFastSnapshot={syncFastSnapshot}
         onRefreshSingleProject={refreshSingleProject}
         onBumpRefreshNonce={() => setRefreshNonce((n) => n + 1)}

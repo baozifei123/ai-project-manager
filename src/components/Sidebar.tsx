@@ -62,6 +62,7 @@ export function Sidebar({
   cliBoundCount = 0,
   cliAlertCount = 0,
   scanning,
+  bgRefreshing = false,
   scanCancelling = false,
   scanProgress = null,
   lastScannedAt,
@@ -88,6 +89,7 @@ export function Sidebar({
   cliBoundCount?: number;
   cliAlertCount?: number;
   scanning: boolean;
+  bgRefreshing?: boolean;
   scanCancelling?: boolean;
   scanProgress?: ScanProgressEvent | null;
   lastScannedAt: string | null;
@@ -551,6 +553,8 @@ export function Sidebar({
             title={
               scanning
                 ? "点击取消当前扫描"
+                : bgRefreshing
+                ? "正在后台同步活跃项目…（点击立即全量扫描）"
                 : lastScannedAt
                 ? `刷新全部项目状态（上次扫描：${formatRelativeTime(lastScannedAt)}）`
                 : "刷新全部项目状态"
@@ -560,7 +564,11 @@ export function Sidebar({
             {scanning ? (
               <Square className="h-3 w-3 fill-rose-500 text-rose-500" />
             ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  bgRefreshing ? "animate-spin text-[var(--accent)]" : ""
+                }`}
+              />
             )}
           </button>
         </div>
@@ -573,6 +581,8 @@ export function Sidebar({
             title={
               scanning && scanProgress?.message
                 ? scanProgress.message
+                : bgRefreshing
+                ? "正在后台同步活跃项目…（点击立即全量扫描）"
                 : lastScannedAt
                 ? `上次扫描：${formatRelativeTime(lastScannedAt)}`
                 : "刷新全部项目状态"
@@ -582,7 +592,7 @@ export function Sidebar({
             <span className="flex min-w-0 items-center gap-2">
               <RefreshCw
                 className={`h-3.5 w-3.5 shrink-0 ${
-                  scanning ? "animate-spin text-[var(--accent)]" : ""
+                  scanning || bgRefreshing ? "animate-spin text-[var(--accent)]" : ""
                 }`}
               />
               <span className="truncate">

@@ -115,6 +115,7 @@ export interface AppModalsProps {
   onOpenFavorites: () => void;
   onSwitchPrimaryWorkbench?: (mode: import("../types").PrimaryWorkbenchMode) => void;
   onScanAll: (silent?: boolean) => Promise<void> | void;
+  onScanActive: (runDiscovery?: boolean) => Promise<void> | void;
   onSyncFastSnapshot: () => Promise<void> | void;
   onRefreshSingleProject: (id: string) => Promise<void> | void;
   onBumpRefreshNonce: () => void;
@@ -179,6 +180,7 @@ export function AppModals({
   onOpenFavorites,
   onSwitchPrimaryWorkbench,
   onScanAll,
+  onScanActive,
   onSyncFastSnapshot,
   onRefreshSingleProject,
   onBumpRefreshNonce,
@@ -212,7 +214,7 @@ export function AppModals({
             open={newProjectOpen}
             onClose={onCloseNewProject}
             onCreated={async (created, openAfter) => {
-              await onScanAll(true);
+              await onRefreshSingleProject(created.id);
               onSelectTab("overview");
               onOpenProject(created.id);
               onToast(`已创建并初始化项目：${projectTitle(created)}`, "success");
@@ -349,7 +351,7 @@ export function AppModals({
             projects={projects}
             stealthOverview={stealthOverview}
             onImported={async () => {
-              await onScanAll(true);
+              await onScanActive(false);
               await onLoadStealthOverview(true);
               await onRefreshT3LinkageState();
             }}

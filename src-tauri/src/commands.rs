@@ -63,6 +63,22 @@ pub async fn clean_project_residue(
 }
 
 #[tauri::command]
+pub async fn scan_active_projects(
+    app: AppHandle,
+    db: State<'_, Database>,
+    run_discovery: Option<bool>,
+) -> Result<Vec<ProjectView>, String> {
+    let db = db.inner().clone();
+    let do_discovery = run_discovery.unwrap_or(false);
+    let (views, discovered) =
+        run_blocking(move || scanner::sync_and_scan_active(&db, do_discovery)).await?;
+    if !discovered.is_empty() {
+        let _ = app.emit("projects-auto-discovered", &discovered);
+    }
+    Ok(views)
+}
+
+#[tauri::command]
 pub async fn scan_all_projects(
     app: AppHandle,
     db: State<'_, Database>,
