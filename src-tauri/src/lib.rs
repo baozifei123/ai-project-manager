@@ -1919,6 +1919,7 @@ pub fn run() {
                 }
             });
             app.manage(AppPaths { db_path });
+            database.start_maintenance(app.handle().clone());
             app.manage(database);
 
             // Build system tray
@@ -2466,8 +2467,15 @@ pub fn run() {
             commands::upsert_bookmark,
             commands::remove_bookmark,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AI 项目管理器");
+        .build(tauri::generate_context!())
+        .expect("error while running AI 项目管理器")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(db) = app.try_state::<Database>() {
+                    let _ = db.checkpoint_wal_passive_or_truncate();
+                }
+            }
+        });
 }
 
 #[cfg(all(test, windows, target_env = "msvc"))]

@@ -104,7 +104,7 @@ impl Database {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ) {
             let _ = rconn.execute_batch(
-                "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;",
+                "PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;",
             );
             db.read_conn = Some(Arc::new(Mutex::new(rconn)));
         }
@@ -159,6 +159,59 @@ impl Database {
         self.is_in_memory
     }
 
+    // data_version is connection-relative. Always sample on the shared writer.
+    fn data_version(&self) -> Result<i64, String> {
+        self.with_conn(|conn| {
+            conn.query_row("PRAGMA data_version", [], |row| row.get(0))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn checkpoint_wal_passive_or_truncate(&self) -> Result<(), String> {
+        self.with_conn(|conn| {
+            conn.execute_batch("PRAGMA optimize").map_err(|e| e.to_string())?;
+            let (busy, pages, done): (i64, i64, i64) = conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .map_err(|e| e.to_string())?;
+            if busy == 0 && pages == done && pages > 0 {
+                // Don't stall interactive writers behind a concurrent long-lived reader.
+                conn.busy_timeout(std::time::Duration::ZERO).map_err(|e| e.to_string())?;
+                let result = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+                conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+                result.map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn start_maintenance(&self, app: tauri::AppHandle) {
+        use tauri::{Emitter, Manager};
+        let db = self.clone();
+        let mut version = db.data_version().ok();
+        let _ = std::thread::Builder::new().name("db-maintenance".into()).spawn(move || {
+            let mut last_checkpoint = std::time::Instant::now();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                if let Ok(next) = db.data_version() {
+                    if version.is_some_and(|prev| prev != next) {
+                        if let Some(main) = app.get_webview_window("main").filter(|w| w.is_visible().unwrap_or(false)) {
+                            let _ = main.emit("db-external-changed", ());
+                            version = Some(next);
+                        }
+                    } else {
+                        version = Some(next);
+                    }
+                }
+                if last_checkpoint.elapsed().as_secs() >= 600 {
+                    let _ = db.checkpoint_wal_passive_or_truncate();
+                    last_checkpoint = std::time::Instant::now();
+                }
+            }
+        });
+    }
+
     fn init_schema(&self) -> Result<(), String> {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute_batch(
@@ -166,6 +219,8 @@ impl Database {
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            PRAGMA journal_size_limit = 8388608;
+            PRAGMA mmap_size = 67108864;
             PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -16000;
             PRAGMA busy_timeout = 5000;
@@ -5890,4 +5945,25 @@ mod tests {
         assert!(db.list_starred_project_ids().unwrap().is_empty());
         assert_eq!(db.list_bookmarks(Some("session")).unwrap().len(), 1);
     }
+}
+
+#[test]
+fn writer_data_version_and_wal_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+    let db = Database::open(&path).unwrap();
+    let before = db.data_version().unwrap();
+    db.conn.lock().unwrap().execute_batch("CREATE TABLE probe(n)").unwrap();
+    assert_eq!(db.data_version().unwrap(), before);
+    Connection::open(&path).unwrap().execute_batch("INSERT INTO probe VALUES (1)").unwrap();
+    assert_ne!(db.data_version().unwrap(), before);
+    let pragma = |c: &Connection, name: &str| c.query_row(name, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(pragma(&db.conn.lock().unwrap(), "PRAGMA journal_size_limit"), 8388608);
+    assert_eq!(pragma(&db.lock_read().unwrap(), "PRAGMA mmap_size"), 67108864);
+    let wal = dir.path().join("data.db-wal");
+    let bytes = wal.metadata().unwrap().len();
+    db.checkpoint_wal_passive_or_truncate().unwrap();
+    println!("WAL {bytes} -> {}", wal.metadata().unwrap().len());
+    assert_eq!(wal.metadata().unwrap().len(), 0);
+    assert_eq!(pragma(&db.conn.lock().unwrap(), "PRAGMA busy_timeout"), 5000);
 }

@@ -1181,7 +1181,7 @@ fn load_or_refresh_showcase_env(
         .map(|pv| pv.project.id.clone())
         .collect();
     fp.sort();
-    let current_epoch = crate::telemetry::current_telemetry_epoch();
+    let current_epoch = crate::telemetry::showcase_epoch();
 
     if !db.is_in_memory() && !force_refresh {
         let lock = SHOWCASE_ENV_CACHE.get_or_init(|| Mutex::new(None));

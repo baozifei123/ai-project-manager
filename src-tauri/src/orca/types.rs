@@ -424,7 +424,7 @@ pub struct OrcaRateLimitsSnapshot {
 // Internal persisted ULTE row shared between `orca` and `telemetry`
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
 pub struct TelemetryOrcaSessionRow {
     pub orca_session_id: String,
     pub kind: String,

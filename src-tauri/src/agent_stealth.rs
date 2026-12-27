@@ -1530,6 +1530,32 @@ pub fn start_native_agent_view_read_watcher(app: tauri::AppHandle, db: crate::db
         .ok();
 }
 
+#[derive(Default)]
+struct StealthBatch {
+    config: bool,
+    t3: bool,
+    stealth: bool,
+}
+
+impl StealthBatch {
+    fn record(&mut self, config: bool, t3: bool) {
+        self.config |= config;
+        self.t3 |= t3;
+        self.stealth |= !config && !t3;
+    }
+}
+
+#[test]
+fn t3_burst_is_isolated_from_stealth() {
+    let mut batch = StealthBatch::default();
+    batch.record(false, true);
+    batch.record(false, true);
+    batch.record(true, false);
+    assert!(batch.t3 && batch.config && !batch.stealth);
+    batch.record(false, false);
+    assert!(batch.stealth);
+}
+
 /// OS-level filesystem watcher (ReadDirectoryChangesW on Windows via `notify`) for
 /// `~/.claude/jobs`, `~/.claude/sessions`, and `~/.gemini/antigravity-cli`.
 /// Replaces blind 8-second polling with debounced (~350ms) event-driven cache invalidation & push.
@@ -1571,17 +1597,6 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
             }
             let mut t3_userdata_watch_dir: Option<PathBuf> = None;
             let mut ai_config_watch_dirs: Vec<PathBuf> = Vec::new();
-            let mut app_db_watch_dir: Option<PathBuf> = None;
-            if let Ok(app_data_dir) = app.path().app_data_dir() {
-                if app_data_dir.is_dir()
-                    && watcher
-                        .watch(&app_data_dir, RecursiveMode::NonRecursive)
-                        .is_ok()
-                {
-                    app_db_watch_dir = Some(app_data_dir);
-                    watching_any = true;
-                }
-            }
             if let Some(home) = dirs::home_dir() {
                 let agy_cli_dir = home.join(".gemini").join("antigravity-cli");
                 if agy_cli_dir.is_dir()
@@ -1642,25 +1657,9 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                 }
             };
 
-            let is_db_event = |ev: &Event| -> bool {
-                if let Some(ref db_dir) = app_db_watch_dir {
-                    !ev.paths.is_empty() && ev.paths.iter().all(|p| p.starts_with(db_dir))
-                } else {
-                    false
-                }
-            };
-
             let is_relevant_event = |ev: &Event| -> bool {
                 if matches!(ev.kind, notify::EventKind::Access(_)) {
                     return false;
-                }
-                if is_db_event(ev) {
-                    return ev.paths.iter().any(|p| {
-                        matches!(
-                            p.file_name().and_then(|s| s.to_str()),
-                            Some("data.db" | "data.db-wal")
-                        )
-                    });
                 }
                 if is_ai_config_event(ev) {
                     return ev.paths.iter().any(|p| {
@@ -1708,10 +1707,8 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                     continue;
                 }
                 let batch_started = std::time::Instant::now();
-                let mut saw_ai_cfg = is_ai_config_event(&ev);
-                let mut saw_t3 = is_t3_event(&ev);
-                let mut saw_db = is_db_event(&ev);
-                let mut saw_stealth = !saw_ai_cfg && !saw_db;
+                let mut batch = StealthBatch::default();
+                batch.record(is_ai_config_event(&ev), is_t3_event(&ev));
                 loop {
                     let elapsed = batch_started.elapsed();
                     if elapsed >= MAX_COALESCE_WAIT {
@@ -1721,33 +1718,21 @@ pub fn start_stealth_fs_watcher(app: tauri::AppHandle) {
                     match rx.recv_timeout(wait) {
                         Ok(Ok(nev)) => {
                             if is_relevant_event(&nev) {
-                                if is_ai_config_event(&nev) {
-                                    saw_ai_cfg = true;
-                                } else if is_db_event(&nev) {
-                                    saw_db = true;
-                                } else {
-                                    if is_t3_event(&nev) {
-                                        saw_t3 = true;
-                                    }
-                                    saw_stealth = true;
-                                }
+                                batch.record(is_ai_config_event(&nev), is_t3_event(&nev));
                             }
                         }
                         Ok(Err(_)) => continue,
                         Err(_) => break,
                     }
                 }
-                if saw_ai_cfg {
+                if batch.config {
                     crate::ai_registry::invalidate_all_ai_config_caches();
                     let _ = app.emit("ai-config-changed", ());
                 }
-                if saw_db {
-                    let _ = app.emit("db-external-changed", ());
-                }
-                if saw_t3 {
+                if batch.t3 {
                     let _ = app.emit("t3-state-changed", ());
                 }
-                if saw_stealth {
+                if batch.stealth {
                     invalidate_stealth_cache();
                     let _ = app.emit("agent-stealth-changed", ());
                 }
