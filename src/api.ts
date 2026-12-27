@@ -137,6 +137,8 @@ import type {
   OrcaOverview,
   OrcaSearchResult,
   OrcaSendResult,
+  OrcaSyncProjectsReport,
+  OrcaSyncProjectsRequest,
 } from "./types";
 
 export const api = {
@@ -1608,6 +1610,8 @@ export const api = {
     }),
   extractOrcaSessionSummary: (sessionId: string) =>
     invoke<SessionSummaryExtract>("extract_orca_session_summary", { sessionId }),
+  syncProjectsToOrca: (request: OrcaSyncProjectsRequest) =>
+    invoke<OrcaSyncProjectsReport>("sync_projects_to_orca", { request }),
 };
 
 export async function copyTextToClipboard(text: string): Promise<void> {

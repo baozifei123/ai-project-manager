@@ -233,6 +233,45 @@ pub fn handle_orca(
             print_output(as_json, &val, &lines.join("\n"));
             Ok(())
         }
+        "sync" => {
+            let projects = db.list_projects()?;
+            let mut project_ids = Vec::new();
+            for target in args.csv("projects") {
+                let p = require_project(&projects, Some(&target))?;
+                if !project_ids.contains(&p.id) {
+                    project_ids.push(p.id.clone());
+                }
+            }
+            let groups = args.csv("group");
+            let stage = args.get("stage").map(str::to_string);
+            let dry_run = args.has("dry-run");
+            let req = orca::OrcaSyncProjectsRequest {
+                project_ids,
+                stage,
+                groups,
+                dry_run,
+            };
+            let report = orca::sync_projects_to_orca(cli_override.as_deref(), &projects, &req)?;
+            let val = json!({
+                "ok": report.ok,
+                "report": report,
+            });
+            let mut lines = vec![report.message.clone()];
+            if !report.added.is_empty() {
+                lines.push(format!("  新增: {}", report.added.join(", ")));
+            }
+            if !report.skipped_existing.is_empty() {
+                lines.push(format!(
+                    "  已存在: {}",
+                    report.skipped_existing.join(", ")
+                ));
+            }
+            if !report.failed.is_empty() {
+                lines.push(format!("  失败: {}", report.failed.join("; ")));
+            }
+            print_output(as_json, &val, &lines.join("\n"));
+            Ok(())
+        }
         other => Err(format!("未知 orca 子命令：{other}\n\n{}", module_help("orca"))),
     }
 }

@@ -10,10 +10,10 @@ use super::overview::{
 use super::types::{
     OrcaAgentTranscript, OrcaCliStatus, OrcaFocusRequest, OrcaFocusResult, OrcaInstalledAgent,
     OrcaLaunchRequest, OrcaLaunchResult, OrcaSearchHit, OrcaSearchResult, OrcaSendResult,
-    OrcaTranscriptMessage,
+    OrcaSyncProjectsReport, OrcaSyncProjectsRequest, OrcaTranscriptMessage,
 };
 use crate::db::Database;
-use crate::models::{path_key, AppSettings, SessionSummaryExtract};
+use crate::models::{path_key, AppSettings, ProjectRecord, SessionSummaryExtract};
 use serde_json::Value;
 
 pub fn get_orca_status(cli_path_override: Option<&str>) -> OrcaCliStatus {
@@ -314,6 +314,21 @@ pub fn send_orca_agent_message(
     })
 }
 
+fn build_repo_add_args(project_path: &str) -> Vec<String> {
+    let mut args = vec![
+        "repo".into(),
+        "add".into(),
+        "--path".into(),
+        project_path.to_string(),
+    ];
+    if !std::path::Path::new(project_path).join(".git").exists() {
+        args.push("--kind".into());
+        args.push("folder".into());
+    }
+    args.push("--json".into());
+    args
+}
+
 pub fn launch_orca_agent(
     cli_path_override: Option<&str>,
     settings: &AppSettings,
@@ -338,12 +353,7 @@ pub fn launch_orca_agent(
         let repos = fetch_orca_repos(cli_path_override, false).unwrap_or_default();
         let exists = repos.iter().any(|r| path_key(&r.path) == target_key);
         if !exists {
-            let add_args = vec![
-                "repo".into(),
-                "add".into(),
-                project_path.to_string(),
-                "--json".into(),
-            ];
+            let add_args = build_repo_add_args(project_path);
             run_orca_action_json(cli_path_override, &add_args).map_err(|e| e.to_string())?;
             repo_added = true;
             invalidate_orca_caches();
@@ -792,6 +802,129 @@ pub fn extract_orca_session_summary(
         suggested_focus,
         assistant_message_at,
         transcript_path: None,
+    })
+}
+
+/// Idempotently register selected (or stage/group-filtered) AI-PM projects into Orca via
+/// `orca repo add <path> --json`. Add-only: never removes or hides existing Orca repos.
+pub fn sync_projects_to_orca(
+    cli_path_override: Option<&str>,
+    projects: &[ProjectRecord],
+    req: &OrcaSyncProjectsRequest,
+) -> Result<OrcaSyncProjectsReport, String> {
+    let existing_repos = fetch_orca_repos(cli_path_override, true).map_err(|e| e.to_string())?;
+    let mut existing_keys: std::collections::HashSet<String> = existing_repos
+        .iter()
+        .map(|r| path_key(&r.path))
+        .collect();
+
+    let id_set: std::collections::HashSet<&str> =
+        req.project_ids.iter().map(String::as_str).collect();
+    let group_set: std::collections::HashSet<String> = req
+        .groups
+        .iter()
+        .map(|g| g.trim().to_lowercase())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let stage_filter = req
+        .stage
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "active".to_string());
+
+    let candidates: Vec<&ProjectRecord> = projects
+        .iter()
+        .filter(|p| {
+            if !id_set.is_empty() {
+                return id_set.contains(p.id.as_str());
+            }
+            if stage_filter != "all" {
+                let st = p.stage.as_str();
+                if stage_filter == "active" {
+                    if p.is_hidden || st != "active" {
+                        return false;
+                    }
+                } else if st != stage_filter {
+                    return false;
+                }
+            }
+            if !group_set.is_empty() {
+                let g = p
+                    .group_name
+                    .as_deref()
+                    .map(|x| x.trim().to_lowercase())
+                    .unwrap_or_default();
+                if !group_set.contains(&g) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let mut added = Vec::new();
+    let mut skipped_existing = Vec::new();
+    let mut skipped_missing = Vec::new();
+    let mut failed = Vec::new();
+
+    for p in &candidates {
+        let label = p
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&p.folder_name)
+            .to_string();
+        if p.is_missing || !std::path::Path::new(&p.path).is_dir() {
+            skipped_missing.push(label);
+            continue;
+        }
+        let pk = path_key(&p.path);
+        if existing_keys.contains(&pk) {
+            skipped_existing.push(label);
+            continue;
+        }
+        if req.dry_run {
+            added.push(label);
+            existing_keys.insert(pk);
+            continue;
+        }
+        let add_args = build_repo_add_args(&p.path);
+        match run_orca_action_json(cli_path_override, &add_args) {
+            Ok(_) => {
+                added.push(label);
+                existing_keys.insert(pk);
+            }
+            Err(e) => {
+                failed.push(format!("{label}: {e}"));
+            }
+        }
+    }
+
+    if !req.dry_run && !added.is_empty() {
+        invalidate_orca_caches();
+    }
+
+    let verb = if req.dry_run { "[预演] 将新增" } else { "已同步新增" };
+    let message = format!(
+        "{verb} {} 个项目到 Orca（已存在跳过 {}，缺失跳过 {}，失败 {}）",
+        added.len(),
+        skipped_existing.len(),
+        skipped_missing.len(),
+        failed.len()
+    );
+
+    Ok(OrcaSyncProjectsReport {
+        ok: failed.is_empty(),
+        dry_run: req.dry_run,
+        online: true,
+        total_candidates: candidates.len(),
+        added,
+        skipped_existing,
+        skipped_missing,
+        failed,
+        message,
     })
 }
 

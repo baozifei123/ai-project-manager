@@ -912,6 +912,27 @@ export function SettingsPage({
                 <option value="terminal">terminal（终端模式）</option>
               </select>
             </div>
+
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2">
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                将当前处于「进行中 (Active)」阶段的项目幂等同步进 Orca 侧边栏（只增不删，已存在自动跳过）
+              </div>
+              <button
+                type="button"
+                disabled={!orcaCli?.online}
+                onClick={async () => {
+                  try {
+                    const rep = await api.syncProjectsToOrca({ stage: "active" });
+                    onToast(rep.message, rep.ok ? "success" : "error");
+                  } catch (e) {
+                    onToast(`同步到 Orca 失败: ${String(e)}`, "error");
+                  }
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 disabled:opacity-45 dark:text-cyan-300"
+              >
+                同步 Active 项目到 Orca
+              </button>
+            </div>
             </>
             )}
           </div>

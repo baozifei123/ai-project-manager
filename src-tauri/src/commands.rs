@@ -4666,3 +4666,22 @@ pub async fn extract_orca_session_summary(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn sync_projects_to_orca(
+    app: AppHandle,
+    db: State<'_, Database>,
+    request: crate::orca::OrcaSyncProjectsRequest,
+) -> Result<crate::orca::OrcaSyncProjectsReport, String> {
+    let db = db.inner().clone();
+    let report = run_blocking(move || {
+        let override_path = resolve_effective_orca_cli_path(&db, None);
+        let projects = db.list_projects()?;
+        crate::orca::sync_projects_to_orca(override_path.as_deref(), &projects, &request)
+    })
+    .await?;
+    if !report.dry_run && !report.added.is_empty() {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    Ok(report)
+}

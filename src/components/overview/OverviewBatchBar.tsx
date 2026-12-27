@@ -309,6 +309,25 @@ export function OverviewBatchBar({
                 </button>
                 <button
                   type="button"
+                  onClick={async () => {
+                    setBatchPicker(null);
+                    try {
+                      const rep = await api.syncProjectsToOrca({
+                        projectIds: selectedList.map((p) => p.id),
+                      });
+                      onToast(rep.message, rep.ok ? "success" : "error");
+                      onClearSelectionOnly();
+                    } catch (err) {
+                      onToast(`同步到 Orca 失败: ${String(err)}`, "error");
+                    }
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300"
+                >
+                  <Network className="h-3.5 w-3.5" />
+                  同步到 Orca 侧边栏
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setBatchPicker(null);
                     onBatchCodegraph();

@@ -27,6 +27,7 @@ export interface CrossEngineRelayTarget extends RelaySource {
   sourceSessionTitle?: string | null;
   sourceCodexRolloutPath?: string | null;
   sourcePreviewFallback?: string | null;
+  preferredTargetEngine?: AiEngine | null;
 }
 
 export function CrossEngineRelayModal({
@@ -61,11 +62,17 @@ export function CrossEngineRelayModal({
   const sourceKey = relayArchiveKey(target);
   const canTidySource = Boolean(sourceKey);
 
-  // Pick a smart default target engine (prefer a DIFFERENT enabled engine than source)
+  // Pick a smart default target engine (honor explicit preferredTargetEngine first, else pick a DIFFERENT enabled engine)
   useEffect(() => {
     if (!target) return;
+    const preferred =
+      target.preferredTargetEngine &&
+      enabledAiEngines.includes(target.preferredTargetEngine) &&
+      target.preferredTargetEngine !== target.sourceEngine
+        ? target.preferredTargetEngine
+        : null;
     const alt = enabledAiEngines.find((e) => e !== target.sourceEngine);
-    setTargetEngine(alt ?? enabledAiEngines[0] ?? "claude");
+    setTargetEngine(preferred ?? alt ?? enabledAiEngines[0] ?? "claude");
     setExtraNote("");
     setUserEdited(false);
     setTidySourceSession(false);

@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowLeftRight,
   Bot,
   Check,
   Copy,
@@ -54,6 +55,7 @@ export function T3ThreadPreviewDrawer({
   onQuickAction,
   onExportMarkdown,
   onRecordProgress,
+  onRelayToOrca,
   onToast,
 }: {
   thread: T3ThreadEntry | null;
@@ -62,6 +64,7 @@ export function T3ThreadPreviewDrawer({
   onQuickAction: (action: T3ThreadBatchAction, thread: T3ThreadEntry) => void;
   onExportMarkdown?: (thread: T3ThreadEntry) => void;
   onRecordProgress?: (thread: T3ThreadEntry) => void;
+  onRelayToOrca?: (thread: T3ThreadEntry) => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }) {
   const initialCached = thread
@@ -404,6 +407,16 @@ export function T3ThreadPreviewDrawer({
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
             >
               <FileText className="h-3 w-3" /> 写入进展
+            </button>
+          )}
+          {onRelayToOrca && (
+            <button
+              type="button"
+              onClick={() => onRelayToOrca(thread)}
+              title="提取此 T3 线程摘要并预选 Orca 发起跨引擎接力"
+              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 dark:text-cyan-300"
+            >
+              <ArrowLeftRight className="h-3 w-3" /> 转交 Orca
             </button>
           )}
         </div>

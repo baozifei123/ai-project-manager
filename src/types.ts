@@ -3312,3 +3312,22 @@ export interface OrcaSearchResult {
   hits: OrcaSearchHit[];
   error: string | null;
 }
+
+export interface OrcaSyncProjectsRequest {
+  projectIds?: string[];
+  stage?: string | null;
+  groups?: string[];
+  dryRun?: boolean;
+}
+
+export interface OrcaSyncProjectsReport {
+  ok: boolean;
+  dryRun: boolean;
+  online: boolean;
+  totalCandidates: number;
+  added: string[];
+  skippedExisting: string[];
+  skippedMissing: string[];
+  failed: string[];
+  message: string;
+}

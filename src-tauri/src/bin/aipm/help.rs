@@ -275,13 +275,15 @@ aipm archive --session t3:abc,codex:def --restore --dry-run"#
   - 收藏纯本地存储在 SQLite 中，不污染外部引擎置顶状态，跨归档常驻（项目亦可用 aipm project update --star|--unstar）。"#
         }
         "orca" => {
-            r#"aipm orca - Orca 多 Agent 工作台只读控制面（Phase 1）
+            r#"aipm orca - Orca 多 Agent 工作台控制面（Phase 1）
 
 子命令:
   status  [--orca-cli <path>] [--json]                     检测 Orca CLI 与运行态，汇总本地 Repo/Worktree/会话数
   list    [--project <target>] [--state working|blocked|waiting|done] [--all] [--offline] [--json]
                                                            列出 Orca 会话（在线走官方 CLI，离线回落 ULTE 快照）
-  read    <session-id> [--limit 20] [--json]               读取指定 Orca 会话最近对话（离线降级展示缓存摘要）"#
+  read    <session-id> [--limit 20] [--json]               读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
+  sync    [--stage active|all] [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
+                                                           将选中/指定阶段项目幂等登记进 Orca 侧边栏（只增不删）"#
         }
         _ => root_help(),
     }

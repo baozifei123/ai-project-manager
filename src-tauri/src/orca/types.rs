@@ -259,6 +259,29 @@ pub struct OrcaSearchResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OrcaSyncProjectsRequest {
+    pub project_ids: Vec<String>,
+    pub stage: Option<String>,
+    pub groups: Vec<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OrcaSyncProjectsReport {
+    pub ok: bool,
+    pub dry_run: bool,
+    pub online: bool,
+    pub total_candidates: usize,
+    pub added: Vec<String>,
+    pub skipped_existing: Vec<String>,
+    pub skipped_missing: Vec<String>,
+    pub failed: Vec<String>,
+    pub message: String,
+}
+
 // ---------------------------------------------------------------------------
 // Internal persisted ULTE row shared between `orca` and `telemetry`
 // ---------------------------------------------------------------------------

@@ -2383,6 +2383,7 @@ pub fn run() {
             commands::focus_orca_session,
             commands::search_orca_sessions,
             commands::extract_orca_session_summary,
+            commands::sync_projects_to_orca,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
             commands::trust_codex_directories,
