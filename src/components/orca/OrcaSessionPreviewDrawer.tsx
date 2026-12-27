@@ -103,6 +103,7 @@ export function OrcaSessionPreviewDrawer({
         worktreeId: session.worktreeId || null,
         worktreePath: session.worktreePath || null,
         workspaceKind: session.workspaceKind || null,
+        botName: session.botName ?? null,
         terminalHandle: session.terminalHandle || null,
       });
       if (res.detail) {

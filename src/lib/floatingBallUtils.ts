@@ -1,4 +1,8 @@
-import type { AppSettings, FloatingBallThemeMode } from "../types";
+import type {
+  AiEngine, AppSettings, CodexFloatingBallSession, FloatingBallThemeMode,
+  OrcaFloatingBallSession, OrcaFloatingBallSnapshot,
+} from "../types";
+import { isHostedByOrca } from "./unifiedRadar";
 
 export interface FloatingBallSessionLike {
   state: string;
@@ -16,7 +20,111 @@ export interface FloatingBallSessionLike {
   failedSubagentTitle?: string | null;
   waitingTaskCount?: number;
   waitingTaskTitle?: string | null;
-  engine: "claude" | "agy" | "t3" | "orca";
+  engine: AiEngine;
+}
+
+export const floatingBallEngineTag: Record<AiEngine, string> = {
+  claude: "CC", agy: "AGY", t3: "T3", orca: "Orca", codex: "Codex",
+};
+
+// The floating window is global. Workbench preference only affects the main window.
+export function floatingBallEngines(enabled: readonly AiEngine[], showT3: boolean, showOrca: boolean) {
+  const engines = new Set(enabled);
+  if (!showT3) engines.delete("t3");
+  if (!showOrca) engines.delete("orca");
+  return engines;
+}
+
+export function floatingBallPollInterval(sessions: readonly FloatingBallSessionLike[]): number {
+  const hasLiveActive = sessions.some(s =>
+    s.isLive && ["working", "waiting", "blocked"].includes(s.state)
+  );
+  return hasLiveActive ? 6000 : 45000;
+}
+
+export function countFloatingBallEngines(sessions: readonly { engine: AiEngine }[]): number {
+  return new Set(sessions.map(s => s.engine)).size;
+}
+
+export function floatingBallEngineLabel(engine: AiEngine, provider?: string | null): string {
+  if (engine === "claude") return "Claude";
+  const label = floatingBallEngineTag[engine];
+  if (engine !== "orca" && engine !== "t3") return label;
+  switch (provider?.toLowerCase()) {
+    case "antigravity":
+    case "agy": return `${label}·AGY`;
+    case "claudeagent":
+    case "claude-code":
+    case "claude": return `${label}·Claude`;
+    case "codex": return `${label}·Codex`;
+    case "gemini": return `${label}·Gemini`;
+    default: return label;
+  }
+}
+
+export function orcaBallStatus(
+  o: Pick<OrcaFloatingBallSession, "state" | "outcome" | "unread"> &
+    Partial<Pick<OrcaFloatingBallSession, "isStickyIssue" | "needsReply">>
+) {
+  const isBlocked = o.state === "blocked" || o.state === "waiting";
+  const isWorking = o.state === "working";
+  const isLive = isBlocked || isWorking;
+  const isErr =
+    !isLive &&
+    (o.state === "failed" ||
+      ["error", "failed"].includes(o.outcome?.toLowerCase() ?? ""));
+  const isInterrupted = !isLive && !isErr && o.state === "interrupted";
+  const needsReply = !isLive && !isErr && !isInterrupted && Boolean(o.needsReply);
+  const isStickyIssue = !isLive && (Boolean(o.isStickyIssue) || isErr || needsReply);
+  return {
+    state: isBlocked
+      ? "blocked"
+      : isWorking
+      ? "working"
+      : isErr
+      ? "failed"
+      : isInterrupted
+      ? "interrupted"
+      : "completed",
+    isLive,
+    isUnread: !isLive && o.unread,
+    isStickyIssue,
+    needsReply,
+  };
+}
+
+export function nativeCodexSessions(
+  sessions: CodexFloatingBallSession[],
+  hosted: ReadonlySet<string>,
+  orca?: Pick<OrcaFloatingBallSnapshot, "linkedWorktreePaths" | "mainWorktreeFingerprints"> | null,
+) {
+  return sessions.filter(s => !hosted.has(s.id.toLowerCase()) && !isHostedByOrca({
+    nativeEngine: "codex",
+    cwd: s.cwd,
+    title: s.title,
+    updatedTs: Math.floor(Date.parse(s.updatedAt) / 1000),
+    linkedWorktreePaths: orca?.linkedWorktreePaths ?? [],
+    mainWorktreeFingerprints: orca?.mainWorktreeFingerprints ?? [],
+  }));
+}
+
+export function ballTransitionNotice(
+  engine: "orca" | "codex",
+  prev: string | undefined,
+  state: string,
+  needsReply?: boolean
+) {
+  if (state === "blocked" && prev !== "blocked" && engine === "orca") {
+    return "Orca 等待你的确认";
+  }
+  if (prev !== "working") return null;
+  if (state === "failed" && engine === "orca") return "Orca 任务执行出错";
+  if (state === "interrupted" && engine === "orca") return "Orca 任务已中断";
+  if (state === "completed") {
+    if (engine === "orca" && needsReply) return "Orca 等待你的回复";
+    return `${floatingBallEngineTag[engine]} 任务已完成`;
+  }
+  return null;
 }
 
 export type FloatingBallSessionKind =
@@ -210,6 +318,18 @@ export function floatingBallRowPresentation(
         actionLabel: "等待中",
       };
     case "working":
+      if (s.engine === "orca") {
+        return {
+          kind, dotClass: "bg-cyan-400", actionLabel: "切窗口",
+          actionClass: "text-cyan-600 dark:text-cyan-300",
+        };
+      }
+      if (s.engine === "codex") {
+        return {
+          kind, dotClass: "bg-amber-400", actionLabel: "接入",
+          actionClass: "text-amber-600 dark:text-amber-300",
+        };
+      }
       return {
         kind,
         dotClass:

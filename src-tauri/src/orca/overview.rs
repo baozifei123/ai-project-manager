@@ -130,6 +130,7 @@ pub fn get_orca_overview(
             worktree_path: non_empty(&s.worktree_path),
             worktree_name: non_empty(&s.worktree_name),
             workspace_kind: s.workspace_kind.clone(),
+            bot_name: s.bot_name.clone(),
             branch: s.branch.clone(),
             is_main_worktree: s.is_main_worktree,
             is_worktree_archived: s.is_worktree_archived,
@@ -201,6 +202,7 @@ fn build_offline_overview(
                     display_name: wt_name.clone(),
                     branch: r.branch.clone(),
                     workspace_kind: r.workspace_kind.clone(),
+                    bot_name: r.bot_name.clone(),
                     is_main_worktree: r.is_main_worktree,
                     is_archived: r.is_worktree_archived,
                     is_pinned: r.is_pinned,
@@ -240,12 +242,21 @@ fn build_offline_overview(
             worktree_path: wt_path,
             worktree_name: wt_name,
             workspace_kind: r.workspace_kind,
+            bot_name: r.bot_name,
             is_main_worktree: r.is_main_worktree,
             repo_id,
             repo_name,
             repo_path: r.repo_path,
             branch: r.branch,
             pane_key: None,
+            parent_pane_key: None,
+            folded_child: false,
+            unlisted: false,
+            interrupted: false,
+            state_started_at: None,
+            tool_name: None,
+            bot_latest_request: None,
+            task_title: None,
             terminal_handle: None,
             host_id: "local".into(),
             updated_ts: r.updated_ts,
@@ -491,6 +502,12 @@ pub(crate) fn parse_worktree_ps_result(
             .and_then(Value::as_str)
             .unwrap_or("git")
             .to_string();
+        let bot_name = wt
+            .get("bot")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let is_main_worktree = wt
             .get("isMainWorktree")
             .and_then(Value::as_bool)
@@ -554,7 +571,30 @@ pub(crate) fn parse_worktree_ps_result(
                 let pane_key = ag
                     .get("paneKey")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                let parent_pane_key = ag
+                    .get("parentPaneKey")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        ag.get("activity")
+                            .and_then(|a| a.get("childOf"))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let folded_child = ag
+                    .get("activity")
+                    .and_then(|a| a.get("foldedChild"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let unlisted = ag
+                    .get("activity")
+                    .and_then(|a| a.get("listed"))
+                    .and_then(Value::as_bool)
+                    .is_some_and(|listed| !listed);
                 let terminal_handle = ag
                     .get("terminalHandle")
                     .or_else(|| ag.get("handle"))
@@ -602,6 +642,41 @@ pub(crate) fn parse_worktree_ps_result(
                     .and_then(|m| m.get("outcome"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
+                let activity_status = ag
+                    .get("activity")
+                    .and_then(|a| a.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let interrupted = ag
+                    .get("interrupted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                    || activity_status.eq_ignore_ascii_case("interrupted");
+                let state_started_at = normalize_ts_rfc3339(
+                    ag.get("mainAgent")
+                        .and_then(|m| m.get("stateStartedAt"))
+                        .or_else(|| ag.get("stateStartedAt")),
+                );
+                let tool_name = ag
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let bot_latest_request = ag
+                    .get("botLatestRequest")
+                    .and_then(|r| r.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let task_title = ag
+                    .get("taskTitle")
+                    .and_then(Value::as_str)
+                    .or_else(|| ag.get("displayName").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 let unread = ag
                     .get("activity")
                     .and_then(|a| a.get("unread"))
@@ -620,27 +695,14 @@ pub(crate) fn parse_worktree_ps_result(
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let title = ag
-                    .get("conversationName")
-                    .and_then(Value::as_str)
-                    .or_else(|| ag.get("title").and_then(Value::as_str))
-                    .or_else(|| ag.get("taskTitle").and_then(Value::as_str))
-                    .or_else(|| ag.get("displayName").and_then(Value::as_str))
-                    .or_else(|| {
-                        ag.get("activity")
-                            .and_then(|a| a.get("title"))
-                            .and_then(Value::as_str)
-                    })
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
-                        if !prompt.is_empty() {
-                            truncate_chars(&prompt, 80)
-                        } else {
-                            format!("Orca {} 会话", sub_agent)
-                        }
-                    });
+                let title = resolve_orca_session_title(
+                    bot_name.as_deref(),
+                    parent_pane_key.is_some(),
+                    ag,
+                    bot_latest_request.as_deref(),
+                    &prompt,
+                    &sub_agent,
+                );
 
                 let updated_ts = normalize_ts_secs(ag.get("updatedAt"))
                     .max(normalize_ts_secs(
@@ -666,12 +728,21 @@ pub(crate) fn parse_worktree_ps_result(
                     worktree_path: path.clone(),
                     worktree_name: display_name.clone(),
                     workspace_kind: workspace_kind.clone(),
+                    bot_name: bot_name.clone(),
                     is_main_worktree,
                     repo_id: repo_id.clone(),
                     repo_name: repo_name.clone(),
                     repo_path: repo_path.clone(),
                     branch: branch.clone(),
                     pane_key,
+                    parent_pane_key,
+                    folded_child,
+                    unlisted,
+                    interrupted,
+                    state_started_at,
+                    tool_name,
+                    bot_latest_request,
+                    task_title,
                     terminal_handle,
                     host_id: host_id.clone(),
                     updated_ts,
@@ -693,6 +764,7 @@ pub(crate) fn parse_worktree_ps_result(
             display_name,
             branch,
             workspace_kind,
+            bot_name,
             is_main_worktree,
             is_archived,
             is_pinned,
@@ -713,6 +785,96 @@ pub(crate) fn clean_branch_ref(raw: &str) -> String {
         .strip_prefix("refs/heads/")
         .unwrap_or(raw.trim())
         .to_string()
+}
+
+fn resolve_orca_session_title(
+    bot_name: Option<&str>,
+    is_worker: bool,
+    ag: &Value,
+    bot_latest_request: Option<&str>,
+    prompt: &str,
+    sub_agent: &str,
+) -> String {
+    fn pick(val: Option<&str>) -> Option<&str> {
+        val.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let conv_name = pick(ag.get("conversationName").and_then(Value::as_str));
+    let raw_title = pick(ag.get("title").and_then(Value::as_str));
+    let task_title = pick(ag.get("taskTitle").and_then(Value::as_str));
+    let disp_name = pick(ag.get("displayName").and_then(Value::as_str));
+    let activity_title = pick(
+        ag.get("activity")
+            .and_then(|a| a.get("title"))
+            .and_then(Value::as_str),
+    );
+    let bot = bot_name.map(str::trim).filter(|s| !s.is_empty());
+
+    if is_worker {
+        // Orchestration workers update `taskTitle` / `displayName` on follow-up rounds while
+        // `activity.title` often retains the initial creation title.
+        let worker_label = [task_title, disp_name, raw_title, activity_title, conv_name]
+            .into_iter()
+            .flatten()
+            .find(|t| bot.is_none_or(|b| !t.eq_ignore_ascii_case(b)));
+        if let Some(label) = worker_label {
+            if let Some(b) = bot {
+                if !label.starts_with(b) {
+                    return format!("{b} · {label}");
+                }
+            }
+            return label.to_string();
+        }
+    }
+
+    if let Some(b) = bot {
+        // Orca Bot parent chats report `conversationName == bot_name` for every chat tab,
+        // while the distinguishing topic lives in `activity.title` (or `taskTitle` / `title`).
+        let specific = [activity_title, task_title, raw_title, disp_name, conv_name]
+            .into_iter()
+            .flatten()
+            .find(|t| !t.eq_ignore_ascii_case(b));
+        if let Some(chat_title) = specific {
+            if chat_title.starts_with(b) {
+                return chat_title.to_string();
+            }
+            return format!("{b} · {chat_title}");
+        }
+        if let Some(req) = bot_latest_request.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("{b} · {}", truncate_chars(req, 36));
+        }
+        return b.to_string();
+    }
+
+    [conv_name, raw_title, task_title, disp_name, activity_title]
+        .into_iter()
+        .flatten()
+        .next()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if !prompt.is_empty() {
+                truncate_chars(prompt, 80)
+            } else {
+                format!("Orca {} 会话", sub_agent)
+            }
+        })
+}
+
+pub(crate) fn normalize_ts_rfc3339(val: Option<&Value>) -> Option<String> {
+    let v = val?;
+    if let Some(n) = v.as_i64() {
+        let secs = if n > 10_000_000_000 { n / 1000 } else { n };
+        if secs <= 0 {
+            return None;
+        }
+        return chrono::DateTime::from_timestamp(secs, 0).map(|dt| dt.to_rfc3339());
+    }
+    if let Some(s) = v.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && chrono::DateTime::parse_from_rfc3339(trimmed).is_ok() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
 }
 
 pub(crate) fn normalize_ts_secs(val: Option<&Value>) -> i64 {

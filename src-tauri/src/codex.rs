@@ -1346,7 +1346,7 @@ pub fn list_codex_sessions(include_archived: bool) -> Result<Vec<CodexSessionEnt
     // Fast path: read ~/.codex/state_5.sqlite (or highest state_*.sqlite) read-only
     let state_db = find_latest_codex_state_db(&codex_home);
     if let Some(db_path) = state_db {
-        if let Ok(rows) = read_sessions_from_state_db(&db_path, include_archived, &index_names) {
+        if let Ok(rows) = read_sessions_from_state_db(&db_path, include_archived, &index_names, None) {
             return Ok(rows);
         }
     }
@@ -1427,13 +1427,27 @@ fn read_sessions_from_state_db(
     db_path: &Path,
     include_archived: bool,
     index_names: &HashMap<String, String>,
+    radar_since: Option<i64>,
 ) -> Result<Vec<CodexSessionEntry>, String> {
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    // A cold WAL database must not acquire new -wal/-shm files from a radar poll.
+    // For a live database use its existing WAL so uncheckpointed turns are visible.
+    let has_wal = db_path.with_extension("sqlite-wal").exists();
+    let has_shm = db_path.with_extension("sqlite-shm").exists();
+    let conn = if radar_since.is_some() && (!has_shm || !has_wal) {
+        if has_wal {
+            // An orphan WAL can contain newer archive flags. Don't read a stale main DB.
+            return Ok(vec![]);
+        }
+        let mut uri = url::Url::from_file_path(db_path).map_err(|_| "无效的 Codex 数据库路径")?;
+        uri.set_query(Some("mode=ro&immutable=1"));
+        Connection::open_with_flags(uri.as_str(), flags | OpenFlags::SQLITE_OPEN_URI)
+    } else {
+        Connection::open_with_flags(db_path, flags)
+    }
     .map_err(|e| format!("只读打开 Codex state sqlite 失败: {e}"))?;
-    let _ = conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA query_only = ON;");
+    conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA query_only = ON;")
+        .map_err(|e| e.to_string())?;
 
     // Inspect schema dynamically so older/newer Codex state_*.sqlite versions never break the query
     let mut cols: HashSet<String> = HashSet::new();
@@ -1475,6 +1489,17 @@ fn read_sessions_from_state_db(
     }
     if cols.contains("agent_role") {
         filters.push("COALESCE(agent_role, '') = ''");
+    }
+    let recent;
+    if let Some(since) = radar_since {
+        if !cols.contains("updated_at") || !cols.contains("archived") {
+            return Ok(vec![]);
+        }
+        recent = format!("updated_at >= {since}");
+        filters.push(&recent);
+        if cols.contains("source") {
+            filters.push("COALESCE(source, '') IN ('cli', 'exec', '')");
+        }
     }
     let where_clause = if filters.is_empty() {
         String::new()
@@ -1559,7 +1584,13 @@ fn read_sessions_from_state_db(
         let rollout_path = rollout_raw
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .map(strip_win_verbatim);
+            .map(|path| {
+                if cfg!(windows) || !Path::new(path).is_absolute() {
+                    strip_win_verbatim(path)
+                } else {
+                    path.to_string()
+                }
+            });
         let friendly = index_names
             .get(&id)
             .cloned()
@@ -1587,7 +1618,7 @@ fn read_sessions_from_state_db(
                     None
                 }
             })
-            .unwrap_or_else(|| format!("Codex 会话 {}", &id[..id.len().min(8)]));
+            .unwrap_or_else(|| format!("Codex 会话 {}", id.chars().take(8).collect::<String>()));
 
         let prev_text = if !preview.trim().is_empty() {
             truncate_chars(preview.trim(), 140)
@@ -2042,6 +2073,275 @@ pub fn extract_codex_session_summary(
     })
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CodexFloatingBallSnapshot {
+    pub sessions: Vec<CodexFloatingBallSession>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CodexFloatingBallSession {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub title: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub is_live: bool,
+    pub state: String,
+    pub is_unread: bool,
+    pub preview: String,
+}
+
+#[cfg(windows)]
+fn codex_process_alive() -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    // SAFETY: a process-only snapshot needs no process handles or elevation. The
+    // initialized output buffer lives for the loop and we close the snapshot once.
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(handle, &mut entry);
+        let mut found = false;
+        while ok != 0 {
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            if len == 9 && String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("codex.exe")
+            {
+                found = true;
+                break;
+            }
+            ok = Process32NextW(handle, &mut entry);
+        }
+        CloseHandle(handle);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn codex_process_alive() -> bool {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name().to_string_lossy().parse::<u32>().is_ok()
+                && fs::read_to_string(e.path().join("comm")).is_ok_and(|s| s.trim() == "codex")
+        })
+}
+
+const CODEX_RECENT_SECS: i64 = 24 * 60 * 60;
+const CODEX_ACTIVE_SECS: i64 = 180;
+const CODEX_TAIL_BYTES: u64 = 256 * 1024;
+
+fn codex_radar_session(
+    entry: CodexSessionEntry,
+    home: &Path,
+    now: DateTime<Utc>,
+    process_alive: bool,
+    seen_ms: i64,
+) -> Option<CodexFloatingBallSession> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = Path::new(entry.rollout_path.as_deref()?);
+    if !is_safe_codex_rollout_path(path, home) {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let modified = DateTime::<Utc>::from(meta.modified().ok()?);
+    let modified_age = now.timestamp() - modified.timestamp();
+    if modified_age > CODEX_RECENT_SECS
+        || (modified.timestamp_millis() <= seen_ms
+            && (!process_alive || modified_age > CODEX_ACTIVE_SECS))
+    {
+        return None;
+    }
+    // Older state DBs lack source. Reject hosted sessions even when the
+    // corresponding workbench has been hidden or its IPC call is offline.
+    let mut header = Vec::new();
+    BufReader::new((&mut file).take(64 * 1024))
+        .read_until(b'\n', &mut header)
+        .ok()?;
+    if let Ok(event) = serde_json::from_slice::<Value>(&header) {
+        let p = &event["payload"];
+        if event["type"] == "session_meta"
+            && (p["id"].as_str().is_some_and(|id| id != entry.id)
+                || (!p["source"].is_null()
+                    && !matches!(p["source"].as_str(), Some("cli" | "exec")))
+                || matches!(p["originator"].as_str(), Some("orca_desktop" | "T3 Code")))
+        {
+            return None;
+        }
+    }
+    let offset = meta.len().saturating_sub(CODEX_TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    file.take(CODEX_TAIL_BYTES).read_to_end(&mut buf).ok()?;
+    let mut preview = None;
+    let mut latest = None;
+    let mut start = None;
+    let mut completed = None;
+    let mut running_signal = false;
+    for line in buf.rsplit(|c| *c == b'\n') {
+        let Ok(event) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let p = &event["payload"];
+        let ts = event["timestamp"]
+            .as_str()
+            .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+            .map(|v| v.with_timezone(&Utc));
+        if latest.is_none() {
+            latest = ts;
+        }
+        let kind = (event["type"].as_str(), p["type"].as_str());
+        if kind == (Some("event_msg"), Some("agent_message"))
+            || (kind == (Some("response_item"), Some("message")) && p["role"] == "assistant")
+        {
+            if preview.is_none() {
+                preview = extract_codex_text(p);
+            }
+            if completed.is_some() && preview.is_some() {
+                break;
+            }
+        }
+        match kind {
+            (
+                Some("event_msg"),
+                Some(
+                    "task_complete" | "turn_completed" | "turn_aborted" | "task_aborted"
+                    | "turn_failed" | "error",
+                ),
+            ) if completed.is_some() => break,
+            (
+                Some("event_msg"),
+                Some("turn_aborted" | "task_aborted" | "turn_failed" | "error"),
+            ) => return None,
+            (Some("event_msg"), Some("task_complete" | "turn_completed")) => {
+                completed = Some(ts.unwrap_or(modified));
+                if let Some(text) = p["last_agent_message"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                {
+                    preview = Some(text.trim().to_string());
+                    break;
+                }
+            }
+            (Some("event_msg"), Some("task_started" | "turn_started")) => {
+                running_signal = true;
+                start = ts;
+                break;
+            }
+            // Large turns can push the start marker out of the bounded tail.
+            (Some("response_item"), Some("function_call" | "custom_tool_call" | "reasoning"))
+                if offset > 0 =>
+            {
+                running_signal = true;
+            }
+            _ => {}
+        }
+    }
+    let updated = completed.or(latest).unwrap_or(modified);
+    let age = now.timestamp() - updated.timestamp();
+    if let Some(done) = completed {
+        if !(0..CODEX_RECENT_SECS).contains(&age) || done.timestamp_millis() <= seen_ms {
+            return None;
+        }
+    } else if !process_alive
+        || !running_signal
+        || !(0..=CODEX_ACTIVE_SECS).contains(&age)
+        || modified_age > CODEX_ACTIVE_SECS
+    {
+        return None;
+    }
+    Some(CodexFloatingBallSession {
+        id: entry.id,
+        cwd: entry.cwd,
+        title: entry.name,
+        updated_at: updated.to_rfc3339(),
+        started_at: start.map(|v| v.to_rfc3339()),
+        is_live: completed.is_none(),
+        state: if completed.is_some() {
+            "completed"
+        } else {
+            "working"
+        }
+        .into(),
+        is_unread: completed.is_some(),
+        preview: preview
+            .map(|s| truncate_chars(&s, 240))
+            .unwrap_or(entry.preview),
+    })
+}
+
+fn codex_snapshot_at(
+    home: &Path,
+    now: DateTime<Utc>,
+    process_alive: bool,
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+) -> CodexFloatingBallSnapshot {
+    let mut snapshot = CodexFloatingBallSnapshot::default();
+    let Some(db_path) = find_latest_codex_state_db(home) else {
+        return snapshot;
+    };
+    let timestamp = |s: &str| {
+        DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|v| v.timestamp_millis())
+    };
+    let baseline = timestamp(baseline_at).unwrap_or(i64::MAX);
+    let since = (now.timestamp() - CODEX_RECENT_SECS)
+        .max((baseline / 1000).min(now.timestamp() - CODEX_ACTIVE_SECS));
+    let rows = read_sessions_from_state_db(&db_path, false, &HashMap::new(), Some(since))
+        .unwrap_or_default();
+    for row in rows {
+        if validate_codex_session_id(&row.id).is_err() {
+            continue;
+        }
+        let key = format!("codex:{}", row.id.to_ascii_lowercase());
+        let seen = watermarks
+            .get(&key)
+            .and_then(|s| timestamp(s))
+            .unwrap_or_default();
+        if let Some(session) =
+            codex_radar_session(row, home, now, process_alive, baseline.max(seen))
+        {
+            snapshot.sessions.push(session);
+        }
+    }
+    snapshot
+}
+
+pub fn get_codex_floating_ball_snapshot(
+    baseline_at: &str,
+    watermarks: &HashMap<String, String>,
+) -> CodexFloatingBallSnapshot {
+    let home = codex_home_dir();
+    if !home.is_dir() {
+        return CodexFloatingBallSnapshot::default();
+    }
+    codex_snapshot_at(
+        &home,
+        Utc::now(),
+        codex_process_alive(),
+        baseline_at,
+        watermarks,
+    )
+}
+
 /// Inspect the latest turn boundary without reading an entire rollout.
 pub(crate) fn rollout_running(path: Option<&str>) -> bool {
     use std::io::{Read, Seek, SeekFrom};
@@ -2067,6 +2367,89 @@ pub(crate) fn rollout_running(path: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn radar_requires_a_recent_open_turn_and_process_and_reads_only_native_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let now = Utc::now();
+        let baseline = (now - chrono::Duration::hours(48)).to_rfc3339();
+        let snap = |alive, marks: &HashMap<String, String>| {
+            codex_snapshot_at(home, now, alive, &baseline, marks)
+        };
+        assert!(snap(true, &HashMap::new()).sessions.is_empty());
+
+        let path = home.join("state_5.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+            CREATE TABLE threads(id TEXT, title TEXT, cwd TEXT, updated_at INTEGER,
+                archived INTEGER, source TEXT, rollout_path TEXT);",
+        )
+        .unwrap();
+        let iso = now.to_rfc3339();
+        let started = serde_json::json!({"timestamp":iso,"type":"event_msg","payload":{"type":"task_started"}});
+        let done = serde_json::json!({"timestamp":iso,"type":"event_msg","payload":{"type":"task_complete"}});
+        let answer = serde_json::json!({"timestamp":iso,"type":"response_item",
+            "payload":{"type":"message","role":"assistant","content":[{"text":"完成测试"}]}});
+        let mut stale = started.clone();
+        stale["timestamp"] = (now - chrono::Duration::minutes(10)).to_rfc3339().into();
+        let mut old = done.clone();
+        old["timestamp"] = (now - chrono::Duration::hours(25)).to_rfc3339().into();
+        let aborted = serde_json::json!({"timestamp":iso,"type":"event_msg","payload":{"type":"turn_aborted"}});
+        let hosted =
+            serde_json::json!({"type":"session_meta","payload":{"originator":"orca_desktop"}});
+        for (id, text) in [
+            ("Live", format!("{done}\n{started}\n{{")),
+            ("Done", format!("{started}\n{answer}\n{done}\n")),
+            ("Archived", done.to_string()),
+            ("Hosted", format!("{hosted}\n{started}\n")),
+            ("Ide", started.to_string()),
+            ("Stale", stale.to_string()),
+            ("Old", old.to_string()),
+            ("Abort", format!("{started}\n{aborted}\n")),
+            ("Unknown", answer.to_string()),
+        ] {
+            let file = home.join(format!("{id}.jsonl"));
+            fs::write(&file, text).unwrap();
+            db.execute(
+                "INSERT INTO threads VALUES (?1,'title','C:/project',?2,?3,?4,?5)",
+                rusqlite::params![
+                    id,
+                    now.timestamp(),
+                    id == "Archived",
+                    if id == "Ide" { "vscode" } else { "cli" },
+                    file.to_str().unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let rows = snap(true, &HashMap::new()).sessions;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let live = rows.iter().find(|s| s.id == "Live").unwrap();
+        assert!(live.is_live && !live.is_unread && live.started_at.is_some());
+        assert_eq!(live.state, "working");
+        let offline = snap(false, &HashMap::new()).sessions;
+        assert_eq!(offline.len(), 1);
+        assert!(offline[0].is_unread && !offline[0].is_live);
+        assert_eq!(offline[0].state, "completed");
+        assert_eq!(offline[0].preview, "完成测试");
+        assert!(
+            snap(false, &HashMap::from([("codex:done".into(), iso.clone())]))
+                .sessions
+                .is_empty()
+        );
+        assert!(codex_snapshot_at(home, now, false, &iso, &HashMap::new())
+            .sessions
+            .is_empty());
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        assert_eq!(snap(true, &HashMap::new()).sessions.len(), 2);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!path.with_extension("sqlite-shm").exists());
+        assert!(!path.with_extension("sqlite-wal").exists());
+    }
+
+    #[test]
+
     fn archive_guard_reads_the_latest_codex_turn() {
         let dir=tempfile::tempdir().unwrap();
         let file=dir.path().join("test.jsonl");

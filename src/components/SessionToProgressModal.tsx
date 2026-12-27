@@ -231,15 +231,11 @@ export function SessionToProgressModal({
   if (!target) return null;
 
   const isT3 = Boolean(target.t3ThreadId) || target.engine === "t3";
-  const isAgy = target.engine === "agy";
-  const isCodex = target.engine === "codex";
   const closeSessionKey: ArchiveSessionKey | null = target.t3ThreadId
     ? { engine: "t3", id: target.t3ThreadId }
-    : isCodex && target.sessionId
-    ? { engine: "codex", id: target.sessionId }
-    : isAgy && target.sessionId
-    ? { engine: "agy", id: target.sessionId }
-    : !isT3 && !isAgy && !isCodex && (target.jobId || target.sessionId)
+    : target.engine === "orca" || target.engine === "codex" || target.engine === "agy"
+    ? target.sessionId ? { engine: target.engine, id: target.sessionId } : null
+    : !isT3 && (target.jobId || target.sessionId)
     ? { engine: "claude", id: (target.jobId || target.sessionId)! }
     : null;
   const canCloseSession = !target.isRunning && Boolean(closeSessionKey);
@@ -649,7 +645,7 @@ export function SessionToProgressModal({
                 </div>
               )}
 
-              {/* Unified 4-engine archive checkbox */}
+              {/* Unified archive checkbox */}
               {Boolean(closeSessionKey) && (
                 <div
                   data-testid="session-progress-close-box"

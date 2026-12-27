@@ -46,7 +46,9 @@ pub struct OrcaWorktreeEntry {
     pub path: String,
     pub display_name: String,
     pub branch: Option<String>,
-    pub workspace_kind: String, // "git" | "folder"
+    pub workspace_kind: String, // "git" | "folder" | "folder-workspace"
+    #[serde(default)]
+    pub bot_name: Option<String>,
     pub is_main_worktree: bool,
     pub is_archived: bool,
     pub is_pinned: bool,
@@ -78,12 +80,30 @@ pub struct OrcaAgentSession {
     pub worktree_path: String,
     pub worktree_name: String,
     pub workspace_kind: String,
+    #[serde(default)]
+    pub bot_name: Option<String>,
     pub is_main_worktree: bool,
     pub repo_id: String,
     pub repo_name: String,
     pub repo_path: Option<String>,
     pub branch: Option<String>,
     pub pane_key: Option<String>,
+    #[serde(default)]
+    pub parent_pane_key: Option<String>,
+    #[serde(default)]
+    pub folded_child: bool,
+    #[serde(default)]
+    pub unlisted: bool,
+    #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default)]
+    pub state_started_at: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub bot_latest_request: Option<String>,
+    #[serde(default)]
+    pub task_title: Option<String>,
     pub terminal_handle: Option<String>,
     pub host_id: String,
     pub updated_ts: i64,
@@ -137,6 +157,8 @@ pub struct OrcaFloatingBallSession {
     pub worktree_id: String,
     pub worktree_path: String,
     pub workspace_kind: String,
+    #[serde(default)]
+    pub bot_name: Option<String>,
     pub is_main_worktree: bool,
     pub repo_name: String,
     pub project_id: Option<String>,
@@ -145,6 +167,20 @@ pub struct OrcaFloatingBallSession {
     pub branch: Option<String>,
     pub terminal_handle: Option<String>,
     pub updated_ts: i64,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub is_sticky_issue: bool,
+    #[serde(default)]
+    pub needs_reply: bool,
+    #[serde(default)]
+    pub active_subagent_count: usize,
+    #[serde(default)]
+    pub active_subagent_title: Option<String>,
+    #[serde(default)]
+    pub failed_subagent_title: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -224,7 +260,9 @@ pub struct OrcaFocusRequest {
     pub kind: Option<String>, // "chat" | "terminal"
     pub worktree_id: Option<String>,
     pub worktree_path: Option<String>,
-    pub workspace_kind: Option<String>, // "git" | "folder"
+    pub workspace_kind: Option<String>, // "git" | "folder" | "folder-workspace"
+    #[serde(default)]
+    pub bot_name: Option<String>,
     pub terminal_handle: Option<String>,
 }
 
@@ -398,6 +436,7 @@ pub struct TelemetryOrcaSessionRow {
     pub worktree_path: Option<String>,
     pub worktree_name: Option<String>,
     pub workspace_kind: String,
+    pub bot_name: Option<String>,
     pub branch: Option<String>,
     pub is_main_worktree: bool,
     pub is_worktree_archived: bool,

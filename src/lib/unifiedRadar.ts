@@ -54,6 +54,7 @@ export interface UnifiedRadarSession {
   orcaWorktreeId?: string | null;
   orcaWorktreePath?: string | null;
   orcaWorkspaceKind?: string | null;
+  orcaBotName?: string | null;
   orcaTerminalHandle?: string | null;
   orcaUnread?: boolean;
   orcaIsLocalArchived?: boolean;
@@ -429,6 +430,7 @@ export function buildUnifiedRadarSessions(params: {
         orcaWorktreeId: o.worktreeId,
         orcaWorktreePath: o.worktreePath,
         orcaWorkspaceKind: o.workspaceKind,
+        orcaBotName: o.botName ?? null,
         orcaTerminalHandle: o.terminalHandle,
         orcaUnread: o.unread,
         orcaIsLocalArchived: o.isLocalArchived,

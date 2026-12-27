@@ -484,6 +484,12 @@ pub fn current_floating_ball_show_t3(app: &tauri::AppHandle) -> bool {
         .unwrap_or(true)
 }
 
+fn current_floating_ball_show_orca(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Database>()
+        .and_then(|db| db.get_setting("floating_ball_show_orca").ok().flatten())
+        .is_none_or(|v| v != "false" && v != "0")
+}
+
 pub fn set_floating_ball_show_t3_persisted(
     app: &tauri::AppHandle,
     enabled: bool,
@@ -1162,6 +1168,15 @@ fn ensure_floating_ball_window(app: &tauri::AppHandle) -> Result<tauri::WebviewW
             let next = !current_floating_ball_show_t3(&app_for_menu);
             let _ = set_floating_ball_show_t3_persisted(&app_for_menu, next);
         }
+        "fb-toggle-orca" => {
+            let next = !current_floating_ball_show_orca(&app_for_menu);
+            if let Some(db) = app_for_menu.try_state::<Database>() {
+                if db.set_setting("floating_ball_show_orca", &next.to_string()).is_ok() {
+                    let _ = app_for_menu.emit("floating-ball-show-orca-changed", next);
+                    let _ = app_for_menu.emit("settings-changed", ());
+                }
+            }
+        }
         "fb-dock-top" => dock_floating_ball_to_edge(&app_for_menu, "top"),
         "fb-dock-right" => dock_floating_ball_to_edge(&app_for_menu, "right"),
         "fb-dock-left" => dock_floating_ball_to_edge(&app_for_menu, "left"),
@@ -1495,6 +1510,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
     let cur_mode = current_floating_ball_display_mode(app);
     let cur_limit = current_floating_ball_max_items(app);
     let cur_show_t3 = current_floating_ball_show_t3(app);
+    let cur_show_orca = current_floating_ball_show_orca(app);
     let cur_theme = current_floating_ball_theme(app);
     let cur_two_line = current_floating_ball_two_line(app);
 
@@ -1597,6 +1613,14 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
         } else {
             "显示 T3 Code 会话"
         },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let toggle_orca = MenuItem::with_id(
+        app,
+        "fb-toggle-orca",
+        if cur_show_orca { "✓ 显示 Orca 会话" } else { "显示 Orca 会话" },
         true,
         None::<&str>,
     )
@@ -1709,6 +1733,7 @@ pub fn popup_floating_ball_menu(app: &tauri::AppHandle) -> Result<(), String> {
             &limit_all,
             &sep_t3,
             &toggle_t3,
+            &toggle_orca,
             &toggle_two_line,
             &sep_theme,
             &theme_obsidian,
@@ -2351,6 +2376,7 @@ pub fn run() {
             commands::get_t3_context_alert_watermarks,
             commands::save_t3_context_alert_watermarks,
             commands::get_t3_floating_ball_snapshot,
+            commands::get_codex_floating_ball_snapshot,
             commands::focus_t3_app_window,
             commands::floating_ball_open_t3_thread_preview,
             commands::floating_ball_open_session_progress,

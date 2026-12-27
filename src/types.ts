@@ -2243,6 +2243,22 @@ export interface CodexCliStatus {
   configPath: string;
 }
 
+export interface CodexFloatingBallSession {
+  id: string;
+  cwd: string | null;
+  title: string;
+  updatedAt: string;
+  startedAt: string | null;
+  isLive: boolean;
+  state: "working" | "completed";
+  isUnread: boolean;
+  preview: string;
+}
+
+export interface CodexFloatingBallSnapshot {
+  sessions: CodexFloatingBallSession[];
+}
+
 export interface CodexSessionEntry {
   isRunning?: boolean;
   id: string;
@@ -3133,6 +3149,7 @@ export interface OrcaWorktreeEntry {
   displayName: string;
   branch: string | null;
   workspaceKind: string;
+  botName?: string | null;
   isMainWorktree: boolean;
   isArchived: boolean;
   isPinned: boolean;
@@ -3162,12 +3179,21 @@ export interface OrcaAgentSession {
   worktreePath: string;
   worktreeName: string;
   workspaceKind: string;
+  botName?: string | null;
   isMainWorktree: boolean;
   repoId: string;
   repoName: string;
   repoPath: string | null;
   branch: string | null;
   paneKey: string | null;
+  parentPaneKey?: string | null;
+  foldedChild?: boolean;
+  unlisted?: boolean;
+  interrupted?: boolean;
+  stateStartedAt?: string | null;
+  toolName?: string | null;
+  botLatestRequest?: string | null;
+  taskTitle?: string | null;
   terminalHandle: string | null;
   hostId: string;
   updatedTs: number;
@@ -3213,6 +3239,7 @@ export interface OrcaFloatingBallSession {
   worktreeId: string;
   worktreePath: string;
   workspaceKind: string;
+  botName?: string | null;
   isMainWorktree: boolean;
   repoName: string;
   projectId: string | null;
@@ -3221,6 +3248,13 @@ export interface OrcaFloatingBallSession {
   branch: string | null;
   terminalHandle: string | null;
   updatedTs: number;
+  startedAt?: string | null;
+  isStickyIssue?: boolean;
+  needsReply?: boolean;
+  activeSubagentCount?: number;
+  activeSubagentTitle?: string | null;
+  failedSubagentTitle?: string | null;
+  toolName?: string | null;
 }
 
 export interface OrcaFloatingBallSnapshot {
@@ -3287,6 +3321,7 @@ export interface OrcaFocusRequest {
   worktreeId?: string | null;
   worktreePath?: string | null;
   workspaceKind?: string | null;
+  botName?: string | null;
   terminalHandle?: string | null;
 }
 

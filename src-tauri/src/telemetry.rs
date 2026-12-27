@@ -430,6 +430,7 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
             worktree_path TEXT,
             worktree_name TEXT,
             workspace_kind TEXT NOT NULL DEFAULT 'git',
+            bot_name TEXT,
             branch TEXT,
             is_main_worktree INTEGER NOT NULL DEFAULT 1,
             is_worktree_archived INTEGER NOT NULL DEFAULT 0,
@@ -483,6 +484,9 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
         "#,
     )
     .map_err(|e| format!("初始化遥测事实库表失败: {e}"))?;
+
+    // Idempotent column migrations for existing data.db files.
+    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN bot_name TEXT", []);
 
     // One-time cleanup of superseded legacy token cache tables (keep DDL for backward compat).
     let cleaned_legacy: Option<String> = conn
@@ -4201,16 +4205,16 @@ pub fn upsert_orca_sessions_snapshot(
             tx.execute(
                 "INSERT INTO telemetry_orca_sessions (
                     orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
-                    worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                    worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                     is_main_worktree, is_worktree_archived, title, prompt,
                     last_assistant_message, state, outcome, unread, is_pinned,
                     updated_ts, last_seen_ts, cached_excerpt
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6,
-                    ?7, ?8, ?9, ?10, ?11,
-                    ?12, ?13, ?14, ?15,
-                    ?16, ?17, ?18, ?19, ?20,
-                    ?21, ?22, ?23
+                    ?7, ?8, ?9, ?10, ?11, ?12,
+                    ?13, ?14, ?15, ?16,
+                    ?17, ?18, ?19, ?20, ?21,
+                    ?22, ?23, ?24
                  )
                  ON CONFLICT(orca_session_id) DO UPDATE SET
                     kind = excluded.kind,
@@ -4222,6 +4226,7 @@ pub fn upsert_orca_sessions_snapshot(
                     worktree_path = excluded.worktree_path,
                     worktree_name = excluded.worktree_name,
                     workspace_kind = excluded.workspace_kind,
+                    bot_name = excluded.bot_name,
                     branch = excluded.branch,
                     is_main_worktree = excluded.is_main_worktree,
                     is_worktree_archived = excluded.is_worktree_archived,
@@ -4249,6 +4254,7 @@ pub fn upsert_orca_sessions_snapshot(
                     r.worktree_path,
                     r.worktree_name,
                     r.workspace_kind,
+                    r.bot_name,
                     r.branch,
                     if r.is_main_worktree { 1 } else { 0 },
                     if r.is_worktree_archived { 1 } else { 0 },
@@ -4323,19 +4329,20 @@ fn map_orca_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::orca::Telemetr
         worktree_path: r.get(7)?,
         worktree_name: r.get(8)?,
         workspace_kind: r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "git".into()),
-        branch: r.get(10)?,
-        is_main_worktree: r.get::<_, i64>(11).unwrap_or(1) != 0,
-        is_worktree_archived: r.get::<_, i64>(12).unwrap_or(0) != 0,
-        title: r.get(13)?,
-        prompt: r.get(14)?,
-        last_assistant_message: r.get(15)?,
-        state: r.get(16)?,
-        outcome: r.get(17)?,
-        unread: r.get::<_, i64>(18).unwrap_or(0) != 0,
-        is_pinned: r.get::<_, i64>(19).unwrap_or(0) != 0,
-        updated_ts: r.get(20)?,
-        last_seen_ts: r.get(21)?,
-        cached_excerpt: r.get(22)?,
+        bot_name: r.get(10)?,
+        branch: r.get(11)?,
+        is_main_worktree: r.get::<_, i64>(12).unwrap_or(1) != 0,
+        is_worktree_archived: r.get::<_, i64>(13).unwrap_or(0) != 0,
+        title: r.get(14)?,
+        prompt: r.get(15)?,
+        last_assistant_message: r.get(16)?,
+        state: r.get(17)?,
+        outcome: r.get(18)?,
+        unread: r.get::<_, i64>(19).unwrap_or(0) != 0,
+        is_pinned: r.get::<_, i64>(20).unwrap_or(0) != 0,
+        updated_ts: r.get(21)?,
+        last_seen_ts: r.get(22)?,
+        cached_excerpt: r.get(23)?,
     })
 }
 
@@ -4346,7 +4353,7 @@ pub fn read_orca_sessions_snapshot(
         let mut stmt = conn
             .prepare(
                 "SELECT orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
-                        worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                        worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                         is_main_worktree, is_worktree_archived, title, prompt,
                         last_assistant_message, state, outcome, unread, is_pinned,
                         updated_ts, last_seen_ts, cached_excerpt
@@ -4372,7 +4379,7 @@ pub fn read_orca_session_by_id(
     db.with_read_conn(|conn| {
         conn.query_row(
             "SELECT orca_session_id, kind, sub_agent, repo_id, repo_name, repo_path,
-                    worktree_id, worktree_path, worktree_name, workspace_kind, branch,
+                    worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                     is_main_worktree, is_worktree_archived, title, prompt,
                     last_assistant_message, state, outcome, unread, is_pinned,
                     updated_ts, last_seen_ts, cached_excerpt

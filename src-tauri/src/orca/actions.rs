@@ -487,13 +487,105 @@ pub fn launch_orca_agent(
     })
 }
 
-pub fn focus_orca_session(
-    cli_path_override: Option<&str>,
-    req: &OrcaFocusRequest,
-) -> Result<OrcaFocusResult, String> {
-    let mut navigated = false;
-    let mut detail: Option<String> = None;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OrcaFocusPlan {
+    BotChat { args: Vec<String> },
+    Terminal { args: Vec<String> },
+    Worktree { args: Vec<String> },
+    WindowOnly { detail: String },
+}
 
+fn validate_bot_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("无效的 Orca Bot 名称".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn is_folder_workspace_kind(
+    workspace_kind: Option<&str>,
+    worktree_id: Option<&str>,
+) -> bool {
+    if workspace_kind.is_some_and(|k| {
+        let low = k.trim().to_ascii_lowercase();
+        low == "folder" || low == "folder-workspace"
+    }) {
+        return true;
+    }
+    worktree_id
+        .map(str::trim)
+        .is_some_and(|id| id.starts_with("folder:"))
+}
+
+pub(crate) fn normalize_worktree_activate_selector(
+    worktree_id: Option<&str>,
+    worktree_path: Option<&str>,
+) -> Option<String> {
+    if let Some(id) = worktree_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let has_known_prefix = [
+            "id:",
+            "identity:",
+            "folder:",
+            "path:",
+            "name:",
+            "branch:",
+            "issue:",
+        ]
+        .iter()
+        .any(|p| id.starts_with(p));
+        let sel = if has_known_prefix {
+            id.to_string()
+        } else {
+            format!("id:{id}")
+        };
+        if let Ok(valid) = validate_worktree_selector(&sel) {
+            return Some(valid);
+        }
+    }
+    if let Some(path) = worktree_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let sel = format!("path:{path}");
+        if let Ok(valid) = validate_worktree_selector(&sel) {
+            return Some(valid);
+        }
+    }
+    None
+}
+
+pub(crate) fn build_focus_orca_plan(req: &OrcaFocusRequest) -> OrcaFocusPlan {
+    // 1. Orca Bot chats: official `orca bot chats open <bare-id> --bot <name> --focus --json`
+    //    switches directly to that bot's specific chat tab inside the current Orca window.
+    if let (Some(raw_bot), Some(raw_sid)) = (
+        req.bot_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        req.orca_session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if let (Ok(bot_name), Ok(bare_id)) = (
+            validate_bot_name(raw_bot),
+            normalize_orca_session_id(raw_sid),
+        ) {
+            return OrcaFocusPlan::BotChat {
+                args: vec![
+                    "bot".into(),
+                    "chats".into(),
+                    "open".into(),
+                    bare_id,
+                    "--bot".into(),
+                    bot_name,
+                    "--focus".into(),
+                    "--json".into(),
+                ],
+            };
+        }
+    }
+
+    // 2. Terminal sessions: `orca terminal switch --terminal <handle> --json`.
     let kind = req.kind.as_deref().unwrap_or("chat");
     if kind == "terminal" {
         if let Some(handle) = req
@@ -503,60 +595,101 @@ pub fn focus_orca_session(
             .filter(|s| !s.is_empty())
         {
             if let Ok(valid) = validate_cli_token("terminal_handle", handle) {
-                let args = vec!["terminal".into(), "switch".into(), valid, "--json".into()];
-                match run_orca_action_json(cli_path_override, &args) {
-                    Ok(env) => {
-                        navigated = env
-                            .result
-                            .get("navigated")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
-                    }
-                    Err(e) => {
-                        detail = Some(format!("终端切换失败，已尝试置前窗口: {e}"));
-                    }
-                }
-            }
-        }
-    } else {
-        // Chat session: activate git worktree when supported; folder workspaces cannot be activated via CLI yet.
-        let is_folder = req
-            .workspace_kind
-            .as_deref()
-            .is_some_and(|k| k.eq_ignore_ascii_case("folder"));
-        if !is_folder {
-            let selector = req
-                .worktree_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|id| format!("id:{id}"))
-                .or_else(|| {
-                    req.worktree_path
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|p| format!("path:{p}"))
-                });
-            if let Some(sel) = selector {
-                if let Ok(valid) = validate_worktree_selector(&sel) {
-                    let args = vec![
-                        "worktree".into(),
-                        "activate".into(),
-                        "--worktree".into(),
+                return OrcaFocusPlan::Terminal {
+                    args: vec![
+                        "terminal".into(),
+                        "switch".into(),
+                        "--terminal".into(),
                         valid,
                         "--json".into(),
-                    ];
-                    match run_orca_action_json(cli_path_override, &args) {
-                        Ok(_) => navigated = true,
-                        Err(e) => {
-                            detail = Some(format!("Worktree 激活降级为置前窗口: {e}"));
-                        }
-                    }
+                    ],
+                };
+            }
+        }
+        return OrcaFocusPlan::WindowOnly {
+            detail: "缺少终端句柄，已置前 Orca 窗口".into(),
+        };
+    }
+
+    // 3. Non-bot folder workspaces: `worktree activate` does not support folder workspaces yet.
+    if is_folder_workspace_kind(
+        req.workspace_kind.as_deref(),
+        req.worktree_id.as_deref(),
+    ) {
+        return OrcaFocusPlan::WindowOnly {
+            detail: "已置前 Orca，文件夹工作区暂不支持 CLI 直切".into(),
+        };
+    }
+
+    // 4. Git worktree chat sessions: `orca worktree activate --worktree <selector> --json`.
+    if let Some(valid) = normalize_worktree_activate_selector(
+        req.worktree_id.as_deref(),
+        req.worktree_path.as_deref(),
+    ) {
+        return OrcaFocusPlan::Worktree {
+            args: vec![
+                "worktree".into(),
+                "activate".into(),
+                "--worktree".into(),
+                valid,
+                "--json".into(),
+            ],
+        };
+    }
+
+    OrcaFocusPlan::WindowOnly {
+        detail: "缺少工作区定位信息，已置前 Orca 窗口".into(),
+    }
+}
+
+pub fn focus_orca_session(
+    cli_path_override: Option<&str>,
+    req: &OrcaFocusRequest,
+) -> Result<OrcaFocusResult, String> {
+    let mut navigated = false;
+    let mut detail: Option<String> = None;
+
+    match build_focus_orca_plan(req) {
+        OrcaFocusPlan::BotChat { args } => match run_orca_action_json(cli_path_override, &args) {
+            Ok(env) => {
+                navigated = env
+                    .result
+                    .get("focused")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !navigated {
+                    detail = Some("已在 Orca 中打开该 Bot 会话，已置前主窗口".into());
                 }
             }
-        } else {
-            detail = Some("Orca 文件夹工作区暂不支持 CLI 激活，已置前 Orca 窗口".into());
+            Err(e) => {
+                detail = Some(format!("Bot 会话跳转降级为置前窗口: {e}"));
+            }
+        },
+        OrcaFocusPlan::Terminal { args } => match run_orca_action_json(cli_path_override, &args) {
+            Ok(env) => {
+                navigated = env
+                    .result
+                    .get("focus")
+                    .and_then(|f| f.get("navigated"))
+                    .or_else(|| env.result.get("navigated"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !navigated {
+                    detail = Some("已置前 Orca 窗口，但未确认切到目标终端标签页".into());
+                }
+            }
+            Err(e) => {
+                detail = Some(format!("终端切换失败，已尝试置前窗口: {e}"));
+            }
+        },
+        OrcaFocusPlan::Worktree { args } => match run_orca_action_json(cli_path_override, &args) {
+            Ok(_) => navigated = true,
+            Err(e) => {
+                detail = Some(format!("Worktree 激活降级为置前窗口: {e}"));
+            }
+        },
+        OrcaFocusPlan::WindowOnly { detail: msg } => {
+            detail = Some(msg);
         }
     }
 
@@ -1532,6 +1665,7 @@ pub fn focus_orca_app_window() -> bool {
             lparam: isize,
         ) -> i32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn GetWindowTextLengthW(hwnd: *mut c_void) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
         fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
         fn GetForegroundWindow() -> *mut c_void;
@@ -1580,7 +1714,7 @@ pub fn focus_orca_app_window() -> bool {
 
     extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
         unsafe {
-            if IsWindowVisible(hwnd) == 0 {
+            if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) <= 0 {
                 return 1;
             }
             let mut pid: u32 = 0;

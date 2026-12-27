@@ -948,7 +948,7 @@ export function SettingsPage({
                       主力工作台模式（无损随时换挡）
                     </div>
                     <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                      仅切换默认发起、悬浮球监控、雷达聚焦与阶段联动对象，不改写底层细项开关，两边历史全文检索与复盘始终保留。
+                      仅切换默认发起、雷达聚焦与阶段联动对象。悬浮窗始终监控已启用且打开显示开关的引擎，两边历史全文检索与复盘始终保留。
                     </div>
                   </div>
                   <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
@@ -1725,7 +1725,7 @@ export function SettingsPage({
                   后台会话桌面通知提醒
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  当后台 Claude 会话进入等待确认（blocked）或执行完成时，弹出 Windows 桌面通知（悬浮球同步亮灯）
+                  悬浮窗监控的会话需要确认、执行完成或出错时，弹出 Windows 桌面通知
                 </div>
               </div>
               <input

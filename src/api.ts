@@ -27,6 +27,7 @@ import type {
   CliToolboxOverview,
   CodexCliStatus,
   CodexSessionEntry,
+  CodexFloatingBallSnapshot,
   CodexTrustOverview,
   CodexTrustReport,
   CompanionCliConfig,
@@ -1587,6 +1588,8 @@ export const api = {
     invoke<OrcaOverview>("get_orca_overview", {
       forceRefresh: forceRefresh ?? false,
     }),
+  getCodexFloatingBallSnapshot: () =>
+    invoke<CodexFloatingBallSnapshot>("get_codex_floating_ball_snapshot"),
   getOrcaFloatingBallSnapshot: () =>
     invoke<OrcaFloatingBallSnapshot>("get_orca_floating_ball_snapshot"),
   listOrcaInstalledAgents: () =>

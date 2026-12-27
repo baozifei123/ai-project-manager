@@ -3571,6 +3571,18 @@ pub async fn save_t3_context_alert_watermarks(
 }
 
 #[tauri::command]
+pub async fn get_codex_floating_ball_snapshot(
+    db: State<'_, Database>,
+) -> Result<crate::codex::CodexFloatingBallSnapshot, String> {
+    let db = db.inner().clone();
+    run_blocking(move || {
+        let (baseline_at, watermarks) = db.get_unread_watermarks()?;
+        Ok(crate::codex::get_codex_floating_ball_snapshot(&baseline_at, &watermarks))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_t3_floating_ball_snapshot(
     db: State<'_, Database>,
     home_override: Option<String>,
