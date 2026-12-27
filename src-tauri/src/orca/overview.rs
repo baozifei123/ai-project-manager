@@ -403,11 +403,25 @@ pub(crate) fn parse_repos_result(result: &Value) -> Vec<OrcaRepoEntry> {
                 .and_then(Value::as_str)
                 .unwrap_or("git")
                 .to_string();
+            let hidden_at = item.get("hiddenAt").and_then(|v| {
+                if let Some(n) = v.as_i64() {
+                    if n > 0 { Some(n) } else { None }
+                } else {
+                    v.as_str()
+                        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                        .map(|dt| dt.timestamp_millis())
+                }
+            });
+            let is_hidden = hidden_at.is_some()
+                || item.get("hidden").and_then(Value::as_bool).unwrap_or(false)
+                || item.get("isHidden").and_then(Value::as_bool).unwrap_or(false);
             Some(OrcaRepoEntry {
                 id,
                 path,
                 display_name,
                 kind,
+                is_hidden,
+                hidden_at,
             })
         })
         .collect()

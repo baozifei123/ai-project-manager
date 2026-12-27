@@ -314,6 +314,7 @@ export function OverviewBatchBar({
                     try {
                       const rep = await api.syncProjectsToOrca({
                         projectIds: selectedList.map((p) => p.id),
+                        syncVisibility: true,
                       });
                       onToast(rep.message, rep.ok ? "success" : "error");
                       onClearSelectionOnly();

@@ -1943,7 +1943,7 @@ export function App() {
           setJobs((prev) => prev.filter((j) => j.jobId !== jobId))
         }
         unmanagedT3Projects={visibleUnmanagedT3}
-        t3Enabled={enabledEngines.includes("t3")}
+        t3Enabled={enabledEngines.includes("t3") && !settings.t3ArchiveMode}
         onAdoptUnmanagedT3={(paths) => {
           void handleAdoptUnmanagedT3(paths);
         }}

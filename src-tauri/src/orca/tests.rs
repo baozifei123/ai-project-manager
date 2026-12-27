@@ -1,4 +1,6 @@
-use super::actions::{parse_agent_read_result, parse_search_result};
+use super::actions::{
+    build_repo_visibility_args, parse_agent_read_result, parse_search_result, should_hide_in_orca,
+};
 use super::cli::{
     format_orca_session_address, normalize_orca_session_id, parse_orca_envelope,
     validate_cli_token, validate_surface, validate_worktree_selector,
@@ -6,6 +8,7 @@ use super::cli::{
 use super::overview::{
     canonical_sub_agent, parse_repos_result, parse_worktree_ps_result,
 };
+use crate::models::{LifecycleStage, Priority, ProjectRecord};
 use serde_json::json;
 
 #[test]
@@ -161,4 +164,74 @@ fn parses_agent_read_and_search_results() {
     assert_eq!(hits[0].worktree_id.as_deref(), Some("wt-1"));
     assert_eq!(canonical_sub_agent("Antigravity"), "agy");
     assert_eq!(canonical_sub_agent("claude-code"), "claude");
+}
+
+#[test]
+fn parses_repo_hidden_state_and_validates_visibility_args() {
+    let repos_val = json!({
+        "repos": [
+            { "id": "r1", "path": "E:/code/a", "displayName": "A", "kind": "git" },
+            { "id": "r2", "path": "E:/code/b", "displayName": "B", "kind": "folder", "hiddenAt": 1798350000000_i64 },
+            { "id": "r3", "path": "E:/code/c", "displayName": "C", "kind": "git", "hiddenAt": "2026-12-27T06:00:00Z" }
+        ]
+    });
+    let repos = parse_repos_result(&repos_val);
+    assert_eq!(repos.len(), 3);
+    assert!(!repos[0].is_hidden);
+    assert!(repos[0].hidden_at.is_none());
+    assert!(repos[1].is_hidden);
+    assert_eq!(repos[1].hidden_at, Some(1798350000000));
+    assert!(repos[2].is_hidden);
+    assert!(repos[2].hidden_at.is_some());
+
+    assert!(build_repo_visibility_args("--force", true).is_err());
+    assert!(build_repo_visibility_args("", false).is_err());
+    assert!(build_repo_visibility_args("id:r1\n--rm", true).is_err());
+    assert_eq!(
+        build_repo_visibility_args("id:r1", true).unwrap(),
+        vec!["repo", "hide", "--repo", "id:r1", "--json"]
+    );
+    assert_eq!(
+        build_repo_visibility_args("id:r1", false).unwrap(),
+        vec!["repo", "unhide", "--repo", "id:r1", "--json"]
+    );
+
+    let mut proj = ProjectRecord {
+        id: "p1".into(),
+        path: "E:/code/a".into(),
+        folder_name: "a".into(),
+        display_name: None,
+        stage: LifecycleStage::Active,
+        project_kind: None,
+        priority: Priority::Medium,
+        group_name: None,
+        current_focus: String::new(),
+        tags: vec![],
+        is_manual: false,
+        is_missing: false,
+        is_pinned: false,
+        is_hidden: false,
+        sort_order: None,
+        last_reviewed_commit: None,
+        last_reviewed_at: None,
+        last_init_checked_commit: None,
+        last_init_checked_at: None,
+        skip_github_check: false,
+        skip_version_check: false,
+        skip_review_check: false,
+        custom_commands: vec![],
+        preferred_ai_engine: None,
+        companion_cli: None,
+        value_tier: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    assert!(!should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Standby;
+    assert!(should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Archived;
+    assert!(should_hide_in_orca(&proj));
+    proj.stage = LifecycleStage::Active;
+    proj.is_hidden = true;
+    assert!(should_hide_in_orca(&proj));
 }

@@ -338,20 +338,62 @@ pub async fn run_batch_command_on_projects(
 
 #[tauri::command]
 pub async fn update_project(
+    app: AppHandle,
     db: State<'_, Database>,
     input: UpdateProjectInput,
 ) -> Result<ProjectView, String> {
     let db = db.inner().clone();
     let kind_changed = input.project_kind.is_some();
-    run_blocking(move || {
-        let rec = db.update_project(input)?;
-        if kind_changed {
-            scanner::build_single_project_view(&db, &rec.id)
+    let check_orca_stage = input.stage.is_some() || input.is_hidden.is_some();
+    let (view, orca_sync_target) = run_blocking(move || {
+        let prev_stage_hidden = if check_orca_stage {
+            db.get_project(&input.id)
+                .ok()
+                .flatten()
+                .map(|p| (p.stage, p.is_hidden))
         } else {
-            scanner::build_project_view_fast(&db, &rec.id)
-        }
+            None
+        };
+        let rec = db.update_project(input)?;
+        let stage_actually_changed = prev_stage_hidden
+            .map(|(st, hid)| st != rec.stage || hid != rec.is_hidden)
+            .unwrap_or(false);
+        let sync_rec = if stage_actually_changed {
+            let settings = db.get_settings().unwrap_or_default();
+            let orca_enabled = settings
+                .enabled_ai_engines
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case("orca"));
+            if orca_enabled && settings.orca_auto_sync_stage {
+                let cli_override = resolve_effective_orca_cli_path(&db, None);
+                Some((cli_override, rec.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let view = if kind_changed {
+            scanner::build_single_project_view(&db, &rec.id)?
+        } else {
+            scanner::build_project_view_fast(&db, &rec.id)?
+        };
+        Ok::<_, String>((view, sync_rec))
     })
-    .await
+    .await?;
+
+    if let Some((cli_override, rec)) = orca_sync_target {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(true) =
+                crate::orca::sync_single_project_stage_to_orca(cli_override.as_deref(), &rec)
+            {
+                let _ = app_clone.emit("orca-state-changed", ());
+            }
+        });
+    }
+
+    Ok(view)
 }
 
 #[tauri::command]
@@ -4680,7 +4722,9 @@ pub async fn sync_projects_to_orca(
         crate::orca::sync_projects_to_orca(override_path.as_deref(), &projects, &request)
     })
     .await?;
-    if !report.dry_run && !report.added.is_empty() {
+    if !report.dry_run
+        && (!report.added.is_empty() || !report.hidden.is_empty() || !report.unhidden.is_empty())
+    {
         let _ = app.emit("orca-state-changed", ());
     }
     Ok(report)

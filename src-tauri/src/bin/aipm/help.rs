@@ -282,8 +282,9 @@ aipm archive --session t3:abc,codex:def --restore --dry-run"#
   list    [--project <target>] [--state working|blocked|waiting|done] [--all] [--offline] [--json]
                                                            列出 Orca 会话（在线走官方 CLI，离线回落 ULTE 快照）
   read    <session-id> [--limit 20] [--json]               读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
-  sync    [--stage active|all] [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
-                                                           将选中/指定阶段项目幂等登记进 Orca 侧边栏（只增不删）"#
+  sync    [--stage active|active_and_standby|standby|all] [--sync-visibility]
+          [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
+                                                           将选中/指定阶段项目幂等登记进 Orca，可选按阶段联动 hide/unhide 侧边栏"#
         }
         _ => root_help(),
     }

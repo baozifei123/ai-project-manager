@@ -168,6 +168,8 @@ export function FloatingBallPage() {
   const [maxItems, setMaxItems] = useState<number>(4);
   const [showT3, setShowT3] = useState<boolean>(true);
   const showT3Ref = useRef<boolean>(true);
+  const showOrcaRef = useRef<boolean>(true);
+  const t3ArchiveModeRef = useRef<boolean>(false);
   const [enabledEngines, setEnabledEngines] = useState<AiEngine[]>([
     "claude",
     "agy",
@@ -280,6 +282,8 @@ export function FloatingBallPage() {
         const eng = getEnabledEngines(s);
         enabledEnginesRef.current = eng;
         setEnabledEngines(eng);
+        showOrcaRef.current = s.floatingBallShowOrca !== false;
+        t3ArchiveModeRef.current = Boolean(s.t3ArchiveMode);
         setThemeSettings({
           theme: s.theme,
           visualPreset: s.visualPreset ?? "neutral",
@@ -432,8 +436,9 @@ export function FloatingBallPage() {
       const engSet = new Set<AiEngine>(enabledEnginesRef.current);
       const claudeEnabled = engSet.has("claude");
       const agyEnabled = engSet.has("agy");
-      const t3Enabled = showT3Ref.current && engSet.has("t3");
-      const orcaEnabled = engSet.has("orca");
+      const t3Enabled =
+        showT3Ref.current && engSet.has("t3") && !t3ArchiveModeRef.current;
+      const orcaEnabled = showOrcaRef.current && engSet.has("orca");
 
       Promise.all([
         claudeEnabled || agyEnabled

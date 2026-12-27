@@ -82,4 +82,39 @@ describe("aiEngine active engine helpers", () => {
     expect(engineDisplayName("orca")).toBe("Orca");
     expect(engineShortTag("orca")).toBe("Orca");
   });
+
+  it("prefers Orca over T3 when t3ArchiveMode is enabled and Orca is available", () => {
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "t3" },
+        {
+          defaultAiEngine: "t3",
+          enabledAiEngines: ["claude", "t3", "orca"],
+          t3ArchiveMode: true,
+        }
+      )
+    ).toBe("orca");
+
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "claude" },
+        {
+          defaultAiEngine: "t3",
+          enabledAiEngines: ["claude", "t3", "orca"],
+          t3ArchiveMode: true,
+        }
+      )
+    ).toBe("claude");
+
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "t3" },
+        {
+          defaultAiEngine: "t3",
+          enabledAiEngines: ["claude", "t3"],
+          t3ArchiveMode: true,
+        }
+      )
+    ).toBe("t3");
+  });
 });

@@ -244,11 +244,13 @@ pub fn handle_orca(
             }
             let groups = args.csv("group");
             let stage = args.get("stage").map(str::to_string);
+            let sync_visibility = args.has("sync-visibility");
             let dry_run = args.has("dry-run");
             let req = orca::OrcaSyncProjectsRequest {
                 project_ids,
                 stage,
                 groups,
+                sync_visibility,
                 dry_run,
             };
             let report = orca::sync_projects_to_orca(cli_override.as_deref(), &projects, &req)?;
@@ -259,6 +261,12 @@ pub fn handle_orca(
             let mut lines = vec![report.message.clone()];
             if !report.added.is_empty() {
                 lines.push(format!("  新增: {}", report.added.join(", ")));
+            }
+            if !report.hidden.is_empty() {
+                lines.push(format!("  隐藏: {}", report.hidden.join(", ")));
+            }
+            if !report.unhidden.is_empty() {
+                lines.push(format!("  展开: {}", report.unhidden.join(", ")));
             }
             if !report.skipped_existing.is_empty() {
                 lines.push(format!(

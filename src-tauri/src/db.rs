@@ -2804,6 +2804,12 @@ impl Database {
                 "floating_ball_show_orca" => {
                     settings.floating_ball_show_orca = v != "false" && v != "0";
                 }
+                "orca_auto_sync_stage" => {
+                    settings.orca_auto_sync_stage = v != "false" && v != "0";
+                }
+                "t3_archive_mode" => {
+                    settings.t3_archive_mode = v == "true" || v == "1";
+                }
                 "enabled_ai_engines" => {
                     if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&v) {
                         let mut clean: Vec<String> = Vec::new();
@@ -3071,6 +3077,14 @@ impl Database {
             (
                 "floating_ball_show_orca",
                 settings.floating_ball_show_orca.to_string(),
+            ),
+            (
+                "orca_auto_sync_stage",
+                settings.orca_auto_sync_stage.to_string(),
+            ),
+            (
+                "t3_archive_mode",
+                settings.t3_archive_mode.to_string(),
             ),
             (
                 "enabled_ai_engines",

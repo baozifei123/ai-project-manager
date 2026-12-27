@@ -30,6 +30,10 @@ pub struct OrcaRepoEntry {
     pub path: String,
     pub display_name: String,
     pub kind: String, // "git" | "folder"
+    #[serde(default)]
+    pub is_hidden: bool,
+    #[serde(default)]
+    pub hidden_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -265,6 +269,8 @@ pub struct OrcaSyncProjectsRequest {
     pub project_ids: Vec<String>,
     pub stage: Option<String>,
     pub groups: Vec<String>,
+    /// When true, also align Orca sidebar visibility (`orca repo hide` / `unhide`) with project stage.
+    pub sync_visibility: bool,
     pub dry_run: bool,
 }
 
@@ -276,6 +282,10 @@ pub struct OrcaSyncProjectsReport {
     pub online: bool,
     pub total_candidates: usize,
     pub added: Vec<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default)]
+    pub unhidden: Vec<String>,
     pub skipped_existing: Vec<String>,
     pub skipped_missing: Vec<String>,
     pub failed: Vec<String>,

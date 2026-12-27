@@ -629,6 +629,39 @@ export function SettingsPage({
               />
             </div>
 
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2">
+              <div>
+                <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                  T3 历史归档模式（切至 Orca 主力时推荐）
+                </div>
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                  保留全部 T3 历史对话检索、ULTE 统计与一键接力到 Orca；停用 T3 悬浮球轮询与标题栏未纳管提醒，默认发起优先使用 Orca。
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={draft.t3ArchiveMode ?? false}
+                onChange={(e) => {
+                  const archiveOn = e.target.checked;
+                  const next: AppSettings = {
+                    ...draft,
+                    t3ArchiveMode: archiveOn,
+                    ...(archiveOn && orcaEnabled
+                      ? {
+                          defaultAiEngine: "orca",
+                          t3ContextNotifyEnabled: false,
+                          autoSyncStageToSessions: false,
+                          orcaAutoSyncStage: true,
+                        }
+                      : {}),
+                  };
+                  setDraft(next);
+                  handleSaveSettings(next);
+                }}
+                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
+              />
+            </div>
+
             <div className="sm:col-span-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -913,25 +946,73 @@ export function SettingsPage({
               </select>
             </div>
 
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2">
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                将当前处于「进行中 (Active)」阶段的项目幂等同步进 Orca 侧边栏（只增不删，已存在自动跳过）
+            <div className="sm:col-span-2 space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2.5">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                    项目阶段变更时自动联动 Orca 侧边栏显示 / 隐藏
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                    仅在手动切换阶段时触发官方 orca repo hide/unhide，不做后台定时覆盖
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={draft.orcaAutoSyncStage ?? true}
+                  onChange={(e) => {
+                    const next: AppSettings = {
+                      ...draft,
+                      orcaAutoSyncStage: e.target.checked,
+                    };
+                    setDraft(next);
+                    handleSaveSettings(next);
+                  }}
+                  className="h-4 w-4 rounded accent-[var(--accent-solid)]"
+                />
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2">
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  分层同步：Active 登记并常显，Standby 登记并隐藏，Archived 跳过导入（若已在 Orca 则自动隐藏）
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!orcaCli?.online}
+                    onClick={async () => {
+                      try {
+                        const rep = await api.syncProjectsToOrca({
+                          stage: "active_and_standby",
+                          syncVisibility: true,
+                        });
+                        onToast(rep.message, rep.ok ? "success" : "error");
+                      } catch (e) {
+                        onToast(`分层同步到 Orca 失败: ${String(e)}`, "error");
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 disabled:opacity-45 dark:text-cyan-300"
+                  >
+                    分层同步并对齐隐藏
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!orcaCli?.online}
+                    onClick={async () => {
+                      try {
+                        const rep = await api.syncProjectsToOrca({
+                          stage: "active",
+                          syncVisibility: true,
+                        });
+                        onToast(rep.message, rep.ok ? "success" : "error");
+                      } catch (e) {
+                        onToast(`同步到 Orca 失败: ${String(e)}`, "error");
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] disabled:opacity-45"
+                  >
+                    仅同步 Active
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={!orcaCli?.online}
-                onClick={async () => {
-                  try {
-                    const rep = await api.syncProjectsToOrca({ stage: "active" });
-                    onToast(rep.message, rep.ok ? "success" : "error");
-                  } catch (e) {
-                    onToast(`同步到 Orca 失败: ${String(e)}`, "error");
-                  }
-                }}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-500/20 disabled:opacity-45 dark:text-cyan-300"
-              >
-                同步 Active 项目到 Orca
-              </button>
             </div>
             </>
             )}

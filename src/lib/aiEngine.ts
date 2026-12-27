@@ -97,22 +97,29 @@ export const ENGINE_UI_META: Record<
 
 export function resolveEffectiveEngine(
   project?: Pick<ProjectView, "preferredAiEngine"> | null,
-  settings?: Pick<AppSettings, "defaultAiEngine" | "enabledAiEngines"> | null
+  settings?: Pick<
+    AppSettings,
+    "defaultAiEngine" | "enabledAiEngines" | "t3ArchiveMode"
+  > | null
 ): AiEngine {
   const enabled = getEnabledEngines(settings);
+  const preferOrcaOverArchivedT3 = (candidate: AiEngine): AiEngine =>
+    settings?.t3ArchiveMode && candidate === "t3" && enabled.includes("orca")
+      ? "orca"
+      : candidate;
   if (
     isKnownAiEngine(project?.preferredAiEngine) &&
     enabled.includes(project.preferredAiEngine)
   ) {
-    return project.preferredAiEngine;
+    return preferOrcaOverArchivedT3(project.preferredAiEngine);
   }
   if (
     isKnownAiEngine(settings?.defaultAiEngine) &&
     enabled.includes(settings.defaultAiEngine)
   ) {
-    return settings.defaultAiEngine;
+    return preferOrcaOverArchivedT3(settings.defaultAiEngine);
   }
-  return enabled[0];
+  return preferOrcaOverArchivedT3(enabled[0]);
 }
 
 export function engineDisplayName(engine: AiEngine): string {

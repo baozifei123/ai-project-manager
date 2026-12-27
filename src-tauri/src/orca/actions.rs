@@ -805,17 +805,63 @@ pub fn extract_orca_session_summary(
     })
 }
 
+/// Returns true when the project should be hidden from Orca's sidebar.
+/// Only visible `Active` projects stay shown; `Standby` / `Archived` / `Inbox` / hidden projects hide.
+pub fn should_hide_in_orca(project: &ProjectRecord) -> bool {
+    project.is_hidden || project.stage.as_str() != "active"
+}
+
+pub(crate) fn build_repo_visibility_args(selector: &str, hide: bool) -> Result<Vec<String>, String> {
+    let trimmed = selector.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(format!("非法 Orca repo 选择器: {selector:?}"));
+    }
+    Ok(vec![
+        "repo".into(),
+        if hide { "hide" } else { "unhide" }.into(),
+        "--repo".into(),
+        trimmed.to_string(),
+        "--json".into(),
+    ])
+}
+
+fn project_label(p: &ProjectRecord) -> String {
+    p.display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&p.folder_name)
+        .to_string()
+}
+
+fn matches_stage_filter(p: &ProjectRecord, stage_filter: &str) -> bool {
+    let st = p.stage.as_str();
+    match stage_filter {
+        "all" => true,
+        "active" => !p.is_hidden && st == "active",
+        "active_and_standby" | "active+standby" => {
+            !p.is_hidden && (st == "active" || st == "standby")
+        }
+        other => st == other,
+    }
+}
+
 /// Idempotently register selected (or stage/group-filtered) AI-PM projects into Orca via
-/// `orca repo add <path> --json`. Add-only: never removes or hides existing Orca repos.
+/// `orca repo add --path <path> [--kind folder] --json`, and optionally align sidebar visibility
+/// via `orca repo hide` / `orca repo unhide`. Never deletes repos or touches Orca's internal DB.
 pub fn sync_projects_to_orca(
     cli_path_override: Option<&str>,
     projects: &[ProjectRecord],
     req: &OrcaSyncProjectsRequest,
 ) -> Result<OrcaSyncProjectsReport, String> {
     let existing_repos = fetch_orca_repos(cli_path_override, true).map_err(|e| e.to_string())?;
-    let mut existing_keys: std::collections::HashSet<String> = existing_repos
+    // Map normalized path_key -> (repo_id, is_hidden)
+    let mut existing_map: std::collections::HashMap<String, (String, bool)> = existing_repos
         .iter()
-        .map(|r| path_key(&r.path))
+        .map(|r| (path_key(&r.path), (r.id.clone(), r.is_hidden)))
         .collect();
 
     let id_set: std::collections::HashSet<&str> =
@@ -839,15 +885,8 @@ pub fn sync_projects_to_orca(
             if !id_set.is_empty() {
                 return id_set.contains(p.id.as_str());
             }
-            if stage_filter != "all" {
-                let st = p.stage.as_str();
-                if stage_filter == "active" {
-                    if p.is_hidden || st != "active" {
-                        return false;
-                    }
-                } else if st != stage_filter {
-                    return false;
-                }
+            if !matches_stage_filter(p, &stage_filter) {
+                return false;
             }
             if !group_set.is_empty() {
                 let g = p
@@ -864,51 +903,142 @@ pub fn sync_projects_to_orca(
         .collect();
 
     let mut added = Vec::new();
+    let mut hidden = Vec::new();
+    let mut unhidden = Vec::new();
     let mut skipped_existing = Vec::new();
     let mut skipped_missing = Vec::new();
     let mut failed = Vec::new();
+    let mut processed_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for p in &candidates {
-        let label = p
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&p.folder_name)
-            .to_string();
+        let label = project_label(p);
         if p.is_missing || !std::path::Path::new(&p.path).is_dir() {
             skipped_missing.push(label);
             continue;
         }
         let pk = path_key(&p.path);
-        if existing_keys.contains(&pk) {
-            skipped_existing.push(label);
-            continue;
-        }
-        if req.dry_run {
-            added.push(label);
-            existing_keys.insert(pk);
-            continue;
-        }
-        let add_args = build_repo_add_args(&p.path);
-        match run_orca_action_json(cli_path_override, &add_args) {
-            Ok(_) => {
-                added.push(label);
-                existing_keys.insert(pk);
+        processed_keys.insert(pk.clone());
+
+        let (repo_selector, currently_hidden) = if let Some((repo_id, is_hidden)) =
+            existing_map.get(&pk)
+        {
+            skipped_existing.push(label.clone());
+            (Some(format!("id:{repo_id}")), *is_hidden)
+        } else if req.dry_run {
+            added.push(label.clone());
+            existing_map.insert(pk.clone(), (String::new(), false));
+            (Some(format!("path:{}", p.path)), false)
+        } else {
+            let add_args = build_repo_add_args(&p.path);
+            match run_orca_action_json(cli_path_override, &add_args) {
+                Ok(env) => {
+                    added.push(label.clone());
+                    let new_id = env
+                        .result
+                        .get("repo")
+                        .and_then(|r| r.get("id"))
+                        .and_then(Value::as_str)
+                        .or_else(|| env.result.get("id").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let sel = if new_id.is_empty() {
+                        Some(format!("path:{}", p.path))
+                    } else {
+                        Some(format!("id:{new_id}"))
+                    };
+                    existing_map.insert(pk.clone(), (new_id, false));
+                    (sel, false)
+                }
+                Err(e) => {
+                    failed.push(format!("{label}: {e}"));
+                    continue;
+                }
             }
-            Err(e) => {
-                failed.push(format!("{label}: {e}"));
+        };
+
+        if req.sync_visibility {
+            let want_hide = should_hide_in_orca(p);
+            if want_hide != currently_hidden {
+                if let Some(sel) = repo_selector {
+                    if req.dry_run {
+                        if want_hide {
+                            hidden.push(label);
+                        } else {
+                            unhidden.push(label);
+                        }
+                    } else {
+                        match build_repo_visibility_args(&sel, want_hide)
+                            .and_then(|args| {
+                                run_orca_action_json(cli_path_override, &args)
+                                    .map_err(|e| e.to_string())
+                            }) {
+                            Ok(_) => {
+                                if want_hide {
+                                    hidden.push(label);
+                                } else {
+                                    unhidden.push(label);
+                                }
+                            }
+                            Err(e) => {
+                                failed.push(format!(
+                                    "{label} ({}): {e}",
+                                    if want_hide { "hide" } else { "unhide" }
+                                ));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    if !req.dry_run && !added.is_empty() {
+    // When aligning visibility broadly (not restricted to explicit project_ids), also hide any
+    // non-candidate projects that are ALREADY registered in Orca and currently visible (e.g. an
+    // old Active project later moved to Archived/Inbox), without importing new archived repos.
+    if req.sync_visibility && id_set.is_empty() && group_set.is_empty() {
+        for p in projects {
+            let pk = path_key(&p.path);
+            if processed_keys.contains(&pk) {
+                continue;
+            }
+            if !should_hide_in_orca(p) {
+                continue;
+            }
+            let Some((repo_id, currently_hidden)) = existing_map.get(&pk) else {
+                continue;
+            };
+            if *currently_hidden || repo_id.is_empty() {
+                continue;
+            }
+            let label = project_label(p);
+            let sel = format!("id:{repo_id}");
+            if req.dry_run {
+                hidden.push(label);
+            } else {
+                match build_repo_visibility_args(&sel, true).and_then(|args| {
+                    run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())
+                }) {
+                    Ok(_) => hidden.push(label),
+                    Err(e) => failed.push(format!("{label} (hide): {e}")),
+                }
+            }
+        }
+    }
+
+    let mutated = !added.is_empty() || !hidden.is_empty() || !unhidden.is_empty();
+    if !req.dry_run && mutated {
         invalidate_orca_caches();
     }
 
-    let verb = if req.dry_run { "[预演] 将新增" } else { "已同步新增" };
+    let prefix = if req.dry_run { "[预演] " } else { "" };
+    let vis_part = if req.sync_visibility {
+        format!("，隐藏 {}，展开 {}", hidden.len(), unhidden.len())
+    } else {
+        String::new()
+    };
     let message = format!(
-        "{verb} {} 个项目到 Orca（已存在跳过 {}，缺失跳过 {}，失败 {}）",
+        "{prefix}Orca 项目同步完成：新增 {}{vis_part}（已存在 {}，缺失跳过 {}，失败 {}）",
         added.len(),
         skipped_existing.len(),
         skipped_missing.len(),
@@ -921,11 +1051,59 @@ pub fn sync_projects_to_orca(
         online: true,
         total_candidates: candidates.len(),
         added,
+        hidden,
+        unhidden,
         skipped_existing,
         skipped_missing,
         failed,
         message,
     })
+}
+
+/// Aligns a single project's Orca sidebar visibility after its stage or hidden flag changes.
+///
+/// - Promoted to visible `Active`: `unhide` if already registered & hidden, or `repo add` if missing.
+/// - Demoted to `Standby`/`Archived`/`Inbox` or hidden: `hide` if already registered & visible.
+///
+/// Silently returns `Ok(false)` when no mutation is needed; never wakes a closed Orca instance.
+pub fn sync_single_project_stage_to_orca(
+    cli_path_override: Option<&str>,
+    project: &ProjectRecord,
+) -> Result<bool, String> {
+    if project.is_missing || project.path.trim().is_empty() {
+        return Ok(false);
+    }
+    let repos = fetch_orca_repos(cli_path_override, true).map_err(|e| e.to_string())?;
+    let pk = path_key(&project.path);
+    let existing = repos.iter().find(|r| path_key(&r.path) == pk);
+    let want_hide = should_hide_in_orca(project);
+
+    let mutated = match existing {
+        Some(repo) => {
+            if repo.is_hidden == want_hide {
+                false
+            } else {
+                let sel = format!("id:{}", repo.id);
+                let args = build_repo_visibility_args(&sel, want_hide)?;
+                run_orca_action_json(cli_path_override, &args).map_err(|e| e.to_string())?;
+                true
+            }
+        }
+        None => {
+            if !want_hide && std::path::Path::new(&project.path).is_dir() {
+                let add_args = build_repo_add_args(&project.path);
+                run_orca_action_json(cli_path_override, &add_args).map_err(|e| e.to_string())?;
+                true
+            } else {
+                false
+            }
+        }
+    };
+
+    if mutated {
+        invalidate_orca_caches();
+    }
+    Ok(mutated)
 }
 
 #[cfg(windows)]

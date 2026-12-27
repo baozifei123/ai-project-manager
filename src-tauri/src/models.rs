@@ -1497,6 +1497,12 @@ pub struct AppSettings {
     /// Whether the floating ball displays Orca sessions when Orca is enabled.
     #[serde(default = "default_true")]
     pub floating_ball_show_orca: bool,
+    /// When true, changing a project's stage/hidden state automatically aligns its Orca sidebar visibility (`hide`/`unhide`).
+    #[serde(default = "default_true")]
+    pub orca_auto_sync_stage: bool,
+    /// When true, T3 Code retires into history-only archive mode (keeps ULTE/FTS5 history search, suppresses floating ball & active reminders, favors Orca).
+    #[serde(default)]
+    pub t3_archive_mode: bool,
     /// Active AI engines visible across the UI (`["claude", "agy", "t3", "codex", "orca"]`; always non-empty).
     #[serde(default = "default_enabled_ai_engines")]
     pub enabled_ai_engines: Vec<String>,
@@ -1657,6 +1663,8 @@ impl Default for AppSettings {
             orca_default_agent: String::new(),
             orca_default_surface: String::new(),
             floating_ball_show_orca: true,
+            orca_auto_sync_stage: true,
+            t3_archive_mode: false,
             enabled_ai_engines: default_enabled_ai_engines(),
             auto_sync_stage_to_sessions: false,
             auto_discover_projects: true,

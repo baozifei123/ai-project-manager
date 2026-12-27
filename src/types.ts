@@ -1005,6 +1005,8 @@ export interface AppSettings {
   orcaDefaultAgent?: string;
   orcaDefaultSurface?: "" | "chat" | "terminal";
   floatingBallShowOrca?: boolean;
+  orcaAutoSyncStage?: boolean;
+  t3ArchiveMode?: boolean;
   enabledAiEngines?: AiEngine[];
   autoSyncStageToSessions?: boolean;
   autoDiscoverProjects?: boolean;
@@ -3116,6 +3118,8 @@ export interface OrcaRepoEntry {
   path: string;
   displayName: string;
   kind: string;
+  isHidden?: boolean;
+  hiddenAt?: number | null;
 }
 
 export interface OrcaWorktreeEntry {
@@ -3317,6 +3321,7 @@ export interface OrcaSyncProjectsRequest {
   projectIds?: string[];
   stage?: string | null;
   groups?: string[];
+  syncVisibility?: boolean;
   dryRun?: boolean;
 }
 
@@ -3326,6 +3331,8 @@ export interface OrcaSyncProjectsReport {
   online: boolean;
   totalCandidates: number;
   added: string[];
+  hidden: string[];
+  unhidden: string[];
   skippedExisting: string[];
   skippedMissing: string[];
   failed: string[];
