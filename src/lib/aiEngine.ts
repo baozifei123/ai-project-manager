@@ -1,5 +1,10 @@
 import { api } from "../api";
-import type { AiEngine, AppSettings, ProjectView } from "../types";
+import type {
+  AiEngine,
+  AppSettings,
+  PrimaryWorkbenchMode,
+  ProjectView,
+} from "../types";
 
 export const ALL_AI_ENGINES: readonly AiEngine[] = [
   "claude",
@@ -95,31 +100,71 @@ export const ENGINE_UI_META: Record<
   },
 };
 
+export function resolvePrimaryWorkbench(
+  settings?: Pick<AppSettings, "primaryWorkbench" | "t3ArchiveMode"> | null
+): PrimaryWorkbenchMode {
+  const raw = settings?.primaryWorkbench;
+  if (raw === "orca" || raw === "t3" || raw === "dual") {
+    return raw;
+  }
+  return settings?.t3ArchiveMode ? "orca" : "dual";
+}
+
+/**
+ * Returns whether an engine is active in the current primary workbench mode.
+ * Atomic engines (`claude`, `codex`, `agy`) are always active when enabled;
+ * outer host workbenches (`orca`, `t3`) yield to each other in single-host mode.
+ */
+export function isWorkbenchActiveInMode(
+  engine: AiEngine,
+  settings?: Pick<AppSettings, "primaryWorkbench" | "t3ArchiveMode"> | null
+): boolean {
+  const mode = resolvePrimaryWorkbench(settings);
+  if (mode === "orca" && engine === "t3") return false;
+  if (mode === "t3" && engine === "orca") return false;
+  return true;
+}
+
+export function workbenchModeLabel(mode: PrimaryWorkbenchMode): string {
+  if (mode === "orca") return "Orca 主力";
+  if (mode === "t3") return "T3 主力";
+  return "双开并行";
+}
+
 export function resolveEffectiveEngine(
   project?: Pick<ProjectView, "preferredAiEngine"> | null,
   settings?: Pick<
     AppSettings,
-    "defaultAiEngine" | "enabledAiEngines" | "t3ArchiveMode"
+    "defaultAiEngine" | "enabledAiEngines" | "primaryWorkbench" | "t3ArchiveMode"
   > | null
 ): AiEngine {
   const enabled = getEnabledEngines(settings);
-  const preferOrcaOverArchivedT3 = (candidate: AiEngine): AiEngine =>
-    settings?.t3ArchiveMode && candidate === "t3" && enabled.includes("orca")
-      ? "orca"
-      : candidate;
+  const mode = resolvePrimaryWorkbench(settings);
+  const mapHostToPrimary = (candidate: AiEngine): AiEngine => {
+    if (mode === "orca" && candidate === "t3" && enabled.includes("orca")) {
+      return "orca";
+    }
+    if (mode === "t3" && candidate === "orca" && enabled.includes("t3")) {
+      return "t3";
+    }
+    return candidate;
+  };
   if (
     isKnownAiEngine(project?.preferredAiEngine) &&
     enabled.includes(project.preferredAiEngine)
   ) {
-    return preferOrcaOverArchivedT3(project.preferredAiEngine);
+    return mapHostToPrimary(project.preferredAiEngine);
   }
   if (
     isKnownAiEngine(settings?.defaultAiEngine) &&
     enabled.includes(settings.defaultAiEngine)
   ) {
-    return preferOrcaOverArchivedT3(settings.defaultAiEngine);
+    return mapHostToPrimary(settings.defaultAiEngine);
   }
-  return preferOrcaOverArchivedT3(enabled[0]);
+  // When no explicit default/project preference is set, favor the primary host if enabled.
+  if (mode === "orca" && enabled.includes("orca")) return "orca";
+  if (mode === "t3" && enabled.includes("t3")) return "t3";
+  return mapHostToPrimary(enabled[0]);
 }
 
 export function engineDisplayName(engine: AiEngine): string {

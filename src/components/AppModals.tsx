@@ -4,6 +4,7 @@ import {
   getEnabledEngines,
   launchEngineInit,
   resolveEffectiveEngine,
+  resolvePrimaryWorkbench,
 } from "../lib/aiEngine";
 import { staleDays } from "../lib/archive";
 import {
@@ -112,6 +113,7 @@ export interface AppModalsProps {
   onToggleUiDensity: () => void;
   onOpenBookmarkedSession: (bm: BookmarkRecord) => void;
   onOpenFavorites: () => void;
+  onSwitchPrimaryWorkbench?: (mode: import("../types").PrimaryWorkbenchMode) => void;
   onScanAll: (silent?: boolean) => Promise<void> | void;
   onSyncFastSnapshot: () => Promise<void> | void;
   onRefreshSingleProject: (id: string) => Promise<void> | void;
@@ -175,6 +177,7 @@ export function AppModals({
   onToggleUiDensity,
   onOpenBookmarkedSession,
   onOpenFavorites,
+  onSwitchPrimaryWorkbench,
   onScanAll,
   onSyncFastSnapshot,
   onRefreshSingleProject,
@@ -325,6 +328,8 @@ export function AppModals({
             onToggleStar={onToggleStar}
             onOpenBookmarkedSession={onOpenBookmarkedSession}
             onOpenFavorites={onOpenFavorites}
+            primaryWorkbench={resolvePrimaryWorkbench(settings)}
+            onSwitchPrimaryWorkbench={onSwitchPrimaryWorkbench}
             t3HomeOverride={t3HomeOverride}
             onToast={onToast}
           />

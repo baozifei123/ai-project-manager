@@ -120,6 +120,7 @@ pub fn module_help(module: &str) -> &'static str {
   profile       [<id|name|path>] [--engine all|claude|agy|codex]
   check-updates [--refresh]
   assets-audit  [--kind all|skills|mcps] [--refresh] [--json]
+  workbench     [orca|t3|dual] [--json]                    查看或无损切换主力工作台模式（Orca 主力 / T3 主力 / 双开并行）
 
 说明:
   - profile：只读汇总指定项目（默认 cwd）的 CLAUDE.md / AGENTS.md、Skills、MCP Servers、

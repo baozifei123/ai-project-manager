@@ -3,7 +3,9 @@ import {
   engineDisplayName,
   engineShortTag,
   getEnabledEngines,
+  isWorkbenchActiveInMode,
   resolveEffectiveEngine,
+  resolvePrimaryWorkbench,
 } from "./aiEngine";
 
 describe("aiEngine active engine helpers", () => {
@@ -83,7 +85,66 @@ describe("aiEngine active engine helpers", () => {
     expect(engineShortTag("orca")).toBe("Orca");
   });
 
-  it("prefers Orca over T3 when t3ArchiveMode is enabled and Orca is available", () => {
+  it("symmetrically routes host workbenches while preserving atomic engines", () => {
+    expect(resolvePrimaryWorkbench(undefined)).toBe("dual");
+    expect(resolvePrimaryWorkbench({ t3ArchiveMode: true })).toBe("orca");
+    expect(
+      resolvePrimaryWorkbench({ primaryWorkbench: "t3", t3ArchiveMode: true })
+    ).toBe("t3");
+
+    expect(isWorkbenchActiveInMode("t3", { primaryWorkbench: "orca" })).toBe(false);
+    expect(isWorkbenchActiveInMode("orca", { primaryWorkbench: "orca" })).toBe(true);
+    expect(isWorkbenchActiveInMode("claude", { primaryWorkbench: "orca" })).toBe(true);
+    expect(isWorkbenchActiveInMode("orca", { primaryWorkbench: "t3" })).toBe(false);
+    expect(isWorkbenchActiveInMode("t3", { primaryWorkbench: "t3" })).toBe(true);
+    expect(isWorkbenchActiveInMode("orca", { primaryWorkbench: "dual" })).toBe(true);
+    expect(isWorkbenchActiveInMode("t3", { primaryWorkbench: "dual" })).toBe(true);
+
+    // Orca primary swaps T3 host -> Orca, keeps atomic Claude
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "t3" },
+        {
+          defaultAiEngine: "t3",
+          enabledAiEngines: ["claude", "t3", "orca"],
+          primaryWorkbench: "orca",
+        }
+      )
+    ).toBe("orca");
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "claude" },
+        {
+          defaultAiEngine: "t3",
+          enabledAiEngines: ["claude", "t3", "orca"],
+          primaryWorkbench: "orca",
+        }
+      )
+    ).toBe("claude");
+
+    // T3 primary swaps Orca host -> T3, keeps atomic Codex
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "orca" },
+        {
+          defaultAiEngine: "orca",
+          enabledAiEngines: ["codex", "t3", "orca"],
+          primaryWorkbench: "t3",
+        }
+      )
+    ).toBe("t3");
+    expect(
+      resolveEffectiveEngine(
+        { preferredAiEngine: "codex" },
+        {
+          defaultAiEngine: "orca",
+          enabledAiEngines: ["codex", "t3", "orca"],
+          primaryWorkbench: "t3",
+        }
+      )
+    ).toBe("codex");
+
+    // Legacy t3ArchiveMode still maps to Orca when primaryWorkbench omitted
     expect(
       resolveEffectiveEngine(
         { preferredAiEngine: "t3" },
@@ -95,24 +156,14 @@ describe("aiEngine active engine helpers", () => {
       )
     ).toBe("orca");
 
-    expect(
-      resolveEffectiveEngine(
-        { preferredAiEngine: "claude" },
-        {
-          defaultAiEngine: "t3",
-          enabledAiEngines: ["claude", "t3", "orca"],
-          t3ArchiveMode: true,
-        }
-      )
-    ).toBe("claude");
-
+    // Falls back cleanly if target host is not enabled
     expect(
       resolveEffectiveEngine(
         { preferredAiEngine: "t3" },
         {
           defaultAiEngine: "t3",
           enabledAiEngines: ["claude", "t3"],
-          t3ArchiveMode: true,
+          primaryWorkbench: "orca",
         }
       )
     ).toBe("t3");

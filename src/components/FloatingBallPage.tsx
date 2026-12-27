@@ -169,7 +169,7 @@ export function FloatingBallPage() {
   const [showT3, setShowT3] = useState<boolean>(true);
   const showT3Ref = useRef<boolean>(true);
   const showOrcaRef = useRef<boolean>(true);
-  const t3ArchiveModeRef = useRef<boolean>(false);
+  const primaryWorkbenchRef = useRef<"orca" | "t3" | "dual">("dual");
   const [enabledEngines, setEnabledEngines] = useState<AiEngine[]>([
     "claude",
     "agy",
@@ -283,7 +283,12 @@ export function FloatingBallPage() {
         enabledEnginesRef.current = eng;
         setEnabledEngines(eng);
         showOrcaRef.current = s.floatingBallShowOrca !== false;
-        t3ArchiveModeRef.current = Boolean(s.t3ArchiveMode);
+        primaryWorkbenchRef.current =
+          s.primaryWorkbench === "orca" || s.primaryWorkbench === "t3" || s.primaryWorkbench === "dual"
+            ? s.primaryWorkbench
+            : s.t3ArchiveMode
+            ? "orca"
+            : "dual";
         setThemeSettings({
           theme: s.theme,
           visualPreset: s.visualPreset ?? "neutral",
@@ -436,9 +441,11 @@ export function FloatingBallPage() {
       const engSet = new Set<AiEngine>(enabledEnginesRef.current);
       const claudeEnabled = engSet.has("claude");
       const agyEnabled = engSet.has("agy");
+      const wbMode = primaryWorkbenchRef.current;
       const t3Enabled =
-        showT3Ref.current && engSet.has("t3") && !t3ArchiveModeRef.current;
-      const orcaEnabled = showOrcaRef.current && engSet.has("orca");
+        showT3Ref.current && engSet.has("t3") && wbMode !== "orca";
+      const orcaEnabled =
+        showOrcaRef.current && engSet.has("orca") && wbMode !== "t3";
 
       Promise.all([
         claudeEnabled || agyEnabled

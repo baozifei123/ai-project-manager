@@ -27,6 +27,7 @@ export interface OrcaSessionPreviewDrawerProps {
   onArchiveToggle?: () => void;
   onRecordProgress?: (session: OrcaAgentSession) => void;
   onStartRelay?: (session: OrcaAgentSession) => void;
+  onRelayToT3?: (session: OrcaAgentSession) => void;
   onSentMessage?: () => void;
   onToast: (msg: string, tone?: "info" | "success" | "error") => void;
 }
@@ -40,6 +41,7 @@ export function OrcaSessionPreviewDrawer({
   onArchiveToggle,
   onRecordProgress,
   onStartRelay,
+  onRelayToT3,
   onSentMessage,
   onToast,
 }: OrcaSessionPreviewDrawerProps) {
@@ -221,6 +223,17 @@ export function OrcaSessionPreviewDrawer({
             >
               <ArrowLeftRight className="h-3 w-3" />
               接力
+            </button>
+          )}
+          {onRelayToT3 && (
+            <button
+              type="button"
+              onClick={() => onRelayToT3(session)}
+              title="提取此 Orca 会话摘要并预选 T3 Code 发起接力"
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+              转交 T3
             </button>
           )}
           {onToggleBookmark && (

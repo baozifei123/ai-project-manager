@@ -12,7 +12,11 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { getEnabledEngines } from "../lib/aiEngine";
+import {
+  ENGINE_DOT_CLASS,
+  getEnabledEngines,
+  resolvePrimaryWorkbench,
+} from "../lib/aiEngine";
 import { clearAllPageCaches, invalidateT3OverviewCache } from "../lib/pageCache";
 import { hasSessionSyncChanges, undoSessionLinkageSync } from "../lib/sessionLinkage";
 import { playSubtleChime } from "../lib/subtleAudio";
@@ -629,39 +633,6 @@ export function SettingsPage({
               />
             </div>
 
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2">
-              <div>
-                <div className="text-[11px] font-medium text-[var(--text-primary)]">
-                  T3 历史归档模式（切至 Orca 主力时推荐）
-                </div>
-                <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                  保留全部 T3 历史对话检索、ULTE 统计与一键接力到 Orca；停用 T3 悬浮球轮询与标题栏未纳管提醒，默认发起优先使用 Orca。
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={draft.t3ArchiveMode ?? false}
-                onChange={(e) => {
-                  const archiveOn = e.target.checked;
-                  const next: AppSettings = {
-                    ...draft,
-                    t3ArchiveMode: archiveOn,
-                    ...(archiveOn && orcaEnabled
-                      ? {
-                          defaultAiEngine: "orca",
-                          t3ContextNotifyEnabled: false,
-                          autoSyncStageToSessions: false,
-                          orcaAutoSyncStage: true,
-                        }
-                      : {}),
-                  };
-                  setDraft(next);
-                  handleSaveSettings(next);
-                }}
-                className="h-4 w-4 rounded accent-[var(--accent-solid)]"
-              />
-            </div>
-
             <div className="sm:col-span-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)]/70 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -947,6 +918,52 @@ export function SettingsPage({
             </div>
 
             <div className="sm:col-span-2 space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-2.5">
+              {t3Enabled && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)]/60 pb-2">
+                  <div>
+                    <div className="text-[11px] font-medium text-[var(--text-primary)]">
+                      主力工作台模式（无损随时换挡）
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      仅切换默认发起、悬浮球监控、雷达聚焦与阶段联动对象，不改写底层细项开关，两边历史全文检索与复盘始终保留。
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px]">
+                    {(
+                      [
+                        { id: "orca", label: "Orca 主力", dot: ENGINE_DOT_CLASS.orca },
+                        { id: "t3", label: "T3 主力", dot: ENGINE_DOT_CLASS.t3 },
+                        { id: "dual", label: "双开并行", dot: "bg-emerald-500" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = resolvePrimaryWorkbench(draft) === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const next: AppSettings = {
+                              ...draft,
+                              primaryWorkbench: opt.id,
+                              t3ArchiveMode: opt.id === "orca",
+                            };
+                            setDraft(next);
+                            handleSaveSettings(next);
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                            active
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)] shadow-2xs"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} />
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <label className="flex cursor-pointer items-center justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-primary)]">

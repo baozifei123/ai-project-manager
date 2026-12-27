@@ -61,6 +61,7 @@ import {
   ENGINE_DOT_CLASS,
   ENGINE_NEUTRAL_PILL_CLASS,
   engineShortTag,
+  isWorkbenchActiveInMode,
 } from "../lib/aiEngine";
 import { formatRelativeTime } from "../lib/promptBundle";
 import {
@@ -458,24 +459,32 @@ export function UnifiedRadarTab({
     }
     return map;
   }, [enriched]);
+  // In single-workbench mode (Orca / T3 primary), hide the non-primary host's daily cards from
+  // the default "all" view unless the user is actively searching or explicitly selects that engine pill.
+  const modeSessions = useMemo(() => {
+    if (engineFilter !== "all" || deferredQuery.trim().length > 0) {
+      return sessions;
+    }
+    return sessions.filter((s) => isWorkbenchActiveInMode(s.engine, settings));
+  }, [sessions, engineFilter, deferredQuery, settings]);
   const filtered = useMemo(
     () =>
       view === "favorites"
         ? []
         : filterSessions(
-            sessions,
+            modeSessions,
             view,
             engineFilter,
             deferredQuery,
             project?.projectPath,
             searchHitSet,
           ),
-    [sessions, view, engineFilter, deferredQuery, project, searchHitSet],
+    [modeSessions, view, engineFilter, deferredQuery, project, searchHitSet],
   );
   const otherStatusMatches = useMemo(() => {
     if (!deferredQuery.trim() || view === "all" || view === "favorites") return 0;
     const allCount = filterSessions(
-      sessions,
+      modeSessions,
       "all",
       engineFilter,
       deferredQuery,
@@ -483,7 +492,7 @@ export function UnifiedRadarTab({
       searchHitSet,
     ).length;
     return Math.max(0, allCount - filtered.length);
-  }, [sessions, view, engineFilter, deferredQuery, project, searchHitSet, filtered.length]);
+  }, [modeSessions, view, engineFilter, deferredQuery, project, searchHitSet, filtered.length]);
   const projectFilterOptions = useMemo(() => {
     const map = new Map<string, { key: string; projectPath: string; projectName: string; count: number }>();
     for (const s of sessions) {
@@ -1213,8 +1222,8 @@ export function UnifiedRadarTab({
 
   const days = staleDays(settings);
   const viewCounts = useMemo(
-    () => countSessionViews(sessions, engineFilter, project?.projectPath),
-    [sessions, engineFilter, project]
+    () => countSessionViews(modeSessions, engineFilter, project?.projectPath),
+    [modeSessions, engineFilter, project]
   );
   const allCount = viewCounts.all;
   const attentionCount = viewCounts.attention;
@@ -1293,6 +1302,31 @@ export function UnifiedRadarTab({
                     sourceSessionId: os.orcaSessionId,
                     sourceSessionTitle: os.title,
                     sourcePreviewFallback: os.lastAssistantMessage || os.prompt,
+                  });
+                }
+              : undefined
+          }
+          onRelayToT3={
+            onStartRelay && enabledEngines.includes("t3")
+              ? (os) => {
+                  const targetProj =
+                    (os.projectId ? projects.find((p) => p.id === os.projectId) : null) ||
+                    projects.find(
+                      (p) =>
+                        normalizeWinPathKey(p.path) ===
+                        normalizeWinPathKey(os.projectPath || os.repoPath || os.worktreePath),
+                    );
+                  if (!targetProj) {
+                    onToast("该 Orca 会话未归属已纳管项目，无法转交 T3", "info");
+                    return;
+                  }
+                  onStartRelay({
+                    project: targetProj,
+                    sourceEngine: "orca",
+                    sourceSessionId: os.orcaSessionId,
+                    sourceSessionTitle: os.title,
+                    sourcePreviewFallback: os.lastAssistantMessage || os.prompt,
+                    preferredTargetEngine: "t3",
                   });
                 }
               : undefined
@@ -1718,21 +1752,32 @@ export function UnifiedRadarTab({
             <div className="flex flex-wrap items-center gap-1">
               {(["all" as const, ...enabledEngines]).map((e) => {
                 const active = engineFilter === e;
+                const isHistoryHost =
+                  e !== "all" && !isWorkbenchActiveInMode(e, settings);
                 return (
                   <button
                     key={e}
                     type="button"
                     aria-pressed={active}
                     onClick={() => setEngineFilter(e)}
+                    title={
+                      isHistoryHost
+                        ? "当前处于单主力模式，点击可随时查看该工作台的历史会话并接力"
+                        : undefined
+                    }
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
                       active
                         ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                        : isHistoryHost
+                        ? "text-[var(--text-muted)]/75 hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {e !== "all" && (
                       <span
-                        className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[e]}`}
+                        className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[e]} ${
+                          isHistoryHost ? "opacity-55" : ""
+                        }`}
                       />
                     )}
                     {e === "all"
@@ -1741,6 +1786,8 @@ export function UnifiedRadarTab({
                       ? "Claude"
                       : e === "codex"
                       ? "Codex"
+                      : isHistoryHost
+                      ? `${e.toUpperCase()}·历史`
                       : e.toUpperCase()}
                   </button>
                 );

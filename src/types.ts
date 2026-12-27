@@ -48,6 +48,7 @@ export interface GitStatus {
 }
 
 export type AiEngine = "claude" | "agy" | "t3" | "codex" | "orca";
+export type PrimaryWorkbenchMode = "orca" | "t3" | "dual";
 
 export interface AiInitStatus {
   initialized: boolean;
@@ -1006,6 +1007,7 @@ export interface AppSettings {
   orcaDefaultSurface?: "" | "chat" | "terminal";
   floatingBallShowOrca?: boolean;
   orcaAutoSyncStage?: boolean;
+  primaryWorkbench?: PrimaryWorkbenchMode;
   t3ArchiveMode?: boolean;
   enabledAiEngines?: AiEngine[];
   autoSyncStageToSessions?: boolean;

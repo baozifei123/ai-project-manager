@@ -2644,6 +2644,7 @@ impl Database {
     pub fn get_settings(&self) -> Result<AppSettings, String> {
         let conn = self.lock_read()?;
         let mut settings = AppSettings::default();
+        let mut has_primary_workbench = false;
         let mut stmt = conn
             .prepare("SELECT key, value FROM settings")
             .map_err(|e| e.to_string())?;
@@ -2807,6 +2808,14 @@ impl Database {
                 "orca_auto_sync_stage" => {
                     settings.orca_auto_sync_stage = v != "false" && v != "0";
                 }
+                "primary_workbench" => {
+                    has_primary_workbench = true;
+                    settings.primary_workbench = match v.trim().to_ascii_lowercase().as_str() {
+                        "orca" => "orca".to_string(),
+                        "t3" => "t3".to_string(),
+                        _ => "dual".to_string(),
+                    };
+                }
                 "t3_archive_mode" => {
                     settings.t3_archive_mode = v == "true" || v == "1";
                 }
@@ -2876,6 +2885,10 @@ impl Database {
                 _ => {}
             }
         }
+        if !has_primary_workbench && settings.t3_archive_mode {
+            settings.primary_workbench = "orca".to_string();
+        }
+        settings.t3_archive_mode = settings.primary_workbench == "orca";
         if settings.t3_context_critical_tokens < settings.t3_context_warn_tokens + 10_000 {
             settings.t3_context_critical_tokens =
                 (settings.t3_context_warn_tokens + 10_000).min(1_000_000);
@@ -3083,8 +3096,16 @@ impl Database {
                 settings.orca_auto_sync_stage.to_string(),
             ),
             (
+                "primary_workbench",
+                match settings.primary_workbench.trim().to_ascii_lowercase().as_str() {
+                    "orca" => "orca".to_string(),
+                    "t3" => "t3".to_string(),
+                    _ => "dual".to_string(),
+                },
+            ),
+            (
                 "t3_archive_mode",
-                settings.t3_archive_mode.to_string(),
+                (settings.primary_workbench.eq_ignore_ascii_case("orca")).to_string(),
             ),
             (
                 "enabled_ai_engines",

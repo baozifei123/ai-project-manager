@@ -364,7 +364,8 @@ pub async fn update_project(
                 .enabled_ai_engines
                 .iter()
                 .any(|e| e.eq_ignore_ascii_case("orca"));
-            if orca_enabled && settings.orca_auto_sync_stage {
+            let orca_active_in_mode = settings.primary_workbench != "t3";
+            if orca_enabled && orca_active_in_mode && settings.orca_auto_sync_stage {
                 let cli_override = resolve_effective_orca_cli_path(&db, None);
                 Some((cli_override, rec.clone()))
             } else {
