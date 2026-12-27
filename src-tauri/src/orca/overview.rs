@@ -1,7 +1,7 @@
 use super::cli::{resolve_orca_cli, run_orca_read_json, OrcaCliError};
 use super::types::{
-    OrcaAgentSession, OrcaMainWorktreeFingerprint, OrcaOverview, OrcaRepoEntry, OrcaWorktreeEntry,
-    TelemetryOrcaSessionRow,
+    OrcaAgentSession, OrcaMainWorktreeFingerprint, OrcaOverview, OrcaRepoEntry, OrcaSubagentNode,
+    OrcaWorktreeEntry, TelemetryOrcaSessionRow,
 };
 use super::{ORCA_OVERVIEW_CACHE_TTL_MS, ORCA_REPO_CACHE_TTL_MS};
 use crate::archive;
@@ -117,6 +117,10 @@ pub fn get_orca_overview(
     let (worktrees, sessions) = parse_worktree_ps_result(&ps_env.result, &repos, now_ts);
 
     // Persist collected snapshot to ULTE `telemetry_orca_sessions` for offline view & analytics.
+    let parent_wt_by_id: HashMap<&str, Option<String>> = worktrees
+        .iter()
+        .map(|w| (w.worktree_id.as_str(), w.parent_worktree_id.clone()))
+        .collect();
     let ulte_rows: Vec<TelemetryOrcaSessionRow> = sessions
         .iter()
         .map(|s| TelemetryOrcaSessionRow {
@@ -144,6 +148,12 @@ pub fn get_orca_overview(
             updated_ts: s.updated_ts,
             last_seen_ts: now_ts,
             cached_excerpt: s.cached_excerpt.clone().unwrap_or_default(),
+            parent_worktree_id: parent_wt_by_id
+                .get(s.worktree_id.as_str())
+                .cloned()
+                .flatten(),
+            pane_key: s.pane_key.clone(),
+            parent_pane_key: s.parent_pane_key.clone(),
         })
         .collect();
     let _ = crate::telemetry::upsert_orca_sessions_snapshot(db, &ulte_rows);
@@ -203,6 +213,8 @@ fn build_offline_overview(
                     branch: r.branch.clone(),
                     workspace_kind: r.workspace_kind.clone(),
                     bot_name: r.bot_name.clone(),
+                    parent_worktree_id: r.parent_worktree_id.clone(),
+                    child_worktree_ids: Vec::new(),
                     is_main_worktree: r.is_main_worktree,
                     is_archived: r.is_worktree_archived,
                     is_pinned: r.is_pinned,
@@ -214,6 +226,9 @@ fn build_offline_overview(
                     agent_count: 0,
                 });
             entry.agent_count += 1;
+            if entry.parent_worktree_id.is_none() && r.parent_worktree_id.is_some() {
+                entry.parent_worktree_id = r.parent_worktree_id.clone();
+            }
             if r.updated_ts > entry.last_activity_ts {
                 entry.last_activity_ts = r.updated_ts;
             }
@@ -248,8 +263,8 @@ fn build_offline_overview(
             repo_name,
             repo_path: r.repo_path,
             branch: r.branch,
-            pane_key: None,
-            parent_pane_key: None,
+            pane_key: r.pane_key,
+            parent_pane_key: r.parent_pane_key,
             folded_child: false,
             unlisted: false,
             interrupted: false,
@@ -265,10 +280,30 @@ fn build_offline_overview(
             project_name: None,
             project_path: None,
             cached_excerpt: non_empty(&r.cached_excerpt),
+            children: Vec::new(),
         });
     }
 
-    let worktrees: Vec<OrcaWorktreeEntry> = worktree_map.into_values().collect();
+    let mut children_by_parent_wt: HashMap<String, Vec<String>> = HashMap::new();
+    for wt in worktree_map.values() {
+        if let Some(ref pid) = wt.parent_worktree_id {
+            children_by_parent_wt
+                .entry(pid.clone())
+                .or_default()
+                .push(wt.worktree_id.clone());
+        }
+    }
+    let worktrees: Vec<OrcaWorktreeEntry> = worktree_map
+        .into_values()
+        .map(|mut wt| {
+            if let Some(mut cids) = children_by_parent_wt.remove(&wt.worktree_id) {
+                cids.sort();
+                cids.dedup();
+                wt.child_worktree_ids = cids;
+            }
+            wt
+        })
+        .collect();
     let overview = OrcaOverview {
         cli_available,
         resolved_cli_path,
@@ -508,6 +543,29 @@ pub(crate) fn parse_worktree_ps_result(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let parent_worktree_id = wt
+            .get("parentWorktreeId")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                wt.get("parent")
+                    .and_then(|p| p.get("worktreeId").or_else(|| p.get("id")))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let child_worktree_ids = wt
+            .get("childWorktreeIds")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let is_main_worktree = wt
             .get("isMainWorktree")
             .and_then(Value::as_bool)
@@ -710,6 +768,8 @@ pub(crate) fn parse_worktree_ps_result(
                     ))
                     .max(last_activity_ts);
 
+                let children = parse_orca_inline_children(ag.get("children"), updated_ts);
+
                 sessions.push(OrcaAgentSession {
                     orca_session_id: raw_id.to_string(),
                     kind,
@@ -751,6 +811,7 @@ pub(crate) fn parse_worktree_ps_result(
                     project_name: None,
                     project_path: None,
                     cached_excerpt: None,
+                    children,
                 });
             }
         }
@@ -765,6 +826,8 @@ pub(crate) fn parse_worktree_ps_result(
             branch,
             workspace_kind,
             bot_name,
+            parent_worktree_id,
+            child_worktree_ids,
             is_main_worktree,
             is_archived,
             is_pinned,
@@ -778,6 +841,97 @@ pub(crate) fn parse_worktree_ps_result(
     }
 
     (worktrees, sessions)
+}
+
+fn parse_orca_inline_children(val: Option<&Value>, fallback_ts: i64) -> Vec<OrcaSubagentNode> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("orcaSessionId"))
+            .or_else(|| obj.get("paneKey"))
+            .or_else(|| obj.get("agentId"))
+            .or_else(|| obj.get("toolUseId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("child-{idx}"));
+        let agent_type = obj
+            .get("agentType")
+            .or_else(|| obj.get("role"))
+            .or_else(|| obj.get("subagentType"))
+            .or_else(|| obj.get("type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let title = obj
+            .get("taskTitle")
+            .or_else(|| obj.get("title"))
+            .or_else(|| obj.get("displayName"))
+            .or_else(|| obj.get("name"))
+            .or_else(|| obj.get("description"))
+            .or_else(|| obj.get("prompt"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 72))
+            .or_else(|| agent_type.clone())
+            .unwrap_or_else(|| format!("Subagent {}", idx + 1));
+        let raw_state = obj
+            .get("state")
+            .or_else(|| obj.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("done")
+            .to_ascii_lowercase();
+        let state = match raw_state.as_str() {
+            "working" | "running" | "in_progress" => "working".to_string(),
+            "blocked" => "blocked".to_string(),
+            "waiting" | "awaiting_input" | "needs_input" => "waiting".to_string(),
+            _ => "done".to_string(),
+        };
+        let outcome = obj
+            .get("outcome")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                if matches!(raw_state.as_str(), "error" | "failed") {
+                    Some("error".to_string())
+                } else {
+                    None
+                }
+            });
+        let tool_name = obj
+            .get("toolName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let updated_ts = normalize_ts_secs(
+            obj.get("updatedAt")
+                .or_else(|| obj.get("stateStartedAt"))
+                .or_else(|| obj.get("startedAt")),
+        );
+        out.push(OrcaSubagentNode {
+            id,
+            title,
+            state,
+            outcome,
+            agent_type,
+            tool_name,
+            updated_ts: if updated_ts > 0 { updated_ts } else { fallback_ts },
+        });
+    }
+    out
 }
 
 pub(crate) fn clean_branch_ref(raw: &str) -> String {

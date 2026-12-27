@@ -210,6 +210,8 @@ pub struct AgentSessionEntry {
     pub is_protected_session: bool,
     pub is_protected_by_project: bool,
     pub is_protected: bool,
+    #[serde(default)]
+    pub fork_parent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -712,6 +714,7 @@ struct RawJobState {
     created_at: Option<String>,
     updated_at: Option<String>,
     last_terminal_at: Option<String>,
+    fork_parent_session_id: Option<String>,
 }
 
 fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
@@ -781,6 +784,11 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         .get("lastTerminalAt")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let fork_parent_session_id = val
+        .get("forkParentSessionId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let parsed = RawJobState {
         session_id,
@@ -792,6 +800,7 @@ fn read_job_state_dir(job_dir: &Path) -> Option<RawJobState> {
         created_at,
         updated_at,
         last_terminal_at,
+        fork_parent_session_id,
     };
     if let Ok(mut guard) = cache.lock() {
         if guard.len() > 2048 {
@@ -1086,6 +1095,7 @@ pub fn inspect_agent_stealth_state_at(paths: &StealthPaths) -> Result<AgentSteal
                 is_protected_session,
                 is_protected_by_project,
                 is_protected: is_protected_session || is_protected_by_project,
+                fork_parent_session_id: raw.fork_parent_session_id,
             });
         }
     }
@@ -4083,6 +4093,141 @@ pub fn clean_jobs_tmp_cache() -> Result<CleanTmpReport, String> {
     clean_jobs_tmp_cache_at(&paths)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ClaudeSubagentNode {
+    pub agent_id: String,
+    pub parent_session_id: String,
+    pub name: String,
+    pub agent_type: Option<String>,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub spawn_depth: u32,
+    pub updated_ts: i64,
+}
+
+/// Lightweight, read-only scanner for Claude Code `subagents/agent-*.meta.json` files
+/// scoped strictly to the requested active `session_ids`.
+pub fn scan_claude_subagents_for_sessions(
+    session_ids: &HashSet<String>,
+) -> Vec<ClaudeSubagentNode> {
+    if session_ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(paths) = StealthPaths::default_user() else {
+        return Vec::new();
+    };
+    scan_claude_subagents_at(&paths.projects_dir, session_ids)
+}
+
+pub(crate) fn scan_claude_subagents_at(
+    projects_dir: &Path,
+    session_ids: &HashSet<String>,
+) -> Vec<ClaudeSubagentNode> {
+    if session_ids.is_empty() || !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(slug_dirs) = fs::read_dir(projects_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+
+    for slug_entry in slug_dirs.flatten() {
+        let slug_path = slug_entry.path();
+        if !slug_path.is_dir() {
+            continue;
+        }
+        for sid in session_ids {
+            if sid.is_empty()
+                || sid.contains('/')
+                || sid.contains('\\')
+                || sid.contains("..")
+            {
+                continue;
+            }
+            let subagents_dir = slug_path.join(sid).join("subagents");
+            if !subagents_dir.is_dir() {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&subagents_dir) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let p = f.path();
+                let fname = f.file_name().to_string_lossy().to_string();
+                let Some(stem) = fname.strip_suffix(".meta.json") else {
+                    continue;
+                };
+                let agent_id = stem
+                    .strip_prefix("agent-")
+                    .unwrap_or(stem)
+                    .trim()
+                    .to_string();
+                if agent_id.is_empty() || !seen.insert((sid.clone(), agent_id.clone())) {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&p) else {
+                    continue;
+                };
+                let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                let agent_type = val
+                    .get("agentType")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let description = val
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let raw_name = val
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let model = val
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let spawn_depth = val
+                    .get("spawnDepth")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .max(1) as u32;
+                let updated_ts = f
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let name = raw_name
+                    .or_else(|| description.as_deref().map(|s| s.chars().take(64).collect()))
+                    .or_else(|| agent_type.clone())
+                    .unwrap_or_else(|| format!("Subagent {}", agent_id.chars().take(8).collect::<String>()));
+
+                out.push(ClaudeSubagentNode {
+                    agent_id,
+                    parent_session_id: sid.clone(),
+                    name,
+                    agent_type,
+                    description,
+                    model,
+                    spawn_depth,
+                    updated_ts,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|n| std::cmp::Reverse(n.updated_ts));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4912,6 +5057,7 @@ mod tests {
             is_protected_session: is_protected,
             is_protected_by_project: false,
             is_protected,
+            fork_parent_session_id: None,
         };
 
         let agents = vec![
@@ -5047,6 +5193,7 @@ mod tests {
             is_protected_session: false,
             is_protected_by_project: false,
             is_protected: false,
+            fork_parent_session_id: None,
         };
 
         let agents = vec![

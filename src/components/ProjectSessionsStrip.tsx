@@ -7,6 +7,7 @@ import {
   FileText,
   Layers,
   MessageSquare,
+  Network,
   Play,
   RefreshCw,
   RotateCcw,
@@ -34,7 +35,7 @@ export interface ProjectSessionsStripProps {
   t3Activity: T3ProjectActivitySummary | null;
   onStealthChanged?: () => void;
   onRecordSessionProgress?: (target: SessionProgressTarget) => void;
-  onOpenInSessionsCenter?: (engine?: AiEngine) => void;
+  onOpenInSessionsCenter?: (engine?: AiEngine, displayMode?: "list" | "tree") => void;
   onToast: ArchiveToast;
 }
 
@@ -259,14 +260,25 @@ export function ProjectSessionsStrip({
 
         {isBlade ? (
           onOpenInSessionsCenter && (
-            <button
-              type="button"
-              onClick={() => onOpenInSessionsCenter(preferredJumpEngine)}
-              className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
-            >
-              <Layers className="h-3 w-3" />
-              会话中心
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenInSessionsCenter(undefined, "tree")}
+                className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)] hover:underline"
+                title="在 Agent 拓扑图中聚焦当前项目子树"
+              >
+                <Network className="h-3 w-3" />
+                拓扑
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenInSessionsCenter(preferredJumpEngine, "list")}
+                className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+              >
+                <Layers className="h-3 w-3" />
+                会话中心
+              </button>
+            </div>
           )
         ) : (
           <div className="flex shrink-0 items-center gap-2">
@@ -286,19 +298,34 @@ export function ProjectSessionsStrip({
               </button>
             )}
             {onOpenInSessionsCenter && (
-              <button
-                type="button"
-                data-testid="project-sessions-jump-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenInSessionsCenter(preferredJumpEngine);
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
-                title="前往会话并自动筛选当前项目"
-              >
-                会话
-                <ExternalLink className="h-3 w-3" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  data-testid="project-sessions-tree-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenInSessionsCenter(undefined, "tree");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  title="在会话中心打开并聚焦当前项目的 Agent 拓扑子树"
+                >
+                  <Network className="h-3 w-3" />
+                  拓扑
+                </button>
+                <button
+                  type="button"
+                  data-testid="project-sessions-jump-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenInSessionsCenter(preferredJumpEngine, "list");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent)]"
+                  title="前往会话并自动筛选当前项目"
+                >
+                  会话
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </>
             )}
             <button
               type="button"

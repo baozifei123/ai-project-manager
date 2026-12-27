@@ -38,6 +38,22 @@ pub struct OrcaRepoEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct OrcaSubagentNode {
+    pub id: String,
+    pub title: String,
+    pub state: String, // "working" | "blocked" | "waiting" | "done"
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub agent_type: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub updated_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct OrcaWorktreeEntry {
     pub worktree_id: String,
     pub repo_id: String,
@@ -49,6 +65,10 @@ pub struct OrcaWorktreeEntry {
     pub workspace_kind: String, // "git" | "folder" | "folder-workspace"
     #[serde(default)]
     pub bot_name: Option<String>,
+    #[serde(default)]
+    pub parent_worktree_id: Option<String>,
+    #[serde(default)]
+    pub child_worktree_ids: Vec<String>,
     pub is_main_worktree: bool,
     pub is_archived: bool,
     pub is_pinned: bool,
@@ -112,6 +132,8 @@ pub struct OrcaAgentSession {
     pub project_name: Option<String>,
     pub project_path: Option<String>,
     pub cached_excerpt: Option<String>,
+    #[serde(default)]
+    pub children: Vec<OrcaSubagentNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -452,4 +474,7 @@ pub struct TelemetryOrcaSessionRow {
     pub updated_ts: i64,
     pub last_seen_ts: i64,
     pub cached_excerpt: String,
+    pub parent_worktree_id: Option<String>,
+    pub pane_key: Option<String>,
+    pub parent_pane_key: Option<String>,
 }

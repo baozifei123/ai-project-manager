@@ -3473,3 +3473,80 @@ export interface EngineRadarSnapshot {
   orca: OrcaFloatingBallSnapshot | null;
   codex: CodexFloatingBallSession[];
 }
+
+export type AgentTreeNodeKind = "project" | "worktree" | "agent" | "subagent";
+
+export type AgentTreeStatus =
+  | "running"
+  | "blocked"
+  | "live"
+  | "failed"
+  | "idle"
+  | "archived";
+
+export interface AgentTreeStats {
+  projectCount: number;
+  worktreeCount: number;
+  agentCount: number;
+  subagentCount: number;
+  totalNodes: number;
+  runningCount: number;
+  blockedCount: number;
+  unreadCount: number;
+  failedCount: number;
+}
+
+export interface AgentTreeNode {
+  id: string;
+  kind: AgentTreeNodeKind;
+  engine: AiEngine | null;
+  subEngine: string | null;
+  title: string;
+  subtitle: string | null;
+  roleLabel: string | null;
+  status: AgentTreeStatus;
+  unread: boolean;
+  isPinned: boolean;
+  isOrphan: boolean;
+  updatedTs: number;
+  model: string | null;
+  toolName: string | null;
+  tokensUsed: number | null;
+  contextMaxTokens: number | null;
+  preview: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  projectPath: string | null;
+  projectStage: string | null;
+  projectFocus: string | null;
+  worktreeId: string | null;
+  worktreePath: string | null;
+  branch: string | null;
+  isMainWorktree: boolean | null;
+  botName: string | null;
+  rawSessionId: string | null;
+  claudeJobId: string | null;
+  t3ThreadId: string | null;
+  codexRolloutPath: string | null;
+  orcaSessionId: string | null;
+  orcaKind: string | null;
+  orcaWorkspaceKind: string | null;
+  orcaTerminalHandle: string | null;
+  orcaOnline: boolean | null;
+  descendantRunning: number;
+  descendantBlocked: number;
+  descendantUnread: number;
+  descendantFailed: number;
+  descendantTotal: number;
+  children: AgentTreeNode[];
+}
+
+export interface AgentTreeSnapshot {
+  generatedAt: number;
+  windowHours: number | null;
+  orcaOnline: boolean;
+  orcaFromCache: boolean;
+  orcaStaleSinceTs: number | null;
+  roots: AgentTreeNode[];
+  stats: AgentTreeStats;
+}

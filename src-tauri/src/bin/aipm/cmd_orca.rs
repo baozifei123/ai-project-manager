@@ -104,8 +104,8 @@ pub fn handle_orca(
                         repo_name: r.repo_name.unwrap_or_default(),
                         repo_path: r.repo_path,
                         branch: r.branch,
-                        pane_key: None,
-                        parent_pane_key: None,
+                        pane_key: r.pane_key,
+                        parent_pane_key: r.parent_pane_key,
                         folded_child: false,
                         unlisted: false,
                         interrupted: false,
@@ -125,6 +125,7 @@ pub fn handle_orca(
                         } else {
                             Some(r.cached_excerpt)
                         },
+                        children: Vec::new(),
                     })
                     .collect();
                 (false, true, mapped)

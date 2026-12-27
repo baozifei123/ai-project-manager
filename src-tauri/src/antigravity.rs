@@ -717,12 +717,40 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
     let Some(conn) = open_conv_db_readonly(db_path) else {
         return Vec::new();
     };
-    let Ok(mut stmt) = conn.prepare(
+    let mut cols: HashSet<String> = HashSet::new();
+    if let Ok(mut info_stmt) = conn.prepare("PRAGMA table_info(conversation_summaries)") {
+        if let Ok(rows) = info_stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for name in rows.flatten() {
+                cols.insert(name);
+            }
+        }
+    }
+    let opt_str = |c: &str| {
+        if cols.contains(c) {
+            c.to_string()
+        } else {
+            "NULL".to_string()
+        }
+    };
+    let opt_int = |c: &str| {
+        if cols.contains(c) {
+            format!("COALESCE({c}, 0)")
+        } else {
+            "0".to_string()
+        }
+    };
+    let sql = format!(
         "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-                workspace_uris, status, not_fully_idle, killed, last_user_input_time \
+                workspace_uris, status, not_fully_idle, killed, last_user_input_time, \
+                {parent_id}, {spawner_id}, {depth}, {agent_name} \
          FROM conversation_summaries \
          ORDER BY last_modified_time DESC",
-    ) else {
+        parent_id = opt_str("parent_conversation_id"),
+        spawner_id = opt_str("spawner_conversation_id"),
+        depth = opt_int("nesting_depth"),
+        agent_name = opt_str("agent_name"),
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
         return Vec::new();
     };
 
@@ -737,6 +765,22 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
         let not_fully_idle: bool = row.get::<_, i64>(7).unwrap_or(0) != 0;
         let killed: bool = row.get::<_, i64>(8).unwrap_or(0) != 0;
         let last_user_input: String = row.get::<_, String>(9).unwrap_or_default();
+        let parent_conversation_id = row
+            .get::<_, Option<String>>(10)
+            .unwrap_or(None)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let spawner_conversation_id = row
+            .get::<_, Option<String>>(11)
+            .unwrap_or(None)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let nesting_depth = row.get::<_, i64>(12).unwrap_or(0).max(0) as u32;
+        let agent_name = row
+            .get::<_, Option<String>>(13)
+            .unwrap_or(None)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Ok((
             id,
             title,
@@ -748,6 +792,10 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
             not_fully_idle,
             killed,
             last_user_input,
+            parent_conversation_id,
+            spawner_conversation_id,
+            nesting_depth,
+            agent_name,
         ))
     }) {
         Ok(r) => r,
@@ -767,6 +815,10 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
             not_fully_idle,
             killed,
             last_user_input,
+            parent_conversation_id,
+            spawner_conversation_id,
+            nesting_depth,
+            agent_name,
         ) = item;
         if id.trim().is_empty() {
             continue;
@@ -811,6 +863,10 @@ fn read_sessions_from_db(db_path: &Path, source_app: &str) -> Vec<AgySessionEntr
             is_pinned: false,
             note: None,
             is_unread: false,
+            parent_conversation_id,
+            spawner_conversation_id,
+            nesting_depth,
+            agent_name,
         });
     }
     if let Ok(mut guard) = cache.lock() {

@@ -18,9 +18,11 @@ import {
   FolderKanban,
   GitBranch,
   Layers,
+  List,
   Loader2,
   Minimize2,
   MoreHorizontal,
+  Network,
   Pin,
   PinOff,
   Play,
@@ -92,6 +94,7 @@ import type {
   T3ThreadEntry,
 } from "../types";
 import { BookmarkEditorModal } from "./BookmarkEditorModal";
+import { AgentTreeCanvas } from "./agent-tree/AgentTreeCanvas";
 import { OrcaSessionPreviewDrawer } from "./orca/OrcaSessionPreviewDrawer";
 import type { ConfirmState } from "./ConfirmModal";
 import type { CrossEngineRelayTarget } from "./CrossEngineRelayModal";
@@ -288,6 +291,7 @@ export function UnifiedRadarTab({
             "0",
           )}:${String(now.getSeconds()).padStart(2, "0")}`,
         );
+        setTreeRefreshNonce((n) => n + 1);
       } finally {
         refreshingRef.current = false;
         if (!silent) setLoading(false);
@@ -410,17 +414,29 @@ export function UnifiedRadarTab({
   }, [sessions, contextConfig]);
 
   const [view, setView] = useState<SessionView>("desktop");
+  const [displayMode, setDisplayMode] = useState<"list" | "tree">("list");
+  const [treeRefreshNonce, setTreeRefreshNonce] = useState(0);
   const [grouped, setGrouped] = useState(false);
   const [batchMode, setBatchMode] = useState(false);
   const [selected, setSelected] = useState(new Set<string>());
   const [limit, setLimit] = useState(80);
   const [project, setProject] = useState<SessionsProjectFilter | null>(null);
+  const focusedTreeProjectId = useMemo(() => {
+    if (!project) return null;
+    if (project.projectId) return project.projectId;
+    const pKey = normalizeWinPathKey(project.projectPath);
+    const matched = projects.find((p) => normalizeWinPathKey(p.path) === pKey);
+    return matched?.id ?? null;
+  }, [project, projects]);
   useEffect(() => {
     if (!initialProjectFilter) return;
     setProject(initialProjectFilter);
     setEngineFilter(initialProjectFilter.engine ?? "all");
     setQuery("");
     setView("all");
+    if (initialProjectFilter.displayMode) {
+      setDisplayMode(initialProjectFilter.displayMode);
+    }
     onClearInitialProjectFilter?.();
   }, [initialProjectFilter, onClearInitialProjectFilter]);
   useEffect(() => {
@@ -1620,21 +1636,55 @@ export function UnifiedRadarTab({
   return (
     <div className="flex h-full overflow-hidden text-xs text-[var(--text-secondary)]">
       <SessionSplit
-        ids={readingIds}
-        active={active?.id ?? null}
+        ids={displayMode === "tree" ? [] : readingIds}
+        active={displayMode === "tree" ? null : (active?.id ?? null)}
         select={setExpandedSessionId}
-        detail={(headerNav) => (active ? renderDetail(active, headerNav) : null)}
+        detail={(headerNav) => (displayMode === "list" && active ? renderDetail(active, headerNav) : null)}
       >
       <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Crisp 2-Row Header matching OverviewPage visual language */}
       <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         {/* Row 1: Title & summary on left; Filter + Actions on right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-baseline gap-2.5">
+          <div className="flex items-center gap-2.5">
             <h1 className="flex items-center gap-1.5 text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               <Layers className="h-4 w-4 text-[var(--accent)]" />
               <span>会话</span>
             </h1>
+            <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-[11px] font-medium">
+              <button
+                type="button"
+                data-testid="sessions-mode-list"
+                aria-pressed={displayMode === "list"}
+                onClick={() => setDisplayMode("list")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
+                  displayMode === "list"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <List className="h-3 w-3" />
+                列表
+              </button>
+              <button
+                type="button"
+                data-testid="sessions-mode-tree"
+                aria-pressed={displayMode === "tree"}
+                onClick={() => {
+                  setDisplayMode("tree");
+                  setExpandedSessionId(null);
+                  setTreeRefreshNonce((n) => n + 1);
+                }}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 transition ${
+                  displayMode === "tree"
+                    ? "bg-[var(--surface-panel)] text-[var(--accent)] shadow-2xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Network className="h-3 w-3" />
+                拓扑图
+              </button>
+            </div>
             <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
               <span className="font-mono">
                 <strong className="text-[var(--text-primary)]">
@@ -1774,6 +1824,7 @@ export function UnifiedRadarTab({
         {/* Row 2: 4-State Tabs + Engine Chips + Project Select + Grouping */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
+            {displayMode === "list" && (
             <div className="flex items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] p-0.5 text-xs font-medium">
               {(
                 [
@@ -1813,6 +1864,7 @@ export function UnifiedRadarTab({
                 );
               })}
             </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-1">
               {(["all" as const, ...enabledEngines]).map((e) => {
@@ -1896,6 +1948,7 @@ export function UnifiedRadarTab({
             />
           </div>
 
+          {displayMode === "list" && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -1944,9 +1997,27 @@ export function UnifiedRadarTab({
               </button>
             </div>
           </div>
+          )}
         </div>
       </header>
 
+      {displayMode === "tree" ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <AgentTreeCanvas
+            projects={projects}
+            engineFilter={engineFilter}
+            searchQuery={query}
+            initialFocusProjectId={focusedTreeProjectId}
+            t3HomeOverride={t3HomeOverride}
+            refreshTrigger={treeRefreshNonce}
+            onInspectProject={onInspectProject}
+            onRecordSessionProgress={onRecordSessionProgress}
+            onStartRelay={onStartRelay}
+            onToast={onToast}
+          />
+        </div>
+      ) : (
+      <>
       {search.error && (
         <div className="border-b border-amber-500/20 bg-amber-500/8 px-5 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">
           T3 检索暂不可用 · {search.error}
@@ -2262,6 +2333,8 @@ export function UnifiedRadarTab({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
       </div>
       </SessionSplit>

@@ -565,6 +565,7 @@ pub fn compute_rankings_snapshot(
                 is_snoozed: false,
                 snoozed_until: None,
                 is_subagent: t.is_subagent,
+                parent_thread_id: None,
                 branch: None,
                 worktree_path: None,
                 item_count: t.item_count,
@@ -4058,6 +4059,10 @@ mod tests {
             is_pinned: false,
             is_unread: false,
             note: Some("关键架构评审".to_string()),
+            parent_conversation_id: None,
+            spawner_conversation_id: None,
+            nesting_depth: 0,
+            agent_name: None,
         };
 
         let empty_prev = HashMap::new();

@@ -2364,6 +2364,302 @@ pub(crate) fn rollout_running(path: Option<&str>) -> bool {
     len > 256 * 1024
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CodexSubagentNode {
+    pub id: String,
+    pub parent_thread_id: Option<String>,
+    pub name: String,
+    pub preview: String,
+    pub cwd: Option<String>,
+    pub model: Option<String>,
+    pub git_branch: Option<String>,
+    pub agent_role: Option<String>,
+    pub agent_nickname: Option<String>,
+    pub tokens_used: u64,
+    pub updated_ts: i64,
+    pub archived: bool,
+    pub rollout_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CodexLineageData {
+    /// `(parent_thread_id, child_thread_id)` from `thread_spawn_edges`.
+    pub edges: Vec<(String, String)>,
+    pub subagents: Vec<CodexSubagentNode>,
+}
+
+/// Read-only loader for Codex subagent threads and `thread_spawn_edges` (used by Agent Tree).
+pub fn list_codex_subagent_lineage() -> CodexLineageData {
+    let codex_home = codex_home_dir();
+    let Some(db_path) = find_latest_codex_state_db(&codex_home) else {
+        return CodexLineageData::default();
+    };
+    list_codex_subagent_lineage_from_db(&db_path)
+}
+
+pub(crate) fn list_codex_subagent_lineage_from_db(db_path: &Path) -> CodexLineageData {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
+        return CodexLineageData::default();
+    };
+    let _ = conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA query_only = ON;");
+
+    let mut edges: Vec<(String, String)> = Vec::new();
+    let mut parent_by_child: HashMap<String, String> = HashMap::new();
+    let has_edges_table = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_spawn_edges' LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+    if has_edges_table {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges
+             WHERE COALESCE(parent_thread_id, '') != '' AND COALESCE(child_thread_id, '') != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            }) {
+                for (p, c) in rows.flatten() {
+                    parent_by_child.insert(c.clone(), p.clone());
+                    edges.push((p, c));
+                }
+            }
+        }
+    }
+
+    let mut cols: HashSet<String> = HashSet::new();
+    if let Ok(mut info_stmt) = conn.prepare("PRAGMA table_info(threads)") {
+        if let Ok(rows) = info_stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for name in rows.flatten() {
+                cols.insert(name);
+            }
+        }
+    }
+    if !cols.contains("id") {
+        return CodexLineageData {
+            edges,
+            subagents: Vec::new(),
+        };
+    }
+
+    let col_str = |c: &str| {
+        if cols.contains(c) {
+            format!("COALESCE({c}, '')")
+        } else {
+            "''".to_string()
+        }
+    };
+    let col_opt = |c: &str| {
+        if cols.contains(c) {
+            c.to_string()
+        } else {
+            "NULL".to_string()
+        }
+    };
+    let col_int = |c: &str| {
+        if cols.contains(c) {
+            format!("COALESCE({c}, 0)")
+        } else {
+            "0".to_string()
+        }
+    };
+
+    let mut conds: Vec<&str> = Vec::new();
+    if cols.contains("agent_role") {
+        conds.push("COALESCE(agent_role, '') != ''");
+    }
+    if cols.contains("source") {
+        conds.push("COALESCE(source, '') LIKE '%subagent%'");
+    }
+    if cols.contains("attached_thread_parent_id") {
+        conds.push("COALESCE(attached_thread_parent_id, '') != ''");
+    }
+    if has_edges_table {
+        conds.push("id IN (SELECT child_thread_id FROM thread_spawn_edges)");
+    }
+    if conds.is_empty() {
+        return CodexLineageData {
+            edges,
+            subagents: Vec::new(),
+        };
+    }
+
+    let sql = format!(
+        "SELECT id, {name}, {title}, {preview}, {first_msg}, {cwd}, {model}, {branch},
+                {archived}, {tokens}, {updated}, {rollout},
+                {agent_role}, {agent_nickname}, {source}, {attached_parent}
+         FROM threads
+         WHERE ({where_cond})
+         ORDER BY {updated} DESC",
+        name = col_str("name"),
+        title = col_str("title"),
+        preview = col_str("preview"),
+        first_msg = col_str("first_user_message"),
+        cwd = col_str("cwd"),
+        model = col_opt("model"),
+        branch = col_opt("git_branch"),
+        archived = col_int("archived"),
+        tokens = col_int("tokens_used"),
+        updated = col_int("updated_at"),
+        rollout = col_opt("rollout_path"),
+        agent_role = col_opt("agent_role"),
+        agent_nickname = col_opt("agent_nickname"),
+        source = col_str("source"),
+        attached_parent = col_opt("attached_thread_parent_id"),
+        where_cond = conds.join(" OR "),
+    );
+
+    let mut subagents = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1).unwrap_or_default(),
+                r.get::<_, String>(2).unwrap_or_default(),
+                r.get::<_, String>(3).unwrap_or_default(),
+                r.get::<_, String>(4).unwrap_or_default(),
+                r.get::<_, String>(5).unwrap_or_default(),
+                r.get::<_, Option<String>>(6).unwrap_or(None),
+                r.get::<_, Option<String>>(7).unwrap_or(None),
+                r.get::<_, i64>(8).unwrap_or(0) != 0,
+                r.get::<_, i64>(9).unwrap_or(0).max(0) as u64,
+                r.get::<_, i64>(10).unwrap_or(0),
+                r.get::<_, Option<String>>(11).unwrap_or(None),
+                r.get::<_, Option<String>>(12).unwrap_or(None),
+                r.get::<_, Option<String>>(13).unwrap_or(None),
+                r.get::<_, String>(14).unwrap_or_default(),
+                r.get::<_, Option<String>>(15).unwrap_or(None),
+            ))
+        }) {
+            for (
+                id,
+                db_name,
+                title,
+                preview,
+                first_msg,
+                cwd_raw,
+                model,
+                git_branch,
+                archived,
+                tokens_used,
+                updated_ts,
+                rollout_raw,
+                agent_role_col,
+                agent_nickname_col,
+                source_raw,
+                attached_parent,
+            ) in rows.flatten()
+            {
+                let source_val: serde_json::Value =
+                    serde_json::from_str(&source_raw).unwrap_or(serde_json::Value::Null);
+                let spawn = source_val
+                    .get("subagent")
+                    .and_then(|s| s.get("thread_spawn"));
+                let parent_from_source = spawn
+                    .and_then(|s| s.get("parent_thread_id"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let role_from_source = spawn
+                    .and_then(|s| s.get("agent_role"))
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| {
+                        source_val
+                            .get("subagent")
+                            .and_then(|s| s.get("other"))
+                            .and_then(serde_json::Value::as_str)
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let nick_from_source = spawn
+                    .and_then(|s| s.get("agent_nickname"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                let agent_role = agent_role_col
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or(role_from_source);
+                let agent_nickname = agent_nickname_col
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or(nick_from_source);
+                let parent_thread_id = parent_by_child
+                    .get(&id)
+                    .cloned()
+                    .or(parent_from_source)
+                    .or_else(|| {
+                        attached_parent
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .filter(|p| p != &id);
+
+                let name = [
+                    agent_nickname.as_deref(),
+                    Some(db_name.trim()),
+                    title.lines().next().map(str::trim),
+                    first_msg.lines().next().map(str::trim),
+                    agent_role.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|s| !s.is_empty())
+                .map(|s| truncate_chars(s, 72))
+                .unwrap_or_else(|| format!("Codex 子代理 {}", id.chars().take(8).collect::<String>()));
+
+                let prev_text = if !preview.trim().is_empty() {
+                    truncate_chars(preview.trim(), 140)
+                } else if !first_msg.trim().is_empty() {
+                    truncate_chars(first_msg.trim(), 140)
+                } else {
+                    String::new()
+                };
+
+                let cwd = if cwd_raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(strip_win_verbatim(&cwd_raw))
+                };
+                let rollout_path = rollout_raw
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|p| {
+                        if cfg!(windows) || !Path::new(p).is_absolute() {
+                            strip_win_verbatim(p)
+                        } else {
+                            p.to_string()
+                        }
+                    });
+
+                subagents.push(CodexSubagentNode {
+                    id,
+                    parent_thread_id,
+                    name,
+                    preview: prev_text,
+                    cwd,
+                    model,
+                    git_branch,
+                    agent_role,
+                    agent_nickname,
+                    tokens_used,
+                    updated_ts,
+                    archived,
+                    rollout_path,
+                });
+            }
+        }
+    }
+
+    CodexLineageData { edges, subagents }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -4,6 +4,7 @@ mod desktop_events;
 mod fs_event_hub;
 pub mod actions;
 pub mod agent_stealth;
+pub mod agent_tree;
 pub mod ai_discovery;
 pub mod ai_registry;
 pub mod ai_updates;
@@ -2387,6 +2388,7 @@ pub fn run() {
             commands::preview_orca_workspace_cleanup,
             commands::run_orca_workspace_cleanup,
             commands::get_orca_rate_limits,
+            commands::get_agent_tree_snapshot,
             commands::extract_codex_session_summary,
             commands::get_project_codex_profile,
             commands::trust_codex_directories,

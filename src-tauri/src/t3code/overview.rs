@@ -418,6 +418,11 @@ pub fn get_t3_overview(
                 .unwrap_or(false);
             let is_subagent =
                 is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents));
+            let parent_thread_id = extract_t3_parent_thread_id(
+                &thread_id,
+                &payload,
+                &subagents.parents,
+            );
             let summary = subagents.by_parent.get(&thread_id).filter(|_| !is_subagent);
             let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
             let active_subagent_title =
@@ -486,6 +491,7 @@ pub fn get_t3_overview(
                 is_snoozed,
                 snoozed_until,
                 is_subagent,
+                parent_thread_id,
                 branch,
                 worktree_path,
                 item_count,
@@ -600,6 +606,7 @@ pub fn get_t3_overview(
                         is_snoozed: snoozed_until.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                         snoozed_until,
                         is_subagent: false,
+                        parent_thread_id: None,
                         branch,
                         worktree_path: worktree_path.map(|w| normalize_display_path(&w)),
                         item_count: 0,
@@ -703,5 +710,163 @@ pub fn get_t3_overview(
         soft_deleted_threads,
         fetched_at: now.to_rfc3339(),
     })
+}
+
+fn extract_t3_parent_thread_id(
+    thread_id: &str,
+    payload: &Value,
+    subagent_parents: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(p) = subagent_parents
+        .get(thread_id)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != thread_id)
+    {
+        return Some(p.to_string());
+    }
+    if let Some(p) = payload
+        .get("lineage")
+        .and_then(|l| l.get("parentThreadId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != thread_id)
+    {
+        return Some(p.to_string());
+    }
+    if let Some(forked) = payload.get("forkedFrom") {
+        let candidate = forked
+            .as_str()
+            .or_else(|| {
+                forked
+                    .get("threadId")
+                    .or_else(|| forked.get("parentThreadId"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != thread_id);
+        if let Some(p) = candidate {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
+/// Read-only loader of T3 subagent projection records for the Agent Tree topology.
+pub fn load_t3_tree_subagents(t3_home_override: Option<&str>) -> Vec<T3TreeSubagentEntry> {
+    let t3_home = resolve_t3_home(t3_home_override);
+    let Ok(conn) = open_state_db_readonly(&t3_home) else {
+        return Vec::new();
+    };
+    let table = "orchestration_v2_projection_subagents";
+    if !table_exists(&conn, table) {
+        return Vec::new();
+    }
+    let has = |col: &str| table_has_column(&conn, table, col);
+    let col_str = |col: &str| {
+        if has(col) {
+            format!("COALESCE({col}, '')")
+        } else {
+            "''".to_string()
+        }
+    };
+    let sql = format!(
+        "SELECT {sid}, {tid}, {ctid}, {prov}, {orig}, {st}, {upd}, {start}, {comp}, {payload}
+         FROM {table}",
+        sid = col_str("subagent_id"),
+        tid = col_str("thread_id"),
+        ctid = col_str("child_thread_id"),
+        prov = col_str("provider"),
+        orig = col_str("origin"),
+        st = col_str("status"),
+        upd = col_str("updated_at"),
+        start = col_str("started_at"),
+        comp = col_str("completed_at"),
+        payload = col_str("payload_json"),
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0).unwrap_or_default(),
+            r.get::<_, String>(1).unwrap_or_default(),
+            r.get::<_, String>(2).unwrap_or_default(),
+            r.get::<_, String>(3).unwrap_or_default(),
+            r.get::<_, String>(4).unwrap_or_default(),
+            r.get::<_, String>(5).unwrap_or_default(),
+            r.get::<_, String>(6).unwrap_or_default(),
+            r.get::<_, String>(7).unwrap_or_default(),
+            r.get::<_, String>(8).unwrap_or_default(),
+            r.get::<_, String>(9).unwrap_or_default(),
+        ))
+    }) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for (
+        subagent_id,
+        parent_thread_id,
+        child_thread_id_raw,
+        provider,
+        origin,
+        status,
+        updated_at,
+        started_at,
+        completed_at,
+        payload_json,
+    ) in rows.flatten()
+    {
+        if subagent_id.trim().is_empty() || parent_thread_id.trim().is_empty() {
+            continue;
+        }
+        let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
+        let title = payload
+            .get("title")
+            .or_else(|| payload.get("name"))
+            .or_else(|| payload.get("role"))
+            .or_else(|| payload.get("prompt"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(72).collect::<String>())
+            .unwrap_or_else(|| {
+                let short: String = subagent_id.chars().take(10).collect();
+                format!("Subagent {short}")
+            });
+        let model = payload
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let ts_str = [updated_at.as_str(), completed_at.as_str(), started_at.as_str()]
+            .into_iter()
+            .find(|s| !s.trim().is_empty())
+            .unwrap_or("");
+        let updated_ts = DateTime::parse_from_rfc3339(ts_str)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let child_thread_id = {
+            let trimmed = child_thread_id_raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        out.push(T3TreeSubagentEntry {
+            subagent_id,
+            parent_thread_id,
+            child_thread_id,
+            provider,
+            origin,
+            status,
+            title,
+            model,
+            updated_ts,
+        });
+    }
+    out
 }
 

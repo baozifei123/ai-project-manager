@@ -95,6 +95,8 @@ pub struct T3ThreadEntry {
     pub is_snoozed: bool,
     pub snoozed_until: Option<String>,
     pub is_subagent: bool,
+    #[serde(default)]
+    pub parent_thread_id: Option<String>,
     pub branch: Option<String>,
     pub worktree_path: Option<String>,
     pub item_count: i64,
@@ -111,6 +113,20 @@ pub struct T3ThreadEntry {
     /// Context window capacity in tokens (from `contextUsage.maxTokens` or fallback).
     #[serde(default)]
     pub context_max_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct T3TreeSubagentEntry {
+    pub subagent_id: String,
+    pub parent_thread_id: String,
+    pub child_thread_id: Option<String>,
+    pub provider: String,
+    pub origin: String,
+    pub status: String,
+    pub title: String,
+    pub model: Option<String>,
+    pub updated_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

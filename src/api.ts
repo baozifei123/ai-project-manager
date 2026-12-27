@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AgentSessionEntry,
   AgentStealthOverview,
+  AgentTreeSnapshot,
   AgyCliStatus,
   AgyMarketplacePluginItem,
   AgyMcpSyncSelection,
@@ -1635,6 +1636,11 @@ export const api = {
     invoke<OrcaCleanupRunResult>("run_orca_workspace_cleanup"),
   getOrcaRateLimits: (forceRefresh?: boolean) =>
     invoke<OrcaRateLimitsSnapshot>("get_orca_rate_limits", {
+      forceRefresh: forceRefresh ?? false,
+    }),
+  getAgentTreeSnapshot: (windowHours?: number | null, forceRefresh?: boolean) =>
+    invoke<AgentTreeSnapshot>("get_agent_tree_snapshot", {
+      windowHours: windowHours ?? null,
       forceRefresh: forceRefresh ?? false,
     }),
 };

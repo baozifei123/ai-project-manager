@@ -450,7 +450,10 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
             is_pinned INTEGER NOT NULL DEFAULT 0,
             updated_ts INTEGER NOT NULL DEFAULT 0,
             last_seen_ts INTEGER NOT NULL DEFAULT 0,
-            cached_excerpt TEXT NOT NULL DEFAULT ''
+            cached_excerpt TEXT NOT NULL DEFAULT '',
+            parent_worktree_id TEXT,
+            pane_key TEXT,
+            parent_pane_key TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_torca_updated_ts
             ON telemetry_orca_sessions(updated_ts DESC);
@@ -494,6 +497,9 @@ pub fn init_telemetry_schema(conn: &Connection) -> Result<(), String> {
 
     // Idempotent column migrations for existing data.db files.
     let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN bot_name TEXT", []);
+    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_worktree_id TEXT", []);
+    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN pane_key TEXT", []);
+    let _ = conn.execute("ALTER TABLE telemetry_orca_sessions ADD COLUMN parent_pane_key TEXT", []);
 
     // One-time cleanup of superseded legacy token cache tables (keep DDL for backward compat).
     let cleaned_legacy: Option<String> = conn
@@ -4185,6 +4191,10 @@ pub fn query_agy_sessions(db: &Database) -> Result<Vec<AgySessionEntry>, String>
                     is_pinned: r.get::<_, i64>(10).unwrap_or(0) != 0,
                     note: r.get(11)?,
                     is_unread: false,
+                    parent_conversation_id: None,
+                    spawner_conversation_id: None,
+                    nesting_depth: 0,
+                    agent_name: None,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -4221,6 +4231,11 @@ pub fn upsert_orca_sessions_snapshot(
         if let Some(old) = persisted.get_mut(&row.orca_session_id) {
             let mut next = row.clone();
             next.repo_path = next.repo_path.or_else(|| old.repo_path.clone());
+            next.parent_worktree_id = next
+                .parent_worktree_id
+                .or_else(|| old.parent_worktree_id.clone());
+            next.pane_key = next.pane_key.or_else(|| old.pane_key.clone());
+            next.parent_pane_key = next.parent_pane_key.or_else(|| old.parent_pane_key.clone());
             if next.cached_excerpt.is_empty() {
                 next.cached_excerpt.clone_from(&old.cached_excerpt);
             }
@@ -4253,13 +4268,15 @@ pub fn upsert_orca_sessions_snapshot(
                     worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                     is_main_worktree, is_worktree_archived, title, prompt,
                     last_assistant_message, state, outcome, unread, is_pinned,
-                    updated_ts, last_seen_ts, cached_excerpt
+                    updated_ts, last_seen_ts, cached_excerpt,
+                    parent_worktree_id, pane_key, parent_pane_key
                  ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6,
                     ?7, ?8, ?9, ?10, ?11, ?12,
                     ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19, ?20, ?21,
-                    ?22, ?23, ?24
+                    ?22, ?23, ?24,
+                    ?25, ?26, ?27
                  )
                  ON CONFLICT(orca_session_id) DO UPDATE SET
                     kind = excluded.kind,
@@ -4287,7 +4304,10 @@ pub fn upsert_orca_sessions_snapshot(
                     cached_excerpt = CASE
                         WHEN excluded.cached_excerpt != '' THEN excluded.cached_excerpt
                         ELSE telemetry_orca_sessions.cached_excerpt
-                    END",
+                    END,
+                    parent_worktree_id = COALESCE(excluded.parent_worktree_id, telemetry_orca_sessions.parent_worktree_id),
+                    pane_key = COALESCE(excluded.pane_key, telemetry_orca_sessions.pane_key),
+                    parent_pane_key = COALESCE(excluded.parent_pane_key, telemetry_orca_sessions.parent_pane_key)",
                 params![
                     r.orca_session_id,
                     r.kind,
@@ -4313,6 +4333,9 @@ pub fn upsert_orca_sessions_snapshot(
                     r.updated_ts,
                     r.last_seen_ts,
                     r.cached_excerpt,
+                    r.parent_worktree_id,
+                    r.pane_key,
+                    r.parent_pane_key,
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -4388,6 +4411,9 @@ fn map_orca_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<crate::orca::Telemetr
         updated_ts: r.get(21)?,
         last_seen_ts: r.get(22)?,
         cached_excerpt: r.get(23)?,
+        parent_worktree_id: r.get(24).unwrap_or(None),
+        pane_key: r.get(25).unwrap_or(None),
+        parent_pane_key: r.get(26).unwrap_or(None),
     })
 }
 
@@ -4401,7 +4427,8 @@ pub fn read_orca_sessions_snapshot(
                         worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                         is_main_worktree, is_worktree_archived, title, prompt,
                         last_assistant_message, state, outcome, unread, is_pinned,
-                        updated_ts, last_seen_ts, cached_excerpt
+                        updated_ts, last_seen_ts, cached_excerpt,
+                        parent_worktree_id, pane_key, parent_pane_key
                  FROM telemetry_orca_sessions
                  ORDER BY updated_ts DESC",
             )
@@ -4427,7 +4454,8 @@ pub fn read_orca_session_by_id(
                     worktree_id, worktree_path, worktree_name, workspace_kind, bot_name, branch,
                     is_main_worktree, is_worktree_archived, title, prompt,
                     last_assistant_message, state, outcome, unread, is_pinned,
-                    updated_ts, last_seen_ts, cached_excerpt
+                    updated_ts, last_seen_ts, cached_excerpt,
+                    parent_worktree_id, pane_key, parent_pane_key
              FROM telemetry_orca_sessions
              WHERE orca_session_id = ?1",
             [orca_session_id],

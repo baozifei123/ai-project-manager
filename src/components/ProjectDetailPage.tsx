@@ -171,7 +171,8 @@ export function ProjectDetailPage({
   onStealthChanged: () => void;
   onOpenInSessionsCenter?: (
     project: ProjectDetail["view"],
-    engine?: AiEngine
+    engine?: AiEngine,
+    displayMode?: "list" | "tree"
   ) => void;
   onOpenAiAssets?: () => void;
   isStarred?: boolean;
@@ -2291,7 +2292,7 @@ export function ProjectDetailPage({
             onRecordSessionProgress={onRecordSessionProgress}
             onOpenInSessionsCenter={
               onOpenInSessionsCenter
-                ? (engine) => onOpenInSessionsCenter(view, engine)
+                ? (engine, displayMode) => onOpenInSessionsCenter(view, engine, displayMode)
                 : undefined
             }
             onToast={onToast}

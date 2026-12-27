@@ -2067,6 +2067,10 @@ pub async fn mark_agent_sessions_read(
     db: State<'_, Database>,
     ids: Vec<String>,
 ) -> Result<AgentStealthOverview, String> {
+    let touches_orca = ids.iter().any(|id| {
+        let low = id.trim().to_ascii_lowercase();
+        low.starts_with("orca:") || low.starts_with("orca-dismiss:")
+    });
     let db = db.inner().clone();
     let ov = run_blocking(move || {
         let now = chrono::Utc::now().to_rfc3339();
@@ -2078,6 +2082,9 @@ pub async fn mark_agent_sessions_read(
     })
     .await?;
     let _ = app.emit("agent-stealth-changed", ());
+    if touches_orca {
+        let _ = app.emit("orca-state-changed", ());
+    }
     Ok(ov)
 }
 
@@ -2097,6 +2104,7 @@ pub async fn mark_all_agent_sessions_read(
     })
     .await?;
     let _ = app.emit("agent-stealth-changed", ());
+    let _ = app.emit("orca-state-changed", ());
     Ok(ov)
 }
 
@@ -4854,4 +4862,26 @@ pub async fn get_orca_rate_limits(
 #[tauri::command]
 pub async fn get_engine_radar(app: AppHandle) -> Result<serde_json::Value, String> {
     run_blocking(move || crate::radar_store::refresh(&app)).await
+}
+
+#[tauri::command]
+pub async fn get_agent_tree_snapshot(
+    db: State<'_, Database>,
+    window_hours: Option<u32>,
+    force_refresh: Option<bool>,
+) -> Result<crate::agent_tree::AgentTreeSnapshot, String> {
+    let db = db.inner().clone();
+    let force = force_refresh.unwrap_or(false);
+    run_blocking(move || {
+        let t3_home = resolve_effective_t3_home(&db, None);
+        let orca_cli = resolve_effective_orca_cli_path(&db, None);
+        crate::agent_tree::get_agent_tree_snapshot(
+            &db,
+            window_hours,
+            force,
+            t3_home.as_deref(),
+            orca_cli.as_deref(),
+        )
+    })
+    .await
 }

@@ -17,8 +17,10 @@ import { EngineMaintenance } from "./EngineMaintenance";
 
 export interface SessionsProjectFilter {
   engine?: AiEngine;
+  projectId?: string;
   projectPath: string;
   projectName: string;
+  displayMode?: "list" | "tree";
   nonce: number;
 }
 

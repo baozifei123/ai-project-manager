@@ -1767,13 +1767,16 @@ export function App() {
 
   const handleOpenProjectInSessions = useCallback(
     (
-      project: { path: string; displayName?: string | null; folderName: string },
-      engine?: AiEngine
+      project: { id?: string; path: string; displayName?: string | null; folderName: string },
+      engine?: AiEngine,
+      displayMode?: "list" | "tree"
     ) => {
       setSessionsProjectFilter({
         engine,
+        projectId: project.id,
         projectPath: project.path,
         projectName: project.displayName?.trim() || project.folderName,
+        displayMode,
         nonce: Date.now(),
       });
       setSelectedProjectId(null);
@@ -2188,8 +2191,8 @@ export function App() {
                 stealthOverview={stealthOverview}
                 t3ActivityMap={t3ActivityMap}
                 onStealthChanged={() => loadStealthOverview(true)}
-                onOpenInSessionsCenter={(proj, engine) =>
-                  handleOpenProjectInSessions(proj, engine)
+                onOpenInSessionsCenter={(proj, engine, displayMode) =>
+                  handleOpenProjectInSessions(proj, engine, displayMode)
                 }
                 onOpenAiAssets={() => handleSelectTab("assets")}
                 isStarred={starredProjectIds.has(selectedProjectId)}
@@ -2355,8 +2358,8 @@ export function App() {
                             setDetailInitialTabNonce((n) => n + 1);
                             setSelectedProjectId(id);
                           }}
-                          onOpenInSessionsCenter={(proj, engine) =>
-                            handleOpenProjectInSessions(proj, engine)
+                          onOpenInSessionsCenter={(proj, engine, displayMode) =>
+                            handleOpenProjectInSessions(proj, engine, displayMode)
                           }
                           onQuickChangeStage={handleQuickChangeStage}
                           onTogglePin={handleTogglePin}

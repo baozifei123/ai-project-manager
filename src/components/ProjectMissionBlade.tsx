@@ -73,7 +73,11 @@ export interface ProjectMissionBladeProps {
   onStealthChanged?: () => void;
   onClose: () => void;
   onOpenFullDetail: (projectId: string, tab?: DetailTab) => void;
-  onOpenInSessionsCenter: (project: ProjectView, engine?: AiEngine) => void;
+  onOpenInSessionsCenter: (
+    project: ProjectView,
+    engine?: AiEngine,
+    displayMode?: "list" | "tree"
+  ) => void;
   onQuickChangeStage: (projectId: string, stage: LifecycleStage) => Promise<void> | void;
   onTogglePin: (project: ProjectView) => Promise<void> | void;
   isStarred?: boolean;
@@ -826,8 +830,8 @@ export function ProjectMissionBlade({
         t3Activity={t3Summary}
         onStealthChanged={onStealthChanged}
         onRecordSessionProgress={onRecordSessionProgress}
-        onOpenInSessionsCenter={(engine) =>
-          onOpenInSessionsCenter(project, engine)
+        onOpenInSessionsCenter={(engine, displayMode) =>
+          onOpenInSessionsCenter(project, engine, displayMode)
         }
         onToast={onToast}
       />

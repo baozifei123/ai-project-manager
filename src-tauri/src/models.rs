@@ -2182,6 +2182,14 @@ pub struct AgySessionEntry {
     pub note: Option<String>,
     #[serde(default)]
     pub is_unread: bool,
+    #[serde(default)]
+    pub parent_conversation_id: Option<String>,
+    #[serde(default)]
+    pub spawner_conversation_id: Option<String>,
+    #[serde(default)]
+    pub nesting_depth: u32,
+    #[serde(default)]
+    pub agent_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
