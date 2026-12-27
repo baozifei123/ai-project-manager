@@ -264,6 +264,8 @@ pub struct OrcaFocusRequest {
     #[serde(default)]
     pub bot_name: Option<String>,
     pub terminal_handle: Option<String>,
+    #[serde(default)]
+    pub session_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

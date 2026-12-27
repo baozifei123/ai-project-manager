@@ -1,9 +1,11 @@
 use super::actions::{
     build_focus_orca_plan, build_mark_read_args, build_repo_visibility_args,
     is_folder_workspace_kind, normalize_worktree_activate_selector, parse_agent_read_result,
-    parse_cleanup_preview_result, parse_cleanup_rules_result, parse_rate_limits_result,
-    parse_search_result, should_hide_in_orca, validate_cleanup_rule_name, OrcaFocusPlan,
+    parse_cleanup_preview_result, parse_cleanup_rules_result, parse_orca_windows_result,
+    parse_rate_limits_result, parse_search_result, resolve_orca_target_window, should_hide_in_orca,
+    validate_cleanup_rule_name, workspace_keys_match, OrcaFocusPlan,
 };
+use super::uia::{extract_orca_chat_tab_title, match_orca_tab_index, TabMatchOutcome};
 use super::cli::{
     format_orca_session_address, normalize_orca_session_id, parse_orca_envelope,
     validate_cli_token, validate_surface, validate_worktree_selector,
@@ -435,7 +437,7 @@ fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
         }
     );
 
-    // 3. Non-bot folder-workspace degrades cleanly without calling worktree activate
+    // 3. Non-bot folder-workspace uses restrained FolderWorkspace plan (no popup window)
     assert!(is_folder_workspace_kind(Some("folder-workspace"), None));
     assert!(is_folder_workspace_kind(Some("folder"), None));
     assert!(is_folder_workspace_kind(None, Some("folder:a360aa81")));
@@ -444,9 +446,15 @@ fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
         kind: Some("chat".into()),
         worktree_id: Some("folder:a360aa81-0993-4bbe-b988-910cd947ca90".into()),
         workspace_kind: Some("folder-workspace".into()),
+        session_title: Some("Explain game-tuning skill".into()),
         ..Default::default()
     });
-    assert!(matches!(folder_plan, OrcaFocusPlan::WindowOnly { .. }));
+    match folder_plan {
+        OrcaFocusPlan::FolderWorkspace { detail } => {
+            assert!(detail.contains("Explain game-tuning skill"));
+        }
+        other => panic!("expected FolderWorkspace plan, got {other:?}"),
+    }
 
     // 4. Git worktree preserves existing selector prefix and adds id: when bare
     assert_eq!(
@@ -470,6 +478,7 @@ fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
     assert_eq!(
         git_plan,
         OrcaFocusPlan::Worktree {
+            selector: "id:repo-1::C:/work/a".into(),
             args: vec![
                 "worktree".into(),
                 "activate".into(),
@@ -479,6 +488,146 @@ fn builds_focus_plan_for_bot_terminal_folder_and_git_worktree() {
             ]
         }
     );
+}
+
+#[test]
+fn parses_uia_tab_titles_excludes_close_buttons_and_refuses_ambiguity() {
+    // Real Orca UIA button labels: tab header vs child close button
+    assert_eq!(
+        extract_orca_chat_tab_title(
+            "确认是否可清理分支 关闭选项卡 确认是否可清理分支",
+            false
+        )
+        .as_deref(),
+        Some("确认是否可清理分支")
+    );
+    assert_eq!(
+        extract_orca_chat_tab_title(
+            "工作中 悬浮窗点击会话错乱排查 关闭选项卡 悬浮窗点击会话错乱排查",
+            false
+        )
+        .as_deref(),
+        Some("悬浮窗点击会话错乱排查")
+    );
+    assert_eq!(
+        extract_orca_chat_tab_title("Working Fix routing bug Close tab Fix routing bug", false)
+            .as_deref(),
+        Some("Fix routing bug")
+    );
+    // Child close buttons and non-tab UI buttons MUST be rejected
+    assert_eq!(
+        extract_orca_chat_tab_title("关闭选项卡 悬浮窗点击会话错乱排查", false),
+        None
+    );
+    assert_eq!(
+        extract_orca_chat_tab_title("Close tab Fix routing bug", false),
+        None
+    );
+    assert_eq!(extract_orca_chat_tab_title("新标签页", false), None);
+    assert_eq!(extract_orca_chat_tab_title("复制消息", false), None);
+    // TabItem fallback strips status prefix cleanly
+    assert_eq!(
+        extract_orca_chat_tab_title("工作中 悬浮窗点击会话错乱排查", true).as_deref(),
+        Some("悬浮窗点击会话错乱排查")
+    );
+    assert_eq!(
+        extract_orca_chat_tab_title("关闭选项卡 悬浮窗点击会话错乱排查", true),
+        None
+    );
+
+    let tabs = vec![
+        "确认是否可清理分支".to_string(),
+        "探讨频繁探测的合理性".to_string(),
+        "悬浮窗点击会话错乱排查".to_string(),
+    ];
+    assert_eq!(
+        match_orca_tab_index(&tabs, "悬浮窗点击会话错乱排查"),
+        TabMatchOutcome::Unique(2)
+    );
+    // Truncated label match works when unambiguous and >= 6 chars
+    assert_eq!(
+        match_orca_tab_index(&tabs, "悬浮窗点击会话错乱…"),
+        TabMatchOutcome::Unique(2)
+    );
+    assert_eq!(
+        match_orca_tab_index(&tabs, "不存在的会话"),
+        TabMatchOutcome::NotFound
+    );
+    // Duplicate titles NEVER guess
+    let dup_tabs = vec!["重复标题".to_string(), "重复标题".to_string()];
+    assert_eq!(
+        match_orca_tab_index(&dup_tabs, "重复标题"),
+        TabMatchOutcome::Ambiguous(2)
+    );
+}
+
+#[test]
+fn resolves_orca_multi_window_targets_and_folder_workspace_activity() {
+    let val = json!({
+        "windows": [
+            {
+                "windowKey": "main",
+                "kind": "main",
+                "title": "主窗口",
+                "live": true,
+                "view": {
+                    "activeWorkspace": {
+                        "hostId": "local",
+                        "workspaceKey": "68a449a1::E:/code/AI项目管理器"
+                    }
+                }
+            },
+            {
+                "windowKey": "win-2",
+                "kind": "workspace",
+                "title": "Home Window",
+                "live": true,
+                "view": {
+                    "activeWorkspace": {
+                        "hostId": "local",
+                        "workspaceKey": "folder:a360aa81-0993-4bbe-b988-910cd947ca90"
+                    }
+                }
+            }
+        ],
+        "ownerByWorkspace": {
+            "5fc6970d::E:\\code": "win-2"
+        }
+    });
+    let snap = parse_orca_windows_result(&val);
+    assert_eq!(snap.windows.len(), 2);
+
+    // Path slash & case normalization matches active workspace in main window
+    assert!(workspace_keys_match(
+        "68a449a1::E:/code/AI项目管理器",
+        Some("id:68a449a1::e:\\code\\AI项目管理器"),
+        None
+    ));
+    let t1 = resolve_orca_target_window(&snap, Some("68a449a1::E:\\code\\AI项目管理器"), None)
+        .expect("target win 1");
+    assert_eq!(t1.window_key, "main");
+    assert!(t1.is_already_active_workspace);
+
+    // Active folder workspace in secondary window is detected as already active
+    let t_folder = resolve_orca_target_window(
+        &snap,
+        Some("folder:a360aa81-0993-4bbe-b988-910cd947ca90"),
+        None,
+    )
+    .expect("target folder win");
+    assert_eq!(t_folder.window_key, "win-2");
+    assert_eq!(t_folder.window_title.as_deref(), Some("Home Window"));
+    assert!(t_folder.is_already_active_workspace);
+
+    // Owner map routes non-active workspace to its owning secondary window
+    let t_owner = resolve_orca_target_window(&snap, None, Some("E:/code")).expect("owner win");
+    assert_eq!(t_owner.window_key, "win-2");
+    assert!(!t_owner.is_already_active_workspace);
+
+    // Unclaimed folder workspace falls back to main with is_already_active_workspace = false
+    let t_other = resolve_orca_target_window(&snap, Some("folder:other-id"), None).expect("main");
+    assert_eq!(t_other.window_key, "main");
+    assert!(!t_other.is_already_active_workspace);
 }
 
 #[test]

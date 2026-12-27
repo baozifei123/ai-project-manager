@@ -491,8 +491,248 @@ pub fn launch_orca_agent(
 pub(crate) enum OrcaFocusPlan {
     BotChat { args: Vec<String> },
     Terminal { args: Vec<String> },
-    Worktree { args: Vec<String> },
+    Worktree { selector: String, args: Vec<String> },
+    FolderWorkspace { detail: String },
     WindowOnly { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct OrcaWindowInfo {
+    pub window_key: String,
+    pub kind: String,
+    pub title: String,
+    pub live: bool,
+    pub active_workspace_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct OrcaWindowsSnapshot {
+    pub windows: Vec<OrcaWindowInfo>,
+    pub owner_by_workspace: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OrcaWindowTarget {
+    pub window_key: String,
+    pub window_title: Option<String>,
+    pub is_already_active_workspace: bool,
+}
+
+fn normalize_workspace_key_for_match(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let bare = trimmed
+        .strip_prefix("id:")
+        .or_else(|| trimmed.strip_prefix("path:"))
+        .unwrap_or(trimmed)
+        .trim();
+    if let Some((prefix, path_part)) = bare.split_once("::") {
+        format!("{}::{}", prefix.to_ascii_lowercase(), path_key(path_part))
+    } else if bare.starts_with("folder:") || bare.starts_with("identity:") {
+        bare.to_ascii_lowercase()
+    } else {
+        path_key(bare)
+    }
+}
+
+pub(crate) fn workspace_keys_match(
+    candidate_key: &str,
+    worktree_id: Option<&str>,
+    worktree_path: Option<&str>,
+) -> bool {
+    let cand_norm = normalize_workspace_key_for_match(candidate_key);
+    if cand_norm.is_empty() {
+        return false;
+    }
+    if let Some(wid) = worktree_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if cand_norm == normalize_workspace_key_for_match(wid) {
+            return true;
+        }
+    }
+    if let Some(wp) = worktree_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_path = path_key(wp);
+        if !target_path.is_empty() {
+            if cand_norm == target_path {
+                return true;
+            }
+            if let Some((_, cand_path)) = cand_norm.split_once("::") {
+                if cand_path == target_path {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn parse_orca_windows_result(val: &Value) -> OrcaWindowsSnapshot {
+    let mut windows = Vec::new();
+    if let Some(arr) = val.get("windows").and_then(Value::as_array) {
+        for item in arr {
+            let Some(window_key) = item
+                .get("windowKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let live = item.get("live").and_then(Value::as_bool).unwrap_or(true);
+            let active_workspace_key = item
+                .get("view")
+                .and_then(|v| v.get("activeWorkspace"))
+                .and_then(|aw| aw.get("workspaceKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            windows.push(OrcaWindowInfo {
+                window_key: window_key.to_string(),
+                kind,
+                title,
+                live,
+                active_workspace_key,
+            });
+        }
+    }
+    let mut owner_by_workspace = std::collections::HashMap::new();
+    if let Some(map) = val.get("ownerByWorkspace").and_then(Value::as_object) {
+        for (ws_key, win_val) in map {
+            if let Some(win_key) = win_val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                owner_by_workspace.insert(ws_key.clone(), win_key.to_string());
+            }
+        }
+    }
+    OrcaWindowsSnapshot {
+        windows,
+        owner_by_workspace,
+    }
+}
+
+pub(crate) fn resolve_orca_target_window(
+    snap: &OrcaWindowsSnapshot,
+    worktree_id: Option<&str>,
+    worktree_path: Option<&str>,
+) -> Option<OrcaWindowTarget> {
+    let live_windows: Vec<&OrcaWindowInfo> = snap.windows.iter().filter(|w| w.live).collect();
+    if live_windows.is_empty() {
+        return None;
+    }
+
+    // 1. Direct match: a live window whose active workspace IS the target workspace.
+    if let Some(w) = live_windows.iter().find(|w| {
+        w.active_workspace_key
+            .as_deref()
+            .is_some_and(|k| workspace_keys_match(k, worktree_id, worktree_path))
+    }) {
+        return Some(OrcaWindowTarget {
+            window_key: w.window_key.clone(),
+            window_title: (!w.title.is_empty()).then(|| w.title.clone()),
+            is_already_active_workspace: true,
+        });
+    }
+
+    // 2. Owner map: workspace is claimed by a dedicated secondary window.
+    if let Some(owner_win_key) = snap.owner_by_workspace.iter().find_map(|(ws_key, win_key)| {
+        workspace_keys_match(ws_key, worktree_id, worktree_path).then_some(win_key.as_str())
+    }) {
+        if let Some(w) = live_windows.iter().find(|w| w.window_key == owner_win_key) {
+            return Some(OrcaWindowTarget {
+                window_key: w.window_key.clone(),
+                window_title: (!w.title.is_empty()).then(|| w.title.clone()),
+                is_already_active_workspace: false,
+            });
+        }
+    }
+
+    // 3. Fallback to main window (or first live window).
+    let fallback = live_windows
+        .iter()
+        .find(|w| w.kind == "main" || w.window_key == "main")
+        .or_else(|| live_windows.first())?;
+    Some(OrcaWindowTarget {
+        window_key: fallback.window_key.clone(),
+        window_title: (!fallback.title.is_empty()).then(|| fallback.title.clone()),
+        is_already_active_workspace: false,
+    })
+}
+
+fn fetch_orca_windows(cli_path_override: Option<&str>) -> Option<OrcaWindowsSnapshot> {
+    let args = vec!["window".into(), "list".into(), "--json".into()];
+    run_orca_read_json(cli_path_override, &args)
+        .ok()
+        .map(|env| parse_orca_windows_result(&env.result))
+}
+
+fn focus_orca_window_by_key(cli_path_override: Option<&str>, window_key: &str) -> bool {
+    let Ok(valid) = validate_cli_token("window_key", window_key) else {
+        return false;
+    };
+    let args = vec!["window".into(), "focus".into(), valid, "--json".into()];
+    run_orca_action_json(cli_path_override, &args).is_ok()
+}
+
+fn resolve_orca_session_title(
+    cli_path_override: Option<&str>,
+    req: &OrcaFocusRequest,
+) -> Option<String> {
+    if let Some(t) = req
+        .session_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(t.to_string());
+    }
+    let sid = req
+        .orca_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let addr = format_orca_session_address(sid).ok()?;
+    let args = vec!["agent".into(), "show".into(), addr, "--json".into()];
+    let env = run_orca_read_json(cli_path_override, &args).ok()?;
+    env.result
+        .get("places")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|p| p.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn count_worktree_chat_sessions(
+    cli_path_override: Option<&str>,
+    worktree_selector: &str,
+) -> Option<usize> {
+    let valid = validate_worktree_selector(worktree_selector).ok()?;
+    let args = vec![
+        "agent".into(),
+        "list".into(),
+        "--worktree".into(),
+        valid,
+        "--json".into(),
+    ];
+    let env = run_orca_read_json(cli_path_override, &args).ok()?;
+    let arr = env.result.get("agents").and_then(Value::as_array)?;
+    Some(
+        arr.iter()
+            .filter(|a| a.get("kind").and_then(Value::as_str).unwrap_or("chat") == "chat")
+            .count(),
+    )
 }
 
 fn validate_bot_name(raw: &str) -> Result<String, String> {
@@ -612,21 +852,32 @@ pub(crate) fn build_focus_orca_plan(req: &OrcaFocusRequest) -> OrcaFocusPlan {
     }
 
     // 3. Non-bot folder workspaces: `worktree activate` does not support folder workspaces yet.
+    //    If Orca is already showing that folder workspace we still switch its Chat tab via UIA;
+    //    otherwise we keep it restrained (no popup window) and show a clear notice.
     if is_folder_workspace_kind(
         req.workspace_kind.as_deref(),
         req.worktree_id.as_deref(),
     ) {
-        return OrcaFocusPlan::WindowOnly {
-            detail: "已置前 Orca，文件夹工作区暂不支持 CLI 直切".into(),
+        let title_hint = req
+            .session_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|t| format!("，请手动切到「{t}」"))
+            .unwrap_or_default();
+        return OrcaFocusPlan::FolderWorkspace {
+            detail: format!("已置前 Orca，文件夹工作区暂不支持 CLI 直切{title_hint}"),
         };
     }
 
-    // 4. Git worktree chat sessions: `orca worktree activate --worktree <selector> --json`.
+    // 4. Git worktree chat sessions: `orca worktree activate --worktree <selector> --json`
+    //    followed by native Win32 UIA chat-tab switch when multiple tabs exist.
     if let Some(valid) = normalize_worktree_activate_selector(
         req.worktree_id.as_deref(),
         req.worktree_path.as_deref(),
     ) {
         return OrcaFocusPlan::Worktree {
+            selector: valid.clone(),
             args: vec![
                 "worktree".into(),
                 "activate".into(),
@@ -642,12 +893,75 @@ pub(crate) fn build_focus_orca_plan(req: &OrcaFocusRequest) -> OrcaFocusPlan {
     }
 }
 
+fn focus_orca_chat_tab_after_window(
+    cli_path_override: Option<&str>,
+    req: &OrcaFocusRequest,
+    worktree_selector: Option<&str>,
+    preferred_window_title: Option<&str>,
+) -> (bool, Option<String>) {
+    let target_title = resolve_orca_session_title(cli_path_override, req);
+    let Some(title) = target_title else {
+        if let Some(sel) = worktree_selector {
+            if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1) {
+                return (true, None);
+            }
+        }
+        return (
+            false,
+            Some("已切到工作区，缺少会话标题无法确认目标标签，请在 Orca 标签栏点选".into()),
+        );
+    };
+
+    match super::uia::switch_orca_chat_tab(&title, preferred_window_title) {
+        super::uia::TabSwitchResult::Switched => (true, None),
+        super::uia::TabSwitchResult::Ambiguous(n) => (
+            false,
+            Some(format!(
+                "已切到目标工作区，但检测到 {n} 个同名标签「{title}」，请手动点选"
+            )),
+        ),
+        super::uia::TabSwitchResult::NotFound { seen_tabs } => {
+            // If Orca hides the tab bar when a worktree only has a single open chat,
+            // confirm via `orca agent list --worktree` before calling it a degradation.
+            if seen_tabs == 0 {
+                if let Some(sel) = worktree_selector {
+                    if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1)
+                    {
+                        return (true, None);
+                    }
+                }
+            }
+            (
+                false,
+                Some(format!(
+                    "已切到目标工作区，但未在标签栏定位到「{title}」，请手动点选"
+                )),
+            )
+        }
+        super::uia::TabSwitchResult::Unavailable(_) => {
+            if let Some(sel) = worktree_selector {
+                if count_worktree_chat_sessions(cli_path_override, sel).is_some_and(|n| n <= 1) {
+                    return (true, None);
+                }
+            }
+            (
+                false,
+                Some(format!(
+                    "已切到目标工作区，请手动在标签栏点选「{title}」"
+                )),
+            )
+        }
+    }
+}
+
 pub fn focus_orca_session(
     cli_path_override: Option<&str>,
     req: &OrcaFocusRequest,
 ) -> Result<OrcaFocusResult, String> {
     let mut navigated = false;
     let mut detail: Option<String> = None;
+    let mut preferred_window_title: Option<String> = None;
+    let mut focused_by_cli_window = false;
 
     match build_focus_orca_plan(req) {
         OrcaFocusPlan::BotChat { args } => match run_orca_action_json(cli_path_override, &args) {
@@ -682,18 +996,95 @@ pub fn focus_orca_session(
                 detail = Some(format!("终端切换失败，已尝试置前窗口: {e}"));
             }
         },
-        OrcaFocusPlan::Worktree { args } => match run_orca_action_json(cli_path_override, &args) {
-            Ok(_) => navigated = true,
-            Err(e) => {
-                detail = Some(format!("Worktree 激活降级为置前窗口: {e}"));
+        OrcaFocusPlan::Worktree { selector, args } => {
+            match run_orca_action_json(cli_path_override, &args) {
+                Ok(_) => {
+                    // Multi-window precision: focus the exact Orca window hosting this workspace.
+                    if let Some(win_snap) = fetch_orca_windows(cli_path_override) {
+                        if let Some(target_win) = resolve_orca_target_window(
+                            &win_snap,
+                            req.worktree_id.as_deref(),
+                            req.worktree_path.as_deref(),
+                        ) {
+                            preferred_window_title = target_win.window_title.clone();
+                            if win_snap.windows.len() > 1 {
+                                focused_by_cli_window = focus_orca_window_by_key(
+                                    cli_path_override,
+                                    &target_win.window_key,
+                                );
+                            }
+                        }
+                    }
+                    let window_focused = focus_orca_app_window_preferred(
+                        preferred_window_title.as_deref(),
+                        focused_by_cli_window,
+                    );
+                    let (tab_ok, tab_detail) = focus_orca_chat_tab_after_window(
+                        cli_path_override,
+                        req,
+                        Some(&selector),
+                        preferred_window_title.as_deref(),
+                    );
+                    navigated = tab_ok;
+                    detail = tab_detail;
+                    return Ok(OrcaFocusResult {
+                        ok: navigated || window_focused,
+                        window_focused,
+                        navigated,
+                        detail,
+                    });
+                }
+                Err(e) => {
+                    detail = Some(format!("Worktree 激活降级为置前窗口: {e}"));
+                }
             }
-        },
+        }
+        OrcaFocusPlan::FolderWorkspace { detail: fallback_msg } => {
+            let mut already_active_here = false;
+            if let Some(win_snap) = fetch_orca_windows(cli_path_override) {
+                if let Some(target_win) = resolve_orca_target_window(
+                    &win_snap,
+                    req.worktree_id.as_deref(),
+                    req.worktree_path.as_deref(),
+                ) {
+                    preferred_window_title = target_win.window_title.clone();
+                    already_active_here = target_win.is_already_active_workspace;
+                    if already_active_here && win_snap.windows.len() > 1 {
+                        focused_by_cli_window =
+                            focus_orca_window_by_key(cli_path_override, &target_win.window_key);
+                    }
+                }
+            }
+            let window_focused = focus_orca_app_window_preferred(
+                preferred_window_title.as_deref(),
+                focused_by_cli_window,
+            );
+            if already_active_here {
+                let (tab_ok, tab_detail) = focus_orca_chat_tab_after_window(
+                    cli_path_override,
+                    req,
+                    None,
+                    preferred_window_title.as_deref(),
+                );
+                navigated = tab_ok;
+                detail = tab_detail;
+            } else {
+                detail = Some(fallback_msg);
+            }
+            return Ok(OrcaFocusResult {
+                ok: navigated || window_focused,
+                window_focused,
+                navigated,
+                detail,
+            });
+        }
         OrcaFocusPlan::WindowOnly { detail: msg } => {
             detail = Some(msg);
         }
     }
 
-    let window_focused = focus_orca_app_window();
+    let window_focused =
+        focus_orca_app_window_preferred(preferred_window_title.as_deref(), focused_by_cli_window);
     Ok(OrcaFocusResult {
         ok: navigated || window_focused,
         window_focused,
@@ -1653,6 +2044,14 @@ pub fn get_orca_rate_limits(
 
 #[cfg(windows)]
 pub fn focus_orca_app_window() -> bool {
+    focus_orca_app_window_preferred(None, false)
+}
+
+#[cfg(windows)]
+pub(crate) fn focus_orca_app_window_preferred(
+    preferred_title: Option<&str>,
+    prefer_current_foreground_orca: bool,
+) -> bool {
     use std::ffi::c_void;
     const SW_RESTORE: i32 = 9;
     const SW_SHOW: i32 = 5;
@@ -1666,6 +2065,7 @@ pub fn focus_orca_app_window() -> bool {
         ) -> i32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn GetWindowTextLengthW(hwnd: *mut c_void) -> i32;
+        fn GetWindowTextW(hwnd: *mut c_void, buf: *mut u16, max_count: i32) -> i32;
         fn IsIconic(hwnd: *mut c_void) -> i32;
         fn ShowWindow(hwnd: *mut c_void, n_cmd_show: i32) -> i32;
         fn GetForegroundWindow() -> *mut c_void;
@@ -1712,6 +2112,10 @@ pub fn focus_orca_app_window() -> bool {
         }
     }
 
+    struct SearchState {
+        windows: Vec<(*mut c_void, String)>,
+    }
+
     extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
         unsafe {
             if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) <= 0 {
@@ -1720,26 +2124,57 @@ pub fn focus_orca_app_window() -> bool {
             let mut pid: u32 = 0;
             GetWindowThreadProcessId(hwnd, &mut pid);
             if is_orca_desktop_pid(pid) {
-                let target = &mut *(lparam as *mut *mut c_void);
-                *target = hwnd;
-                return 0;
+                let mut buf = [0u16; 256];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                let title = if len > 0 {
+                    String::from_utf16_lossy(&buf[..len as usize])
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                let state = &mut *(lparam as *mut SearchState);
+                state.windows.push((hwnd, title));
             }
         }
         1
     }
 
     unsafe {
-        let mut found: *mut c_void = std::ptr::null_mut();
-        EnumWindows(enum_cb, (&mut found as *mut *mut c_void) as isize);
-        if found.is_null() {
+        let mut state = SearchState {
+            windows: Vec::new(),
+        };
+        EnumWindows(enum_cb, (&mut state as *mut SearchState) as isize);
+        if state.windows.is_empty() {
             return false;
         }
+        let fg = GetForegroundWindow();
+        let pref = preferred_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase());
+
+        let found = if prefer_current_foreground_orca
+            && !fg.is_null()
+            && state.windows.iter().any(|(h, _)| *h == fg)
+        {
+            fg
+        } else if let Some(p) = pref.as_deref() {
+            state
+                .windows
+                .iter()
+                .find(|(_, t)| t.to_lowercase().contains(p))
+                .map(|(h, _)| *h)
+                .unwrap_or(state.windows[0].0)
+        } else {
+            state.windows[0].0
+        };
+
         if IsIconic(found) != 0 {
             ShowWindow(found, SW_RESTORE);
         } else {
             ShowWindow(found, SW_SHOW);
         }
-        let fg = GetForegroundWindow();
         let mut fg_pid: u32 = 0;
         let fg_thread = if !fg.is_null() {
             GetWindowThreadProcessId(fg, &mut fg_pid)
@@ -1762,5 +2197,13 @@ pub fn focus_orca_app_window() -> bool {
 
 #[cfg(not(windows))]
 pub fn focus_orca_app_window() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub(crate) fn focus_orca_app_window_preferred(
+    _preferred_title: Option<&str>,
+    _prefer_current_foreground_orca: bool,
+) -> bool {
     false
 }

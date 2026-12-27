@@ -241,6 +241,29 @@ export function sortFloatingBallSessions<T extends FloatingBallSessionLike>(
   });
 }
 
+/**
+ * Reconciles the displayed floating-ball session list with a freshly sorted snapshot.
+ * While `frozen` (pointer hovering over the dock or inline preview open), preserves exact
+ * row order and row membership so rows never shift under the cursor, while still refreshing
+ * each existing row's status/elapsed/preview fields in place.
+ */
+export function reconcileFloatingBallSessions<
+  T extends FloatingBallSessionLike & { engine: AiEngine; id: string }
+>(
+  displayed: readonly T[],
+  latestSorted: readonly T[],
+  frozen: boolean
+): T[] {
+  if (!frozen || displayed.length === 0) {
+    return [...latestSorted];
+  }
+  const latestByKey = new Map<string, T>();
+  for (const item of latestSorted) {
+    latestByKey.set(`${item.engine}:${item.id}`, item);
+  }
+  return displayed.map((prev) => latestByKey.get(`${prev.engine}:${prev.id}`) ?? prev);
+}
+
 export function floatingBallRowPresentation(
   s: FloatingBallSessionLike,
   nowMs: number = Date.now()

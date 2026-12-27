@@ -13,6 +13,7 @@ pub mod cli;
 pub mod floating_ball;
 pub mod overview;
 pub mod types;
+pub mod uia;
 
 #[cfg(test)]
 mod tests;

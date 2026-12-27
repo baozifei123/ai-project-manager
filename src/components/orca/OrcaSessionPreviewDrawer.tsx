@@ -105,6 +105,7 @@ export function OrcaSessionPreviewDrawer({
         workspaceKind: session.workspaceKind || null,
         botName: session.botName ?? null,
         terminalHandle: session.terminalHandle || null,
+        sessionTitle: session.title || null,
       });
       if (res.detail) {
         onToast(res.detail, "info");

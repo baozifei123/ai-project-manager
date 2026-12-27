@@ -3323,6 +3323,7 @@ export interface OrcaFocusRequest {
   workspaceKind?: string | null;
   botName?: string | null;
   terminalHandle?: string | null;
+  sessionTitle?: string | null;
 }
 
 export interface OrcaFocusResult {

@@ -14,6 +14,7 @@ import {
   formatResetClock,
   nativeCodexSessions,
   orcaBallStatus,
+  reconcileFloatingBallSessions,
   resolveFloatingBallCollapsedTone,
   resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
@@ -426,5 +427,30 @@ describe("floatingBallUtils", () => {
     expect(
       sortFloatingBallSessions([pendingDecision, waiting, working], now).map((x) => x.id)
     ).toEqual(["work1", "wait1", "dec1"]);
+  });
+
+  it("freezes row order and membership while hovered, updating statuses in place until unfrozen", () => {
+    const a = mk({ id: "a", engine: "orca", state: "working", isLive: true, updatedAt: "2026-12-17T06:00:00Z" });
+    const b = mk({ id: "b", engine: "orca", state: "completed", isLive: false, isUnread: true, updatedAt: "2026-12-17T05:59:00Z" });
+    const initial = sortFloatingBallSessions([a, b]);
+    expect(initial.map((x) => x.id)).toEqual(["b", "a"]);
+
+    // While hovered: `a` escalates to blocked (higher rank than `b`), `b` disappears, and `c` arrives.
+    const aBlocked = { ...a, state: "blocked", isLive: true };
+    const cNew = mk({ id: "c", engine: "t3", state: "blocked", isLive: true, updatedAt: "2026-12-17T06:01:00Z" });
+    const latest = sortFloatingBallSessions([aBlocked, cNew]);
+
+    const frozenResult = reconcileFloatingBallSessions(initial, latest, true);
+    // Exact order & length stay locked while hovered
+    expect(frozenResult.map((x) => x.id)).toEqual(["b", "a"]);
+    // Existing row `a` still receives its fresh status in place
+    expect(frozenResult[1].state).toBe("blocked");
+
+    // Empty displayed list populates immediately even if hovered
+    expect(reconcileFloatingBallSessions([], latest, true).map((x) => x.id)).toEqual(["c", "a"]);
+
+    // Once unfrozen (pointer left), order and membership flush to latest snapshot
+    const unfrozenResult = reconcileFloatingBallSessions(frozenResult, latest, false);
+    expect(unfrozenResult.map((x) => x.id)).toEqual(["c", "a"]);
   });
 });
