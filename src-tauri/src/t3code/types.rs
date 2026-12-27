@@ -111,33 +111,6 @@ pub struct T3ThreadEntry {
     /// Context window capacity in tokens (from `contextUsage.maxTokens` or fallback).
     #[serde(default)]
     pub context_max_tokens: Option<u64>,
-    /// Parent thread ID when this thread represents a delegated subagent or native child agent.
-    #[serde(default)]
-    pub parent_thread_id: Option<String>,
-    /// Subagent provenance (`"app_owned"` for interactive delegated threads, `"native"` for read-only built-in subagents).
-    #[serde(default)]
-    pub subagent_origin: Option<String>,
-    /// Optional role or agent type label (e.g. `"review"`, `"research"`, `"implementation"`).
-    #[serde(default)]
-    pub subagent_role: Option<String>,
-    /// Raw status from `orchestration_v2_projection_subagents` when available.
-    #[serde(default)]
-    pub subagent_status: Option<String>,
-    /// Start timestamp of the latest run / subagent execution (for live elapsed timers).
-    #[serde(default)]
-    pub run_started_at: Option<String>,
-    /// Completion timestamp of the latest run / subagent execution.
-    #[serde(default)]
-    pub run_completed_at: Option<String>,
-    /// True when the thread has a pending approval/input request, active failure, or blocked child.
-    #[serde(default)]
-    pub needs_attention: bool,
-    /// Human-readable reason explaining why this thread needs attention.
-    #[serde(default)]
-    pub attention_reason: Option<String>,
-    /// Compact one-line summary of the latest message or activity for fast scanning.
-    #[serde(default)]
-    pub latest_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,52 +521,5 @@ fn default_true() -> bool {
 
 fn default_max_turns() -> usize {
     8
-}
-
-/// User-curated group of related T3 threads for batch monitoring, broadcasting, and settling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct T3DispatchGroup {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub thread_ids: Vec<String>,
-    #[serde(default)]
-    pub note: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-/// Reusable launch preset for quickly starting one or more T3 threads from the dispatch console.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct T3LaunchPreset {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub project_id: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub worktree_base: Option<String>,
-    #[serde(default)]
-    pub branch_prefix: Option<String>,
-    #[serde(default)]
-    pub title_prefix: Option<String>,
-    #[serde(default)]
-    pub prompt: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct T3DispatchState {
-    #[serde(default)]
-    pub groups: Vec<T3DispatchGroup>,
-    #[serde(default)]
-    pub presets: Vec<T3LaunchPreset>,
 }
 

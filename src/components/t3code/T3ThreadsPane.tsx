@@ -1,3 +1,5 @@
+import { SessionSplit } from "../SessionSplit";
+import { afterArchive } from "../../lib/sessionSplit";
 import { SearchHint, useDeepBody, useSessionSearch } from "../SessionSearch";
 import {
   Archive,
@@ -208,6 +210,13 @@ export function T3ThreadsPane({
     }
     return filtered.map((t) => t.threadId);
   }, [filtered, grouped, viewMode]);
+  const readingIds = searchMode === "fulltext" && filter.query.trim()
+    ? ftsHits.map(hit => hit.threadId).filter(id => overview.threads.some(t => t.threadId === id))
+    : viewMode === "grouped"
+      ? grouped.filter(g => !collapsedProjects.has(g.projectId)).flatMap(g => g.threads.map(t => t.threadId))
+      : orderedVisibleIds;
+  const findThread = (id: string | null) => overview.threads.find(t => t.threadId === id) ?? null;
+  const togglePreview = (t: T3ThreadEntry) => setPreviewThread(current => current?.threadId === t.threadId ? null : t);
 
   const visibleIdSet = useMemo(() => new Set(orderedVisibleIds), [orderedVisibleIds]);
 
@@ -381,7 +390,7 @@ export function T3ThreadsPane({
       }
       if (e.key === "Escape") {
         if (ctxMenu) setCtxMenu(null);
-        else if (previewThread) setPreviewThread(null);
+        else if (previewThread) return;
         else if (selectedCount > 0) setSelectedIds(new Set());
         return;
       }
@@ -439,6 +448,10 @@ export function T3ThreadsPane({
         const finalReport = await api.runT3ThreadBatch({ ...baseReq, dryRun: false });
         if (targetIds.length > 1) {
           setSelectedIds(new Set());
+        }
+        if (action === "archive" && targetIds.length === 1 && finalReport.items.some(it => it.status === "ok" && it.id === targetIds[0])) {
+          setPreviewThread(current => current && current.threadId === targetIds[0]
+            ? findThread(afterArchive(readingIds, current.threadId)) : current);
         }
         await onReload();
         const okIds = finalReport.items
@@ -804,10 +817,11 @@ export function T3ThreadsPane({
     return (
       <div
         key={t.threadId}
-        onClick={(e) => handleRowClick(t.threadId, e)}
+        data-reading={previewThread?.threadId === t.threadId}
+        onClick={(e) => e.shiftKey || e.ctrlKey || e.metaKey ? handleRowClick(t.threadId, e) : togglePreview(t)}
         onContextMenu={(e) => openThreadContextMenu(t, e)}
         className={`group flex cursor-pointer select-none items-center gap-3 rounded-xl border px-3.5 py-2.5 transition ${
-          checked
+          checked || previewThread?.threadId === t.threadId
             ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
             : "border-[var(--border-hairline)] bg-[var(--surface-panel)] hover:border-[var(--border-strong)]"
         }`}
@@ -934,7 +948,7 @@ export function T3ThreadsPane({
             title="预览最近对话内容（防误删）"
             onClick={(e) => {
               e.stopPropagation();
-              setPreviewThread(t);
+              togglePreview(t);
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)] px-2 py-1 text-[11px] text-[var(--text-secondary)] opacity-75 transition hover:border-[var(--accent)] hover:text-[var(--accent)] group-hover:opacity-100"
           >
@@ -946,7 +960,34 @@ export function T3ThreadsPane({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full overflow-hidden">
+      <SessionSplit
+        ids={readingIds}
+        active={previewThread?.threadId ?? null}
+        blocked={!!ctxMenu}
+        select={(id) => setPreviewThread(findThread(id))}
+        detail={(headerNav) => (
+          <T3ThreadPreviewDrawer
+            thread={
+              findThread(previewThread?.threadId ?? null) ?? previewThread
+            }
+            homeOverride={homeOverride}
+            headerActions={headerNav}
+            onQuickAction={(action, t) =>
+              executeThreadAction([t.threadId], action, `操作会话：${t.title}`, {
+                danger: action === "delete",
+                forceSkipGuard: true,
+              })
+            }
+            onExportMarkdown={(t) => handleExportSingleOrBatch([t.threadId])}
+            onRecordProgress={
+              onRecordSessionProgress ? triggerRecordProgress : undefined
+            }
+            onToast={onToast}
+          />
+        )}
+      >
+      <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Smart Cleanup Diagnostic Card */}
       <T3SmartCleanupCard
         overview={overview}
@@ -1318,7 +1359,7 @@ export function T3ThreadsPane({
       </div>
 
       {/* Thread List (Full-Text Search Results OR Flat / Grouped) */}
-      <div className="flex-1 overflow-y-auto px-5 py-3">
+      <div className="min-w-0 min-h-0 flex-1 overflow-y-auto px-5 py-3">
         {searchMode === "fulltext" && filter.query.trim().length > 0 ? (
           ftsLoading ? (
             <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
@@ -1331,7 +1372,7 @@ export function T3ThreadsPane({
           ) : (
             <div className="space-y-2">
               <div className="text-[11px] text-[var(--text-muted)]">
-                检索命中 {ftsHits.length} 个会话（点击卡片直接打开对话预览抽屉）
+                检索命中 {ftsHits.length} 个会话（点击卡片直接打开对话详情）
               </div>
               {ftsHits.map((hit) => {
                 const matchedThread = overview.threads.find(
@@ -1340,13 +1381,14 @@ export function T3ThreadsPane({
                 return (
                   <div
                     key={hit.threadId}
+                    data-reading={previewThread?.threadId === hit.threadId}
                     onClick={() => {
-                      if (matchedThread) setPreviewThread(matchedThread);
+                      if (matchedThread) togglePreview(matchedThread);
                     }}
                     onContextMenu={(e) => {
                       if (matchedThread) openThreadContextMenu(matchedThread, e);
                     }}
-                    className="cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3.5 py-2.5 transition hover:border-[var(--accent)]"
+                    className="data-[reading=true]:ring-2 data-[reading=true]:ring-[var(--accent)] cursor-pointer rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3.5 py-2.5 transition hover:border-[var(--accent)]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
@@ -1453,7 +1495,8 @@ export function T3ThreadsPane({
           </div>
         )}
       </div>
-
+      </div>
+      </SessionSplit>
       {/* Rename Modal */}
       {renameTargetIds && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
@@ -1802,22 +1845,6 @@ export function T3ThreadsPane({
 
       {/* Context Menu */}
       <T3ContextMenu menu={ctxMenu} onClose={() => setCtxMenu(null)} />
-
-      {/* Thread Content Preview Drawer */}
-      <T3ThreadPreviewDrawer
-        thread={previewThread}
-        homeOverride={homeOverride}
-        onClose={() => setPreviewThread(null)}
-        onQuickAction={(action, t) =>
-          executeThreadAction([t.threadId], action, `操作会话：${t.title}`, {
-            danger: action === "delete",
-            forceSkipGuard: true,
-          })
-        }
-        onExportMarkdown={(t) => handleExportSingleOrBatch([t.threadId])}
-        onRecordProgress={onRecordSessionProgress ? triggerRecordProgress : undefined}
-        onToast={onToast}
-      />
 
       {/* Dry-Run & Result Modal */}
       <BatchReportModal

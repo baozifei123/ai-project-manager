@@ -616,69 +616,6 @@ fn test_t3_overview_marks_parent_running_with_live_subagent_without_double_count
 }
 
 #[test]
-fn test_t3_overview_exposes_subagent_tree_and_synthesizes_native_subagents() {
-    let home = TempDir::new().unwrap();
-    let userdata = home.path().join("userdata");
-    fs::create_dir_all(&userdata).unwrap();
-    let conn = Connection::open(userdata.join("statev2.sqlite")).unwrap();
-    seed_t3_subagents(&conn);
-    let recent_iso = Utc::now().to_rfc3339();
-    conn.execute_batch(
-        "CREATE TABLE orchestration_v2_projection_messages (
-            message_id TEXT,
-            thread_id TEXT,
-            role TEXT,
-            created_at TEXT,
-            payload_json TEXT
-        );",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO orchestration_v2_projection_messages VALUES ('m1','parent','assistant',?1,'{\"text\":\"正在等待两个子智能体完成代码审查与测试\"}')",
-        [&recent_iso],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO orchestration_v2_projection_subagents VALUES ('parent','','native','running',?1,NULL,?1,'{\"title\":\"原生代码探索\",\"role\":\"research\"}')",
-        [&recent_iso],
-    )
-    .unwrap();
-    drop(conn);
-
-    let overview = get_t3_overview(home.path().to_str(), &[]).unwrap();
-    let parent = overview
-        .threads
-        .iter()
-        .find(|t| t.thread_id == "parent")
-        .unwrap();
-    assert!(parent
-        .latest_summary
-        .as_deref()
-        .unwrap_or("")
-        .contains("正在等待两个子智能体"));
-
-    let delegated = overview
-        .threads
-        .iter()
-        .find(|t| t.thread_id == "child")
-        .unwrap();
-    assert_eq!(delegated.parent_thread_id.as_deref(), Some("parent"));
-    assert_eq!(delegated.subagent_origin.as_deref(), Some("app_owned"));
-
-    let native_synth = overview
-        .threads
-        .iter()
-        .find(|t| t.thread_id.starts_with("native-subagent:parent:"))
-        .expect("expected synthesized native subagent entry");
-    assert!(native_synth.is_subagent);
-    assert_eq!(native_synth.parent_thread_id.as_deref(), Some("parent"));
-    assert_eq!(native_synth.subagent_origin.as_deref(), Some("native"));
-    assert_eq!(native_synth.subagent_role.as_deref(), Some("research"));
-    assert_eq!(native_synth.title, "原生代码探索");
-    assert_eq!(overview.running_threads, 1);
-}
-
-#[test]
 fn test_sticky_rate_limited_session_persists_after_read_until_dismissed() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(

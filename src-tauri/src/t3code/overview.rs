@@ -52,106 +52,6 @@ fn parse_iso_days_ago(iso: &str, now: DateTime<Utc>) -> i64 {
     0
 }
 
-fn extract_t3_parent_thread_id(payload: &Value) -> Option<String> {
-    for key in ["parentThreadId", "originThreadId", "delegatedByThreadId"] {
-        if let Some(s) = payload
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s.to_string());
-        }
-    }
-    for container in ["relationship", "subagent", "delegation", "spawnedFrom"] {
-        if let Some(obj) = payload.get(container) {
-            for key in ["parentThreadId", "threadId", "originThreadId"] {
-                if let Some(s) = obj
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return Some(s.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn compact_summary_line(raw: &str, max_chars: usize) -> Option<String> {
-    let mut collapsed = String::new();
-    let mut last_space = true;
-    for ch in raw.chars() {
-        if ch.is_whitespace() {
-            if !last_space {
-                collapsed.push(' ');
-                last_space = true;
-            }
-        } else {
-            collapsed.push(ch);
-            last_space = false;
-        }
-    }
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() > max_chars {
-        let mut out: String = trimmed.chars().take(max_chars).collect();
-        out.push('…');
-        Some(out)
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn load_latest_thread_summaries(conn: &Connection, cutoff_iso: &str) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
-    if !table_exists(conn, "orchestration_v2_projection_messages") {
-        return out;
-    }
-    let has_search_text =
-        table_has_column(conn, "orchestration_v2_projection_messages", "search_text");
-    let text_expr = if has_search_text {
-        "COALESCE(NULLIF(search_text, ''), json_extract(payload_json, '$.text'), '')"
-    } else {
-        "COALESCE(json_extract(payload_json, '$.text'), '')"
-    };
-    let sql = format!(
-        "SELECT thread_id, role, {text_expr}
-         FROM orchestration_v2_projection_messages
-         WHERE created_at >= ?1 AND role IN ('assistant', 'user')
-         ORDER BY created_at DESC
-         LIMIT 6000"
-    );
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([cutoff_iso], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2).unwrap_or(None).unwrap_or_default(),
-            ))
-        }) {
-            for (tid, role, text) in rows.flatten() {
-                if out.contains_key(&tid) {
-                    continue;
-                }
-                if let Some(line) = compact_summary_line(&text, 140) {
-                    let formatted = if role == "user" {
-                        format!("指令：{line}")
-                    } else {
-                        line
-                    };
-                    out.insert(tid, formatted);
-                }
-            }
-        }
-    }
-    out
-}
-
 fn extract_model_from_json(raw: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(text) = raw else {
         return (None, None);
@@ -361,13 +261,8 @@ pub fn get_t3_overview(
         }
     }
 
-    // 2. Load latest run statuses, item counts, pending requests, failure details, summaries, and subagent ids
-    let cutoff_24h = (now - chrono::Duration::hours(24)).to_rfc3339();
-    let cutoff_72h = (now - chrono::Duration::hours(72)).to_rfc3339();
+    // 2. Load latest run statuses, item counts, and subagent ids
     let latest_runs = load_latest_t3_runs(&conn);
-    let pending_request_at = load_t3_pending_requests(&conn, env.server_online);
-    let (failure_by_run_id, failure_by_thread_id) = load_t3_failure_details(&conn, &cutoff_72h);
-    let latest_summaries = load_latest_thread_summaries(&conn, &cutoff_72h);
 
     let mut item_count_map: HashMap<String, i64> = HashMap::new();
     if table_exists(&conn, "orchestration_v2_projection_thread_item_counts") {
@@ -390,19 +285,7 @@ pub fn get_t3_overview(
         &pt_ctx_latest_by_thread,
         &active_workflow_waits,
     );
-    let empty_watermarks: HashMap<String, String> = HashMap::new();
-    let subagents = load_t3_subagents(
-        &conn,
-        &latest_runs,
-        &waiting_thread_ids,
-        true,
-        Some(SubagentSnapshotContext {
-            pending: &pending_request_at,
-            cutoff_24h: &cutoff_24h,
-            cutoff_72h: &cutoff_72h,
-            watermarks: &empty_watermarks,
-        }),
-    );
+    let subagents = load_t3_subagents(&conn, &latest_runs, &waiting_thread_ids, true, None);
 
     // 3. Load threads (prefer V2, fallback to V1 projection_threads)
     let mut threads: Vec<T3ThreadEntry> = Vec::new();
@@ -519,12 +402,10 @@ pub fn get_t3_overview(
                 observed_models.insert((provider.clone(), m.clone()));
             }
 
-            let latest_run = latest_runs.get(&thread_id);
-            let latest_run_status = latest_run
+            let latest_run_status = latest_runs
+                .get(&thread_id)
                 .map(|r| r.status.clone())
                 .unwrap_or_else(|| "idle".to_string());
-            let run_requested_at = latest_run.map(|r| r.requested_at.as_str()).unwrap_or("");
-            let run_completed_at_raw = latest_run.map(|r| r.completed_at.as_str()).unwrap_or("");
             let is_settled = match (&settled_at, &unsettled_at) {
                 (Some(s), Some(u)) if !s.is_empty() && !u.is_empty() => s > u,
                 (Some(s), _) => !s.is_empty(),
@@ -537,26 +418,6 @@ pub fn get_t3_overview(
                 .unwrap_or(false);
             let is_subagent =
                 is_t3_subagent_thread(&thread_id, &payload, Some(&subagents.parents));
-            let subagent_meta = subagents.by_child.get(&thread_id);
-            let parent_thread_id = subagent_meta
-                .map(|m| m.parent_thread_id.clone())
-                .or_else(|| subagents.parents.get(&thread_id).cloned())
-                .or_else(|| extract_t3_parent_thread_id(&payload));
-            let subagent_origin = subagent_meta
-                .and_then(|m| m.origin.clone())
-                .or_else(|| {
-                    if is_subagent && thread_id.starts_with("thread:delegated-task:") {
-                        Some("app_owned".to_string())
-                    } else if is_subagent {
-                        Some("native".to_string())
-                    } else {
-                        None
-                    }
-                });
-            let subagent_role = subagent_meta.and_then(|m| m.role.clone());
-            let subagent_status = subagent_meta
-                .map(|m| m.status.clone())
-                .filter(|s| !s.is_empty());
             let summary = subagents.by_parent.get(&thread_id).filter(|_| !is_subagent);
             let active_subagent_count = summary.map_or(0, |s| s.active_subagent_count);
             let active_subagent_title =
@@ -577,64 +438,9 @@ pub fn get_t3_overview(
                 .unwrap_or((0, None));
             let waiting_task_count = pt_wait_count + wf_wait_count;
             let waiting_task_title = pt_wait_title.or(wf_wait_title);
-            let subagent_is_live = subagent_meta.is_some_and(|m| m.is_live);
             let is_running = is_live_t3_status(&latest_run_status)
-                || subagent_is_live
                 || active_subagent_count > 0
                 || waiting_task_count > 0;
-
-            let run_started_at = if !run_requested_at.is_empty() {
-                Some(run_requested_at.to_string())
-            } else {
-                subagent_meta
-                    .and_then(|m| m.started_at.clone())
-                    .or_else(|| summary.and_then(|s| s.earliest_active_started_at.clone()))
-            };
-            let run_completed_at = if !run_completed_at_raw.is_empty() {
-                Some(run_completed_at_raw.to_string())
-            } else {
-                subagent_meta.and_then(|m| m.completed_at.clone())
-            };
-
-            let has_pending_req = env.server_online
-                && is_live_t3_status(&latest_run_status)
-                && has_current_request(&pending_request_at, &thread_id, run_requested_at);
-            let child_blocked = summary.is_some_and(|s| s.has_blocked_subagent);
-            let failure_detail = latest_run
-                .and_then(|r| failure_by_run_id.get(&r.run_id))
-                .or_else(|| failure_by_thread_id.get(&thread_id));
-            let is_archived_bool = archived_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
-            let (needs_attention, attention_reason) = if is_archived_bool || is_settled {
-                (false, None)
-            } else if has_pending_req {
-                (true, Some("等待审批或回复".to_string()))
-            } else if child_blocked {
-                (true, Some("子智能体等待确认".to_string()))
-            } else if latest_run_status == "failed" {
-                let reason = failure_detail
-                    .and_then(|d| {
-                        if d.is_rate_limited {
-                            Some(
-                                d.message
-                                    .clone()
-                                    .unwrap_or_else(|| "触发限流或配额上限".to_string()),
-                            )
-                        } else {
-                            d.message.clone()
-                        }
-                    })
-                    .unwrap_or_else(|| "执行失败".to_string());
-                (true, Some(reason))
-            } else if let Some(child_fail) = summary.and_then(|s| s.failure.as_ref()) {
-                let who = child_fail.title.as_deref().unwrap_or("子智能体");
-                (true, Some(format!("{who} 执行异常（{}）", child_fail.status)))
-            } else if latest_run_status == "interrupted" && updated_at >= cutoff_24h {
-                (true, Some("运行已中断".to_string()))
-            } else {
-                (false, None)
-            };
-
-            let latest_summary = latest_summaries.get(&thread_id).cloned();
 
             let (project_title, workspace_root) = project_map
                 .get(&project_id)
@@ -670,7 +476,10 @@ pub fn get_t3_overview(
                 waiting_task_title,
                 is_pinned: pinned_at.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
                 pinned_at,
-                is_archived: is_archived_bool,
+                is_archived: archived_at
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false),
                 archived_at,
                 is_settled,
                 settled_at,
@@ -687,138 +496,6 @@ pub fn get_t3_overview(
                 active_provider_thread_id,
                 context_used_tokens,
                 context_max_tokens,
-                parent_thread_id,
-                subagent_origin,
-                subagent_role,
-                subagent_status,
-                run_started_at,
-                run_completed_at,
-                needs_attention,
-                attention_reason,
-                latest_summary,
-            });
-        }
-
-        // Synthesize read-only native subagent entries that exist only in
-        // `orchestration_v2_projection_subagents` (no dedicated thread row), keeping live
-        // or recent (24h) executions visible under their parent in the dispatch tree.
-        let existing_ids: HashSet<String> = threads.iter().map(|t| t.thread_id.clone()).collect();
-        #[allow(clippy::type_complexity)]
-        let parent_lookup: HashMap<String, (String, String, String, String, Option<String>, Option<String>, Option<String>)> = threads
-            .iter()
-            .map(|t| {
-                (
-                    t.thread_id.clone(),
-                    (
-                        t.project_id.clone(),
-                        t.project_title.clone(),
-                        t.workspace_root.clone(),
-                        t.provider.clone(),
-                        t.model.clone(),
-                        t.branch.clone(),
-                        t.worktree_path.clone(),
-                    ),
-                )
-            })
-            .collect();
-        let mut synthetic_seen: HashSet<String> = HashSet::new();
-        for rec in &subagents.records {
-            let tid = rec.synthetic_id.clone();
-            if existing_ids.contains(&tid) || !synthetic_seen.insert(tid.clone()) {
-                continue;
-            }
-            let recent_ts = rec
-                .updated_at
-                .as_deref()
-                .or(rec.completed_at.as_deref())
-                .or(rec.started_at.as_deref())
-                .unwrap_or("");
-            if !rec.is_live && recent_ts < cutoff_24h.as_str() {
-                continue;
-            }
-            let Some((proj_id, proj_title, ws_root, prov, model, branch, wt_path)) =
-                parent_lookup.get(&rec.parent_thread_id).cloned()
-            else {
-                continue;
-            };
-            let updated_at = if recent_ts.is_empty() {
-                now.to_rfc3339()
-            } else {
-                recent_ts.to_string()
-            };
-            let created_at = rec
-                .started_at
-                .clone()
-                .unwrap_or_else(|| updated_at.clone());
-            let raw_status = if rec.status.trim().is_empty() {
-                if rec.is_live {
-                    "running".to_string()
-                } else {
-                    "completed".to_string()
-                }
-            } else {
-                rec.status.clone()
-            };
-            let needs_attention = matches!(raw_status.as_str(), "failed" | "interrupted");
-            let attention_reason = match raw_status.as_str() {
-                "failed" => Some("子智能体执行失败".to_string()),
-                "interrupted" => Some("子智能体已中断".to_string()),
-                _ => None,
-            };
-            let origin = rec
-                .origin
-                .clone()
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| "native".to_string());
-            let title = rec
-                .title
-                .clone()
-                .or_else(|| rec.role.clone().map(|r| format!("子代理 · {r}")))
-                .unwrap_or_else(|| "原生子智能体".to_string());
-            threads.push(T3ThreadEntry {
-                thread_id: tid,
-                project_id: proj_id,
-                project_title: proj_title,
-                workspace_root: ws_root,
-                title,
-                provider: prov,
-                model,
-                runtime_mode: "read-only".to_string(),
-                interaction_mode: "subagent".to_string(),
-                latest_run_status: raw_status.clone(),
-                is_running: rec.is_live,
-                active_subagent_count: 0,
-                active_subagent_title: None,
-                waiting_task_count: 0,
-                waiting_task_title: None,
-                is_pinned: false,
-                pinned_at: None,
-                is_archived: false,
-                archived_at: None,
-                is_settled: false,
-                settled_at: None,
-                is_snoozed: false,
-                snoozed_until: None,
-                is_subagent: true,
-                branch,
-                worktree_path: wt_path,
-                item_count: 0,
-                idle_days: parse_iso_days_ago(&updated_at, now),
-                created_at,
-                updated_at,
-                linked_pr_url: None,
-                active_provider_thread_id: None,
-                context_used_tokens: None,
-                context_max_tokens: None,
-                parent_thread_id: Some(rec.parent_thread_id.clone()),
-                subagent_origin: Some(origin),
-                subagent_role: rec.role.clone(),
-                subagent_status: Some(raw_status),
-                run_started_at: rec.started_at.clone(),
-                run_completed_at: rec.completed_at.clone(),
-                needs_attention,
-                attention_reason,
-                latest_summary: None,
             });
         }
     } else if table_exists(&conn, "projection_threads") {
@@ -933,15 +610,6 @@ pub fn get_t3_overview(
                         active_provider_thread_id: None,
                         context_used_tokens: None,
                         context_max_tokens: None,
-                        parent_thread_id: None,
-                        subagent_origin: None,
-                        subagent_role: None,
-                        subagent_status: None,
-                        run_started_at: None,
-                        run_completed_at: None,
-                        needs_attention: false,
-                        attention_reason: None,
-                        latest_summary: None,
                     });
                 }
             }
@@ -957,9 +625,6 @@ pub fn get_t3_overview(
     let thread_ids: HashSet<_> = threads.iter().map(|t| t.thread_id.as_str()).collect();
 
     for t in &threads {
-        if t.thread_id.starts_with("native-subagent:") {
-            continue;
-        }
         let entry = stats_by_proj.entry(t.project_id.clone()).or_insert((0, 0, 0, 0));
         entry.0 += 1;
         if t.is_archived {

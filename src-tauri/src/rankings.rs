@@ -573,15 +573,6 @@ pub fn compute_rankings_snapshot(
                 active_provider_thread_id: t.active_provider_thread_id,
                 context_used_tokens: t.context_used_tokens,
                 context_max_tokens: t.context_max_tokens,
-                parent_thread_id: None,
-                subagent_origin: None,
-                subagent_role: None,
-                subagent_status: None,
-                run_started_at: None,
-                run_completed_at: None,
-                needs_attention: false,
-                attention_reason: None,
-                latest_summary: None,
             })
             .collect();
         Some(T3Overview {

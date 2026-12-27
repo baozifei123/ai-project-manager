@@ -820,7 +820,7 @@ pub fn get_t3_thread_preview(
 ) -> Result<T3ThreadPreview, String> {
     let t3_home = resolve_t3_home(home_override);
     let conn = open_state_db_readonly(&t3_home)?;
-    let max_rows = limit.clamp(2, 40) as i64;
+    let max_rows = limit.clamp(2, 200) as i64;
 
     let (title, project_id): (String, String) = if table_exists(&conn, "orchestration_v2_projection_threads") {
         conn.query_row(
@@ -887,7 +887,7 @@ pub fn get_t3_thread_preview(
                         messages.push(T3ThreadMessagePreview {
                             message_id: mid,
                             role,
-                            text: truncate_chars(text.trim(), 1200),
+                            text: text.trim().to_owned(),
                             created_at,
                         });
                     }
@@ -923,7 +923,7 @@ pub fn get_t3_thread_preview(
                         messages.push(T3ThreadMessagePreview {
                             message_id: mid,
                             role,
-                            text: truncate_chars(text.trim(), 1200),
+                            text: text.trim().to_owned(),
                             created_at,
                         });
                     }

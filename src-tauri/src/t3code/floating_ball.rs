@@ -783,26 +783,10 @@ pub(super) fn load_t3_failure_details(
     (failure_by_run_id, failure_by_thread_id)
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct T3SubagentRecord {
-    pub(super) parent_thread_id: String,
-    pub(super) synthetic_id: String,
-    pub(super) origin: Option<String>,
-    pub(super) role: Option<String>,
-    pub(super) title: Option<String>,
-    pub(super) status: String,
-    pub(super) started_at: Option<String>,
-    pub(super) completed_at: Option<String>,
-    pub(super) updated_at: Option<String>,
-    pub(super) is_live: bool,
-}
-
 #[derive(Default)]
 pub(super) struct T3Subagents {
     pub(super) parents: HashMap<String, String>,
     pub(super) by_parent: HashMap<String, ParentSubagentSummary>,
-    pub(super) by_child: HashMap<String, T3SubagentRecord>,
-    pub(super) records: Vec<T3SubagentRecord>,
 }
 
 #[derive(Default)]
@@ -858,21 +842,6 @@ fn subagent_title(conn: &Connection, row: &rusqlite::Row<'_>, child_id: &str) ->
     .filter(|s| !s.is_empty())
 }
 
-fn subagent_role_from_payload(payload: Option<&Value>) -> Option<String> {
-    let v = payload?;
-    for key in ["role", "subagentType", "agentType", "kind"] {
-        if let Some(s) = v
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(s.to_owned());
-        }
-    }
-    None
-}
-
 // Keep the child index even on older projections with no status or parent column.
 // Only decode payloads for live work and recent background failures.
 pub(super) fn load_t3_subagents(
@@ -888,8 +857,6 @@ pub(super) fn load_t3_subagents(
         return result;
     }
     let columns = [
-        "subagent_id",
-        "id",
         "thread_id",
         "child_thread_id",
         "status",
@@ -908,9 +875,7 @@ pub(super) fn load_t3_subagents(
     let Ok(mut rows) = stmt.query([]) else {
         return result;
     };
-    let mut row_idx: usize = 0;
     while let Ok(Some(row)) = rows.next() {
-        row_idx += 1;
         let field = |name: &str| row.get::<_, String>(name).unwrap_or_default();
         let parent = field("thread_id");
         let child = field("child_thread_id");
@@ -921,8 +886,6 @@ pub(super) fn load_t3_subagents(
             continue;
         }
         let status = field("status");
-        let origin_raw = field("origin");
-        let origin = (!origin_raw.trim().is_empty()).then(|| origin_raw.trim().to_string());
         let child_run = runs.get(&child);
         let child_waiting = !child.is_empty() && waiting_threads.contains(&child);
         // Idle is common for finished native agents. Only an independent live child
@@ -932,52 +895,14 @@ pub(super) fn load_t3_subagents(
                 status.as_str(),
                 "completed" | "failed" | "interrupted" | "cancelled"
             ) && (child_run.is_some_and(|r| is_live_t3_status(&r.status)) || child_waiting));
-
-        let payload = row
-            .get::<_, String>("payload_json")
-            .ok()
-            .and_then(|json| serde_json::from_str::<Value>(&json).ok());
-        let resolved_title = subagent_title(conn, row, &child);
-        let role = subagent_role_from_payload(payload.as_ref());
-        let started_raw = field("started_at");
-        let completed_raw = field("completed_at");
-        let updated_raw = field("updated_at");
-        let sub_key = field("subagent_id");
-        let fallback_id = field("id");
-        let synthetic_id = if !child.is_empty() {
-            child.clone()
-        } else if !sub_key.is_empty() {
-            format!("native-subagent:{parent}:{sub_key}")
-        } else if !fallback_id.is_empty() {
-            format!("native-subagent:{parent}:{fallback_id}")
-        } else {
-            format!("native-subagent:{parent}:{row_idx}")
-        };
-        let rec = T3SubagentRecord {
-            parent_thread_id: parent.clone(),
-            synthetic_id,
-            origin: origin.clone(),
-            role,
-            title: resolved_title.clone(),
-            status: status.clone(),
-            started_at: (!started_raw.trim().is_empty()).then_some(started_raw.clone()),
-            completed_at: (!completed_raw.trim().is_empty()).then_some(completed_raw.clone()),
-            updated_at: (!updated_raw.trim().is_empty()).then_some(updated_raw.clone()),
-            is_live: online && live,
-        };
-        if !child.is_empty() {
-            result.by_child.insert(child.clone(), rec.clone());
-        }
-        result.records.push(rec);
-
         if online && live {
             let summary = result.by_parent.entry(parent).or_default();
             summary.active_subagent_count += 1;
-            if let Some(title) = resolved_title {
+            if let Some(title) = subagent_title(conn, row, &child) {
                 summary.active_subagent_titles.push(title);
             }
             let requested = child_run.map_or("", |r| r.requested_at.as_str());
-            let mut start = started_raw;
+            let mut start = field("started_at");
             if start.is_empty() {
                 start = requested.to_owned();
             }
@@ -1004,12 +929,12 @@ pub(super) fn load_t3_subagents(
             "interrupted" => ctx.cutoff_24h,
             _ => continue,
         };
-        if origin_raw != "app_owned" {
+        if field("origin") != "app_owned" {
             continue;
         }
-        let mut at = completed_raw;
+        let mut at = field("completed_at");
         if at.is_empty() {
-            at = updated_raw;
+            at = field("updated_at");
         }
         if !ts_gte(&at, cutoff)
             || runs.get(&parent).is_some_and(|r| {
@@ -1035,7 +960,7 @@ pub(super) fn load_t3_subagents(
             summary.failure = Some(SubagentFailure {
                 status,
                 at,
-                title: resolved_title,
+                title: subagent_title(conn, row, &child),
                 child_id: child,
             });
         }

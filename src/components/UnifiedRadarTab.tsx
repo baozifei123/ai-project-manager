@@ -1,3 +1,5 @@
+import { SessionSplit } from "./SessionSplit";
+import { afterArchive } from "../lib/sessionSplit";
 import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
@@ -44,7 +46,7 @@ import {
 } from "../lib/archive";
 import { useDeepBody, useSessionSearch, SearchHint } from "./SessionSearch";
 import type { SessionsProjectFilter } from "./SessionsCenterPage";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, copyTextToClipboard } from "../api";
 import {
   buildBookmarkIndex,
@@ -225,7 +227,6 @@ export function UnifiedRadarTab({
   }, [favTagFilter, bookmarkTags]);
 
   // In-place preview & quick-triage state
-  const [previewT3Thread, setPreviewT3Thread] = useState<T3ThreadEntry | null>(null);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [inlineSummaries, setInlineSummaries] = useState<
     Record<string, { loading?: boolean; data?: SessionSummaryExtract; error?: string }>
@@ -381,10 +382,12 @@ export function UnifiedRadarTab({
     if (!initialFocusT3ThreadId) return;
     const thread = t3ThreadMap.get(initialFocusT3ThreadId);
     if (thread) {
-      setPreviewT3Thread(thread);
+      const match = sessions.find(s => s.t3ThreadId === thread.threadId);
+      if (!match) return;
+      setExpandedSessionId(match.id);
       onClearInitialFocusT3Thread?.();
     }
-  }, [initialFocusT3ThreadId, t3ThreadMap, onClearInitialFocusT3Thread]);
+  }, [sessions, initialFocusT3ThreadId, t3ThreadMap, onClearInitialFocusT3Thread]);
   useEffect(() => {
     if (!initialView) return;
     setView(initialView);
@@ -497,12 +500,23 @@ export function UnifiedRadarTab({
   );
   const chosen = filtered.filter((s) => selected.has(s.id));
   const [busy, setBusy] = useState(false);
+  const readingIds = view === "favorites"
+    ? filteredBookmarks.flatMap(bm => {
+        const item = sessionByBookmarkKey.get(bm.entityKey) ??
+          (bm.engine && bm.rawId ? sessionByBookmarkKey.get(sessionBookmarkKey(bm.engine, bm.rawId)) : undefined);
+        return item ? [item.session.id] : [];
+      })
+    : groups.flatMap(group => group.items.map(item => item.id));
+  const active = expandedSessionId ? byId.get(expandedSessionId)?.session : undefined;
+  const advance = (id: string) => setExpandedSessionId(current =>
+    current === id ? afterArchive(readingIds, id) : current);
+
   const [stalePreviewOpen, setStalePreviewOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ threadId: string; title: string } | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const act = async (list: UnifiedRadarSession[], archive: boolean, days?: number) => {
     setBusy(true);
-    await runArchive(
+    const result = await runArchive(
       {
         archive,
         sessions: list.filter((s) => sessionArchived(s) !== archive).map(sessionKey),
@@ -516,6 +530,7 @@ export function UnifiedRadarTab({
         void refreshAll(true);
       },
     );
+    if (archive && list.length === 1 && result?.sessions.length) advance(list[0].id);
     setBusy(false);
   };
   const handleWakeSession = async (s: UnifiedRadarSession) => {
@@ -545,39 +560,38 @@ export function UnifiedRadarTab({
       }
     }
   };
-  const handleQuickPreview = async (s: UnifiedRadarSession) => {
-    if (s.engine === "t3" && s.t3ThreadId) {
-      const th = t3ThreadMap.get(s.t3ThreadId);
-      if (th) {
-        setPreviewT3Thread(th);
-        return;
-      }
-    }
+  const handleQuickPreview = (s: UnifiedRadarSession) => {
     if (expandedSessionId === s.id) {
       setExpandedSessionId(null);
       return;
     }
     setExpandedSessionId(s.id);
-    if (inlineSummaries[s.id]?.data || inlineSummaries[s.id]?.loading) {
-      return;
-    }
-    if (s.engine === "claude" || s.engine === "codex") {
-      setInlineSummaries((prev) => ({ ...prev, [s.id]: { loading: true } }));
-      try {
-        const data =
-          s.engine === "claude"
-            ? await api.extractSessionSummary(s.sessionId, s.jobId)
-            : await api.extractCodexSessionSummary(s.rawId, s.codexRolloutPath);
-        setInlineSummaries((prev) => ({ ...prev, [s.id]: { data } }));
-      } catch (err) {
-        setInlineSummaries((prev) => ({
-          ...prev,
-          [s.id]: { error: String(err) },
-        }));
-      }
-    }
   };
 
+  useEffect(() => {
+    if (!active) return;
+    const load = async (s: UnifiedRadarSession) => {
+      if (inlineSummaries[s.id]?.data || inlineSummaries[s.id]?.loading) {
+        return;
+      }
+      if (s.engine === "claude" || s.engine === "codex") {
+        setInlineSummaries((prev) => ({ ...prev, [s.id]: { loading: true } }));
+        try {
+          const data =
+            s.engine === "claude"
+              ? await api.extractSessionSummary(s.sessionId, s.jobId)
+              : await api.extractCodexSessionSummary(s.rawId, s.codexRolloutPath);
+          setInlineSummaries((prev) => ({ ...prev, [s.id]: { data } }));
+        } catch (err) {
+          setInlineSummaries((prev) => ({
+            ...prev,
+            [s.id]: { error: String(err) },
+          }));
+        }
+      }
+    };
+    void load(active);
+  }, [active?.id]);
   const handleToggleBookmark = async (s: UnifiedRadarSession) => {
     const existing = findSessionBookmark(bookmarkIndex, s);
     try {
@@ -713,12 +727,12 @@ export function UnifiedRadarTab({
   const handleDrawerT3Action = async (action: T3ThreadBatchAction, thread: T3ThreadEntry) => {
     try {
       if (action === "archive" || action === "unarchive") {
-        await runArchive(
+        const result = await runArchive(
           { archive: action === "archive", sessions: [{ engine: "t3", id: thread.threadId }] },
           onToast,
           () => void refreshAll(true),
         );
-        setPreviewT3Thread(null);
+        if (action === "archive" && result?.sessions.length && active) advance(active.id);
         return;
       }
       const rep = await api.runT3ThreadBatch({
@@ -728,7 +742,7 @@ export function UnifiedRadarTab({
         skipRunning: action !== "interrupt",
       });
       onToast(rep.summary || `操作完成 (${action})`, "success");
-      setPreviewT3Thread(null);
+      if (action === "delete" && rep.items.some(it => it.status === "ok")) setExpandedSessionId(id => id === active?.id ? null : id);
       await refreshAll(true);
     } catch (e) {
       onToast(String(e), "error");
@@ -738,21 +752,24 @@ export function UnifiedRadarTab({
     const { session: s, ctxStatus } = item;
     const badge = STATUS_BADGE[s.status];
     const isExpanded = expandedSessionId === s.id;
-    const summaryState = inlineSummaries[s.id];
     const bookmark = findSessionBookmark(bookmarkIndex, s);
 
     const saved = sessionArchived(s);
     return (
       <div
         key={s.id}
-        className={`group transition-colors ${
+        data-reading={isExpanded}
+        onClick={e => {
+          if (!(e.target as Element).closest("button,input,details,a,label")) handleQuickPreview(s);
+        }}
+        className={`group cursor-pointer data-[reading=true]:ring-2 data-[reading=true]:ring-inset data-[reading=true]:ring-[var(--accent)] transition-colors ${
           s.status === "blocked"
             ? "border-l-2 border-l-rose-500"
             : s.status === "running"
             ? "border-l-2 border-l-emerald-500"
             : ""
         } ${
-          selected.has(s.id)
+          selected.has(s.id) || isExpanded
             ? "bg-[var(--row-selected)]"
             : s.status === "blocked"
             ? "bg-[var(--tone-danger-soft)]/45 hover:bg-[var(--row-hover)]"
@@ -760,7 +777,7 @@ export function UnifiedRadarTab({
         }`}
       >
         <div
-          className={`flex items-start gap-3 px-4 py-[var(--row-py)] sm:items-center ${
+          className={`flex flex-wrap items-start gap-3 px-4 py-[var(--row-py)] sm:items-center ${
             saved ? "opacity-75 hover:opacity-100" : ""
           }`}
         >
@@ -787,7 +804,7 @@ export function UnifiedRadarTab({
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ENGINE_DOT_CLASS[s.engine]}`} />
             {engineShortTag(s.engine)}
           </span>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[min(100%,180px)] flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] leading-none font-semibold ${badge.cls}`}
@@ -882,7 +899,7 @@ export function UnifiedRadarTab({
             <button
               type="button"
               onClick={() => void handleQuickPreview(s)}
-              title="点击展开轻量消息预览"
+              title="点击查看或收起会话详情"
               className="mt-1 flex w-full items-center gap-1.5 text-left"
             >
               <span className="truncate text-[13px] font-semibold text-[var(--text-primary)] transition group-hover:text-[var(--accent)]">
@@ -921,7 +938,7 @@ export function UnifiedRadarTab({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               data-testid={`session-bookmark-${s.id}`}
@@ -1094,7 +1111,7 @@ export function UnifiedRadarTab({
                     onClick={(e) => {
                       e.currentTarget.closest("details")?.removeAttribute("open");
                       onRecordSessionProgress({
-                        sessionId: s.sessionId ?? (s.engine === "codex" ? s.rawId : undefined),
+                        sessionId: s.sessionId ?? (s.engine === "codex" || s.engine === "agy" ? s.rawId : undefined),
                         jobId: s.jobId,
                         t3ThreadId: s.t3ThreadId,
                         t3HomeOverride,
@@ -1167,40 +1184,6 @@ export function UnifiedRadarTab({
           </div>
         </div>
 
-        {/* Inline Lightweight Preview Panel for Claude / Codex / AGY */}
-        {isExpanded && (
-          <div className="border-t border-[var(--border-hairline)] bg-[var(--surface-base)]/60 px-4 py-3 text-xs">
-            {summaryState?.loading ? (
-              <div className="flex items-center gap-2 text-[var(--text-muted)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                正在提取最近对话摘要…
-              </div>
-            ) : summaryState?.error ? (
-              <div className="text-rose-500">提取摘要失败：{summaryState.error}</div>
-            ) : summaryState?.data ? (
-              <div className="space-y-2">
-                {summaryState.data.suggestedFocus && (
-                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--accent)]">
-                    <Sparkles className="h-3 w-3 shrink-0" />
-                    <span className="font-medium">最新焦点：{summaryState.data.suggestedFocus}</span>
-                  </div>
-                )}
-                <p className="whitespace-pre-wrap leading-relaxed text-[var(--text-secondary)]">
-                  {summaryState.data.summary || s.preview}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-1 text-[var(--text-secondary)]">
-                <p className="whitespace-pre-wrap leading-relaxed">{s.preview}</p>
-                {s.projectPath && (
-                  <p className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                    工作目录：{s.projectPath}
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     );
   };
@@ -1213,16 +1196,220 @@ export function UnifiedRadarTab({
   const allCount = viewCounts.all;
   const attentionCount = viewCounts.attention;
   const desktopCount = viewCounts.desktop;
+  const renderDetail = (s: UnifiedRadarSession, headerNav: ReactNode) => {
+    const thread = s.t3ThreadId && t3ThreadMap.get(s.t3ThreadId);
+    if (thread) return (
+      <T3ThreadPreviewDrawer
+        thread={thread}
+        homeOverride={t3HomeOverride}
+        headerActions={headerNav}
+        onExportMarkdown={async t => {
+          try {
+            const destinationPath = await api.pickSaveMarkdownFile(t.threadId + ".md");
+            if (!destinationPath) return;
+            const report = await api.exportT3ThreadsMarkdown({ homeOverride: t3HomeOverride, destinationPath, threadIds: [t.threadId], mergeIntoSingleFile: true });
+            onToast(report.summary, "success");
+          } catch (e) { onToast(String(e), "error"); }
+        }}
+        onQuickAction={(action, thread) => void handleDrawerT3Action(action, thread)}
+        onRecordProgress={
+          onRecordSessionProgress
+            ? (th) => {
+
+                onRecordSessionProgress({
+                  t3ThreadId: th.threadId,
+                  t3HomeOverride,
+                  sessionName: th.title,
+                  projectPath: th.workspaceRoot,
+                  engine: "t3",
+                  isRunning: th.isRunning,
+                });
+              }
+            : undefined
+        }
+        onToast={onToast}
+      />
+    );
+    const summaryState = inlineSummaries[s.id];
+    const bookmark = findSessionBookmark(bookmarkIndex, s);
+    const summary = summaryState?.data?.summary || s.preview;
+    const badge = STATUS_BADGE[s.status];
+    return (
+      <div className="flex min-h-0 flex-1 flex-col [overflow-wrap:anywhere]">
+        <div className="pm-blade-section shrink-0 border-b border-[var(--border-hairline)] px-4 pt-3 pb-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] leading-none font-medium ${ENGINE_NEUTRAL_PILL_CLASS}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${ENGINE_DOT_CLASS[s.engine]}`} />
+                  {engineShortTag(s.engine)}
+                </span>
+                <span className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] leading-none font-medium ${badge.cls}`}>
+                  {badge.label}
+                </span>
+                <span className="truncate font-medium text-[var(--text-secondary)]">
+                  {s.projectName}
+                </span>
+              </div>
+              <h3 className="mt-1 line-clamp-2 text-sm font-semibold tracking-tight text-[var(--text-primary)]" title={s.title}>
+                {s.title}
+              </h3>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                <span>更新于 {formatRelativeTime(s.updatedTs)}</span>
+                {s.projectPath && (
+                  <span className="truncate font-mono text-[10.5px]" title={s.projectPath}>
+                    {s.projectPath}
+                  </span>
+                )}
+              </div>
+            </div>
+            {headerNav}
+          </div>
+        </div>
+
+        <div key={s.id} className="pm-blade-content-in min-h-0 flex-1 space-y-3 overflow-y-auto bg-[var(--surface-base)] px-4 py-3.5 text-xs">
+          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-[var(--text-secondary)]">
+              <span>近期要点</span>
+              <button
+                type="button"
+                disabled={!summary}
+                onClick={() => copyTextToClipboard(summary).then(() => onToast("已复制摘要", "success")).catch(e => onToast(String(e), "error"))}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-normal text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                <Copy className="h-3 w-3" />
+                复制摘要
+              </button>
+            </div>
+            {summaryState?.loading ? (
+              <div className="space-y-2 py-1" aria-label="正在提取摘要">
+                <div className="pm-skeleton h-3 w-4/5 rounded" />
+                <div className="pm-skeleton h-3 w-full rounded" />
+                <div className="pm-skeleton h-3 w-2/3 rounded" />
+              </div>
+            ) : summaryState?.error ? (
+              <div className="text-rose-500">提取摘要失败：{summaryState.error}</div>
+            ) : summaryState?.data ? (
+              <div className="space-y-2">
+                {summaryState.data.suggestedFocus && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-[var(--accent)]">
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    <span className="font-medium">最新焦点：{summaryState.data.suggestedFocus}</span>
+                  </div>
+                )}
+                <p className="whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
+                  {summaryState.data.summary || s.preview}
+                </p>
+              </div>
+            ) : (
+              <p className="whitespace-pre-wrap leading-relaxed text-[var(--text-primary)]">
+                {s.preview || "暂无可预览文本"}
+              </p>
+            )}
+          </div>
+
+          {summaryState?.data && s.preview && summaryState.data.summary !== s.preview && (
+            <details className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3.5 py-2.5 text-xs">
+              <summary className="cursor-pointer font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                原始预览
+              </summary>
+              <p className="mt-2 whitespace-pre-wrap leading-relaxed text-[var(--text-muted)]">
+                {s.preview}
+              </p>
+            </details>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleWakeSession(s)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] transition hover:border-[var(--accent)]"
+            >
+              <Play className="h-3 w-3" /> 唤起 / 续聊
+            </button>
+            {s.projectPath && (
+              <button
+                type="button"
+                onClick={() => api.openInExplorer(s.projectPath!).catch(e => onToast(String(e), "error"))}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] transition hover:border-[var(--accent)]"
+              >
+                <ExternalLink className="h-3 w-3" /> 打开目录
+              </button>
+            )}
+            {onRecordSessionProgress && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRecordSessionProgress({
+                    sessionId: s.sessionId ?? (s.engine === "codex" || s.engine === "agy" ? s.rawId : undefined),
+                    jobId: s.jobId,
+                    t3ThreadId: s.t3ThreadId,
+                    t3HomeOverride,
+                    codexRolloutPath: s.codexRolloutPath,
+                    sessionName: s.title,
+                    projectPath: s.projectPath,
+                    projectId: s.projectId,
+                    engine: s.engine,
+                    isRunning: s.status === "running" || s.status === "blocked",
+                  });
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft-hover)]"
+              >
+                <Sparkles className="h-3 w-3" /> 写入进展
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleToggleBookmark(s)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] transition hover:border-[var(--accent)]"
+            >
+              <Star className={`h-3 w-3 ${bookmark ? "fill-amber-500 text-amber-500" : ""}`} />
+              {bookmark ? "已收藏" : "收藏"}
+            </button>
+            {bookmark && (
+              <button
+                type="button"
+                onClick={() => setEditingBookmark(bookmark)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] transition hover:border-[var(--accent)]"
+              >
+                <StickyNote className="h-3 w-3" /> 备注
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy || s.status === "running" || (s.indexOnly && !sessionArchived(s))}
+              onClick={() => act([s], !sessionArchived(s))}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] transition hover:border-[var(--accent)] disabled:opacity-45"
+            >
+              {sessionArchived(s) ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+              {sessionArchived(s) ? "恢复" : "归档"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
   const archivedCount = viewCounts.archived;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden text-xs text-[var(--text-secondary)]">
+    <div className="flex h-full overflow-hidden text-xs text-[var(--text-secondary)]">
+      <SessionSplit
+        ids={readingIds}
+        active={active?.id ?? null}
+        select={setExpandedSessionId}
+        detail={(headerNav) => (active ? renderDetail(active, headerNav) : null)}
+      >
+      <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {/* Crisp 2-Row Header matching OverviewPage visual language */}
       <header className="relative z-20 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] px-[var(--space-page-x)] py-[var(--space-header-py)]">
         {/* Row 1: Title & summary on left; Filter + Actions on right */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-baseline gap-2.5">
-            <h1 className="flex items-center gap-1.5 text-[18px] leading-6 font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            <h1 className="flex items-center gap-1.5 text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
               <Layers className="h-4 w-4 text-[var(--accent)]" />
               <span>会话</span>
             </h1>
@@ -1526,7 +1713,7 @@ export function UnifiedRadarTab({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-[var(--space-page-x)] py-[var(--space-page-y)] pb-24">
+      <div className="min-w-0 min-h-0 flex-1 overflow-auto overscroll-contain px-[var(--space-page-x)] py-[var(--space-page-y)] pb-24">
         {search.searching || loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1621,7 +1808,7 @@ export function UnifiedRadarTab({
                           </div>
                         )}
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -1725,7 +1912,6 @@ export function UnifiedRadarTab({
           </>
         )}
       </div>
-
       {/* Floating Bottom Batch Action Bar */}
       {chosen.length > 0 && (
         <div className="shrink-0 border-t border-[var(--accent-border)] bg-[var(--surface-panel)] px-5 py-2.5 shadow-lg">
@@ -1787,29 +1973,8 @@ export function UnifiedRadarTab({
           </div>
         </div>
       )}
-      {/* Reused T3 Thread Preview Drawer */}
-      <T3ThreadPreviewDrawer
-        thread={previewT3Thread}
-        homeOverride={t3HomeOverride}
-        onClose={() => setPreviewT3Thread(null)}
-        onQuickAction={(action, thread) => void handleDrawerT3Action(action, thread)}
-        onRecordProgress={
-          onRecordSessionProgress
-            ? (th) => {
-                setPreviewT3Thread(null);
-                onRecordSessionProgress({
-                  t3ThreadId: th.threadId,
-                  t3HomeOverride,
-                  sessionName: th.title,
-                  projectPath: th.workspaceRoot,
-                  engine: "t3",
-                  isRunning: th.isRunning,
-                });
-              }
-            : undefined
-        }
-        onToast={onToast}
-      />
+      </div>
+      </SessionSplit>
       <StaleArchivePreviewModal
         open={stalePreviewOpen}
         initialDays={days}
