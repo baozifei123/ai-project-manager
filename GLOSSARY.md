@@ -1,6 +1,6 @@
 # AI 项目管理器领域术语表 (GLOSSARY)
 
-面向本地多引擎 AI 编程工作流的桌面项目总控台，用于统一观测本地项目健康度、调度四引擎会话与配置、并基于本地遥测输出复盘与多口径排行。
+面向本地多引擎 AI 编程工作流的桌面项目总控台，用于统一观测本地项目健康度、调度多引擎会话与配置、并基于本地遥测输出复盘与多口径排行。
 
 ## Language
 
@@ -78,14 +78,14 @@ _Avoid_: Project Docs、External Plan
 将选中的一个或多个 Change Item 与对应 Project 的 Current Focus、工程上下文组合而成的结构化文本，供一键复制或拉起指定 AI 引擎执行。
 _Avoid_: Copy Text、AI Message、Prompt Template
 
-### 四引擎治理与桌面交互
+### 多引擎治理与桌面交互
 
 **AI Engine（AI 引擎）**:
-本系统统一纳管的四类本地 AI 编码运行时：`claude`（Claude Code）、`agy`（Antigravity CLI）、`t3`（T3 Code）、`codex`（Codex CLI）。
+本系统统一纳管的五类本地 AI 编码运行时：`claude`（Claude Code）、`agy`（Antigravity CLI）、`t3`（T3 Code）、`codex`（Codex CLI）与 `orca`（Orca 多 Agent 工作台；其托管会话同时记录底层实际驱动的 `subAgent`，如 `antigravity`、`claude`、`codex`）。
 _Avoid_: Tool、Provider、Bot
 
-**Unified Radar（四引擎脉冲）**:
-会话中心首页的跨引擎统一状态流，聚合四引擎的运行中、待回复/待决策、限流（含 `resetAt`）、失败与上下文水位红线会话，并支持一键定位或跨引擎接力。
+**Unified Radar（多引擎脉冲）**:
+会话中心首页的跨引擎统一状态流，聚合各纳管引擎的运行中、待回复/待决策、限流（含 `resetAt`）、失败与上下文水位红线会话，并支持一键定位或跨引擎接力。
 _Avoid_: Session List、Dashboard
 
 **Agent Stealth Vault（Claude 隐身保险箱）**:
@@ -101,7 +101,7 @@ _Avoid_: Sync Cache、State Copy
 _Avoid_: Session Transfer、Migration
 
 **Floating Ball（贴边悬浮球）**:
-桌面端独立的置顶迷你窗口（`floating-ball`），实时显示四引擎运行、待决策、限流与异常提示，不打断主屏幕工作流。
+桌面端独立的置顶迷你窗口（`floating-ball`），实时显示各纳管引擎的运行、待决策、限流与异常提示，不打断主屏幕工作流。
 _Avoid_: Widget、Overlay、Tray Popover
 
 **Spotlight（全局呼出窗）**:
@@ -119,7 +119,7 @@ _Avoid_: Script、Tool Binary
 ### 遥测、复盘与无头控制面
 
 **ULTE（Unified Local Telemetry Engine，统一本地遥测引擎）**:
-实现于 `src-tauri/src/telemetry.rs`、复用 `data.db` 的增量本地事实库（`telemetry_*` 表），结合 `notify` 文件监听脏标记与单调递增 `telemetry_epoch`，统一沉淀 Git 提交、四引擎会话与 `cc-switch` Token 汇总。
+实现于 `src-tauri/src/telemetry.rs`、复用 `data.db` 的增量本地事实库（`telemetry_*` 表），结合 `notify` 文件监听脏标记与单调递增 `telemetry_epoch`，统一沉淀 Git 提交、各纳管引擎会话与 `cc-switch` Token 汇总。
 _Avoid_: Cache DB、Stats Crawler
 
 **Multi-Lens Rankings（多口径排行榜）**:
