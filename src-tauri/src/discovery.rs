@@ -22,14 +22,14 @@ use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const SESSION_DISCOVERY_LOOKBACK_DAYS: u32 = 14;
 const SESSION_DISCOVERY_LOOKBACK_SECS: i64 = (SESSION_DISCOVERY_LOOKBACK_DAYS as i64) * 86_400;
 
-static SCAN_ROOTS_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+static ROOT_CHANGES: OnceLock<std::sync::mpsc::Sender<notify::Result<notify::Event>>> = OnceLock::new();
 
 fn discovery_op_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -38,7 +38,7 @@ fn discovery_op_lock() -> &'static Mutex<()> {
 
 /// Signal the background discovery watcher to refresh its watched `scan_roots` set.
 pub fn notify_scan_roots_changed() {
-    SCAN_ROOTS_WATCH_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Some(tx) = ROOT_CHANGES.get() { let _ = tx.send(Ok(notify::Event::default())); }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -834,6 +834,13 @@ pub fn discover_and_ingest_projects_with_progress(
     cancel: Option<&AtomicBool>,
     on_progress: Option<DiscoveryProgressCallback<'_>>,
 ) -> Result<ProjectDiscoveryReport, String> {
+    discover(db, dry_run, now_ts, cancel, on_progress, None)
+}
+
+fn discover(
+    db: &Database, dry_run: bool, now_ts: Option<i64>, cancel: Option<&AtomicBool>,
+    on_progress: Option<DiscoveryProgressCallback<'_>>, delta: Option<&HashSet<PathBuf>>,
+) -> Result<ProjectDiscoveryReport, String> {
     let _guard = discovery_op_lock().lock().unwrap_or_else(|e| e.into_inner());
     let settings = db.get_settings()?;
     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -861,16 +868,20 @@ pub fn discover_and_ingest_projects_with_progress(
         }
     };
     let (mut observations, scan_root_keys, cancelled) =
-        collect_scan_root_observations_with_progress(
+        if let Some(paths) = delta {
+            let roots = db.list_scan_roots()?.into_iter().filter(|r|r.enabled)
+                .map(|r| path_key(&r.path)).collect();
+            (changed_observations(paths, &roots, &enabled_engines, settings.include_agy_desktop_sessions), roots, false)
+        } else { collect_scan_root_observations_with_progress(
             db,
             cancel,
             on_progress.map(|_| &dir_cb as &(dyn Fn(usize, &str) + Sync)),
-        )?;
+        )? };
     if cancelled || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
         return Err(crate::scanner::SCAN_CANCELLED_ERR.to_string());
     }
     let scanned_root_dirs = observations.len();
-    if !db.is_in_memory() {
+    if delta.is_none() && !db.is_in_memory() {
         if let Some(cb) = on_progress {
             cb(scanned_root_dirs, None, 0);
         }
@@ -1124,23 +1135,83 @@ pub fn list_unmanaged_session_dirs(db: &Database) -> Result<Vec<DiscoveryCandida
     Ok(items)
 }
 
-/// Starts a lightweight OS-level `notify` watcher on enabled `scan_roots` (non-recursive)
-/// and four-engine session stores, debouncing bursts (4s) before running incremental discovery.
-/// Emits `"projects-auto-discovered"` with `Vec<AutoDiscoveredProject>` whenever new projects
-/// are ingested so the desktop UI updates immediately and offers an undoable toast.
+/// Restrict automatic discovery to paths reported by the shared watcher.
+fn changed_observations(paths: &HashSet<PathBuf>, roots: &HashSet<String>, enabled: &HashSet<String>, desktop: bool) -> Vec<RawDiscoveryObservation> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut out = Vec::new();
+    let mut push = |raw_path: String, source: &str, ts: Option<i64>, archived: bool| {
+        out.push(RawDiscoveryObservation {
+            raw_path, source: source.into(), last_active_ts: ts, session_count: usize::from(source!="scan_root"),
+            live_count: 0, is_t3_archived: archived,
+        });
+    };
+    let mut databases = HashSet::new();
+    for path in paths {
+        let name = path.file_name().and_then(|n|n.to_str()).unwrap_or_default();
+        if path.parent().is_some_and(|p|roots.contains(&path_key(&p.to_string_lossy()))) {
+            if !name.starts_with('.') && path.is_dir() {
+                push(path.to_string_lossy().into_owned(),"scan_root",None,false);
+            }
+            continue;
+        }
+        if name.ends_with(".jsonl") {
+            let source = if path.starts_with(crate::codex::codex_home_dir()) {"codex"} else {"claude"};
+            if !enabled.contains(source) {continue;}
+            let Ok(file) = fs::File::open(path) else {continue};
+            let ts = file.metadata().ok().and_then(|m|m.modified().ok()).map(|t|chrono::DateTime::<Utc>::from(t).timestamp());
+            for line in BufReader::new(file.take(512*1024)).lines().map_while(Result::ok) {
+                if !line.contains("\"cwd\"") {continue;}
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if let Some(cwd) = v.get("cwd").or_else(||v.pointer("/payload/cwd")).and_then(|v|v.as_str()) {
+                        push(cwd.into(),source,ts,false);
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        let name = name.strip_suffix("-wal").unwrap_or(name);
+        let (source,sql) = match name {
+            "statev2.sqlite" => ("t3", "SELECT DISTINCT p.workspace_root,t.updated_at,p.archived_at IS NOT NULL FROM orchestration_v2_projection_threads t JOIN projection_projects p USING(project_id) WHERE t.deleted_at IS NULL AND unixepoch(t.updated_at)>=?1"),
+            "conversation_summaries.db" if desktop || path.parent().is_some_and(|p|p.ends_with("antigravity-cli")) =>
+                ("agy", "SELECT workspace_uris,last_modified_time,0 FROM conversation_summaries WHERE unixepoch(last_modified_time)>=?1"),
+            n if n.starts_with("state_") && n.ends_with(".sqlite") =>
+                ("codex","SELECT cwd,CAST(updated_at AS TEXT),0 FROM threads WHERE archived=0 AND updated_at>=?1"),
+            _=> continue,
+        };
+        let db = path.with_file_name(name);
+        if !enabled.contains(source) || !databases.insert(db.clone()) {continue;}
+        let Ok(conn) = rusqlite::Connection::open_with_flags(db,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else {continue};
+        let Ok(mut stmt) = conn.prepare(sql) else {continue};
+        let Ok(rows) = stmt.query_map([Utc::now().timestamp()-120],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?))) else {continue};
+        for (cwd,updated,archived) in rows.flatten() {
+            if source=="agy" {
+                for p in crate::antigravity::parse_workspace_uris(&cwd) {
+                    push(p,source,crate::antigravity::parse_agy_timestamp_secs(&updated),false);
+                }
+            } else {
+                push(cwd,source,updated.parse().ok().or_else(||parse_iso_to_epoch_secs(&updated)),archived);
+            }
+        }
+    }
+    out
+}
+
+
 pub fn start_project_discovery_watcher(db: Database, app: tauri::AppHandle) {
     std::thread::spawn(move || {
-        use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+        use notify::{Event, EventKind, RecursiveMode};
         use std::sync::mpsc;
         use tauri::Emitter;
 
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-        let Ok(mut watcher) = RecommendedWatcher::new(tx, Config::default()) else {
+        let _ = ROOT_CHANGES.set(tx.clone());
+        let Ok(mut watcher) = crate::fs_event_hub::Subscription::new(tx) else {
             return;
         };
 
         let mut watched_scan_roots: HashSet<PathBuf> = HashSet::new();
-        let sync_scan_root_watches = |w: &mut RecommendedWatcher, cur: &mut HashSet<PathBuf>| {
+        let sync_scan_root_watches = |w: &mut crate::fs_event_hub::Subscription, cur: &mut HashSet<PathBuf>| {
             let desired: HashSet<PathBuf> = db
                 .list_scan_roots()
                 .unwrap_or_default()
@@ -1195,44 +1266,29 @@ pub fn start_project_discovery_watcher(db: Database, app: tauri::AppHandle) {
             }
         }
 
-        let mut last_gen = SCAN_ROOTS_WATCH_GEN.load(Ordering::SeqCst);
-        let mut pending_since: Option<Instant> = None;
-        let debounce = Duration::from_secs(4);
-
-        loop {
-            match rx.recv_timeout(Duration::from_millis(600)) {
-                Ok(Ok(ev)) => {
-                    if matches!(ev.kind, EventKind::Access(_) | EventKind::Other) {
-                        continue;
-                    }
-                    if matches!(
-                        ev.kind,
-                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-                    ) {
-                        pending_since = Some(Instant::now());
+        let mut pending = HashSet::new();
+        while let Ok(first) = rx.recv() {
+            let start = Instant::now();
+            let mut event = first;
+            loop {
+                if let Ok(ev) = event {
+                    if ev.paths.is_empty() {
+                        sync_scan_root_watches(&mut watcher, &mut watched_scan_roots);
+                    } else if !matches!(ev.kind,EventKind::Access(_) | EventKind::Other) {
+                        pending.extend(ev.paths);
                     }
                 }
-                Ok(Err(_)) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                if start.elapsed() >= Duration::from_secs(4) {break;}
+                let Ok(next) = rx.recv_timeout(Duration::from_millis(800)) else {break};
+                event = next;
             }
-
-            let cur_gen = SCAN_ROOTS_WATCH_GEN.load(Ordering::SeqCst);
-            if cur_gen != last_gen {
-                last_gen = cur_gen;
-                sync_scan_root_watches(&mut watcher, &mut watched_scan_roots);
-                pending_since = Some(Instant::now());
-            }
-
-            if let Some(since) = pending_since {
-                if since.elapsed() >= debounce {
-                    pending_since = None;
-                    if let Ok(rep) = discover_and_ingest_projects(&db, false, None) {
-                        if !rep.ingested.is_empty() {
-                            let _ = app.emit("projects-auto-discovered", &rep.ingested);
-                        }
+            if !pending.is_empty() {
+                if let Ok(rep) = discover(&db, false, None, None, None, Some(&pending)) {
+                    if !rep.ingested.is_empty() {
+                        let _ = app.emit("projects-auto-discovered", &rep.ingested);
                     }
                 }
+                pending.clear();
             }
         }
     });
@@ -1241,6 +1297,17 @@ pub fn start_project_discovery_watcher(db: Database, app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_only_evaluates_changed_paths() {
+        let dir=tempfile::tempdir().unwrap();
+        let changed=dir.path().join("new");
+        fs::create_dir(&changed).unwrap();
+        fs::create_dir(dir.path().join("untouched")).unwrap();
+        let obs=changed_observations(&HashSet::from([changed.clone()]), &HashSet::from([path_key(&dir.path().to_string_lossy())]),&HashSet::new(),false);
+        assert_eq!(obs.len(),1);
+        assert_eq!(obs[0].raw_path,changed.to_string_lossy());
+    }
 
     fn mk_obs(path: &str, source: &str, ts: Option<i64>) -> RawDiscoveryObservation {
         RawDiscoveryObservation {

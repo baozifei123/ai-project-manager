@@ -4834,3 +4834,8 @@ pub async fn get_orca_rate_limits(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn get_engine_radar(app: AppHandle) -> Result<serde_json::Value, String> {
+    run_blocking(move || crate::radar_store::refresh(&app)).await
+}

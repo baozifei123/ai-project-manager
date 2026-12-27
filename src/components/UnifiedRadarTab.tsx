@@ -1,5 +1,6 @@
 import { SessionSplit } from "./SessionSplit";
 import { afterArchive } from "../lib/sessionSplit";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
@@ -244,35 +245,36 @@ export function UnifiedRadarTab({
   const contextConfig = useMemo(() => resolveT3ContextThresholds(settings), [settings]);
 
   const refreshAll = useCallback(
-    async (silent = false, reloadStealth = true) => {
+    async (silent = false, reloadStealth = true, domains?: Set<string>) => {
+      const changed = (key: string) => !domains || domains.has(key);
       if (refreshingRef.current) return;
       refreshingRef.current = true;
       lastRefresh.current = Date.now();
       if (!silent) setLoading(true);
       try {
         await Promise.all([
-          reloadStealth && (enabledEngines.includes("claude") || enabledEngines.includes("agy"))
+          reloadStealth && (changed("claude") || changed("agy")) && (enabledEngines.includes("claude") || enabledEngines.includes("agy"))
             ? onReloadStealth(true)
             : Promise.resolve(),
-          enabledEngines.includes("t3") || initialFocusT3ThreadId
+          changed("t3") && (enabledEngines.includes("t3") || initialFocusT3ThreadId)
             ? api
                 .getT3Overview(t3HomeOverride)
                 .then((res) => setT3Overview(res))
                 .catch(() => {})
             : Promise.resolve(),
-          enabledEngines.includes("codex")
+          changed("codex") && enabledEngines.includes("codex")
             ? api
                 .listCodexSessions(true)
                 .then((res) => setCodexSessions(res))
                 .catch(() => {})
             : Promise.resolve(),
-          enabledEngines.includes("orca")
+          changed("orca") && enabledEngines.includes("orca")
             ? api
                 .getOrcaOverview(!silent)
                 .then((res) => setOrcaOverview(res))
                 .catch(() => {})
             : Promise.resolve(),
-          enabledEngines.includes("orca") && isWorkbenchActiveInMode("orca", settings)
+          changed("orca") && enabledEngines.includes("orca") && isWorkbenchActiveInMode("orca", settings)
             ? api
                 .getOrcaRateLimits(!silent)
                 .then((res) => setOrcaRateLimits(res))
@@ -301,13 +303,17 @@ export function UnifiedRadarTab({
   useEffect(() => {
     let disposed = false;
     let debounce: number | undefined;
+    const pending = new Set<string>();
     const schedule = () => {
-      if (disposed) return;
+      if (disposed || document.visibilityState !== "visible") return;
       window.clearTimeout(debounce);
       debounce = window.setTimeout(() => {
         debounce = undefined;
         if (refreshingRef.current) schedule();
-        else void refreshAll(true);
+        else if (document.visibilityState === "visible") {
+          void refreshAll(true, true, pending.size ? new Set(pending) : undefined);
+          pending.clear();
+        }
       }, 600);
     };
     // App already refreshes Claude and Antigravity on window focus.
@@ -315,8 +321,19 @@ export function UnifiedRadarTab({
       if (document.visibilityState === "visible" && debounce == null &&
           Date.now() - lastRefresh.current >= 15_000) void refreshAll(true, !event);
     };
-    const unlisteners = ["t3-state-changed", "orca-state-changed", "archive-changed", "agent-stealth-changed"]
-      .map((event) => listen(event, schedule).catch(() => undefined));
+    const unlisteners = [
+      getCurrentWebviewWindow().listen<string[]>("radar-domains", ({ payload }) => {
+        for (const key of payload) pending.add(key);
+        schedule();
+      }).catch(() => undefined),
+      ...["t3-state-changed", "orca-state-changed", "archive-changed", "agent-stealth-changed"]
+        .map((event) => listen(event, () => {
+          if (event === "archive-changed") pending.clear();
+          else if (event === "agent-stealth-changed") pending.add("claude").add("agy");
+          else pending.add(event.split("-")[0]);
+          schedule();
+        }).catch(() => undefined)),
+    ];
     const timer = window.setInterval(refreshVisible, HEARTBEAT_MS);
     window.addEventListener("focus", refreshVisible);
     window.addEventListener("codex-sessions-changed", schedule);

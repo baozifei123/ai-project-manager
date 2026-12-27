@@ -80,16 +80,49 @@ fn resolve_t3_floating_ball_online(raw_online: bool, has_runtime_file: bool) -> 
     false
 }
 
+struct Projection {
+    version: i64,
+    baseline: String,
+    marks: HashMap<String,String>,
+    snapshot: T3FloatingBallSnapshot,
+    at: Instant,
+}
+
+struct Reader {
+    conn: Connection,
+    online: bool,
+    probe: Option<Instant>,
+    projection: Option<Projection>,
+}
+
+impl Reader {
+    fn snapshot(&mut self, baseline: &str, marks: &HashMap<String,String>) -> Result<T3FloatingBallSnapshot,String> {
+        let version = self.conn.query_row("PRAGMA data_version", [], |r| r.get(0)).map_err(|e|e.to_string())?;
+        if let Some(p) = &self.projection {
+            // Age-dependent windows and workflow deadlines must eventually expire even without writes.
+            if p.version==version && p.snapshot.server_online==self.online && p.baseline==baseline && p.marks==*marks
+                && p.at.elapsed()<Duration::from_secs(60) {
+                return Ok(p.snapshot.clone());
+            }
+        }
+        let tx = self.conn.transaction().map_err(|e|e.to_string())?;
+        let snapshot = query_t3_floating_ball_snapshot_from_conn(&tx,self.online,baseline,marks)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        self.projection=Some(Projection { version, baseline:baseline.into(),marks:marks.clone(),snapshot:snapshot.clone(),at:Instant::now() });
+        Ok(snapshot)
+    }
+}
+static READERS: OnceLock<Mutex<HashMap<PathBuf,Reader>>> = OnceLock::new();
+
 pub fn get_t3_floating_ball_snapshot(
     home_override: Option<&str>,
     baseline_at: &str,
     watermarks: &HashMap<String, String>,
 ) -> Result<T3FloatingBallSnapshot, String> {
-    let env = get_t3_environment_status(home_override);
-    let t3_home = PathBuf::from(&env.t3_home);
-    let effective_online =
-        resolve_t3_floating_ball_online(env.server_online, env.server_origin.is_some());
-    if !env.state_db_exists {
+    let t3_home = resolve_t3_home(home_override);
+    let mut readers = READERS.get_or_init(Default::default).lock().map_err(|e|e.to_string())?;
+    if !readers.contains_key(&t3_home) && !t3_home.join("userdata/statev2.sqlite").is_file() {
+        let effective_online = env::read_runtime_metadata(&t3_home).is_some_and(|rt|env::check_tcp_alive(&rt.host,rt.port));
         return Ok(T3FloatingBallSnapshot {
             server_online: effective_online,
             live_count: 0,
@@ -102,8 +135,21 @@ pub fn get_t3_floating_ball_snapshot(
         });
     }
 
-    let conn = open_state_db_readonly(&t3_home)?;
-    query_t3_floating_ball_snapshot_from_conn(&conn, effective_online, baseline_at, watermarks)
+    if !readers.contains_key(&t3_home) {
+        let conn = open_state_db_readonly(&t3_home)?;
+        conn.execute_batch("PRAGMA cache_size=-8000; PRAGMA mmap_size=134217728; PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+        if readers.len() >= 4 { readers.clear(); }
+        readers.insert(t3_home.clone(),Reader {conn,online:false,probe:None,projection:None});
+    }
+    let reader = readers.get_mut(&t3_home).unwrap();
+    if reader.probe.is_none_or(|p|p.elapsed()>=Duration::from_secs(2)) {
+        let rt = env::read_runtime_metadata(&t3_home);
+        reader.online = resolve_t3_floating_ball_online(rt.as_ref().is_some_and(|r|env::check_tcp_alive(&r.host,r.port)),rt.is_some());
+        reader.probe=Some(Instant::now());
+    }
+    let result=reader.snapshot(baseline_at,watermarks);
+    if result.is_err() {readers.remove(&t3_home);}
+    result
 }
 
 /// Parse an RFC3339 timestamp into epoch milliseconds for exact cross-format comparison
@@ -1022,7 +1068,8 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
 
     // 2. Latest run id + status + requested_at + completed_at per thread
     let latest_run_by_thread = load_latest_t3_runs(conn);
-    let (pt_ctx_by_id, pt_ctx_latest_by_thread) = load_t3_provider_thread_contexts(conn);
+    let mut providers = Vec::new();
+    let (pt_ctx_by_id, pt_ctx_latest_by_thread) = search_export::provider_contexts_and_ids(conn,&mut providers);
     let active_workflow_waits = if server_online {
         load_t3_active_workflow_waits(conn, &now.to_rfc3339())
     } else {
@@ -1060,28 +1107,10 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     // after provider-thread creation never appear twice.
     let mut native_ids_by_thread: HashMap<String, Vec<String>> = HashMap::new();
     let mut all_hosted_native_ids: HashSet<String> = HashSet::new();
-    if table_exists(conn, "orchestration_v2_projection_provider_threads") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
-             FROM orchestration_v2_projection_provider_threads
-             WHERE thread_id IS NOT NULL
-               AND (status IN ('running', 'active', 'ready') OR updated_at >= ?1
-                    OR thread_id IN (SELECT value FROM json_each(?2)))",
-        ) {
-            let child_ids = serde_json::json!(live_children).to_string();
-            if let Ok(rows) = stmt.query_map([&cutoff_72h, &child_ids], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1).unwrap_or(None),
-                ))
-            }) {
-                for (tid, nid_opt) in rows.flatten() {
-                    if let Some(nid) = nid_opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                        all_hosted_native_ids.insert(nid.to_lowercase());
-                        native_ids_by_thread.entry(tid).or_default().push(nid);
-                    }
-                }
-            }
+    for provider in providers {
+        if provider.active || provider.updated >= cutoff_72h || live_children.contains(&&provider.thread) {
+            all_hosted_native_ids.insert(provider.native.to_lowercase());
+            native_ids_by_thread.entry(provider.thread).or_default().push(provider.native);
         }
     }
 
@@ -1510,3 +1539,30 @@ pub fn query_t3_floating_ball_snapshot_from_conn(
     })
 }
 
+
+#[test]
+fn persistent_snapshot_hot_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("userdata")).unwrap();
+    let conn = Connection::open(dir.path().join("userdata/statev2.sqlite")).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE probe(n)").unwrap();
+    let home = std::env::var("AIPM_BENCH_T3_HOME").unwrap_or_else(|_|dir.path().display().to_string());
+    let wm = HashMap::new();
+    let snapshot = || get_t3_floating_ball_snapshot(Some(&home),"",&wm).unwrap();
+    let start=Instant::now();
+    let first=snapshot();
+    let cold=start.elapsed();
+    let start=Instant::now();
+    for _ in 0..1000 { std::hint::black_box(snapshot()); }
+    println!("PERF T3 cold={cold:?} warm={:?} sessions={}",start.elapsed()/1000,first.sessions.len());
+    if home == dir.path().display().to_string() {
+        conn.execute("INSERT INTO probe VALUES(1)",[]).unwrap();
+        let mut map=READERS.get().unwrap().lock().unwrap();
+        let r=map.get_mut(dir.path()).unwrap();
+        let prev=r.projection.as_ref().unwrap().version;
+        r.snapshot("baseline",&wm).unwrap();
+        assert_ne!(r.projection.as_ref().unwrap().version,prev);
+        assert_eq!(r.projection.as_ref().unwrap().baseline,"baseline");
+        map.remove(dir.path());
+    }
+}

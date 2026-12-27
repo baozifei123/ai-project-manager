@@ -25,8 +25,6 @@ import {
   floatingBallEngineLabel,
   floatingBallEngines,
   floatingBallEngineTag,
-  floatingBallPollInterval,
-  nativeCodexSessions,
   orcaBallStatus,
   extractSessionProjectLabel,
   floatingBallRowPresentation,
@@ -37,7 +35,7 @@ import {
   resolveFloatingBallThemeTarget,
   sortFloatingBallSessions,
 } from "../lib/floatingBallUtils";
-import { isHostedByOrca } from "../lib/unifiedRadar";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   classifyT3ContextStatus,
   DEFAULT_T3_CONTEXT_THRESHOLDS,
@@ -48,6 +46,7 @@ import {
 } from "../lib/t3codeUtils";
 import type {
   AiEngine,
+  EngineRadarSnapshot,
   AppSettings,
   FloatingBallDisplayMode,
   FloatingBallThemeMode,
@@ -415,20 +414,22 @@ export function FloatingBallPage() {
     };
   }, []);
 
-  // Poll & listen for live / blocked / completion status indicator
+  // Push is authoritative. The heartbeat catches silent process exits.
   useEffect(() => {
     let active = true;
     let pulseTimer: number | null = null;
     let pollTimer: number | null = null;
     let eventCoalesceTimer: number | null = null;
-    const scheduleNextPoll = (sessions: NotableBallSession[]) => {
+    const scheduleNextPoll = () => {
       if (!active) return;
       if (pollTimer !== null) window.clearTimeout(pollTimer);
       // OS notify watcher pushes bounded real-time changes (<=1.2s); fallback poll catches silent PID exit
-      pollTimer = window.setTimeout(refreshStatus, floatingBallPollInterval(sessions));
+      pollTimer = window.setTimeout(refreshStatus, 60_000);
     };
     let inFlight = false;
     let refreshPending = false;
+    let latestRevision = -1;
+    let pushed: EngineRadarSnapshot | undefined;
     const refreshStatus = () => {
       if (!active || !enabledEnginesRef.current.length) return;
       if (inFlight) {
@@ -448,77 +449,17 @@ export function FloatingBallPage() {
       const agyEnabled = engSet.has("agy");
       const t3Enabled = engSet.has("t3");
       const orcaEnabled = engSet.has("orca");
-      const codexEnabled = engSet.has("codex");
 
-      Promise.all([
-        claudeEnabled || agyEnabled
-          ? api.getAgentStealthOverview().catch(() => null)
-          : Promise.resolve(null),
-        t3Enabled
-          ? api.getT3FloatingBallSnapshot().catch(() => null)
-          : Promise.resolve(null),
-        orcaEnabled
-          ? api.getOrcaFloatingBallSnapshot().catch(() => null)
-          : Promise.resolve(null),
-        codexEnabled
-          ? api.getCodexFloatingBallSnapshot().catch(() => null)
-          : Promise.resolve(null),
-      ])
-        .then(([ov, t3Snap, orcaSnap, codexSnap]) => {
+
+      const request = pushed ? Promise.resolve(pushed) : api.getEngineRadar();
+      pushed = undefined;
+      request.then((snapshot) => {
           if (!active || reqId !== pollReqIdRef.current) return;
-          const hostedSet = new Set(
-            (t3Snap?.hostedNativeIds ?? []).map((id) => id.toLowerCase())
-          );
-          const orcaLinked = orcaSnap?.linkedWorktreePaths ?? [];
-          const orcaMainFps = orcaSnap?.mainWorktreeFingerprints ?? [];
-
-          // Exact deduplication + Orca L1/L2 dedup + honor enabledAiEngines toggles
-          const claudeVisible =
-            claudeEnabled && ov
-              ? ov.visibleAgents.filter((a) => {
-                  const sid = a.sessionId?.toLowerCase();
-                  if (hostedSet.size > 0) {
-                    if (sid && hostedSet.has(sid)) return false;
-                    if (hostedSet.has(a.id.toLowerCase())) return false;
-                  }
-                  if (
-                    orcaEnabled &&
-                    orcaSnap &&
-                    isHostedByOrca({
-                      nativeEngine: "claude",
-                      cwd: a.cwd,
-                      title: a.name,
-                      updatedTs: a.updatedAt ? Math.floor(Date.parse(a.updatedAt) / 1000) : 0,
-                      linkedWorktreePaths: orcaLinked,
-                      mainWorktreeFingerprints: orcaMainFps,
-                    })
-                  ) {
-                    return false;
-                  }
-                  return true;
-                })
-              : [];
-          const agyList =
-            agyEnabled && ov
-              ? (ov.agySessions ?? []).filter((s) => {
-                  if (s.isArchived || hostedSet.has(s.id.toLowerCase())) return false;
-                  if (
-                    orcaEnabled &&
-                    orcaSnap &&
-                    isHostedByOrca({
-                      nativeEngine: "agy",
-                      cwd: s.cwd,
-                      title: s.name,
-                      updatedTs: s.updatedTs ?? 0,
-                      linkedWorktreePaths: orcaLinked,
-                      mainWorktreeFingerprints: orcaMainFps,
-                    })
-                  ) {
-                    return false;
-                  }
-                  return true;
-                })
-              : [];
+          if (snapshot.revision < latestRevision) return scheduleNextPoll();
+          latestRevision = snapshot.revision;
+          const { t3: t3Snap, orca: orcaSnap } = snapshot;
+          const claudeVisible = claudeEnabled ? snapshot.claude : [];
+          const agyList = agyEnabled ? snapshot.agy : [];
           const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
           const orcaSessions = (orcaSnap?.sessions ?? []).map(o => ({
             ...orcaBallStatus(o),
@@ -542,7 +483,7 @@ export function FloatingBallPage() {
             orcaTerminalHandle: o.terminalHandle,
             orcaToolName: o.toolName ?? null,
           }));
-          const codexSessions = nativeCodexSessions(codexSnap?.sessions ?? [], hostedSet, orcaSnap)
+          const codexSessions = snapshot.codex
             .map(s => ({
               ...s,
               name: s.title,
@@ -566,13 +507,8 @@ export function FloatingBallPage() {
 
           setLiveCount(claudeLive + agyLiveCount + t3LiveCount + orcaLiveCount + codexWorking);
           setWorkingCount(claudeWorking + agyWorkingCount + t3WorkingCount + orcaWorkingCount + codexWorking);
-          setHiddenCount(claudeEnabled && ov ? ov.hiddenCount : 0);
-          setGlobalHiddenCount(
-            claudeEnabled && ov
-              ? ov.globalHiddenCount ??
-                  ov.hiddenAgents.filter((h) => h.hiddenByGlobalToggle).length
-              : 0
-          );
+          setHiddenCount(snapshot.hiddenCount);
+          setGlobalHiddenCount(snapshot.globalHiddenCount);
 
           const mergedNotable: NotableBallSession[] = [
             ...claudeVisible
@@ -865,10 +801,10 @@ export function FloatingBallPage() {
             }, 12000);
           }
 
-          scheduleNextPoll(mergedNotable);
+          scheduleNextPoll();
         })
         .catch(() => {
-          scheduleNextPoll([]);
+          scheduleNextPoll();
         })
         .finally(() => {
           inFlight = false;
@@ -888,13 +824,10 @@ export function FloatingBallPage() {
     };
     refreshBall.current = triggerCoalescedRefresh;
     const subscriptions = [
-      listen("agent-stealth-changed", triggerCoalescedRefresh),
-      listen("t3-state-changed", triggerCoalescedRefresh),
-      listen("orca-state-changed", triggerCoalescedRefresh),
-      listen<{ source: string }>("telemetry-dirty", ev => {
-        if (ev.payload.source === "codex" && enabledEnginesRef.current.includes("codex")) {
-          triggerCoalescedRefresh();
-        }
+      getCurrentWebviewWindow().listen<EngineRadarSnapshot>("engine-radar", ({ payload }) => {
+        if (!active || payload.revision <= latestRevision) return;
+        pushed = payload;
+        refreshStatus();
       }),
     ].map(sub => sub.catch(() => null));
 

@@ -1,0 +1,126 @@
+//! One hidden top-level window receives broadcast display messages. Hook
+//! callbacks only enqueue work; never inspect SQLite inside a WinEvent callback.
+#[cfg(windows)]
+pub(crate) use pump::{start, wake};
+
+#[cfg(not(windows))]
+pub(crate) fn wake() {}
+#[cfg(not(windows))]
+pub(crate) fn start(app: tauri::AppHandle, db: crate::db::Database) {
+    let _ = crate::agent_stealth::foreground_observer(app.clone(), db.clone());
+    let _ = crate::t3code::foreground_observer(app.clone(), db);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        crate::reconcile_floating_ball_geometry(&app);
+    });
+}
+
+#[cfg(windows)]
+mod pump {
+    use std::{
+        ptr::{null, null_mut},
+        sync::atomic::{AtomicU32, Ordering},
+    };
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::{Accessibility::*, WindowsAndMessaging::*},
+    };
+    static THREAD: AtomicU32 = AtomicU32::new(0);
+    const CHECK: u32 = WM_APP + 1;
+    const DISPLAY: u32 = WM_APP + 2;
+    pub(crate) fn wake() {
+        let id = THREAD.load(Ordering::Acquire);
+        if id != 0 {
+            unsafe {
+                PostThreadMessageW(id, CHECK, 0, 0);
+            }
+        }
+    }
+
+    unsafe extern "system" fn event(
+        _: HWINEVENTHOOK,
+        kind: u32,
+        window: HWND,
+        object: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        if kind == EVENT_SYSTEM_FOREGROUND || (object == 0 && window == GetForegroundWindow()) {
+            wake();
+        }
+    }
+    unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
+        if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+            PostThreadMessageW(GetCurrentThreadId(), DISPLAY, 0, 0);
+        }
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+
+    pub(crate) fn start(app: tauri::AppHandle, db: crate::db::Database) {
+        let _ = std::thread::Builder::new()
+            .name("desktop-events".into())
+            .spawn(move || unsafe {
+                let mut native = crate::agent_stealth::foreground_observer(app.clone(), db.clone());
+                let mut t3 = crate::t3code::foreground_observer(app.clone(), db);
+                let class = WNDCLASSW {
+                    hInstance: GetModuleHandleW(null()),
+                    lpszClassName: windows_sys::w!("AipmDisplayEvents"),
+                    lpfnWndProc: Some(wnd),
+                    ..Default::default()
+                };
+                RegisterClassW(&class);
+                let window = CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    class.lpszClassName,
+                    null(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    null_mut(),
+                    class.hInstance,
+                    null(),
+                );
+                THREAD.store(GetCurrentThreadId(), Ordering::Release);
+                let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_NAMECHANGE].map(|e| {
+                    SetWinEventHook(e, e, null_mut(), Some(event), 0, 0, WINEVENT_OUTOFCONTEXT)
+                });
+                wake();
+                let mut msg = MSG::default();
+                let mut timer = 0;
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                    match msg.message {
+                        CHECK | WM_TIMER => {
+                            if timer != 0 {
+                                KillTimer(null_mut(), timer);
+                                timer = 0;
+                            }
+                            native();
+                            if t3() && msg.message == CHECK {
+                                timer = SetTimer(null_mut(), 0, 1510, None);
+                            }
+                        }
+                        DISPLAY => {
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                crate::reconcile_floating_ball_geometry(&handle)
+                            });
+                        }
+                        _ => {
+                            TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                }
+                THREAD.store(0, Ordering::Release);
+                for hook in hooks {
+                    UnhookWinEvent(hook);
+                }
+                DestroyWindow(window);
+            });
+    }
+}

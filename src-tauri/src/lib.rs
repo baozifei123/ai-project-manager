@@ -1,3 +1,6 @@
+mod radar_store;
+mod desktop_events;
+mod fs_event_hub;
 pub mod actions;
 pub mod agent_stealth;
 pub mod ai_discovery;
@@ -1386,43 +1389,6 @@ fn reconcile_floating_ball_geometry(app: &tauri::AppHandle) {
     let _ = set_floating_ball_expanded_state(app, expanded, rows, extra_h);
 }
 
-/// Lightweight display-topology watcher: detects monitor plug/unplug, sleep-wake rearrangement,
-/// or DPI scale changes and restores the floating ball to its anchored monitor automatically.
-fn start_floating_ball_monitor_watcher(app: tauri::AppHandle) {
-    let _ = std::thread::Builder::new()
-        .name("fb-monitor-topology-watcher".to_string())
-        .spawn(move || {
-            let fingerprint = |handle: &tauri::AppHandle| -> Vec<(Option<String>, i32, i32, u32, u32, i32)> {
-                let win = handle.get_webview_window("floating-ball");
-                collect_monitor_rects(handle, win.as_ref())
-                    .into_iter()
-                    .map(|m| {
-                        (
-                            m.name,
-                            m.x,
-                            m.y,
-                            m.width,
-                            m.height,
-                            (m.scale * 100.0).round() as i32,
-                        )
-                    })
-                    .collect()
-            };
-            let mut last_fp = fingerprint(&app);
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(4));
-                let cur_fp = fingerprint(&app);
-                if cur_fp != last_fp {
-                    last_fp = cur_fp;
-                    let handle = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        reconcile_floating_ball_geometry(&handle);
-                    });
-                }
-            }
-        });
-}
-
 pub fn sync_floating_ball(app: &tauri::AppHandle, enabled: bool) {
     refresh_tray_floating_ball_label(app, enabled);
     if enabled {
@@ -1921,6 +1887,7 @@ pub fn run() {
             app.manage(AppPaths { db_path });
             database.start_maintenance(app.handle().clone());
             app.manage(database);
+            radar_store::start(app.handle().clone());
 
             // Build system tray
             let initial_global_hidden = agent_stealth::inspect_agent_stealth_state()
@@ -2034,16 +2001,8 @@ pub fn run() {
             // Pre-warm hidden Spotlight window so Alt+Space opens instantaneously
             let _ = ensure_spotlight_window(app.handle());
             sync_floating_ball(app.handle(), initial_settings.floating_ball_enabled);
-            start_floating_ball_monitor_watcher(app.handle().clone());
             if let Some(db_state) = app.try_state::<Database>() {
-                agent_stealth::start_native_agent_view_read_watcher(
-                    app.handle().clone(),
-                    db_state.inner().clone(),
-                );
-                t3code::start_t3_foreground_read_watcher(
-                    app.handle().clone(),
-                    db_state.inner().clone(),
-                );
+                desktop_events::start(app.handle().clone(), db_state.inner().clone());
                 mcp_health::start_monitor(app.handle().clone(), db_state.inner().clone());
                 agent_stealth::start_stealth_fs_watcher(app.handle().clone());
                 agent_stealth::start_auto_hibernate_scheduler(app.handle().clone());
@@ -2376,6 +2335,7 @@ pub fn run() {
             commands::extract_t3_thread_summary,
             commands::get_t3_context_alert_watermarks,
             commands::save_t3_context_alert_watermarks,
+            commands::get_engine_radar,
             commands::get_t3_floating_ball_snapshot,
             commands::get_codex_floating_ball_snapshot,
             commands::focus_t3_app_window,

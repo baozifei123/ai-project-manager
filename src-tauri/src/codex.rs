@@ -2073,13 +2073,13 @@ pub fn extract_codex_session_summary(
     })
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CodexFloatingBallSnapshot {
     pub sessions: Vec<CodexFloatingBallSession>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CodexFloatingBallSession {
     pub id: String,

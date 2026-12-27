@@ -738,6 +738,22 @@ pub(super) fn load_t3_provider_thread_contexts(
     HashMap<String, ProviderThreadContextInfo>,
     HashMap<String, ProviderThreadContextInfo>,
 ) {
+    provider_contexts_and_ids(conn, &mut Vec::new())
+}
+
+pub(super) struct HostedProvider {
+    pub thread: String,
+    pub native: String,
+    pub updated: String,
+    pub active: bool,
+}
+
+pub(super) fn provider_contexts_and_ids(
+    conn: &Connection, hosted: &mut Vec<HostedProvider>,
+) -> (
+    HashMap<String, ProviderThreadContextInfo>,
+    HashMap<String, ProviderThreadContextInfo>,
+) {
     let mut by_pt_id: HashMap<String, ProviderThreadContextInfo> = HashMap::new();
     let mut latest_by_thread: HashMap<String, ProviderThreadContextInfo> = HashMap::new();
     if !table_exists(conn, "orchestration_v2_projection_provider_threads") {
@@ -764,8 +780,11 @@ pub(super) fn load_t3_provider_thread_contexts(
     } else {
         "''"
     };
+    let active = if table_has_column(conn, "orchestration_v2_projection_provider_threads", "status") {
+        "status IN ('running','active','ready')"
+    } else { "0" };
     let sql = format!(
-        "SELECT {pt_expr}, thread_id, {updated_expr}, payload_json
+        "SELECT {pt_expr}, thread_id, {updated_expr}, payload_json, {active}
          FROM orchestration_v2_projection_provider_threads
          WHERE thread_id IS NOT NULL"
     );
@@ -777,9 +796,10 @@ pub(super) fn load_t3_provider_thread_contexts(
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2).unwrap_or_default(),
                 r.get::<_, String>(3).unwrap_or_default(),
+                r.get::<_, bool>(4).unwrap_or(false),
             ))
         }) {
-            for (pt_id, tid, updated_at, pj) in rows.flatten() {
+            for (pt_id, tid, updated_at, pj, active) in rows.flatten() {
                 let parsed: Value = serde_json::from_str(&pj).unwrap_or(Value::Null);
                 let ctx = parsed.get("contextUsage");
                 let used_tokens = ctx
@@ -797,6 +817,9 @@ pub(super) fn load_t3_provider_thread_contexts(
                 let (awaited_background_task_count, awaited_background_task_label) =
                     extract_awaited_background_tasks(&parsed);
 
+                if let Some(native) = &native_id {
+                    hosted.push(HostedProvider { thread: tid.clone(), native: native.clone(), updated: updated_at.clone(), active });
+                }
                 let info = ProviderThreadContextInfo {
                     provider_thread_id: pt_id.clone(),
                     used_tokens,

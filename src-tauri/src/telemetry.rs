@@ -4797,12 +4797,12 @@ pub fn start_telemetry_watcher_and_prewarm(db: Database, app_handle: Option<taur
 
     // 2. Event-driven OS file watcher for zero-syscall desktop queries
     std::thread::spawn(move || {
-        use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+        use notify::{Event, RecursiveMode};
         use std::sync::mpsc;
         use tauri::Emitter;
 
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-        let Ok(mut watcher) = RecommendedWatcher::new(tx, Config::default()) else {
+        let Ok(mut watcher) = crate::fs_event_hub::Subscription::new(tx) else {
             return;
         };
 

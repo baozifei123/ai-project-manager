@@ -964,7 +964,7 @@ export function App() {
     let unlistenErr: (() => void) | null = null;
     listen<StealthActionReport | null>("agent-stealth-changed", (event) => {
       const rep = event.payload;
-      loadStealthOverview(true);
+      if (document.visibilityState === "visible") loadStealthOverview(true);
       if (rep && typeof rep === "object" && typeof rep.message === "string" && rep.message) {
         pushToast(
           rep.message,
@@ -993,6 +993,7 @@ export function App() {
     }).then(fn=>{if(disposed)fn();else unlistenArchive=fn;});
     let unlistenArchive: (()=>void) | undefined;
     listen("t3-state-changed", () => {
+      if (document.visibilityState !== "visible") return;
       retry();
       invalidateT3OverviewCache();
       if (t3Timer !== null) window.clearTimeout(t3Timer);

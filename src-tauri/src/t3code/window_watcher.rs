@@ -603,67 +603,64 @@ fn get_foreground_t3_window_title_and_idle(
 /// directly inside the T3 Code desktop window (foreground focus + >=1.5s dwell + anti-AFK input
 /// check) and stamps `t3:<thread_id>` in `session_read_watermarks` so the floating ball clears
 /// automatically without requiring a click inside the floating ball.
-pub fn start_t3_foreground_read_watcher(app: tauri::AppHandle, db: crate::db::Database) {
-    let _ = std::thread::Builder::new()
-        .name("t3-foreground-read-watcher".to_string())
-        .spawn(move || {
-            let mut tracker = T3ForegroundReadTracker::new();
-            let mut pid_cache: Option<(u32, bool)> = None;
-            loop {
-                std::thread::sleep(Duration::from_millis(500));
-                let fg = get_foreground_t3_window_title_and_idle(&mut pid_cache);
-                let now = Instant::now();
-                let maybe_title = match fg.as_ref() {
-                    Some((title, idle_ms)) => tracker.observe(Some(title.as_str()), *idle_ms, now),
-                    None => tracker.observe(None, 0, now),
-                };
-                let Some(raw_title) = maybe_title else {
-                    continue;
-                };
+pub(crate) fn foreground_observer(app: tauri::AppHandle, db: crate::db::Database) -> impl FnMut() -> bool {
+    let mut tracker = T3ForegroundReadTracker::new();
+    let mut pid_cache: Option<(u32, bool)> = None;
+    move || {
+        let fg = get_foreground_t3_window_title_and_idle(&mut pid_cache);
+        let active = fg.as_ref().is_some_and(|(_,idle)| *idle < T3_FG_MAX_USER_IDLE_MS);
+        let now = Instant::now();
+        let maybe_title = match fg.as_ref() {
+            Some((title, idle_ms)) => tracker.observe(Some(title.as_str()), *idle_ms, now),
+            None => tracker.observe(None, 0, now),
+        };
+        let Some(raw_title) = maybe_title else {
+            return active;
+        };
 
-                let home_override = db
-                    .get_settings()
-                    .ok()
-                    .map(|s| s.t3code_home_path.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                let Ok((baseline_at, watermarks)) = db.get_unread_watermarks() else {
-                    continue;
-                };
-                let Ok(snap) = get_t3_floating_ball_snapshot(
-                    home_override.as_deref(),
-                    &baseline_at,
-                    &watermarks,
-                ) else {
-                    continue;
-                };
-                if snap.unread_count == 0 {
-                    continue;
-                }
+        let home_override = db
+            .get_settings()
+            .ok()
+            .map(|s| s.t3code_home_path.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let Ok((baseline_at, watermarks)) = db.get_unread_watermarks() else {
+            return active;
+        };
+        let Ok(snap) = get_t3_floating_ball_snapshot(
+            home_override.as_deref(),
+            &baseline_at,
+            &watermarks,
+        ) else {
+            return active;
+        };
+        if snap.unread_count == 0 {
+            return active;
+        }
 
-                let Some(matched) =
-                    resolve_unique_unread_t3_session_for_window_title(&raw_title, &snap.sessions)
-                else {
-                    continue;
-                };
-                if is_within_manual_unread_grace(
-                    matched.marked_unread_at.as_deref(),
-                    Utc::now().timestamp_millis(),
-                ) {
-                    continue;
-                }
-                if !tracker.should_mark(&matched.thread_id, &matched.updated_at) {
-                    continue;
-                }
+        let Some(matched) =
+            resolve_unique_unread_t3_session_for_window_title(&raw_title, &snap.sessions)
+        else {
+            return active;
+        };
+        if is_within_manual_unread_grace(
+            matched.marked_unread_at.as_deref(),
+            Utc::now().timestamp_millis(),
+        ) {
+            return active;
+        }
+        if !tracker.should_mark(&matched.thread_id, &matched.updated_at) {
+            return active;
+        }
 
-                let wm_key = format!("t3:{}", matched.thread_id.to_lowercase());
-                let now_iso = Utc::now().to_rfc3339();
-                let mark_ts = max_ts(&now_iso, &matched.updated_at).to_string();
-                if db.mark_agent_sessions_read(&[wm_key], &mark_ts).is_ok() {
-                    tracker.record_marked(&matched.thread_id, &matched.updated_at);
-                    let _ = app.emit("t3-state-changed", ());
-                }
-            }
-        });
+        let wm_key = format!("t3:{}", matched.thread_id.to_lowercase());
+        let now_iso = Utc::now().to_rfc3339();
+        let mark_ts = max_ts(&now_iso, &matched.updated_at).to_string();
+        if db.mark_agent_sessions_read(&[wm_key], &mark_ts).is_ok() {
+            tracker.record_marked(&matched.thread_id, &matched.updated_at);
+            let _ = app.emit("t3-state-changed", ());
+        }
+        active
+    }
 }
 
 /// Percent-encode a single URI path segment per RFC 3986 (preserving unreserved `[A-Za-z0-9._~-]`).
