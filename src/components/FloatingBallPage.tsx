@@ -456,7 +456,7 @@ export function FloatingBallPage() {
           const claudeVisible = claudeEnabled ? snapshot.claude : [];
           const agyList = agyEnabled ? snapshot.agy : [];
           const t3Sessions = t3Enabled ? (t3Snap?.sessions ?? []) : [];
-          const orcaSessions = (orcaSnap?.sessions ?? []).map(o => ({
+          const orcaSessions = (orcaEnabled ? (orcaSnap?.sessions ?? []) : []).map(o => ({
             ...orcaBallStatus(o),
             id: o.orcaSessionId,
             markReadId: `orca:${o.orcaSessionId}`,

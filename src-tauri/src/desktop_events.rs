@@ -58,12 +58,71 @@ mod pump {
         DefWindowProcW(hwnd, msg, w, l)
     }
 
+    fn is_orca_pid(pid: u32) -> bool {
+        use std::path::Path;
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        };
+        if pid == 0 {
+            return false;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut buf = [0u16; 512];
+            let mut size = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size);
+            CloseHandle(handle);
+            if ok == 0 || size == 0 {
+                return false;
+            }
+            let full = String::from_utf16_lossy(&buf[..size as usize]);
+            Path::new(&full)
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("orca.exe"))
+                .unwrap_or(false)
+        }
+    }
+
+    fn orca_foreground_observer(app: tauri::AppHandle) -> impl FnMut() {
+        use tauri::Emitter;
+        let mut pid_cache: Option<(u32, bool)> = None;
+        let mut was_orca = false;
+        move || unsafe {
+            let hwnd = GetForegroundWindow();
+            let is_orca = if hwnd.is_null() {
+                false
+            } else {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                match pid_cache {
+                    Some((cached_pid, cached)) if cached_pid == pid => cached,
+                    _ => {
+                        let matched = is_orca_pid(pid);
+                        pid_cache = Some((pid, matched));
+                        matched
+                    }
+                }
+            };
+            if is_orca != was_orca {
+                was_orca = is_orca;
+                let _ = app.emit("orca-window-activity", ());
+            }
+        }
+    }
+
     pub(crate) fn start(app: tauri::AppHandle, db: crate::db::Database) {
         let _ = std::thread::Builder::new()
             .name("desktop-events".into())
             .spawn(move || unsafe {
                 let mut native = crate::agent_stealth::foreground_observer(app.clone(), db.clone());
                 let mut t3 = crate::t3code::foreground_observer(app.clone(), db);
+                let mut orca_fg = orca_foreground_observer(app.clone());
                 let class = WNDCLASSW {
                     hInstance: GetModuleHandleW(null()),
                     lpszClassName: windows_sys::w!("AipmDisplayEvents"),
@@ -100,6 +159,7 @@ mod pump {
                                 timer = 0;
                             }
                             native();
+                            orca_fg();
                             if t3() && msg.message == CHECK {
                                 timer = SetTimer(null_mut(), 0, 1510, None);
                             }

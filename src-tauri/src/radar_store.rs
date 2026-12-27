@@ -124,7 +124,68 @@ impl EngineRadarStore {
 struct Inputs {
     stealth: Option<agent_stealth::AgentStealthOverview>,
     orca: Option<orca::OrcaFloatingBallSnapshot>,
+    last_orca_fetch: Option<Instant>,
     codex: Option<codex::CodexFloatingBallSnapshot>,
+}
+
+struct RadarWake(Mutex<mpsc::Sender<&'static str>>);
+
+const ORCA_ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const ORCA_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(10);
+const ORCA_OFFLINE_POLL_INTERVAL: Duration = Duration::from_secs(20);
+const ORCA_WINDOW_WAKE_DEBOUNCE: Duration = Duration::from_millis(500);
+const ORCA_NATIVE_HINT_DEBOUNCE: Duration = Duration::from_millis(1_500);
+
+fn next_orca_poll_interval(
+    enabled_and_visible: bool,
+    snap: Option<&orca::OrcaFloatingBallSnapshot>,
+) -> Option<Duration> {
+    if !enabled_and_visible {
+        return None;
+    }
+    let Some(s) = snap else {
+        return Some(ORCA_ACTIVE_POLL_INTERVAL);
+    };
+    if !s.online {
+        return Some(ORCA_OFFLINE_POLL_INTERVAL);
+    }
+    if s.live_count > 0 {
+        Some(ORCA_ACTIVE_POLL_INTERVAL)
+    } else {
+        Some(ORCA_IDLE_POLL_INTERVAL)
+    }
+}
+
+fn should_reload_orca(
+    dirty: &HashSet<&str>,
+    has_cached: bool,
+    online: bool,
+    since_last_fetch: Option<Duration>,
+) -> bool {
+    if !has_cached || dirty.is_empty() {
+        return true;
+    }
+    if dirty.iter().any(|v| {
+        matches!(
+            *v,
+            "orca-state-changed"
+                | "orca-poll-tick"
+                | "settings-changed"
+                | "archive-changed"
+                | "floating-ball-show-orca-changed"
+        )
+    }) {
+        return true;
+    }
+    if dirty.contains("orca-window-activity") {
+        return since_last_fetch.is_none_or(|d| d >= ORCA_WINDOW_WAKE_DEBOUNCE);
+    }
+    if online
+        && (dirty.contains("agent-stealth-changed") || dirty.contains("telemetry-dirty"))
+    {
+        return since_last_fetch.is_none_or(|d| d >= ORCA_NATIVE_HINT_DEBOUNCE);
+    }
+    false
 }
 
 fn project(
@@ -164,12 +225,18 @@ fn project(
     }
     if enabled("orca") && settings.floating_ball_show_orca {
         let cli = settings.orca_cli_path.trim();
-        if inputs.orca.is_none() || reload("orca-state-changed") {
+        let cached_online = inputs.orca.as_ref().is_none_or(|s| s.online);
+        let since_last = inputs.last_orca_fetch.map(|t| t.elapsed());
+        if should_reload_orca(dirty, inputs.orca.is_some(), cached_online, since_last) {
+            if dirty.contains("orca-window-activity") {
+                orca::invalidate_orca_overview_cache();
+            }
             inputs.orca = Some(orca::get_orca_floating_ball_snapshot(
                 db,
                 (!cli.is_empty()).then_some(cli),
                 &db.list_projects()?,
             ));
+            inputs.last_orca_fetch = Some(Instant::now());
         }
         let mut snap = inputs.orca.clone().unwrap_or_default();
         ownership.linked = snap
@@ -180,6 +247,9 @@ fn project(
             .collect();
         ownership.main = std::mem::take(&mut snap.main_worktree_fingerprints);
         out.orca = Some(snap);
+    } else {
+        inputs.orca = None;
+        inputs.last_orca_fetch = None;
     }
     if enabled("claude") || enabled("agy") {
         if inputs.stealth.is_none() || reload("agent-stealth-changed") {
@@ -265,7 +335,13 @@ fn project(
 }
 
 pub(crate) fn refresh(app: &tauri::AppHandle) -> Result<serde_json::Value, String> {
-    update(app, &HashSet::new())
+    let result = update(app, &HashSet::new())?;
+    if let Some(wake) = app.try_state::<RadarWake>() {
+        if let Ok(tx) = wake.0.lock() {
+            let _ = tx.send("radar-rearm");
+        }
+    }
+    Ok(result)
 }
 
 fn update(app: &tauri::AppHandle, dirty: &HashSet<&str>) -> Result<serde_json::Value, String> {
@@ -295,15 +371,41 @@ fn visible(app: &tauri::AppHandle, label: &str) -> Option<tauri::WebviewWindow> 
         .filter(|w| w.is_visible().unwrap_or(false))
 }
 
+fn compute_orca_poll_wait(app: &tauri::AppHandle) -> Option<Duration> {
+    let any_visible = visible(app, "floating-ball").is_some() || visible(app, "main").is_some();
+    if !any_visible {
+        return None;
+    }
+    let db = app.state::<Database>();
+    let settings = db.get_settings().ok()?;
+    let orca_enabled = settings.enabled_ai_engines.iter().any(|e| e == "orca")
+        && settings.floating_ball_show_orca;
+    if !orca_enabled {
+        return None;
+    }
+    let state = app.state::<Mutex<EngineRadarStore>>();
+    let store = state.lock().ok()?;
+    let interval = next_orca_poll_interval(true, store.inputs.orca.as_ref())?;
+    let remaining = store
+        .inputs
+        .last_orca_fetch
+        .map(|t| interval.saturating_sub(t.elapsed()))
+        .unwrap_or(interval);
+    Some(remaining.max(Duration::from_millis(250)))
+}
+
 pub(crate) fn start(app: tauri::AppHandle) {
     app.manage(Mutex::new(EngineRadarStore::default()));
     let (tx, rx) = mpsc::channel();
+    app.manage(RadarWake(Mutex::new(tx.clone())));
     for event in [
         "agent-stealth-changed",
         "t3-state-changed",
         "orca-state-changed",
+        "orca-window-activity",
         "settings-changed",
         "floating-ball-show-t3-changed",
+        "floating-ball-show-orca-changed",
         "archive-changed",
         "telemetry-dirty",
     ] {
@@ -314,21 +416,125 @@ pub(crate) fn start(app: tauri::AppHandle) {
             }
         });
     }
-    std::thread::spawn(move || {
-        while let Ok(first) = rx.recv() {
-            let mut dirty = HashSet::from([first]);
-            let now = Instant::now();
-            while now.elapsed() < Duration::from_secs(1) {
-                let Ok(event) = rx.recv_timeout(Duration::from_millis(120)) else {
-                    break;
-                };
+    std::thread::spawn(move || loop {
+        let first = match compute_orca_poll_wait(&app) {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(ev) => ev,
+                Err(mpsc::RecvTimeoutError::Timeout) => "orca-poll-tick",
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(ev) => ev,
+                Err(_) => break,
+            },
+        };
+        if first == "radar-rearm" {
+            continue;
+        }
+        let mut dirty = HashSet::from([first]);
+        let now = Instant::now();
+        while now.elapsed() < Duration::from_secs(1) {
+            let Ok(event) = rx.recv_timeout(Duration::from_millis(120)) else {
+                break;
+            };
+            if event != "radar-rearm" {
                 dirty.insert(event);
             }
-            if visible(&app, "floating-ball").is_some() || visible(&app, "main").is_some() {
-                let _ = update(&app, &dirty);
-            }
+        }
+        if visible(&app, "floating-ball").is_some() || visible(&app, "main").is_some() {
+            let _ = update(&app, &dirty);
         }
     });
+}
+
+#[test]
+fn orca_adaptive_poll_and_wake_policy() {
+    let live_snap = orca::OrcaFloatingBallSnapshot {
+        online: true,
+        live_count: 1,
+        ..Default::default()
+    };
+    let idle_snap = orca::OrcaFloatingBallSnapshot {
+        online: true,
+        live_count: 0,
+        ..Default::default()
+    };
+    let offline_snap = orca::OrcaFloatingBallSnapshot {
+        online: false,
+        live_count: 0,
+        ..Default::default()
+    };
+
+    assert_eq!(next_orca_poll_interval(false, Some(&live_snap)), None);
+    assert_eq!(
+        next_orca_poll_interval(true, None),
+        Some(ORCA_ACTIVE_POLL_INTERVAL)
+    );
+    assert_eq!(
+        next_orca_poll_interval(true, Some(&live_snap)),
+        Some(ORCA_ACTIVE_POLL_INTERVAL)
+    );
+    assert_eq!(
+        next_orca_poll_interval(true, Some(&idle_snap)),
+        Some(ORCA_IDLE_POLL_INTERVAL)
+    );
+    assert_eq!(
+        next_orca_poll_interval(true, Some(&offline_snap)),
+        Some(ORCA_OFFLINE_POLL_INTERVAL)
+    );
+
+    // Explicit Orca events / poll ticks always reload
+    assert!(should_reload_orca(
+        &HashSet::from(["orca-poll-tick"]),
+        true,
+        true,
+        Some(Duration::from_millis(10))
+    ));
+    assert!(should_reload_orca(
+        &HashSet::from(["floating-ball-show-orca-changed"]),
+        true,
+        true,
+        Some(Duration::from_millis(10))
+    ));
+    // Foreground window transition honors 500ms debounce
+    assert!(!should_reload_orca(
+        &HashSet::from(["orca-window-activity"]),
+        true,
+        true,
+        Some(Duration::from_millis(200))
+    ));
+    assert!(should_reload_orca(
+        &HashSet::from(["orca-window-activity"]),
+        true,
+        true,
+        Some(Duration::from_millis(500))
+    ));
+    // Native engine writes wake Orca only when online and >= 1.5s elapsed
+    assert!(!should_reload_orca(
+        &HashSet::from(["agent-stealth-changed"]),
+        true,
+        true,
+        Some(Duration::from_millis(900))
+    ));
+    assert!(should_reload_orca(
+        &HashSet::from(["agent-stealth-changed"]),
+        true,
+        true,
+        Some(Duration::from_millis(1_500))
+    ));
+    assert!(!should_reload_orca(
+        &HashSet::from(["agent-stealth-changed"]),
+        true,
+        false,
+        Some(Duration::from_secs(10))
+    ));
+    // Unrelated T3 events do not force extra Orca reloads
+    assert!(!should_reload_orca(
+        &HashSet::from(["t3-state-changed"]),
+        true,
+        true,
+        Some(Duration::from_secs(10))
+    ));
 }
 
 #[test]

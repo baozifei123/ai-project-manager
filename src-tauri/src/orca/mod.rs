@@ -29,6 +29,7 @@ pub(crate) const ORCA_READ_TIMEOUT_MS: u64 = 6_000;
 /// Default timeout for mutating / launch `orca --json` CLI invocations.
 pub(crate) const ORCA_ACTION_TIMEOUT_MS: u64 = 12_000;
 /// Short in-memory TTL cache to deduplicate concurrent main-window + floating-ball polls.
-pub(crate) const ORCA_OVERVIEW_CACHE_TTL_MS: u64 = 4_000;
+/// Kept at 1.5s so event-driven wake-ups and 3s active radar ticks never hit stale snapshots.
+pub(crate) const ORCA_OVERVIEW_CACHE_TTL_MS: u64 = 1_500;
 /// Cache TTL for `orca repo list --json` primary path lookup.
 pub(crate) const ORCA_REPO_CACHE_TTL_MS: u64 = 300_000;
