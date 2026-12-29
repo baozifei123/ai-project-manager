@@ -2414,6 +2414,12 @@ pub struct ProjectAgyProfile {
     pub dormant_cc_switch_mcps: Vec<AgySyncableClaudeMcp>,
     pub legacy_project_mcp_count: usize,
     pub legacy_project_mcp_path: Option<String>,
+    #[serde(default)]
+    pub needs_plugin_migration: bool,
+    #[serde(default)]
+    pub legacy_disabled_count: usize,
+    #[serde(default)]
+    pub project_mcp_plugin_name: String,
     pub project_mcp_plugin_path: String,
     pub project_mcp_plugin_enabled: bool,
     pub project_mcp_git_excluded: bool,

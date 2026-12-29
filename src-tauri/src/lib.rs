@@ -2307,6 +2307,8 @@ pub fn run() {
             commands::toggle_agy_mcp_server,
             commands::sync_claude_skills_to_agy,
             commands::migrate_legacy_agy_project_mcps,
+            commands::clean_agy_disabled,
+            commands::set_mcp_git_excluded,
             commands::sync_selected_claude_mcps_to_agy,
             commands::toggle_agy_global_skill_exclude,
             commands::add_agy_skills_manifest_entry,

@@ -2975,35 +2975,35 @@ pub fn remove_agy_project_skill(
 }
 
 #[tauri::command]
-pub fn upsert_agy_mcp_server(
+pub async fn upsert_agy_mcp_server(
     project_path: String,
     scope: String,
     name: String,
     config_json: serde_json::Value,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    antigravity::upsert_agy_mcp_server_at(&home, &project_path, &scope, &name, &config_json)
+    run_blocking(move || antigravity::upsert_agy_mcp_server_at(&home, &project_path, &scope, &name, &config_json)).await
 }
 
 #[tauri::command]
-pub fn remove_agy_mcp_server(
+pub async fn remove_agy_mcp_server(
     project_path: String,
     scope: String,
     name: String,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    antigravity::remove_agy_mcp_server_at(&home, &project_path, &scope, &name)
+    run_blocking(move || antigravity::remove_agy_mcp_server_at(&home, &project_path, &scope, &name)).await
 }
 
 #[tauri::command]
-pub fn toggle_agy_mcp_server(
+pub async fn toggle_agy_mcp_server(
     project_path: String,
     scope: String,
     name: String,
     enabled: bool,
 ) -> Result<(), String> {
     let home = antigravity::home_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    antigravity::toggle_agy_mcp_server_at(&home, &project_path, &scope, &name, enabled)
+    run_blocking(move || antigravity::toggle_agy_mcp_server_at(&home, &project_path, &scope, &name, enabled)).await
 }
 
 #[tauri::command]
@@ -3023,7 +3023,29 @@ pub async fn run_agy_plugin_action(
 pub async fn migrate_legacy_agy_project_mcps(
     project_path: String,
 ) -> Result<AgySyncReport, String> {
-    run_blocking(move || antigravity::migrate_legacy_agy_project_mcps_at(&project_path)).await
+    let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
+    run_blocking(move || antigravity::migrate_legacy_agy_project_mcps_at(&home,&project_path)).await
+}
+
+#[tauri::command]
+pub async fn clean_agy_disabled(project_path:String)->Result<(),String>{
+    let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
+    run_blocking(move || antigravity::clean_legacy_disabled_at(&home,&project_path)).await
+}
+
+#[tauri::command]
+pub async fn set_mcp_git_excluded(project_path:String,engine:String,excluded:bool)->Result<(),String>{
+    run_blocking(move || {
+        let rule=match engine.as_str(){
+            "agy"=>antigravity::plugin_rule(&project_path),
+            "codex"=>".codex/config.toml".into(),
+            _=>return Err("不支持的引擎".into())
+        };
+        let dir=std::path::Path::new(&project_path);
+        if !antigravity::set_git_exclude_rule(dir,&rule,excluded)?{return Err("未找到 Git 仓库".into())}
+        if antigravity::is_agy_git_excluded(dir,&rule)!=excluded{return Err("请检查手动添加的 Git 排除规则".into())}
+        Ok(())
+    }).await
 }
 
 #[tauri::command]

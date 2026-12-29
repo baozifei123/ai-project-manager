@@ -118,6 +118,7 @@ pub fn module_help(module: &str) -> &'static str {
             r#"aipm ai - 项目 AI 配置画像、更新雷达与资产治理体检
 
 子命令:
+  clean-agy-disabled <project>  将项目与全局的无效 disabled 标记迁入本机快照
   profile       [<id|name|path>] [--engine all|claude|agy|codex]
   check-updates [--refresh]
   assets-audit  [--kind all|skills|mcps] [--refresh] [--json]

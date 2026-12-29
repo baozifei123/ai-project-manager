@@ -1567,6 +1567,9 @@ export interface ProjectAgyProfile {
   dormantCcSwitchMcps: AgySyncableClaudeMcp[];
   legacyProjectMcpCount: number;
   legacyProjectMcpPath: string | null;
+  projectMcpPluginName: string;
+  needsPluginMigration: boolean;
+  legacyDisabledCount: number;
   projectMcpPluginPath: string;
   projectMcpPluginEnabled: boolean;
   projectMcpGitExcluded: boolean;

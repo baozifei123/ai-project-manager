@@ -384,7 +384,7 @@ export function AgyMcpPane({
                 title: `移除 Antigravity MCP「${m.name}」`,
                 description: `将从 ${
                   scope === "project"
-                    ? ".agents/plugins/project-mcps/mcp_config.json"
+                    ? `${profile.projectMcpPluginPath}\\mcp_config.json`
                     : "~/.gemini/config/mcp_config.json"
                 } 移除该 MCP（自动备份 .ai-pm.bak）。`,
                 confirmLabel: "移除",
@@ -407,6 +407,16 @@ export function AgyMcpPane({
 
   return (
     <div className="space-y-4">
+      {profile.legacyDisabledCount > 0 && (
+        <div className="rounded-lg bg-rose-500/10 p-3 text-xs text-rose-600">
+          AGY 不识别 disabled: true，项目或全局中有 {profile.legacyDisabledCount} 项实际仍在生效。
+          <button disabled={busy} className="ml-2 underline" onClick={() => api.cleanAgyDisabled(projectPath)
+            .then(() => onReload(true)).catch(e => onToast(String(e), "error"))}>移至本机停用快照</button>
+        </div>
+      )}
+      {profile.needsPluginMigration && <button className="text-xs text-amber-600" disabled={busy} onClick={handleMigrateLegacy}>
+        检测到旧版共享插件名，迁移至本项目独立目录
+      </button>}
       {/* Legacy .agents/mcp_config.json migration alert */}
       {profile.legacyProjectMcpCount > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs">
@@ -418,7 +428,7 @@ export function AgyMcpPane({
               </p>
               <p className="mt-0.5 text-[11px] text-amber-800/90 dark:text-amber-300/90">
                 Antigravity 不会直接加载 <code className="font-mono">.agents/mcp_config.json</code>，项目级 MCP 必须打包在{" "}
-                <code className="font-mono">.agents/plugins/project-mcps/</code> 插件包中才会真正启动生效。
+                <code className="font-mono">.agents/plugins/{profile.projectMcpPluginName}/</code> 插件包中才会真正启动生效。
               </p>
             </div>
           </div>
@@ -517,7 +527,7 @@ export function AgyMcpPane({
                 本机 cc-switch 休眠 MCP 库（~/.cc-switch/cc-switch.db · 尚未接入 AGY 共 {dormantList.length} 个）
               </h3>
               <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                支持单条或整组一键启用；含凭据的服务写入项目插件包时将自动加入{" "}
+                支持单条或整组一键启用；写入项目插件包时将自动加入{" "}
                 <code className="font-mono">.git/info/exclude</code> 防止 Key 误提交。
               </p>
             </div>
@@ -738,7 +748,7 @@ export function AgyMcpPane({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--text-muted)]">
                   {mcpScope === "project"
-                    ? "写入 .agents/plugins/project-mcps/mcp_config.json（自动维护 plugin.json）"
+                    ? `写入 .agents/plugins/${profile.projectMcpPluginName}/mcp_config.json（自动维护 plugin.json）`
                     : "写入 ~/.gemini/config/mcp_config.json（同时作用于 agy CLI / 桌面端 / T3 内置 Antigravity）"}
                 </span>
                 <div className="flex items-center gap-2">
@@ -769,8 +779,13 @@ export function AgyMcpPane({
               <div className="flex flex-wrap items-center gap-2">
                 <Plug className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                  项目专属 MCP（.agents/plugins/project-mcps/ · {filteredProject.length}）
+                  项目专属 MCP（.agents/plugins/{profile.projectMcpPluginName}/ · {filteredProject.length}）
                 </h3>
+                {!profile.needsPluginMigration && <button className="text-xs underline" disabled={busy}
+                  onClick={() => api.setMcpGitExcluded(projectPath, "agy", !profile.projectMcpGitExcluded)
+                    .then(() => onReload(true)).catch(e => onToast(String(e), "error"))}>
+                  {profile.projectMcpGitExcluded ? "解除排除以共享" : "加入本机排除"}
+                </button>}
                 {profile.projectMcpGitExcluded && (
                   <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                     <ShieldCheck className="h-2.5 w-2.5" />
@@ -791,7 +806,7 @@ export function AgyMcpPane({
                     onClick={async () => {
                       onBusyChange(true);
                       try {
-                        const msg = await api.toggleAgyPluginConfig("project-mcps", true);
+                        const msg = await api.toggleAgyPluginConfig(profile.projectMcpPluginName, true);
                         onToast(msg, "success");
                         await onReload(true);
                       } catch (err) {
@@ -802,7 +817,7 @@ export function AgyMcpPane({
                     }}
                     className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700"
                   >
-                    重新启用 project-mcps 插件
+                    重新启用 {profile.projectMcpPluginName} 插件
                   </button>
                 )}
                 {profile.projectMcpDetails.length > 0 && (
@@ -932,7 +947,7 @@ export function AgyMcpPane({
             onSelect: () => {
               const targetPath =
                 scope === "project"
-                  ? `${profile.projectMcpPluginPath}\\.mcp.json`
+                  ? `${profile.projectMcpPluginPath}\\mcp_config.json`
                   : profile.behavior.configJsonPath.replace(
                       /config\.json$/i,
                       "mcp_config.json"
@@ -969,7 +984,7 @@ export function AgyMcpPane({
                   title: `删除 Antigravity ${scope === "project" ? "项目" : "全局"} MCP「${m.name}」`,
                   description:
                     scope === "project"
-                      ? `将从 .agents/plugins/project-mcps/.mcp.json 移除「${m.name}」。`
+                      ? `将从 ${profile.projectMcpPluginPath}\\mcp_config.json 移除「${m.name}」。`
                       : `将从 ~/.gemini/config/mcp_config.json 移除「${m.name}」（影响所有 Antigravity 工作区）。`,
                   confirmLabel: "删除",
                   danger: true,

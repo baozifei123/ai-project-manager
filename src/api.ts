@@ -1058,6 +1058,9 @@ export const api = {
     }),
   syncClaudeSkillsToAgy: (projectPath: string) =>
     invoke<AgySyncReport>("sync_claude_skills_to_agy", { projectPath }),
+  cleanAgyDisabled: (projectPath: string) => invoke<void>("clean_agy_disabled", { projectPath }),
+  setMcpGitExcluded: (projectPath: string, engine: "agy" | "codex", excluded: boolean) =>
+    invoke<void>("set_mcp_git_excluded", { projectPath, engine, excluded }),
   migrateLegacyAgyProjectMcps: (projectPath: string) =>
     invoke<AgySyncReport>("migrate_legacy_agy_project_mcps", { projectPath }),
   syncSelectedClaudeMcpsToAgy: (

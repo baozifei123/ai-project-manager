@@ -196,7 +196,7 @@ export function AgyMcpSyncModal({
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                项目插件包 (.agents/plugins/project-mcps)
+                项目插件包 (项目独立目录)
               </button>
               <button
                 type="button"
@@ -353,9 +353,7 @@ export function AgyMcpSyncModal({
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
                 你勾选的项目中包含带 <code className="font-mono">env</code> 或{" "}
-                <code className="font-mono">headers</code> 凭据的 MCP。如果写入项目目录{" "}
-                <code className="font-mono">.agents/plugins/project-mcps/</code>，提交 Git
-                前请注意添加到 <code className="font-mono">.gitignore</code>，或改为同步到「全局」。
+                <code className="font-mono">headers</code> 凭据的 MCP。项目插件目录会自动加入 Git 本地排除，请勿提交凭据。
               </span>
             </div>
           )}
@@ -365,7 +363,7 @@ export function AgyMcpSyncModal({
         <div className="flex items-center justify-between border-t border-[var(--border-hairline)] px-5 py-3">
           <span className="text-[11px] text-[var(--text-muted)]">
             {targetScope === "project"
-              ? "将自动生成 .agents/plugins/project-mcps/plugin.json 以确保 AGY 正确加载"
+              ? "将自动生成 项目独立插件的 plugin.json 以确保 AGY 正确加载"
               : "将安全写入 ~/.gemini/config/mcp_config.json（自动备份 .ai-pm.bak）"}
           </span>
           <div className="flex items-center gap-2">

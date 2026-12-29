@@ -8,6 +8,14 @@ use serde_json::{json, Value};
 
 pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> Result<(), String> {
     match sub {
+        "clean-agy-disabled" => {
+            let projects=db.list_projects()?;
+            let proj=require_project(&projects,args.positionals.first().map(String::as_str))?;
+            let home=antigravity::home_dir().ok_or("无法定位用户主目录")?;
+            antigravity::clean_legacy_disabled_at(&home,&proj.path)?;
+            print_output(as_json,&json!({"ok":true}),"已迁移项目及全局 AGY 停用项");
+            Ok(())
+        }
         "profile" | "show" | "status" => {
             let projects = db.list_projects()?;
             let target = args
@@ -75,6 +83,9 @@ pub fn handle_ai(db: &Database, sub: &str, args: &ParsedArgs, as_json: bool) -> 
                         p.hooks.len(),
                         p.plugins.len()
                     );
+                    if p.legacy_disabled_count>0 {
+                        agy_summary.push_str(&format!(" 警告：AGY 不识别 disabled: true，{} 项实际仍在生效，请运行 ai clean-agy-disabled <project>",p.legacy_disabled_count));
+                    }
                     agy_val = serde_json::to_value(&p).unwrap_or(Value::Null);
                 } else {
                     agy_val = json!({ "error": "无法定位用户主目录" });

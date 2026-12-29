@@ -1284,7 +1284,8 @@ pub fn clean_agy_conversations(conversation_ids: &[String]) -> Result<String, St
 // Project Antigravity AI Config (`GEMINI.md`, `.agents/`, `~/.gemini/config/`)
 // ============================================================================
 
-const AGY_PROJECT_MCP_PLUGIN_NAME: &str = "project-mcps";
+mod mcp;
+pub use mcp::*;
 const AGY_RULE_PER_FILE_CAP_BYTES: u64 = 24_000;
 const AGY_RULES_TOKEN_BUDGET: usize = 20_000;
 
@@ -1304,7 +1305,7 @@ pub fn agy_project_mcp_plugin_dir(project_path: &str) -> PathBuf {
     Path::new(project_path)
         .join(".agents")
         .join("plugins")
-        .join(AGY_PROJECT_MCP_PLUGIN_NAME)
+        .join(agy_project_mcp_plugin_name(project_path))
 }
 
 pub fn agy_project_mcp_config_path(project_path: &str) -> PathBuf {
@@ -1315,21 +1316,6 @@ pub fn agy_legacy_project_mcp_config_path(project_path: &str) -> PathBuf {
     Path::new(project_path)
         .join(".agents")
         .join("mcp_config.json")
-}
-
-fn ensure_project_mcp_plugin_manifest(project_path: &str) -> Result<(), String> {
-    let plugin_dir = agy_project_mcp_plugin_dir(project_path);
-    fs::create_dir_all(&plugin_dir)
-        .map_err(|e| format!("创建 .agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME} 目录失败: {e}"))?;
-    let manifest_path = plugin_dir.join("plugin.json");
-    if !manifest_path.is_file() {
-        let manifest = serde_json::json!({
-            "name": AGY_PROJECT_MCP_PLUGIN_NAME,
-            "description": "Project-scoped MCP servers managed by AI Project Manager"
-        });
-        write_json_atomically_with_backup(&manifest_path, &manifest, ".ai-pm.bak")?;
-    }
-    Ok(())
 }
 
 /// Lightweight pattern matcher for Antigravity `skills.json` `include_only` / `exclude` patterns.
@@ -1649,13 +1635,17 @@ fn read_mcp_details_from_file(
     let Some(obj) = root.get("mcpServers").and_then(Value::as_object) else {
         return Vec::new();
     };
+    mcp_details(obj,scope,plugin_name,false)
+}
+
+fn mcp_details(obj:&Map<String, Value>,scope:&str,plugin_name:Option<&str>,snapshot:bool)->Vec<AgyMcpServerDetail>{
     let mut items = Vec::new();
     for (name, val) in obj {
         let disabled = val
             .get("disabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let summary = summarize_mcp_entry(name, val, scope, !disabled);
+        let summary = summarize_mcp_entry(name, val, scope, !snapshot && !disabled);
         let command = val
             .get("command")
             .and_then(Value::as_str)
@@ -1962,7 +1952,7 @@ fn collect_all_agy_plugins(
             let (version, description, default_en, has_mcp, skills_count, has_hooks, has_rules) =
                 inspect_plugin_dir_capabilities(&dir);
             let enabled = plugin_overrides.get(&name).copied().unwrap_or(default_en);
-            let is_managed = name == AGY_PROJECT_MCP_PLUGIN_NAME;
+            let is_managed = name == "project-mcps" || name == agy_project_mcp_plugin_name(&proj_dir.to_string_lossy());
             if has_mcp && !is_managed {
                 let mut mcps =
                     read_mcp_details_from_file(&dir.join("mcp_config.json"), "plugin", Some(&name));
@@ -2312,20 +2302,24 @@ pub fn inspect_project_agy_profile_with_settings_at(
 
     // --- MCPs (Effective project plugin bundle + Global + Legacy detection + Other plugins) ---
     let plugin_overrides = read_config_json_plugin_overrides(home);
-    let project_mcp_plugin_enabled = plugin_overrides
-        .get(AGY_PROJECT_MCP_PLUGIN_NAME)
-        .copied()
-        .unwrap_or(true);
-    let project_mcp_path = agy_project_mcp_config_path(project_path);
+    let needs_plugin_migration = mcp::old_dir(project_path).is_dir();
+    let mut plugin_dir = agy_project_mcp_plugin_dir(project_path);
+    if !plugin_dir.is_dir() && needs_plugin_migration { plugin_dir = mcp::old_dir(project_path); }
+    let plugin_name = plugin_dir.file_name().unwrap().to_string_lossy().into_owned();
+    let project_mcp_plugin_enabled = plugin_overrides.get(&plugin_name).copied().unwrap_or(true);
     let legacy_project_mcp_path = agy_legacy_project_mcp_config_path(project_path);
     let global_mcp_path = agy_global_mcp_config_path_at(home);
-
-    let project_mcp_details = read_mcp_details_from_file(
-        &project_mcp_path,
-        "project",
-        Some(AGY_PROJECT_MCP_PLUGIN_NAME),
-    );
-    let global_mcp_details = read_mcp_details_from_file(&global_mcp_path, "global", None);
+    let mut project_mcp_details = mcp_details(&project_entries(project_path).unwrap_or_default(), "project", Some(&plugin_name),false);
+    let mut global_mcp_details = read_mcp_details_from_file(&global_mcp_path, "global", None);
+    let legacy_disabled_count = project_mcp_details.iter().chain(&global_mcp_details).filter(|m| !m.enabled).count();
+    for (list, key, scope, plugin) in [
+        (&mut project_mcp_details, path_key(project_path), "project", Some(plugin_name.as_str())),
+        (&mut global_mcp_details, "global".into(), "global", None)
+    ] {
+        for item in mcp_details(&disabled_entries(home,&key).unwrap_or_default(),scope,plugin,true) {
+            if !list.iter().any(|m|m.name==item.name){ list.push(item); }
+        }
+    }
     let legacy_project_mcps = read_mcp_details_from_file(&legacy_project_mcp_path, "legacy", None);
     let legacy_project_mcp_count = legacy_project_mcps.len();
     let legacy_path_opt = if legacy_project_mcp_count > 0 {
@@ -2455,7 +2449,7 @@ pub fn inspect_project_agy_profile_with_settings_at(
         build_dormant_cc_switch_mcps_for_agy_at(home, &agy_proj_names, &agy_global_names);
     let project_mcp_git_excluded = is_agy_git_excluded(
         proj_dir,
-        &format!(".agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/"),
+        &format!(".agents/plugins/{plugin_name}/"),
     );
 
     ProjectAgyProfile {
@@ -2477,7 +2471,10 @@ pub fn inspect_project_agy_profile_with_settings_at(
         dormant_cc_switch_mcps,
         legacy_project_mcp_count,
         legacy_project_mcp_path: legacy_path_opt,
-        project_mcp_plugin_path: normalize_display_path(&project_mcp_path.to_string_lossy()),
+        project_mcp_plugin_path: normalize_display_path(&plugin_dir.to_string_lossy()),
+        project_mcp_plugin_name: plugin_name,
+        needs_plugin_migration,
+        legacy_disabled_count,
         project_mcp_plugin_enabled,
         project_mcp_git_excluded,
         rules,
@@ -2810,36 +2807,13 @@ pub fn upsert_agy_mcp_server_at(
     if clean_name.is_empty() {
         return Err("MCP 名称不能为空".to_string());
     }
-    if scope == "project" {
-        ensure_project_mcp_plugin_manifest(project_path)?;
-    }
-    let cfg_path = agy_mcp_file_for_scope(home, project_path, scope)?;
-    let mut root: Value = if cfg_path.is_file() {
-        let raw = fs::read_to_string(&cfg_path)
-            .map_err(|e| format!("读取 mcp_config.json 失败: {e}"))?;
-        if raw.trim().is_empty() {
-            Value::Object(Map::new())
-        } else {
-            serde_json::from_str(&raw).map_err(|e| format!("mcp_config.json 格式无效: {e}"))?
-        }
-    } else {
-        Value::Object(Map::new())
-    };
-    let root_obj = root
-        .as_object_mut()
-        .ok_or_else(|| "mcp_config.json 根节点不是对象".to_string())?;
-    let servers = root_obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let servers_obj = servers
-        .as_object_mut()
-        .ok_or_else(|| "mcpServers 字段不是对象".to_string())?;
-
+    edit_mcps(home,project_path,scope,|servers_obj,disabled|{
+    if !config_json.is_object(){return Err("MCP 必须是 JSON 对象".into());}
     // Preserve existing env / headers / disabled flags when updating an existing entry
     // unless explicitly provided in config_json.
     let mut next_val = config_json.clone();
     if let (Some(old_obj), Some(new_obj)) = (
-        servers_obj.get(clean_name).and_then(Value::as_object),
+        servers_obj.get(clean_name).or_else(|| disabled.get(clean_name)).and_then(Value::as_object),
         next_val.as_object_mut(),
     ) {
         if !new_obj.contains_key("disabled") {
@@ -2865,63 +2839,27 @@ pub fn upsert_agy_mcp_server_at(
         }
     }
 
-    servers_obj.insert(clean_name.to_string(), next_val);
-    write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
-}
-
-pub fn remove_agy_mcp_server_at(
-    home: &Path,
-    project_path: &str,
-    scope: &str,
-    name: &str,
-) -> Result<(), String> {
-    let cfg_path = agy_mcp_file_for_scope(home, project_path, scope)?;
-    if !cfg_path.is_file() {
-        return Ok(());
-    }
-    let raw = fs::read_to_string(&cfg_path).map_err(|e| format!("读取失败: {e}"))?;
-    let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 无效: {e}"))?;
-    if let Some(servers) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
-        servers.remove(name.trim());
-    }
-    write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
-}
-
-pub fn toggle_agy_mcp_server_at(
-    home: &Path,
-    project_path: &str,
-    scope: &str,
-    name: &str,
-    enabled: bool,
-) -> Result<(), String> {
-    let cfg_path = agy_mcp_file_for_scope(home, project_path, scope)?;
-    if !cfg_path.is_file() {
-        return Err("mcp_config.json 不存在".to_string());
-    }
-    let raw = fs::read_to_string(&cfg_path).map_err(|e| format!("读取失败: {e}"))?;
-    let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("JSON 无效: {e}"))?;
-    let entry = root
-        .get_mut("mcpServers")
-        .and_then(Value::as_object_mut)
-        .and_then(|m| m.get_mut(name.trim()))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("未找到 MCP 服务: {name}"))?;
-    if enabled {
-        entry.remove("disabled");
+    if next_val.as_object_mut().unwrap().remove("disabled")==Some(Value::Bool(true)) || disabled.contains_key(clean_name) {
+        servers_obj.remove(clean_name);
+        disabled.insert(clean_name.to_string(),next_val);
     } else {
-        entry.insert("disabled".to_string(), Value::Bool(true));
+        servers_obj.insert(clean_name.to_string(), next_val);
     }
-    write_json_atomically_with_backup(&cfg_path, &root, ".ai-pm.bak")
+    Ok(())
+    })
 }
 
-pub fn migrate_legacy_agy_project_mcps_at(project_path: &str) -> Result<AgySyncReport, String> {
+pub fn migrate_legacy_agy_project_mcps_at(home:&Path,project_path: &str) -> Result<AgySyncReport, String> {
+    if mcp::old_dir(project_path).is_dir(){
+        edit_mcps(home,project_path,"project",|_,_|Ok(()))?;
+    }
     let legacy_path = agy_legacy_project_mcp_config_path(project_path);
     if !legacy_path.is_file() {
         return Ok(AgySyncReport {
             synced_count: 0,
             skipped_count: 0,
             names: Vec::new(),
-            message: "未发现旧版 .agents/mcp_config.json".to_string(),
+            message: "已检查并迁移旧插件目录".to_string(),
         });
     }
     let raw = fs::read_to_string(&legacy_path)
@@ -2937,22 +2875,7 @@ pub fn migrate_legacy_agy_project_mcps_at(project_path: &str) -> Result<AgySyncR
         });
     };
 
-    ensure_project_mcp_plugin_manifest(project_path)?;
-    let dst_path = agy_project_mcp_config_path(project_path);
-    let mut dst_root: Value = if dst_path.is_file() {
-        let r = fs::read_to_string(&dst_path).unwrap_or_default();
-        serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
-    } else {
-        Value::Object(Map::new())
-    };
-    let dst_servers = dst_root
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcpServers 不是对象".to_string())?;
-
+    let (synced,skipped,names)=edit_mcps(home,project_path,"project",|dst_servers,disabled|{
     let mut synced = 0usize;
     let mut skipped = 0usize;
     let mut names = Vec::new();
@@ -2961,14 +2884,17 @@ pub fn migrate_legacy_agy_project_mcps_at(project_path: &str) -> Result<AgySyncR
             skipped += 1;
             continue;
         }
-        dst_servers.insert(name.clone(), val.clone());
+        if val["disabled"]==true {
+            let mut cfg=val.clone();
+            cfg.as_object_mut().unwrap().remove("disabled");
+            disabled.insert(name.clone(),cfg);
+        }else{dst_servers.insert(name.clone(),val.clone());}
         synced += 1;
         names.push(name.clone());
     }
-    if synced > 0 || !dst_path.is_file() {
-        write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
-    }
-
+    Ok((synced,skipped,names))
+    })?;
+    let plugin_name=agy_project_mcp_plugin_name(project_path);
     let backup_path = Path::new(project_path)
         .join(".agents")
         .join("mcp_config.json.migrated.bak");
@@ -2981,7 +2907,7 @@ pub fn migrate_legacy_agy_project_mcps_at(project_path: &str) -> Result<AgySyncR
         skipped_count: skipped,
         names,
         message: format!(
-            "已迁移 {synced} 个项目 MCP 到有效插件包 .agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/（旧文件已备份为 .migrated.bak）"
+            "已迁移 {synced} 个项目 MCP 到有效插件包 .agents/plugins/{plugin_name}/（旧文件已备份为 .migrated.bak）"
         ),
     })
 }
@@ -3030,7 +2956,7 @@ pub fn sync_claude_skills_to_agy(project_path: &str) -> Result<AgySyncReport, St
     })
 }
 
-fn sanitize_claude_mcp_to_agy_entry(val: &Value) -> Result<Value, String> {
+pub(crate) fn sanitize_claude_mcp_to_agy_entry(val: &Value) -> Result<Value, String> {
     let Some(obj) = val.as_object() else {
         return Err("配置不是有效对象".to_string());
     };
@@ -3077,9 +3003,6 @@ pub fn sync_selected_claude_mcps_to_agy_at(
             message: "未选择任何要同步的 MCP 服务".to_string(),
         });
     }
-    if target_scope == "project" {
-        ensure_project_mcp_plugin_manifest(project_path)?;
-    }
 
     // Load Claude source maps lazily
     let proj_mcp_json: Map<String, Value> = fs::read_to_string(Path::new(project_path).join(".mcp.json"))
@@ -3099,37 +3022,26 @@ pub fn sync_selected_claude_mcps_to_agy_at(
         .cloned()
         .unwrap_or_default();
 
-    let dst_path = agy_mcp_file_for_scope(home, project_path, target_scope)?;
-    let mut dst_root: Value = if dst_path.is_file() {
-        let r = fs::read_to_string(&dst_path).unwrap_or_default();
-        serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
-    } else {
-        Value::Object(Map::new())
-    };
-    let dst_servers = dst_root
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcpServers 不是对象".to_string())?;
-
+    let cc_map = if selections.iter().any(|s|s.source_scope=="cc_switch"){Some(crate::ai_registry::get_cc_switch_mcps_cached(home))}else{None};
+    let plugin_name=agy_project_mcp_plugin_name(project_path);
+    edit_mcps(home,project_path,target_scope,|dst_servers,_|{
     let mut synced = 0usize;
     let mut skipped = 0usize;
     let mut sse_skipped = 0usize;
     let mut names = Vec::new();
 
     for sel in selections {
-        let src_map = match sel.source_scope.as_str() {
-            "project_mcp_json" => &proj_mcp_json,
-            "project_local" => &proj_local_mcps,
-            "global" => &global_mcps,
+        let raw_entry = match sel.source_scope.as_str() {
+            "project_mcp_json" => proj_mcp_json.get(&sel.name),
+            "project_local" => proj_local_mcps.get(&sel.name),
+            "global" => global_mcps.get(&sel.name),
+            "cc_switch" => cc_map.as_ref().and_then(|m|m.get(&sel.name)),
             _ => {
                 skipped += 1;
                 continue;
             }
         };
-        let Some(raw_entry) = src_map.get(&sel.name) else {
+        let Some(raw_entry) = raw_entry else {
             skipped += 1;
             continue;
         };
@@ -3152,12 +3064,8 @@ pub fn sync_selected_claude_mcps_to_agy_at(
         }
     }
 
-    if synced > 0 {
-        write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
-    }
-
     let target_label = if target_scope == "project" {
-        format!("项目插件包 (.agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME})")
+        format!("项目插件包 (.agents/plugins/{plugin_name})")
     } else {
         "全局 (~/.gemini/config/mcp_config.json)".to_string()
     };
@@ -3174,6 +3082,7 @@ pub fn sync_selected_claude_mcps_to_agy_at(
         message: format!(
             "已同步 {synced} 个 MCP 到{target_label}（跳过 {skipped} 个{sse_note}）"
         ),
+    })
     })
 }
 
@@ -3452,17 +3361,23 @@ pub fn is_agy_git_excluded(project_dir: &Path, rule: &str) -> bool {
 }
 
 pub fn add_agy_git_exclude_rule(project_dir: &Path, rule: &str) -> Result<bool, String> {
+    set_git_exclude_rule(project_dir,rule,true)
+}
+
+pub fn set_git_exclude_rule(project_dir:&Path,rule:&str,enabled:bool)->Result<bool,String>{
+    static LOCK:Mutex<()> = Mutex::new(());
+    let _guard=LOCK.lock().map_err(|e|e.to_string())?;
     let Some(exclude_path) = crate::ai_discovery::resolve_git_info_exclude_path(project_dir) else {
         return Ok(false);
     };
     if let Some(parent) = exclude_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建 .git/info 目录失败: {e}"))?;
     }
-    let raw = fs::read_to_string(&exclude_path).unwrap_or_default();
+    let raw = if exclude_path.exists(){fs::read_to_string(&exclude_path).map_err(|e|e.to_string())?}else{String::new()};
     let (before, mut managed, after) = parse_agy_git_exclude(&raw);
     let clean_rule = rule.trim().to_string();
-    if !managed.iter().any(|l| l == &clean_rule) {
-        managed.push(clean_rule);
+    if managed.iter().any(|l| l == &clean_rule) != enabled {
+        if enabled { managed.push(clean_rule); } else { managed.retain(|l| l!=&clean_rule); }
         managed.sort();
         managed.dedup();
         let mut lines = before;
@@ -3485,7 +3400,7 @@ pub fn add_agy_git_exclude_rule(project_dir: &Path, rule: &str) -> Result<bool, 
     Ok(true)
 }
 
-fn build_dormant_cc_switch_mcps_for_agy_at(
+pub(crate) fn build_dormant_cc_switch_mcps_for_agy_at(
     home: &Path,
     agy_proj_names: &HashSet<String>,
     agy_global_names: &HashSet<String>,
@@ -3543,106 +3458,8 @@ pub fn enable_cc_switch_mcps_for_agy_at(
     target_scope: &str,
     names: &[String],
 ) -> Result<AgySyncReport, String> {
-    if names.is_empty() {
-        return Ok(AgySyncReport {
-            synced_count: 0,
-            skipped_count: 0,
-            names: Vec::new(),
-            message: "未选择任何 cc-switch MCP 服务".to_string(),
-        });
-    }
-    if target_scope == "project" {
-        ensure_project_mcp_plugin_manifest(project_path)?;
-    }
-    let cc_map = crate::ai_registry::get_cc_switch_mcps_cached(home);
-    let dst_path = agy_mcp_file_for_scope(home, project_path, target_scope)?;
-    let mut dst_root: Value = if dst_path.is_file() {
-        let r = fs::read_to_string(&dst_path).unwrap_or_default();
-        serde_json::from_str(&r).unwrap_or_else(|_| Value::Object(Map::new()))
-    } else {
-        Value::Object(Map::new())
-    };
-    let dst_servers = dst_root
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcp_config.json 不是对象".to_string())?
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "目标 mcpServers 不是对象".to_string())?;
-
-    let mut synced = 0usize;
-    let mut skipped = 0usize;
-    let mut sse_skipped = 0usize;
-    let mut any_secrets = false;
-    let mut synced_names = Vec::new();
-
-    for raw_name in names {
-        let name = raw_name.trim();
-        let Some(raw_cfg) = cc_map.get(name) else {
-            skipped += 1;
-            continue;
-        };
-        match sanitize_claude_mcp_to_agy_entry(raw_cfg) {
-            Ok(clean) => {
-                if clean
-                    .get("env")
-                    .and_then(Value::as_object)
-                    .map(|m| !m.is_empty())
-                    .unwrap_or(false)
-                    || clean
-                        .get("headers")
-                        .and_then(Value::as_object)
-                        .map(|m| !m.is_empty())
-                        .unwrap_or(false)
-                {
-                    any_secrets = true;
-                }
-                dst_servers.insert(name.to_string(), clean);
-                synced += 1;
-                synced_names.push(name.to_string());
-            }
-            Err(reason) => {
-                if reason.contains("SSE") {
-                    sse_skipped += 1;
-                }
-                skipped += 1;
-            }
-        }
-    }
-
-    let mut git_excluded = false;
-    if synced > 0 {
-        write_json_atomically_with_backup(&dst_path, &dst_root, ".ai-pm.bak")?;
-        if target_scope == "project" && any_secrets {
-            let rule = format!(".agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME}/");
-            git_excluded = add_agy_git_exclude_rule(Path::new(project_path), &rule).unwrap_or(false);
-        }
-    }
-
-    let target_label = if target_scope == "project" {
-        format!("项目插件包 (.agents/plugins/{AGY_PROJECT_MCP_PLUGIN_NAME})")
-    } else {
-        "全局 (~/.gemini/config/mcp_config.json)".to_string()
-    };
-    let mut extras = Vec::new();
-    if git_excluded {
-        extras.push("含凭据已自动写入 .git/info/exclude 防泄漏".to_string());
-    }
-    if sse_skipped > 0 {
-        extras.push(format!("{sse_skipped} 个旧版 SSE 不兼容已跳过"));
-    }
-    let extra_str = if extras.is_empty() {
-        String::new()
-    } else {
-        format!("（{}）", extras.join("；"))
-    };
-
-    Ok(AgySyncReport {
-        synced_count: synced,
-        skipped_count: skipped,
-        names: synced_names,
-        message: format!("已从 cc-switch 启用 {synced} 个 MCP 到{target_label}{extra_str}"),
-    })
+    let selections=names.iter().map(|name|AgyMcpSyncSelection{name:name.clone(),source_scope:"cc_switch".into()}).collect::<Vec<_>>();
+    sync_selected_claude_mcps_to_agy_at(home,project_path,target_scope,&selections,false)
 }
 
 pub fn list_agy_external_local_skills_at(
@@ -4400,20 +4217,22 @@ mod tests {
             .join("SKILL.md")
             .is_file());
 
+        fs::create_dir_all(proj.join(".git")).unwrap();
         let rep_m =
             sync_claude_mcps_to_agy_at(&home, &proj.to_string_lossy(), "project").unwrap();
         assert_eq!(rep_m.synced_count, 1);
+        assert!(is_agy_git_excluded(&proj,&plugin_rule(&proj.to_string_lossy())));
         assert!(proj
             .join(".agents")
             .join("plugins")
-            .join("project-mcps")
+            .join(agy_project_mcp_plugin_name(&proj.to_string_lossy()))
             .join("plugin.json")
             .is_file());
         let cfg: Value = serde_json::from_str(
             &fs::read_to_string(
                 proj.join(".agents")
                     .join("plugins")
-                    .join("project-mcps")
+                    .join(agy_project_mcp_plugin_name(&proj.to_string_lossy()))
                     .join("mcp_config.json"),
             )
             .unwrap(),
@@ -4479,7 +4298,7 @@ mod tests {
         assert_eq!(good2.effective_mode, "off");
 
         // Migrate legacy project MCP
-        let mig = migrate_legacy_agy_project_mcps_at(&proj.to_string_lossy()).unwrap();
+        let mig = migrate_legacy_agy_project_mcps_at(&home,&proj.to_string_lossy()).unwrap();
         assert_eq!(mig.synced_count, 1);
         let prof3 = inspect_project_agy_profile_at(&home, &proj.to_string_lossy());
         assert_eq!(prof3.legacy_project_mcp_count, 0);
