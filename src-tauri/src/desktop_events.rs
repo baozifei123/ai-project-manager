@@ -2,6 +2,43 @@
 //! callbacks only enqueue work; never inspect SQLite inside a WinEvent callback.
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(windows)]
+pub(crate) fn process_running(exe: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    // SAFETY: a process-only snapshot needs no process handles or elevation. The
+    // initialized output buffer lives for the loop and we close the snapshot once.
+    unsafe {
+        let handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(handle, &mut entry);
+        let mut found = false;
+        while ok != 0 {
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            if len == exe.len() && String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case(exe)
+            {
+                found = true;
+                break;
+            }
+            ok = Process32NextW(handle, &mut entry);
+        }
+        CloseHandle(handle);
+        found
+    }
+}
+
 static ORCA_FOREGROUND: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_orca_foreground() -> bool {

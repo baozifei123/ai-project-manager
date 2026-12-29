@@ -1503,7 +1503,7 @@ pub struct AppSettings {
     /// Whether the floating ball displays Orca sessions when Orca is enabled.
     #[serde(default = "default_true")]
     pub floating_ball_show_orca: bool,
-    /// When true, changing a project's stage/hidden state automatically aligns its Orca sidebar visibility (`hide`/`unhide`).
+    /// Enable bidirectional project stage / Orca sidebar visibility sync.
     #[serde(default = "default_true")]
     pub orca_auto_sync_stage: bool,
     /// Active primary multi-agent host workbench mode: `"orca"` | `"t3"` | `"dual"` (default `"dual"`).

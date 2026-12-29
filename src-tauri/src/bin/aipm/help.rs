@@ -291,7 +291,7 @@ aipm archive --session t3:abc,codex:def,orca:ghi --restore --dry-run"#
   read    <session-id> [--limit 20] [--json]               [只读] 读取指定 Orca 会话最近对话（离线降级展示缓存摘要）
   sync    [--stage active|active_and_standby|standby|all] [--sync-visibility]
           [--group g1,g2] [--projects p1,p2] [--dry-run] [--json]
-                                                           [可写] 将选中/指定阶段项目幂等登记进 Orca，可选按阶段联动 hide/unhide 侧边栏（建议先 --dry-run）
+                                                           [可写] 登记项目。--sync-visibility 在自动联动开启时先拉取侧边栏显隐变化，再按阶段对齐（建议先 --dry-run）
   cleanup [rules|preview|run] [--dry-run] [--json]         [rules/preview 只读；run 可写] 查看 Orca 原生清理规则、预演或执行官方 cleanup run（遵守 any-local-files 保护）
   quotas  [--json]                                         [只读] 透传 Orca 实时多账号配额读数（Antigravity / Codex 5h 与周配额）"#
         }

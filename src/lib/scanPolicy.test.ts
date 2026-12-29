@@ -4,11 +4,19 @@ import {
   FOCUS_FAST_SNAPSHOT_COOLDOWN_MS,
   PROJECT_OPEN_PROBE_COOLDOWN_MS,
   decideFocusRefreshAction,
+  shouldPollOrca,
   shouldApplyScanResult,
   shouldProbeProjectOnOpen,
 } from "./scanPolicy";
 
 describe("scanPolicy", () => {
+  it("only polls Orca in a visible, focused window with recent activity", () => {
+    expect(shouldPollOrca("visible", true, 30_000)).toBe(true);
+    expect(shouldPollOrca("visible", false, 0)).toBe(false);
+    expect(shouldPollOrca("hidden", true, 0)).toBe(false);
+    expect(shouldPollOrca("visible", true, 300_000)).toBe(false);
+  });
+
   it("throttles focus refreshes within 15s, uses fast snapshot under 5m, and runs active scan after 5m", () => {
     const t0 = 1_000_000;
     expect(

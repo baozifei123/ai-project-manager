@@ -4808,6 +4808,23 @@ pub async fn extract_orca_session_summary(
 }
 
 #[tauri::command]
+pub async fn reconcile_orca_stage_sync(
+    app: AppHandle,
+    db: State<'_, Database>,
+) -> Result<usize, String> {
+    let db = db.inner().clone();
+    let (pushed, updated) =
+        run_blocking(move || crate::orca::reconcile_orca_stage_sync(&db)).await?;
+    if pushed {
+        let _ = app.emit("orca-state-changed", ());
+    }
+    if updated > 0 {
+        let _ = app.emit("db-external-changed", ());
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
 pub async fn sync_projects_to_orca(
     app: AppHandle,
     db: State<'_, Database>,
@@ -4816,10 +4833,12 @@ pub async fn sync_projects_to_orca(
     let db = db.inner().clone();
     let report = run_blocking(move || {
         let override_path = resolve_effective_orca_cli_path(&db, None);
-        let projects = db.list_projects()?;
-        crate::orca::sync_projects_to_orca(override_path.as_deref(), &projects, &request)
+        crate::orca::sync_projects_to_orca(override_path.as_deref(), &db, &request)
     })
     .await?;
+    if !report.dry_run && report.ai_pm_updated > 0 {
+        let _ = app.emit("db-external-changed", ());
+    }
     if !report.dry_run
         && (!report.added.is_empty() || !report.hidden.is_empty() || !report.unhidden.is_empty())
     {

@@ -998,6 +998,54 @@ fn preset_listing_and_dry_run_are_isolated_and_explain_skips() {
 }
 
 #[test]
+#[cfg(windows)]
+fn orca_sync_previews_and_applies_an_unhide_before_planning_pushes() {
+    use ai_project_manager_lib::{db::Database, models::LifecycleStage};
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("test.db");
+    let db = Database::open(&path).unwrap();
+    db.set_setting("enabled_ai_engines", r#"["orca"]"#).unwrap();
+    db.set_setting("primary_workbench", "orca").unwrap();
+    let p = db.upsert_discovered_project("E:/fixture", true).unwrap();
+    let key = "project_orca_sync_baselines";
+    let baseline = r#"{"e:\\fixture":{"hidden":true}}"#;
+    db.set_setting(key, baseline).unwrap();
+    let fake = tmp.path().join("fake.cmd");
+    fs::write(
+        &fake,
+        concat!(
+            "@echo off\r\n",
+            "if not \"%2\"==\"list\" exit /b 1\r\n",
+            "echo {\"ok\":true,\"result\":{\"repos\":[{\"id\":\"r1\",\"path\":\"E:/fixture\",\"isHidden\":false}]}}\r\n"
+        ),
+    ).unwrap();
+    let envs = [
+        ("AI_PM_DB_PATH", path.to_str().unwrap()),
+        ("ORCA_CLI_COMMAND", fake.to_str().unwrap()),
+        ("AI_PM_CONFIG_HOME", tmp.path().to_str().unwrap()),
+    ];
+    for preview in [true, false] {
+        let mut args = vec!["orca", "sync", "--sync-visibility", "--json"];
+        if preview {
+            args.push("--dry-run");
+        }
+        let out = run_aipm(&args, Some(tmp.path()), &envs);
+        let json = parse_stdout_json(&out);
+        assert!(out.status.success() && json["ok"] == true, "{json}");
+        assert_eq!(json["report"]["aiPmUpdated"], 1);
+        assert_eq!(json["report"]["dryRun"], preview);
+        assert!(json["report"]["hidden"].as_array().unwrap().is_empty());
+        let current = db.get_project(&p.id).unwrap().unwrap();
+        if preview {
+            assert_eq!(current.stage, LifecycleStage::Inbox);
+            assert_eq!(db.get_setting(key).unwrap().as_deref(), Some(baseline));
+        } else {
+            assert_eq!(current.stage, LifecycleStage::Active);
+        }
+    }
+}
+
+#[test]
 fn project_cli_stage_changes_enqueue_offline_without_touching_orca() {
     use ai_project_manager_lib::db::Database;
     let tmp = TempDir::new().unwrap();

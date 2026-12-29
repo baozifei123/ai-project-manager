@@ -990,10 +990,10 @@ export function SettingsPage({
               <label className="flex cursor-pointer items-center justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-medium text-[var(--text-primary)]">
-                    项目阶段变更时自动联动 Orca 侧边栏显示 / 隐藏
+                    项目阶段与 Orca 侧边栏显隐双向同步
                   </div>
                   <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                    仅在手动切换阶段时触发官方 orca repo hide/unhide，不做后台定时覆盖
+                    切回窗口、刷新或活跃时每 30 秒检查。首次只记录显隐，之后展开会恢复为 Active，隐藏会将可见 Active 转为 Standby。不会恢复或归档历史会话。
                   </div>
                 </div>
                 <input
@@ -1012,7 +1012,7 @@ export function SettingsPage({
               </label>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)]/60 pt-2">
                 <div className="text-[11px] text-[var(--text-secondary)]">
-                  分层同步：Active 登记并常显，Standby 登记并隐藏，Archived 跳过导入（若已在 Orca 则自动隐藏）
+                  开启联动时先拉取显隐变化。仅登记可见的 Active，其他阶段已登记的项目会隐藏。
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button

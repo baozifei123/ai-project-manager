@@ -804,7 +804,7 @@ impl Database {
         Self::list_projects_on(&conn)
     }
 
-    fn list_projects_on(conn: &Connection) -> Result<Vec<ProjectRecord>, String> {
+    pub(crate) fn list_projects_on(conn: &Connection) -> Result<Vec<ProjectRecord>, String> {
         let sql = format!("{} ORDER BY is_pinned DESC, updated_at DESC", Self::PROJECT_SELECT);
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -815,6 +815,10 @@ impl Database {
 
     pub fn get_project(&self, id: &str) -> Result<Option<ProjectRecord>, String> {
         let conn = self.lock_read()?;
+        Self::get_project_on(&conn, id)
+    }
+
+    fn get_project_on(conn: &Connection, id: &str) -> Result<Option<ProjectRecord>, String> {
         let sql = format!("{} WHERE id = ?1", Self::PROJECT_SELECT);
         conn.query_row(&sql, params![id], Self::row_to_project)
             .optional()
@@ -1107,8 +1111,12 @@ impl Database {
     }
 
     pub fn update_project(&self, input: UpdateProjectInput) -> Result<ProjectRecord, String> {
-        let mut proj = self
-            .get_project(&input.id)?
+        // A concurrent visibility pull must not be undone by an unrelated metadata edit.
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let mut proj = Self::get_project_on(&tx, &input.id)?
             .ok_or_else(|| "项目不存在".to_string())?;
 
         let previous = (proj.stage.clone(), proj.is_hidden);
@@ -1191,8 +1199,6 @@ impl Database {
         let commands_json =
             serde_json::to_string(&proj.custom_commands).unwrap_or_else(|_| "[]".to_string());
 
-        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
             "UPDATE projects
              SET display_name = ?1, stage = ?2, current_focus = ?3, tags_json = ?4, is_pinned = ?5,
@@ -1361,11 +1367,12 @@ impl Database {
         for id in ids {
             let n = tx
                 .execute(
-                    "UPDATE projects SET is_hidden = ?1, updated_at = ?2 WHERE id = ?3",
+                    "UPDATE projects SET is_hidden = ?1, updated_at = ?2 WHERE id = ?3 AND is_hidden <> ?1",
                     params![val, now, id],
                 )
                 .map_err(|e| e.to_string())?;
             if n > 0 {
+                crate::orca::queue_stage_change(&tx, id)?;
                 updated += 1;
             }
         }
@@ -5199,6 +5206,17 @@ impl Database {
 
     // --- Backup Export / Import ---
 
+    const BACKUP_STATE_KEYS: &'static [&'static str] = &[
+        "project_t3_sync_baselines",
+        "project_orca_sync_baselines",
+        "orca_pending_stage_sync_ids",
+        "project_t3_archive_snapshots",
+        "project_stealth_archive_snapshots",
+        "archive_state_v1",
+        "codex_auto_enabled_done",
+        "orca_auto_enabled_done",
+    ];
+
     pub fn export_backup(&self) -> Result<BackupPayload, String> {
         // Pin all queries to one WAL snapshot, including settings and child rows.
         let mut reader = self.lock_read()?;
@@ -5245,9 +5263,14 @@ impl Database {
             rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
         };
 
-        let mut stmt = conn.prepare("SELECT key,value FROM settings WHERE key IN ('project_t3_sync_baselines','project_t3_archive_snapshots','project_stealth_archive_snapshots','archive_state_v1','codex_auto_enabled_done','orca_auto_enabled_done')").map_err(|e| e.to_string())?;
-        let archive_settings = stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?)))
-            .and_then(|rows| rows.collect::<Result<_,_>>()).map_err(|e|e.to_string())?;
+        let keys = serde_json::to_string(Self::BACKUP_STATE_KEYS).map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT key,value FROM settings WHERE key IN (SELECT value FROM json_each(?1))")
+            .map_err(|e| e.to_string())?;
+        let archive_settings = stmt
+            .query_map([keys], |row| Ok((row.get(0)?, row.get(1)?)))
+            .and_then(|rows| rows.collect::<Result<_, _>>())
+            .map_err(|e| e.to_string())?;
         Ok(BackupPayload {
             archive_settings,
             agy_archived_sessions: crate::archive::agy_rows(&conn)?,
@@ -5291,7 +5314,7 @@ impl Database {
                 params![row.session_id,row.cwd,row.archived_at]).map_err(|e|e.to_string())?;
         }
         for (key,value) in payload.archive_settings {
-            if matches!(key.as_str(), "project_t3_sync_baselines" | "project_t3_archive_snapshots" | "project_stealth_archive_snapshots" | "archive_state_v1" | "codex_auto_enabled_done" | "orca_auto_enabled_done") {
+            if Self::BACKUP_STATE_KEYS.contains(&key.as_str()) {
                 tx.execute("INSERT INTO settings(key,value) VALUES (?1,?2)", params![key,value]).map_err(|e|e.to_string())?;
             }
         }

@@ -264,7 +264,7 @@ pub fn handle_orca(
                 sync_visibility,
                 dry_run,
             };
-            let report = orca::sync_projects_to_orca(cli_override.as_deref(), &projects, &req)?;
+            let report = orca::sync_projects_to_orca(cli_override.as_deref(), db, &req)?;
             let val = json!({
                 "ok": report.ok,
                 "report": report,

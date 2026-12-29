@@ -59,7 +59,7 @@ pub fn fetch_orca_repos(
 
     let args = vec!["repo".into(), "list".into(), "--json".into()];
     let env = run_orca_read_json(cli_path_override, &args)?;
-    let repos = parse_repos_result(&env.result);
+    let repos = parse_repos_result(&env.result)?;
 
     if let Ok(mut guard) = REPO_CACHE.lock() {
         *guard = Some(CachedRepos {
@@ -433,11 +433,12 @@ pub fn canonical_sub_agent(raw: &str) -> String {
     }
 }
 
-pub(crate) fn parse_repos_result(result: &Value) -> Vec<OrcaRepoEntry> {
+pub(crate) fn parse_repos_result(result: &Value) -> Result<Vec<OrcaRepoEntry>, OrcaCliError> {
+    // An invalid snapshot must never trigger repo adds or acknowledge pending changes.
     let Some(arr) = result.get("repos").and_then(Value::as_array) else {
-        return Vec::new();
+        return Err(OrcaCliError::InvalidJson("repo list 缺少有效的 result.repos 数组".into()));
     };
-    arr.iter()
+    Ok(arr.iter()
         .filter_map(|item| {
             let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
             let path = item.get("path").and_then(Value::as_str)?.trim().to_string();
@@ -476,7 +477,7 @@ pub(crate) fn parse_repos_result(result: &Value) -> Vec<OrcaRepoEntry> {
                 hidden_at,
             })
         })
-        .collect()
+        .collect())
 }
 
 pub(crate) fn parse_worktree_ps_result(

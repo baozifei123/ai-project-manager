@@ -1625,6 +1625,7 @@ export const api = {
     }),
   extractOrcaSessionSummary: (sessionId: string) =>
     invoke<SessionSummaryExtract>("extract_orca_session_summary", { sessionId }),
+  reconcileOrcaStageSync: () => invoke<number>("reconcile_orca_stage_sync"),
   syncProjectsToOrca: (request: OrcaSyncProjectsRequest) =>
     invoke<OrcaSyncProjectsReport>("sync_projects_to_orca", { request }),
   markOrcaWorktreeRead: (worktreeSelector: string) =>

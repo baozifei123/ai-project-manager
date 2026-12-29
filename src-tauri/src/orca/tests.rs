@@ -107,7 +107,7 @@ fn parses_worktree_ps_filters_remote_hosts_and_maps_repo_paths() {
             { "id": "repo-1", "path": "E:/code/AI项目管理器", "displayName": "AI项目管理器", "kind": "git" }
         ]
     });
-    let repos = parse_repos_result(&repos_val);
+    let repos = parse_repos_result(&repos_val).unwrap();
     assert_eq!(repos.len(), 1);
 
     let ps_val = json!({
@@ -220,7 +220,7 @@ fn parses_repo_hidden_state_and_validates_visibility_args() {
             { "id": "r3", "path": "E:/code/c", "displayName": "C", "kind": "git", "hiddenAt": "2026-12-27T06:00:00Z" }
         ]
     });
-    let repos = parse_repos_result(&repos_val);
+    let repos = parse_repos_result(&repos_val).unwrap();
     assert_eq!(repos.len(), 3);
     assert!(!repos[0].is_hidden);
     assert!(repos[0].hidden_at.is_none());

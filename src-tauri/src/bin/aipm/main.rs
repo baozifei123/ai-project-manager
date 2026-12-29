@@ -62,9 +62,11 @@ fn run() -> Result<(), (String, bool)> {
     }
 
     let db_path = resolve_db_path(parsed_all.get("db"));
-    let preview = module == "ai"
-        && rest.first().is_some_and(|s| s == "apply-preset")
-        && parsed_all.has("dry-run");
+    let preview = parsed_all.has("dry-run")
+        && matches!(
+            (module, rest.first().map(String::as_str)),
+            ("ai", Some("apply-preset")) | ("orca", Some("sync"))
+        );
     let db = if preview {
         Database::open_read_only(&db_path)
     } else {

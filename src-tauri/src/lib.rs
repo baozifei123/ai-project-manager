@@ -2385,6 +2385,7 @@ pub fn run() {
             commands::focus_orca_session,
             commands::search_orca_sessions,
             commands::extract_orca_session_summary,
+            commands::reconcile_orca_stage_sync,
             commands::sync_projects_to_orca,
             commands::mark_orca_worktree_read,
             commands::get_orca_cleanup_rules,

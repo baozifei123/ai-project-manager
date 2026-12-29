@@ -345,6 +345,8 @@ pub struct OrcaSyncProjectsRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct OrcaSyncProjectsReport {
+    #[serde(default)]
+    pub ai_pm_updated: usize,
     pub ok: bool,
     pub dry_run: bool,
     pub online: bool,

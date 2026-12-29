@@ -3404,6 +3404,7 @@ export interface OrcaSyncProjectsRequest {
 }
 
 export interface OrcaSyncProjectsReport {
+  aiPmUpdated?: number;
   ok: boolean;
   dryRun: boolean;
   online: boolean;

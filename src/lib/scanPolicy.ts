@@ -2,6 +2,14 @@ export const FOCUS_FAST_SNAPSHOT_COOLDOWN_MS = 15_000;
 export const FOCUS_ACTIVE_SCAN_COOLDOWN_MS = 5 * 60_000;
 export const PROJECT_OPEN_PROBE_COOLDOWN_MS = 30_000;
 
+export function shouldPollOrca(
+  visibility: DocumentVisibilityState,
+  focused: boolean,
+  idleMs: number
+): boolean {
+  return visibility === "visible" && focused && idleMs < 5 * 60_000;
+}
+
 export type FocusRefreshAction = "none" | "fast_snapshot" | "active_scan";
 
 export function decideFocusRefreshAction(params: {

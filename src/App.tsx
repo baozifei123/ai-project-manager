@@ -54,6 +54,7 @@ import { clearAllPageCaches, invalidateT3OverviewCache } from "./lib/pageCache";
 import { buildEnrichedPromptBundle } from "./lib/promptBundle";
 import {
   decideFocusRefreshAction,
+  shouldPollOrca,
   shouldApplyScanResult,
   shouldProbeProjectOnOpen,
 } from "./lib/scanPolicy";
@@ -463,9 +464,11 @@ export function App() {
   }, []);
 
   const syncFastSnapshot = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
     try {
       const list = await api.listProjectsFast();
-      if (list.length > 0) {
+      if (list.length > 0 && shouldApplyScanResult(seq, latestAppliedSeqRef.current)) {
+        latestAppliedSeqRef.current = seq;
         setProjects(list);
       }
     } catch {
@@ -511,9 +514,30 @@ export function App() {
     }
   }, []);
 
+  const reconcilingOrca = useRef(false);
+  const reconcileOrca = useCallback(async () => {
+    const s = settingsRef.current;
+    if (
+      reconcilingOrca.current ||
+      s.orcaAutoSyncStage === false ||
+      !isWorkbenchActiveInMode("orca", s) ||
+      !getEnabledEngines(s).includes("orca")
+    ) return;
+    reconcilingOrca.current = true;
+    try {
+      // The backend emits db-external-changed only when it actually updates cards.
+      await api.reconcileOrcaStageSync();
+    } catch {
+      // Retry pending changes on the next focus, refresh or active poll.
+    } finally {
+      reconcilingOrca.current = false;
+    }
+  }, []);
+
   const scanAll = useCallback(
     async (silent = false) => {
       if (scanningRef.current) return;
+      void reconcileOrca();
       const seq = ++scanSeqRef.current;
       scanningRef.current = true;
       setScanning(true);
@@ -553,7 +577,7 @@ export function App() {
         setScanProgress(null);
       }
     },
-    [pushErrorToast, pushToast, syncFastSnapshot]
+    [pushErrorToast, pushToast, reconcileOrca, syncFastSnapshot]
   );
 
   const refreshSingleProject = useCallback(async (projectId: string) => {
@@ -650,12 +674,13 @@ export function App() {
         setSettings(s);
         settingsRef.current = s;
         void refreshT3LinkageState();
+        if (document.visibilityState === "visible") void reconcileOrca();
       })
       .catch(() => {});
     syncFastSnapshot();
     loadStealthOverview(true);
     void scanActive(true);
-  }, [scanActive, syncFastSnapshot, loadStealthOverview, refreshT3LinkageState]);
+  }, [scanActive, syncFastSnapshot, loadStealthOverview, refreshT3LinkageState, reconcileOrca]);
 
   // Auto silent refresh when returning to the app window:
   // Refresh Agent Stealth / unread red-dots immediately on focus (500ms debounce);
@@ -663,11 +688,27 @@ export function App() {
   const lastFocusRefreshRef = useRef<number>(0);
   const lastStealthFocusRef = useRef<number>(0);
   useEffect(() => {
+    let lastActivity = Date.now();
+    const markActive = () => {
+      lastActivity = Date.now();
+    };
+    const activityEvents = ["pointermove", "pointerdown", "keydown", "wheel"];
+    for (const name of activityEvents) {
+      window.addEventListener(name, markActive, { passive: true, capture: true });
+    }
+    const timer = window.setInterval(() => {
+      if (shouldPollOrca(document.visibilityState, document.hasFocus(), Date.now() - lastActivity)) {
+        void reconcileOrca();
+      }
+    }, 30_000);
     const triggerRefresh = () => {
+      if (document.visibilityState !== "visible") return;
+      markActive();
       const now = Date.now();
       // Debounce back-to-back WebView2 visibilitychange + focus events within 500ms
       if (now - lastStealthFocusRef.current >= 500) {
         lastStealthFocusRef.current = now;
+        void reconcileOrca();
         loadStealthOverview(true);
       }
       const action = decideFocusRefreshAction({
@@ -690,10 +731,12 @@ export function App() {
     window.addEventListener("focus", triggerRefresh);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.clearInterval(timer);
+      for (const name of activityEvents) window.removeEventListener(name, markActive, true);
       window.removeEventListener("focus", triggerRefresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadStealthOverview, scanActive, syncFastSnapshot]);
+  }, [loadStealthOverview, reconcileOrca, scanActive, syncFastSnapshot]);
 
   // On-demand single-project probe when opening Project Detail or Mission Blade (30s cooldown)
   useEffect(() => {
