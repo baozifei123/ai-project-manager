@@ -4123,35 +4123,76 @@ pub(crate) fn scan_claude_subagents_at(
     projects_dir: &Path,
     session_ids: &HashSet<String>,
 ) -> Vec<ClaudeSubagentNode> {
+    type SubagentDirCache = HashMap<PathBuf, (u128, Vec<ClaudeSubagentNode>)>;
+    static SUBAGENT_DIR_CACHE: std::sync::OnceLock<std::sync::Mutex<SubagentDirCache>> =
+        std::sync::OnceLock::new();
+
     if session_ids.is_empty() || !projects_dir.is_dir() {
         return Vec::new();
     }
     let Ok(slug_dirs) = fs::read_dir(projects_dir) else {
         return Vec::new();
     };
+    let dir_cache = SUBAGENT_DIR_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut out = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
     for slug_entry in slug_dirs.flatten() {
         let slug_path = slug_entry.path();
-        if !slug_path.is_dir() {
+        if !slug_entry
+            .file_type()
+            .map(|t| t.is_dir())
+            .unwrap_or(false)
+        {
             continue;
         }
-        for sid in session_ids {
-            if sid.is_empty()
-                || sid.contains('/')
-                || sid.contains('\\')
-                || sid.contains("..")
+        // Single O(entries) read_dir per slug instead of O(slugs * sessions) stat() syscalls!
+        let Ok(children) = fs::read_dir(&slug_path) else {
+            continue;
+        };
+        for child_entry in children.flatten() {
+            if !child_entry
+                .file_type()
+                .map(|t| t.is_dir())
+                .unwrap_or(false)
             {
                 continue;
             }
-            let subagents_dir = slug_path.join(sid).join("subagents");
-            if !subagents_dir.is_dir() {
+            let sid = child_entry.file_name().to_string_lossy().to_string();
+            if !session_ids.contains(&sid) {
                 continue;
             }
+            let subagents_dir = child_entry.path().join("subagents");
+            let Ok(dir_meta) = fs::metadata(&subagents_dir) else {
+                continue;
+            };
+            if !dir_meta.is_dir() {
+                continue;
+            }
+            let dir_mtime = dir_meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+
+            if let Ok(guard) = dir_cache.lock() {
+                if let Some((cached_mtime, cached_nodes)) = guard.get(&subagents_dir) {
+                    if *cached_mtime == dir_mtime {
+                        for n in cached_nodes {
+                            if seen.insert((n.parent_session_id.clone(), n.agent_id.clone())) {
+                                out.push(n.clone());
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+
             let Ok(files) = fs::read_dir(&subagents_dir) else {
                 continue;
             };
+            let mut parsed_dir_nodes = Vec::new();
             for f in files.flatten() {
                 let p = f.path();
                 let fname = f.file_name().to_string_lossy().to_string();
@@ -4163,7 +4204,7 @@ pub(crate) fn scan_claude_subagents_at(
                     .unwrap_or(stem)
                     .trim()
                     .to_string();
-                if agent_id.is_empty() || !seen.insert((sid.clone(), agent_id.clone())) {
+                if agent_id.is_empty() {
                     continue;
                 }
                 let Ok(raw) = fs::read_to_string(&p) else {
@@ -4209,10 +4250,12 @@ pub(crate) fn scan_claude_subagents_at(
                 let name = raw_name
                     .or_else(|| description.as_deref().map(|s| s.chars().take(64).collect()))
                     .or_else(|| agent_type.clone())
-                    .unwrap_or_else(|| format!("Subagent {}", agent_id.chars().take(8).collect::<String>()));
+                    .unwrap_or_else(|| {
+                        format!("Subagent {}", agent_id.chars().take(8).collect::<String>())
+                    });
 
-                out.push(ClaudeSubagentNode {
-                    agent_id,
+                let node = ClaudeSubagentNode {
+                    agent_id: agent_id.clone(),
                     parent_session_id: sid.clone(),
                     name,
                     agent_type,
@@ -4220,7 +4263,18 @@ pub(crate) fn scan_claude_subagents_at(
                     model,
                     spawn_depth,
                     updated_ts,
-                });
+                };
+                if seen.insert((sid.clone(), agent_id)) {
+                    out.push(node.clone());
+                }
+                parsed_dir_nodes.push(node);
+            }
+
+            if let Ok(mut guard) = dir_cache.lock() {
+                if guard.len() > 512 {
+                    guard.clear();
+                }
+                guard.insert(subagents_dir, (dir_mtime, parsed_dir_nodes));
             }
         }
     }

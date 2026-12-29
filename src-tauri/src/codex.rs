@@ -2388,6 +2388,81 @@ pub struct CodexLineageData {
     pub subagents: Vec<CodexSubagentNode>,
 }
 
+fn codex_file_stamp(path: &Path) -> (u128, u64) {
+    fs::metadata(path)
+        .ok()
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (mtime, m.len())
+        })
+        .unwrap_or((0, 0))
+}
+
+/// Mtime-cached combined Codex sessions + subagent lineage loader for Agent Tree.
+/// Avoids double DB opens and repeated SQLite scans when `state_*.sqlite` + `-wal` + `session_index.jsonl` are unchanged.
+pub fn list_codex_tree_data(force_refresh: bool) -> (Vec<CodexSessionEntry>, CodexLineageData) {
+    type CodexTreeCacheVal = (
+        PathBuf,
+        (u128, u64),
+        (u128, u64),
+        (u128, u64),
+        Vec<CodexSessionEntry>,
+        CodexLineageData,
+    );
+    static CODEX_TREE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CodexTreeCacheVal>>> =
+        std::sync::OnceLock::new();
+
+    let codex_home = codex_home_dir();
+    if !codex_home.is_dir() {
+        return (Vec::new(), CodexLineageData::default());
+    }
+    let Some(db_path) = find_latest_codex_state_db(&codex_home) else {
+        let sessions = list_codex_sessions(false).unwrap_or_default();
+        return (sessions, CodexLineageData::default());
+    };
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+    let index_path = codex_home.join("session_index.jsonl");
+    let db_stamp = codex_file_stamp(&db_path);
+    let wal_stamp = codex_file_stamp(&wal_path);
+    let idx_stamp = codex_file_stamp(&index_path);
+
+    let cache = CODEX_TREE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if !force_refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((c_path, c_db, c_wal, c_idx, sessions, lineage)) = guard.as_ref() {
+                if *c_path == db_path
+                    && *c_db == db_stamp
+                    && *c_wal == wal_stamp
+                    && *c_idx == idx_stamp
+                {
+                    return (sessions.clone(), lineage.clone());
+                }
+            }
+        }
+    }
+
+    let index_names = load_session_index_names(&codex_home);
+    let sessions = read_sessions_from_state_db(&db_path, false, &index_names, None)
+        .unwrap_or_else(|_| scan_sessions_from_jsonl(&codex_home, false, &index_names));
+    let lineage = list_codex_subagent_lineage_from_db(&db_path);
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((
+            db_path,
+            db_stamp,
+            wal_stamp,
+            idx_stamp,
+            sessions.clone(),
+            lineage.clone(),
+        ));
+    }
+    (sessions, lineage)
+}
+
 /// Read-only loader for Codex subagent threads and `thread_spawn_edges` (used by Agent Tree).
 pub fn list_codex_subagent_lineage() -> CodexLineageData {
     let codex_home = codex_home_dir();

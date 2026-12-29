@@ -31,7 +31,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const UNASSIGNED_PROJECT_ID: &str = "project:__unassigned__";
-const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(4);
+const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -129,7 +129,7 @@ pub struct AgentTreeInput {
     pub agy_sessions: Vec<AgySessionEntry>,
 }
 
-type CacheKey = (Option<u32>, Vec<String>);
+type CacheKey = Vec<String>;
 type SnapshotCache = HashMap<CacheKey, (Instant, AgentTreeSnapshot)>;
 
 static TREE_SNAPSHOT_CACHE: OnceLock<Mutex<SnapshotCache>> = OnceLock::new();
@@ -143,6 +143,8 @@ pub fn invalidate_agent_tree_cache() {
 }
 
 /// Live entry point called by Tauri command `get_agent_tree_snapshot`.
+/// Fetches all 5 enabled engines concurrently via `std::thread::scope` and caches the
+/// full unarchived snapshot so time-window switches (`24h` / `7d` / `all`) run in <1ms.
 pub fn get_agent_tree_snapshot(
     db: &Database,
     window_hours: Option<u32>,
@@ -169,13 +171,12 @@ pub fn get_agent_tree_snapshot(
     enabled_engines.sort();
     enabled_engines.dedup();
 
-    let cache_key = (window_hours, enabled_engines.clone());
     let cache = TREE_SNAPSHOT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if !force_refresh {
         if let Ok(guard) = cache.lock() {
-            if let Some((fetched_at, snap)) = guard.get(&cache_key) {
+            if let Some((fetched_at, full_snap)) = guard.get(&enabled_engines) {
                 if fetched_at.elapsed() < SNAPSHOT_CACHE_TTL {
-                    return Ok(snap.clone());
+                    return Ok(apply_window_to_snapshot(full_snap, window_hours));
                 }
             }
         }
@@ -184,83 +185,95 @@ pub fn get_agent_tree_snapshot(
     let projects = db.list_projects().unwrap_or_default();
     let now_ts = now_unix_secs();
     let enabled_set: HashSet<&str> = enabled_engines.iter().map(String::as_str).collect();
+    let run_orca = enabled_set.contains("orca");
+    let run_t3 = enabled_set.contains("t3");
+    let run_claude = enabled_set.contains("claude");
+    let run_codex = enabled_set.contains("codex");
+    let run_agy = enabled_set.contains("agy");
 
-    // 1. Orca
-    let orca_overview = if enabled_set.contains("orca") {
-        Some(orca::get_orca_overview(
-            db,
-            orca_cli_override,
-            &projects,
-            force_refresh,
-        ))
-    } else {
-        None
-    };
-
-    // 2. T3 Code
-    let (t3_overview, t3_subagents) = if enabled_set.contains("t3") {
-        let ov = t3code::get_t3_overview(t3_home_override, &projects).ok();
-        let subs = t3code::load_t3_tree_subagents(t3_home_override);
-        (ov, subs)
-    } else {
-        (None, Vec::new())
-    };
-
-    // 3. Claude Code (only scan subagents/*.meta.json for sessions in the active display window)
-    let (claude_overview, claude_subagents) = if enabled_set.contains("claude") {
-        let ov = agent_stealth::inspect_agent_stealth_state_cached(if force_refresh {
-            Duration::from_secs(0)
-        } else {
-            Duration::from_secs(3)
-        })
-        .ok();
-        let subs = if let Some(ref stealth) = ov {
-            let cutoff = window_hours.map(|h| now_ts.saturating_sub(i64::from(h) * 3600));
-            let active_sids: HashSet<String> = stealth
-                .visible_agents
-                .iter()
-                .filter(|a| {
-                    let ts = parse_iso_ts(a.updated_at.as_deref())
-                        .or_else(|| parse_iso_ts(a.created_at.as_deref()))
-                        .unwrap_or(0);
-                    let hot = a.is_live
-                        || a.is_unread
-                        || matches!(a.state.as_str(), "working" | "blocked" | "failed");
-                    hot || cutoff.is_none_or(|c| ts >= c)
+    // Fetch all enabled engines in parallel so wall time = max(engine_i) instead of sum(engine_i)
+    let (
+        orca_overview,
+        (t3_overview, t3_subagents),
+        (claude_overview, claude_subagents),
+        (codex_sessions, codex_lineage),
+        agy_sessions,
+    ) = std::thread::scope(|s| {
+        let h_orca = s.spawn(|| {
+            if run_orca {
+                Some(orca::get_orca_overview(
+                    db,
+                    orca_cli_override,
+                    &projects,
+                    force_refresh,
+                ))
+            } else {
+                None
+            }
+        });
+        let h_t3 = s.spawn(|| {
+            if run_t3 {
+                t3code::load_t3_tree_bundle_cached(t3_home_override, &projects, force_refresh)
+            } else {
+                (None, Vec::new())
+            }
+        });
+        let h_claude = s.spawn(|| {
+            if run_claude {
+                let ov = agent_stealth::inspect_agent_stealth_state_cached(if force_refresh {
+                    Duration::from_secs(0)
+                } else {
+                    Duration::from_secs(4)
                 })
-                .filter_map(|a| a.session_id.clone())
-                .filter(|s| !s.trim().is_empty())
-                .take(80)
-                .collect();
-            agent_stealth::scan_claude_subagents_for_sessions(&active_sids)
-        } else {
-            Vec::new()
-        };
-        (ov, subs)
-    } else {
-        (None, Vec::new())
-    };
+                .ok();
+                let subs = if let Some(ref stealth) = ov {
+                    let sids: HashSet<String> = stealth
+                        .visible_agents
+                        .iter()
+                        .filter_map(|a| a.session_id.clone())
+                        .filter(|sid| !sid.trim().is_empty())
+                        .take(120)
+                        .collect();
+                    agent_stealth::scan_claude_subagents_for_sessions(&sids)
+                } else {
+                    Vec::new()
+                };
+                (ov, subs)
+            } else {
+                (None, Vec::new())
+            }
+        });
+        let h_codex = s.spawn(|| {
+            if run_codex {
+                codex::list_codex_tree_data(force_refresh)
+            } else {
+                (Vec::new(), CodexLineageData::default())
+            }
+        });
+        let h_agy = s.spawn(|| {
+            if run_agy {
+                antigravity::list_agy_sessions(true)
+            } else {
+                Vec::new()
+            }
+        });
 
-    // 4. Codex
-    let (codex_sessions, codex_lineage) = if enabled_set.contains("codex") {
-        let sessions = codex::list_codex_sessions(false).unwrap_or_default();
-        let lineage = codex::list_codex_subagent_lineage();
-        (sessions, lineage)
-    } else {
-        (Vec::new(), CodexLineageData::default())
-    };
+        (
+            h_orca.join().unwrap_or(None),
+            h_t3.join().unwrap_or_else(|_| (None, Vec::new())),
+            h_claude.join().unwrap_or_else(|_| (None, Vec::new())),
+            h_codex
+                .join()
+                .unwrap_or_else(|_| (Vec::new(), CodexLineageData::default())),
+            h_agy.join().unwrap_or_default(),
+        )
+    });
 
-    // 5. AGY
-    let agy_sessions = if enabled_set.contains("agy") {
-        antigravity::list_agy_sessions(true)
-    } else {
-        Vec::new()
-    };
-
-    let snap = assemble_agent_tree(AgentTreeInput {
+    // Always assemble & cache the complete unarchived forest (window_hours = None)
+    let full_snap = assemble_agent_tree(AgentTreeInput {
         now_ts,
-        window_hours,
-        enabled_engines,
+        window_hours: None,
+        enabled_engines: enabled_engines.clone(),
         projects,
         orca_overview,
         t3_overview,
@@ -273,12 +286,48 @@ pub fn get_agent_tree_snapshot(
     });
 
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 16 {
+        if guard.len() > 8 {
             guard.clear();
         }
-        guard.insert(cache_key, (Instant::now(), snap.clone()));
+        guard.insert(enabled_engines, (Instant::now(), full_snap.clone()));
     }
-    Ok(snap)
+
+    Ok(apply_window_to_snapshot(&full_snap, window_hours))
+}
+
+fn apply_window_to_snapshot(
+    full_snap: &AgentTreeSnapshot,
+    window_hours: Option<u32>,
+) -> AgentTreeSnapshot {
+    let Some(hours) = window_hours else {
+        return full_snap.clone();
+    };
+    let min_ts = full_snap.generated_at.saturating_sub(i64::from(hours) * 3600);
+    let mut roots = Vec::with_capacity(full_snap.roots.len());
+    for root in &full_snap.roots {
+        let mut cloned = root.clone();
+        if !prune_by_window(&mut cloned, min_ts) {
+            continue;
+        }
+        rollup_and_sort(&mut cloned);
+        if !cloned.children.is_empty() {
+            roots.push(cloned);
+        }
+    }
+    roots.sort_by(compare_tree_nodes);
+    let mut stats = AgentTreeStats::default();
+    for r in &roots {
+        accumulate_stats(r, &mut stats);
+    }
+    AgentTreeSnapshot {
+        generated_at: full_snap.generated_at,
+        window_hours: Some(hours),
+        orca_online: full_snap.orca_online,
+        orca_from_cache: full_snap.orca_from_cache,
+        orca_stale_since_ts: full_snap.orca_stale_since_ts,
+        roots,
+        stats,
+    }
 }
 
 // ============================================================================
@@ -1587,7 +1636,9 @@ fn prune_by_window(node: &mut AgentTreeNode, min_ts: i64) -> bool {
         return false;
     }
 
-    let hot = matches!(node.status.as_str(), "running" | "blocked" | "failed") || node.unread;
+    // Only actively running, blocked, or unread sessions bypass the time window;
+    // historical `failed` sessions obey `min_ts` so old failures decay naturally.
+    let hot = matches!(node.status.as_str(), "running" | "blocked") || node.unread;
     hot || node.updated_ts >= min_ts
 }
 
@@ -1623,14 +1674,12 @@ fn rollup_and_sort(node: &mut AgentTreeNode) {
     node.descendant_total = d_total;
     node.updated_ts = max_ts;
 
-    // Container nodes reflect highest-priority active child status
+    // Container nodes reflect only live/actionable child status (never bubble historical failures)
     if matches!(node.kind.as_str(), "project" | "worktree") {
         node.status = if d_blocked > 0 {
             "blocked".into()
         } else if d_running > 0 {
             "running".into()
-        } else if d_failed > 0 {
-            "failed".into()
         } else if d_unread > 0 {
             "live".into()
         } else {
@@ -1644,9 +1693,9 @@ fn node_urgency_rank(n: &AgentTreeNode) -> u8 {
         0
     } else if n.status == "running" || n.descendant_running > 0 {
         1
-    } else if n.status == "failed" || n.descendant_failed > 0 {
-        2
     } else if n.unread || n.descendant_unread > 0 || n.status == "live" {
+        2
+    } else if n.status == "failed" {
         3
     } else {
         4
@@ -2271,5 +2320,67 @@ mod tests {
         assert_eq!(snap.roots[0].children[0].children[0].id, "codex:cx-sub-1");
         assert_eq!(snap.stats.agent_count, 1);
         assert_eq!(snap.stats.subagent_count, 1);
+    }
+
+    #[test]
+    fn old_failed_nodes_obey_window_and_never_dye_ancestor_containers_red() {
+        let now = 1_765_000_000;
+        let proj = mock_project("p1", "Gamma", "E:/code/Gamma");
+
+        let orca = OrcaOverview {
+            online: true,
+            sessions: vec![
+                // Old failed session (5 days ago) -> must be pruned under 24h window
+                OrcaAgentSession {
+                    orca_session_id: "sid-old-fail".into(),
+                    kind: "chat".into(),
+                    sub_agent: "codex".into(),
+                    state: "done".into(),
+                    outcome: Some("failed".into()),
+                    title: "Old Failed Task".into(),
+                    project_id: Some("p1".into()),
+                    repo_path: Some("E:/code/Gamma".into()),
+                    worktree_path: "E:/code/Gamma".into(),
+                    is_main_worktree: true,
+                    updated_ts: now - 5 * 86_400,
+                    ..Default::default()
+                },
+                // Recent failed session (1 hour ago) -> kept under 24h, but container stays idle
+                OrcaAgentSession {
+                    orca_session_id: "sid-recent-fail".into(),
+                    kind: "chat".into(),
+                    sub_agent: "codex".into(),
+                    state: "done".into(),
+                    outcome: Some("failed".into()),
+                    title: "Recent Failed Task".into(),
+                    project_id: Some("p1".into()),
+                    repo_path: Some("E:/code/Gamma".into()),
+                    worktree_path: "E:/code/Gamma".into(),
+                    is_main_worktree: true,
+                    updated_ts: now - 3600,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let snap_24h = assemble_agent_tree(AgentTreeInput {
+            now_ts: now,
+            window_hours: Some(24),
+            enabled_engines: vec!["orca".into()],
+            projects: vec![proj],
+            orca_overview: Some(orca),
+            ..Default::default()
+        });
+
+        assert_eq!(snap_24h.roots.len(), 1);
+        let root = &snap_24h.roots[0];
+        // Old failure is pruned, only recent failure survives
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].id, "orca:sid-recent-fail");
+        assert_eq!(root.children[0].status, "failed");
+        // Project container stays calm idle instead of bubbling failed status
+        assert_eq!(root.status, "idle");
+        assert_eq!(root.descendant_failed, 1);
     }
 }

@@ -751,6 +751,66 @@ fn extract_t3_parent_thread_id(
     None
 }
 
+fn t3_file_stamp(path: &Path) -> (u128, u64) {
+    fs::metadata(path)
+        .ok()
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (mtime, m.len())
+        })
+        .unwrap_or((0, 0))
+}
+
+/// Mtime-cached combined loader for Agent Tree: returns `(T3Overview, Vec<T3TreeSubagentEntry>)`
+/// with zero redundant TCP probes or double SQLite opens when `statev2.sqlite` + `-wal` are unchanged.
+pub fn load_t3_tree_bundle_cached(
+    t3_home_override: Option<&str>,
+    ai_pm_projects: &[ProjectRecord],
+    force_refresh: bool,
+) -> (Option<T3Overview>, Vec<T3TreeSubagentEntry>) {
+    type T3BundleCacheKey = (PathBuf, usize);
+    type T3BundleCacheVal = ((u128, u64), (u128, u64), Option<T3Overview>, Vec<T3TreeSubagentEntry>);
+    static T3_TREE_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<T3BundleCacheKey, T3BundleCacheVal>>,
+    > = std::sync::OnceLock::new();
+
+    let t3_home = resolve_t3_home(t3_home_override);
+    let db_path = t3_home.join("userdata").join("statev2.sqlite");
+    if !db_path.is_file() {
+        return (None, Vec::new());
+    }
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.to_string_lossy()));
+    let db_stamp = t3_file_stamp(&db_path);
+    let wal_stamp = t3_file_stamp(&wal_path);
+    let cache_key = (db_path, ai_pm_projects.len());
+    let cache = T3_TREE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+
+    if !force_refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some((c_db, c_wal, ov, subs)) = guard.get(&cache_key) {
+                if *c_db == db_stamp && *c_wal == wal_stamp {
+                    return (ov.clone(), subs.clone());
+                }
+            }
+        }
+    }
+
+    let ov = get_t3_overview(t3_home_override, ai_pm_projects).ok();
+    let subs = load_t3_tree_subagents(t3_home_override);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 8 {
+            guard.clear();
+        }
+        guard.insert(cache_key, (db_stamp, wal_stamp, ov.clone(), subs.clone()));
+    }
+    (ov, subs)
+}
+
 /// Read-only loader of T3 subagent projection records for the Agent Tree topology.
 pub fn load_t3_tree_subagents(t3_home_override: Option<&str>) -> Vec<T3TreeSubagentEntry> {
     let t3_home = resolve_t3_home(t3_home_override);
@@ -761,9 +821,17 @@ pub fn load_t3_tree_subagents(t3_home_override: Option<&str>) -> Vec<T3TreeSubag
     if !table_exists(&conn, table) {
         return Vec::new();
     }
-    let has = |col: &str| table_has_column(&conn, table, col);
+    // Single PRAGMA table_info instead of 10 sequential calls
+    let mut cols: HashSet<String> = HashSet::new();
+    if let Ok(mut info_stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) {
+        if let Ok(rows) = info_stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for name in rows.flatten() {
+                cols.insert(name.to_ascii_lowercase());
+            }
+        }
+    }
     let col_str = |col: &str| {
-        if has(col) {
+        if cols.contains(col) {
             format!("COALESCE({col}, '')")
         } else {
             "''".to_string()
