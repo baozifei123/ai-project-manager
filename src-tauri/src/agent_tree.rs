@@ -150,8 +150,12 @@ impl SnapshotCache {
             return fresh();
         }
         if let Some(scan) = self.entries.get(&key) {
-            if (generation <= scan.generation && (!force || scan.force)) || (!force && scan.result.get()
-                .is_none_or(|(at, _)| at.elapsed() < SNAPSHOT_CACHE_TTL)) {
+            if generation <= scan.generation {
+                // A queued force may still need a fresh scan, but cannot displace a newer slot.
+                return if force && !scan.force { fresh() } else { scan.clone() };
+            }
+            if !force && scan.result.get()
+                .is_none_or(|(at, _)| at.elapsed() < SNAPSHOT_CACHE_TTL) {
                 return scan.clone();
             }
         }
@@ -192,6 +196,31 @@ pub fn invalidate_agent_tree_cache() {
 #[cfg(test)]
 mod scan_tests {
     use super::*;
+
+    #[test]
+    fn delayed_force_cannot_replace_newer_ordinary_scan() {
+        let key = (vec!["orca".into()], None, None);
+        let finish = |n| (Instant::now(), AgentTreeSnapshot { generated_at: n, ..Default::default() });
+        for completed in [true, false] {
+            let mut cache = SnapshotCache::default();
+            let newer = cache.reserve(key.clone(), 2, false);
+            if completed {
+                newer.result.set(finish(2)).unwrap();
+            }
+            let late = cache.reserve(key.clone(), 1, true);
+            assert!(late.force);
+            assert!(Arc::ptr_eq(&newer, &cache.reserve(key.clone(), 3, false)));
+            late.result.set(finish(1)).unwrap();
+            assert_eq!(newer.result.get_or_init(|| finish(2)).1.generated_at, 2);
+            assert!(Arc::ptr_eq(&newer, &cache.reserve(key.clone(), 4, false)));
+            cache.invalidate(5);
+            let detached = cache.reserve(key.clone(), 1, true);
+            assert!(std::panic::catch_unwind(|| detached.result.get_or_init(|| panic!("failed"))).is_err());
+            assert!(cache.entries.is_empty());
+            let retry = cache.reserve(key.clone(), 6, false);
+            assert_eq!(retry.result.get_or_init(|| finish(6)).1.generated_at, 6);
+        }
+    }
 
     #[test]
     fn tree_scan_generation_fences_late_completion_and_invalidation() {
