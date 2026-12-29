@@ -1404,17 +1404,16 @@ export const api = {
   codexMcpHealth: (action: McpHealthAction | null = null) =>
     invoke<McpHealthReport>("codex_mcp_health", { action }),
 
-  toggleCodexMcpServer: (name: string, enabled: boolean) =>
-    invoke<string>("toggle_codex_mcp_server", { name, enabled }),
-  removeCodexMcpServer: (name: string) =>
-    invoke<string>("remove_codex_mcp_server", { name }),
+  toggleCodexMcpServer: (name: string, enabled: boolean, projectPath?: string) =>
+    invoke<string>("toggle_codex_mcp_server", { name, enabled, projectPath }),
+  removeCodexMcpServer: (name: string, projectPath?: string) =>
+    invoke<string>("remove_codex_mcp_server", { name, projectPath }),
   syncSelectedClaudeMcpsToCodex: (
-    projectPath: string,
-    selections: AgyMcpSyncSelection[]
+    projectPath: string, selections: AgyMcpSyncSelection[], targetScope: "project" | "global" = "project",
+    overwriteExisting = false
   ) =>
-    invoke<AgySyncReport>("sync_selected_claude_mcps_to_codex", {
-      projectPath,
-      selections,
+    invoke<AgySyncReport & { sseSkipped: number }>("sync_selected_claude_mcps_to_codex", {
+      projectPath, selections, targetScope, overwriteExisting,
     }),
   pickSaveMarkdownFile: async (defaultName: string): Promise<string | null> => {
     const selected = await save({

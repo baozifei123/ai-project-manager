@@ -1,5 +1,5 @@
 use crate::models::{
-    normalize_display_path, path_key, AgyMcpSyncSelection, AgySyncReport, AgySyncableClaudeMcp,
+    normalize_display_path, path_key, AgyMcpSyncSelection, AgySyncableClaudeMcp,
     AppSettings, CodexActivitySummary, SessionSummaryExtract, SkillItemInfo,
 };
 use chrono::{DateTime, Utc};
@@ -151,6 +151,14 @@ pub struct ProjectCodexProfile {
     pub has_global_agents_md: bool,
     pub behavior: CodexBehaviorSnapshot,
     pub mcp_servers: Vec<CodexMcpServerDetail>,
+    #[serde(default)]
+    pub project_mcp_servers: Vec<CodexMcpServerDetail>,
+    #[serde(default)]
+    pub project_config_path: String,
+    #[serde(default)]
+    pub project_mcp_git_excluded: bool,
+    #[serde(default)]
+    pub dormant_cc_switch_mcps: Vec<AgySyncableClaudeMcp>,
     pub global_skills: Vec<SkillItemInfo>,
     pub project_skills: Vec<SkillItemInfo>,
     pub hooks_count: usize,
@@ -710,8 +718,12 @@ fn is_path_trusted_in_doc(doc: &DocumentMut, project_path: &str) -> (bool, usize
 }
 
 pub fn trust_codex_directories(paths: &[String]) -> Result<CodexTrustReport, String> {
+    trust_at(&codex_config_toml_path(), paths)
+}
+
+fn trust_at(path:&Path, paths: &[String]) -> Result<CodexTrustReport, String> {
     let _guard = config_lock().lock().map_err(|_| "获取 Codex 配置锁失败".to_string())?;
-    let cfg_path = codex_config_toml_path();
+    let cfg_path = path.to_path_buf();
     let mut doc = load_config_doc(&cfg_path)?;
 
     if doc.get("projects").is_none() {
@@ -864,155 +876,8 @@ pub fn update_codex_behavior(
     Ok("已无损更新 ~/.codex/config.toml（保留原注释并已备份 .ai-pm.bak）".to_string())
 }
 
-pub fn toggle_codex_mcp_server(name: &str, enabled: bool) -> Result<String, String> {
-    let clean = name.trim();
-    if clean.is_empty() {
-        return Err("MCP 名称不能为空".to_string());
-    }
-    let _guard = config_lock().lock().map_err(|_| "获取 Codex 配置锁失败".to_string())?;
-    let cfg_path = codex_config_toml_path();
-    let mut doc = load_config_doc(&cfg_path)?;
-    let Some(mcp_tbl) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_like_mut()) else {
-        return Err(format!("未在 config.toml 中找到 MCP 服务器「{clean}」"));
-    };
-    let Some(entry) = mcp_tbl.get_mut(clean).and_then(|i| i.as_table_like_mut()) else {
-        return Err(format!("未在 config.toml 中找到 MCP 服务器「{clean}」"));
-    };
-    if enabled {
-        entry.remove("enabled");
-    } else {
-        entry.insert("enabled", toml_edit::value(false));
-    }
-    write_config_doc_safely(&cfg_path, &doc)?;
-    Ok(format!(
-        "已在 Codex 中{} MCP「{clean}」",
-        if enabled { "启用" } else { "停用" }
-    ))
-}
-
-pub fn remove_codex_mcp_server(name: &str) -> Result<String, String> {
-    let clean = name.trim();
-    if clean.is_empty() {
-        return Err("MCP 名称不能为空".to_string());
-    }
-    let _guard = config_lock().lock().map_err(|_| "获取 Codex 配置锁失败".to_string())?;
-    let cfg_path = codex_config_toml_path();
-    let mut doc = load_config_doc(&cfg_path)?;
-    let removed = doc
-        .get_mut("mcp_servers")
-        .and_then(|i| i.as_table_like_mut())
-        .and_then(|t| t.remove(clean))
-        .is_some();
-    if !removed {
-        return Err(format!("未在 Codex config.toml 中找到 MCP「{clean}」"));
-    }
-    write_config_doc_safely(&cfg_path, &doc)?;
-    Ok(format!("已从 Codex config.toml 移除 MCP「{clean}」"))
-}
-
-pub fn sync_selected_claude_mcps_to_codex(
-    project_path: &str,
-    selections: &[AgyMcpSyncSelection],
-) -> Result<AgySyncReport, String> {
-    if selections.is_empty() {
-        return Ok(AgySyncReport {
-            synced_count: 0,
-            skipped_count: 0,
-            names: Vec::new(),
-            message: "未选择任何需要同步的 MCP".to_string(),
-        });
-    }
-
-    let raw_sources = collect_claude_raw_mcp_sources(project_path);
-    let _guard = config_lock().lock().map_err(|_| "获取 Codex 配置锁失败".to_string())?;
-    let cfg_path = codex_config_toml_path();
-    let mut doc = load_config_doc(&cfg_path)?;
-
-    if doc.get("mcp_servers").is_none() {
-        let mut tbl = Table::new();
-        tbl.set_implicit(true);
-        doc["mcp_servers"] = Item::Table(tbl);
-    }
-
-    let mut synced_names: Vec<String> = Vec::new();
-    let mut skipped_count = 0usize;
-
-    for sel in selections {
-        let key = format!("{}::{}", sel.source_scope, sel.name);
-        let Some(cfg) = raw_sources.get(&key) else {
-            skipped_count += 1;
-            continue;
-        };
-        let mut tbl = Table::new();
-        if let Some(cmd) = cfg.get("command").and_then(|v| v.as_str()) {
-            tbl["command"] = toml_edit::value(cmd);
-            if let Some(args) = cfg.get("args").and_then(|v| v.as_array()) {
-                let mut arr = Array::new();
-                for a in args {
-                    if let Some(s) = a.as_str() {
-                        arr.push(s);
-                    }
-                }
-                if !arr.is_empty() {
-                    tbl["args"] = Item::Value(TomlValue::Array(arr));
-                }
-            }
-            if let Some(env_obj) = cfg.get("env").and_then(|v| v.as_object()) {
-                if !env_obj.is_empty() {
-                    let mut env_tbl = Table::new();
-                    for (ek, ev) in env_obj {
-                        if let Some(s) = ev.as_str() {
-                            env_tbl[ek] = toml_edit::value(s);
-                        }
-                    }
-                    tbl["env"] = Item::Table(env_tbl);
-                }
-            }
-        } else if let Some(url) = cfg.get("url").and_then(|v| v.as_str()) {
-            tbl["url"] = toml_edit::value(url);
-            if let Some(hdrs) = cfg.get("headers").and_then(|v| v.as_object()) {
-                if !hdrs.is_empty() {
-                    let mut h_tbl = Table::new();
-                    for (hk, hv) in hdrs {
-                        if let Some(s) = hv.as_str() {
-                            h_tbl[hk] = toml_edit::value(s);
-                        }
-                    }
-                    tbl["http_headers"] = Item::Table(h_tbl);
-                }
-            }
-        } else {
-            skipped_count += 1;
-            continue;
-        }
-
-        if let Some(mcp_root) = doc.get_mut("mcp_servers").and_then(|i| i.as_table_mut()) {
-            mcp_root[&sel.name] = Item::Table(tbl);
-            synced_names.push(sel.name.clone());
-        }
-    }
-
-    if !synced_names.is_empty() {
-        write_config_doc_safely(&cfg_path, &doc)?;
-    }
-
-    let message = if synced_names.is_empty() {
-        "未找到可写入 Codex 的有效 MCP 配置".to_string()
-    } else {
-        format!(
-            "已同步 {} 个 MCP 到 ~/.codex/config.toml：{}",
-            synced_names.len(),
-            synced_names.join("、")
-        )
-    };
-
-    Ok(AgySyncReport {
-        synced_count: synced_names.len(),
-        skipped_count,
-        names: synced_names,
-        message,
-    })
-}
+mod mcp;
+pub use mcp::*;
 
 fn collect_claude_raw_mcp_sources(project_path: &str) -> HashMap<String, Value> {
     let mut map = HashMap::new();
@@ -1112,6 +977,44 @@ fn scan_skills_in_dir(dir: &Path, scope_label: &str) -> Vec<SkillItemInfo> {
     out
 }
 
+fn codex_mcp_details(doc:&DocumentMut)->Vec<CodexMcpServerDetail>{
+    let mut mcp_servers: Vec<CodexMcpServerDetail> = Vec::new();
+    if let Some(mcp_tbl) = doc.get("mcp_servers").and_then(|i| i.as_table_like()) {
+        for (name, item) in mcp_tbl.iter() {
+            let Some(t) = item.as_table_like() else {
+                continue;
+            };
+            let command = t.get("command").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let url = t.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let transport = if url.is_some() {
+                "http".to_string()
+            } else {
+                "stdio".to_string()
+            };
+            let has_secrets = t.get("env").is_some()
+                || t.get("http_headers").is_some()
+                || t.get("bearer_token_env_var").is_some();
+            let url=url.map(|u|crate::antigravity::sanitize_url_for_edit(&u));
+            let target_summary=url.clone().or_else(||command.clone()).unwrap_or_else(||"继承全局".into());
+            let args=Vec::new();
+            mcp_servers.push(CodexMcpServerDetail {
+                name: name.to_string(),
+                transport,
+                command,
+                args,
+                url,
+                enabled,
+                has_secrets,
+                target_summary: truncate_chars(&target_summary, 90),
+            });
+        }
+    }
+    mcp_servers.sort_by_key(|a| a.name.to_lowercase());
+
+    mcp_servers
+}
+
 pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfile, String> {
     let cli_status = get_codex_cli_status();
     let cfg_path = codex_config_toml_path();
@@ -1141,58 +1044,12 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
         .to_string();
     let (is_trusted_workspace, trusted_project_count) = is_path_trusted_in_doc(&doc, project_path);
 
-    let mut mcp_servers: Vec<CodexMcpServerDetail> = Vec::new();
-    let mut existing_mcp_names: HashSet<String> = HashSet::new();
-    if let Some(mcp_tbl) = doc.get("mcp_servers").and_then(|i| i.as_table_like()) {
-        for (name, item) in mcp_tbl.iter() {
-            let Some(t) = item.as_table_like() else {
-                continue;
-            };
-            let command = t.get("command").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let args: Vec<String> = t
-                .get("args")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let url = t.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            let transport = if url.is_some() {
-                "http".to_string()
-            } else {
-                "stdio".to_string()
-            };
-            let has_secrets = t.get("env").is_some()
-                || t.get("http_headers").is_some()
-                || t.get("bearer_token_env_var").is_some();
-            let target_summary = if let Some(ref u) = url {
-                u.clone()
-            } else if let Some(ref c) = command {
-                if args.is_empty() {
-                    c.clone()
-                } else {
-                    format!("{c} {}", args.join(" "))
-                }
-            } else {
-                "-".to_string()
-            };
-            existing_mcp_names.insert(name.to_string());
-            mcp_servers.push(CodexMcpServerDetail {
-                name: name.to_string(),
-                transport,
-                command,
-                args,
-                url,
-                enabled,
-                has_secrets,
-                target_summary: truncate_chars(&target_summary, 90),
-            });
-        }
-    }
-    mcp_servers.sort_by_key(|a| a.name.to_lowercase());
+    let mcp_servers=codex_mcp_details(&doc);
+    let project_config=proj_dir.join(PROJECT_CONFIG);
+    let project_mcp_servers=codex_mcp_details(&load_config_doc(&project_config)?);
+    let existing_mcp_names:HashSet<_>=mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
+    let project_names:HashSet<_>=project_mcp_servers.iter().map(|m|m.name.to_lowercase()).collect();
+    let dormant_cc_switch_mcps=dirs::home_dir().map(|home|crate::antigravity::build_dormant_cc_switch_mcps_for_agy_at(&home,&project_names,&existing_mcp_names)).unwrap_or_default();
 
     let mut plugins: Vec<CodexPluginEntry> = Vec::new();
     if let Some(pl_tbl) = doc.get("plugins").and_then(|i| i.as_table_like()) {
@@ -1265,16 +1122,16 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
             .unwrap_or_default();
         let has_secrets = cfg.get("env").and_then(|v| v.as_object()).is_some_and(|o| !o.is_empty())
             || cfg.get("headers").and_then(|v| v.as_object()).is_some_and(|o| !o.is_empty());
-        let exists = existing_mcp_names.contains(name);
+        let exists = existing_mcp_names.contains(&name.to_lowercase());
         claude_syncable_mcps.push(AgySyncableClaudeMcp {
             name: name.to_string(),
             source_scope: scope.to_string(),
             transport,
-            target_summary: truncate_chars(&summary, 80),
+            target_summary: truncate_chars(&crate::antigravity::sanitize_url_for_edit(&summary), 80),
             group: "claude".to_string(),
             supported_by_agy: true,
             unsupported_reason: None,
-            exists_in_agy_project: false,
+            exists_in_agy_project: project_names.contains(&name.to_lowercase()),
             exists_in_agy_global: exists,
             has_secrets,
         });
@@ -1301,6 +1158,10 @@ pub fn get_project_codex_profile(project_path: &str) -> Result<ProjectCodexProfi
             config_toml_path: normalize_display_path(&cfg_path.to_string_lossy()),
         },
         mcp_servers,
+        project_mcp_servers,
+        project_config_path: normalize_display_path(&project_config.to_string_lossy()),
+        project_mcp_git_excluded: crate::antigravity::is_agy_git_excluded(proj_dir, PROJECT_CONFIG),
+        dormant_cc_switch_mcps,
         global_skills,
         project_skills,
         hooks_count,

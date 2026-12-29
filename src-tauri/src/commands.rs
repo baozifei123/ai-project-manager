@@ -4129,24 +4129,25 @@ pub async fn codex_mcp_health(
 }
 
 #[tauri::command]
-pub async fn toggle_codex_mcp_server(name: String, enabled: bool) -> Result<String, String> {
-    run_blocking(move || crate::codex::toggle_codex_mcp_server(&name, enabled)).await
+pub async fn toggle_codex_mcp_server(name: String, enabled: bool, project_path:Option<String>) -> Result<String, String> {
+    run_blocking(move || crate::codex::change_codex_mcp(project_path.as_deref(),&name, Some(enabled))).await
 }
 
 #[tauri::command]
-pub async fn remove_codex_mcp_server(name: String) -> Result<String, String> {
-    run_blocking(move || crate::codex::remove_codex_mcp_server(&name)).await
+pub async fn remove_codex_mcp_server(name: String, project_path:Option<String>) -> Result<String, String> {
+    run_blocking(move || crate::codex::change_codex_mcp(project_path.as_deref(),&name,None)).await
 }
 
 #[tauri::command]
 pub async fn sync_selected_claude_mcps_to_codex(
     project_path: String,
     selections: Vec<crate::models::AgyMcpSyncSelection>,
-) -> Result<AgySyncReport, String> {
+    target_scope: Option<String>,
+    overwrite_existing: Option<bool>,
+) -> Result<crate::codex::CodexSyncReport, String> {
     run_blocking(move || {
-        crate::codex::sync_selected_claude_mcps_to_codex(&project_path, &selections)
-    })
-    .await
+        crate::codex::sync_selected_claude_mcps_to_codex(&project_path, &selections,target_scope.as_deref().unwrap_or("project"),overwrite_existing.unwrap_or(false))
+    }).await
 }
 
 // ============================================================================

@@ -46,6 +46,8 @@ export function CodexConfigWorkspace({
   const [approvalDraft, setApprovalDraft] = useState("");
 
   // Sync from Claude MCP drawer
+  const [scope, setScope] = useState<"project" | "global">("project");
+  const [overwrite, setOverwrite] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [selectedSyncKeys, setSelectedSyncKeys] = useState<Set<string>>(
     new Set()
@@ -87,7 +89,7 @@ export function CodexConfigWorkspace({
     if (!syncOpen) {
       const defaults = new Set<string>();
       for (const m of profile.claudeSyncableMcps) {
-        if (!m.existsInAgyGlobal && !m.existsInAgyProject) {
+        if (!(scope === "global" ? m.existsInAgyGlobal : m.existsInAgyProject)) {
           defaults.add(`${m.sourceScope}::${m.name}`);
         }
       }
@@ -129,7 +131,7 @@ export function CodexConfigWorkspace({
   const handleToggleMcp = async (name: string, nextEnabled: boolean) => {
     setBusy(`mcp:${name}`);
     try {
-      const msg = await api.toggleCodexMcpServer(name, nextEnabled);
+      const msg = await api.toggleCodexMcpServer(name, nextEnabled, scope === "project" ? projectPath : undefined);
       onToast(msg, "success");
       await loadProfile(true);
     } catch (err) {
@@ -143,13 +145,13 @@ export function CodexConfigWorkspace({
     onConfirm({
       title: `从 Codex 移除 MCP「${name}」？`,
       description:
-        "将从 ~/.codex/config.toml 无损移除对应 [mcp_servers] 段落（操作前会自动备份 .ai-pm.bak）。",
+        scope === "project" ? "移除项目配置并恢复全局继承。操作前自动备份。" : "从全局配置移除，影响所有项目。操作前自动备份。",
       confirmLabel: "确认移除",
       danger: true,
       onConfirm: async () => {
         setBusy(`mcp-rm:${name}`);
         try {
-          const msg = await api.removeCodexMcpServer(name);
+          const msg = await api.removeCodexMcpServer(name, scope === "project" ? projectPath : undefined);
           onToast(msg, "success");
           await loadProfile(true);
         } catch (err) {
@@ -161,7 +163,7 @@ export function CodexConfigWorkspace({
     });
   };
 
-  const handleRunClaudeMcpSync = async () => {
+  const handleRunClaudeMcpSync = async (ccName?: string) => {
     if (!profile) return;
     const selections: AgyMcpSyncSelection[] = [];
     for (const m of profile.claudeSyncableMcps) {
@@ -169,6 +171,7 @@ export function CodexConfigWorkspace({
         selections.push({ name: m.name, sourceScope: m.sourceScope });
       }
     }
+    if (ccName) selections.splice(0, selections.length, { name: ccName, sourceScope: "cc_switch" });
     if (selections.length === 0) {
       onToast("请至少勾选一个要同步的 MCP 服务", "info");
       return;
@@ -177,7 +180,7 @@ export function CodexConfigWorkspace({
     try {
       const rep = await api.syncSelectedClaudeMcpsToCodex(
         projectPath,
-        selections
+        selections, scope, overwrite
       );
       onToast(rep.message, "success");
       setSyncOpen(false);
@@ -414,10 +417,10 @@ export function CodexConfigWorkspace({
           <div>
             <h4 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
               <Plug className="h-3.5 w-3.5 text-amber-500" />
-              Codex 全局 MCP 服务 ({profile.mcpServers.length})
+              Codex MCP · 项目 {profile.projectMcpServers.length} / 全局 {profile.mcpServers.length}
             </h4>
             <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              管理 ~/.codex/config.toml 中的 [mcp_servers.*]，支持一键启停与从 Claude 同步
+              {scope === "project" ? profile.projectConfigPath : profile.behavior.configTomlPath}
             </p>
           </div>
           {profile.claudeSyncableMcps.length > 0 && (
@@ -432,6 +435,25 @@ export function CodexConfigWorkspace({
           )}
         </div>
 
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label>写入范围 <select value={scope} onChange={e => { setScope(e.target.value as typeof scope); setSyncOpen(false); }}>
+            <option value="project">仅当前项目</option><option value="global">全局（所有项目）</option>
+          </select></label>
+          <label><input type="checkbox" checked={overwrite} onChange={e => setOverwrite(e.target.checked)} /> 覆盖同名配置</label>
+          <button className="rounded bg-[var(--surface-subtle)] px-2 py-1" title="仅控制项目配置的 Git 排除规则"
+            onClick={() => api.setMcpGitExcluded(projectPath, "codex", !profile.projectMcpGitExcluded)
+              .then(() => loadProfile(true)).catch(e => onToast(String(e), "error"))}>
+            {profile.projectMcpGitExcluded ? "项目已排除 · 解除以共享" : "项目未排除 · 加入本机排除"}
+          </button>
+        </div>
+        {profile.dormantCcSwitchMcps.length > 0 && <details className="text-xs">
+          <summary className="cursor-pointer">CC-Switch 休眠库（{profile.dormantCcSwitchMcps.length}）</summary>
+          <div className="mt-2 flex max-h-40 flex-wrap gap-2 overflow-auto">
+            {profile.dormantCcSwitchMcps.map(m => <button key={m.name} disabled={!!busy || m.transport === "sse"}
+              className="rounded border border-[var(--border-hairline)] px-2 py-1 disabled:opacity-50"
+              onClick={() => void handleRunClaudeMcpSync(m.name)}>{m.name} · {m.transport === "sse" ? "不支持 SSE" : "启用"}</button>)}
+          </div>
+        </details>}
         {syncOpen && (
           <div className="mb-3 space-y-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-3 text-xs">
             <div className="flex items-center justify-between">
@@ -462,7 +484,7 @@ export function CodexConfigWorkspace({
               {profile.claudeSyncableMcps.map((m) => {
                 const key = `${m.sourceScope}::${m.name}`;
                 const checked = selectedSyncKeys.has(key);
-                const existsInCodex = m.existsInAgyGlobal || m.existsInAgyProject;
+                const existsInCodex = scope === "global" ? m.existsInAgyGlobal : m.existsInAgyProject;
                 return (
                   <label
                     key={key}
@@ -504,13 +526,19 @@ export function CodexConfigWorkspace({
           </div>
         )}
 
-        {profile.mcpServers.length === 0 ? (
+        {(scope === "project" ? [
+          { label: "项目专属与覆写", items: profile.projectMcpServers, inherited: false },
+          { label: "继承自全局（启停只影响本项目）", items: profile.mcpServers.filter(s => !profile.projectMcpServers.some(p => p.name === s.name)), inherited: true },
+        ] : [{ label: "全局 MCP", items: profile.mcpServers, inherited: false }]).map(({ label, items, inherited }) =>
+          <div key={label} className="space-y-2">
+          <h4 className="text-xs font-semibold">{label}</h4>
+          {items.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border-hairline)] py-6 text-center text-xs text-[var(--text-muted)]">
-            ~/.codex/config.toml 中暂无 [mcp_servers.*] 配置
+            暂无配置
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-base)]">
-            {profile.mcpServers.map((s) => (
+            {items.map((s) => (
               <div
                 key={s.name}
                 className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
@@ -556,7 +584,7 @@ export function CodexConfigWorkspace({
                   >
                     {s.enabled ? "已启用" : "已禁用"}
                   </button>
-                  <button
+                  {!inherited && <button
                     type="button"
                     disabled={busy === `mcp-rm:${s.name}`}
                     onClick={() => handleRemoveMcp(s.name)}
@@ -564,12 +592,13 @@ export function CodexConfigWorkspace({
                     title="从 Codex config.toml 移除"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </button>}
                 </div>
               </div>
             ))}
           </div>
         )}
+        </div>)}
       </section>
 
       {/* Skills, Hooks & Plugins Summary */}

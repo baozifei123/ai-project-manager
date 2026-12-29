@@ -2349,6 +2349,10 @@ export interface ProjectCodexProfile {
   hasGlobalAgentsMd: boolean;
   behavior: CodexBehaviorSnapshot;
   mcpServers: CodexMcpServerDetail[];
+  projectMcpServers: CodexMcpServerDetail[];
+  projectConfigPath: string;
+  projectMcpGitExcluded: boolean;
+  dormantCcSwitchMcps: AgySyncableClaudeMcp[];
   globalSkills: SkillItemInfo[];
   projectSkills: SkillItemInfo[];
   hooksCount: number;

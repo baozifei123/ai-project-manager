@@ -1601,7 +1601,7 @@ fn parse_skills_manifest_recursive(
     }
 }
 
-fn sanitize_url_for_edit(raw: &str) -> String {
+pub(crate) fn sanitize_url_for_edit(raw: &str) -> String {
     if let Some((base, query)) = raw.split_once('?') {
         let q_low = query.to_lowercase();
         if q_low.contains("key=")
